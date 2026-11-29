@@ -1,0 +1,21 @@
+[package]
+name = "pw-daemon"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "purowserd"
+path = "src/main.rs"
+
+[dependencies]
+pw-protocol = { path = "../pw-protocol" }
+pw-core = { path = "../pw-core" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+libc = "0.2"
+
+[lints]
+workspace = true

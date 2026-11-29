@@ -1,0 +1,238 @@
+//! Memory metrics (M-FOOT, M-PROC) and the main-thread watchdog (M-STALL). Spikes and.
+//!
+//! Attribution: a WebKit process is ours when the kernel's "responsible" pid is our pid. When the app is
+//! launched from a terminal or test runner (not through LaunchServices), our own responsible pid is that
+//! launcher, and our WebKit processes inherit it; in that case processes sharing our responsible pid count too.
+
+// Memory sampling is read through test hooks (stress runner) until the debug HUD uses it.
+#![cfg_attr(not(feature = "test-hooks"), allow(dead_code))]
+
+use std::ffi::CStr;
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use std::time::{Duration, Instant};
+
+use block2::RcBlock;
+use objc2_core_foundation::{
+    CFRunLoop, CFRunLoopActivity, CFRunLoopObserver, kCFRunLoopCommonModes,
+};
+
+unsafe extern "C" {
+    fn responsibility_get_pid_responsible_for_pid(pid: libc::pid_t) -> libc::pid_t;
+}
+
+#[derive(Debug, Clone)]
+pub struct Process {
+    pub pid: i32,
+    /// "WebContent", "Networking", "GPU", …
+    pub kind: String,
+    pub footprint: u64,
+}
+
+#[derive(Debug, Clone)]
+pub struct Memory {
+    pub ui: u64,
+    pub webkit: Vec<Process>,
+}
+
+impl Memory {
+    pub fn total(&self) -> u64 {
+        self.ui + self.webkit.iter().map(|p| p.footprint).sum::<u64>()
+    }
+}
+
+/// `phys_footprint` (Activity Monitor's "Memory") of a process.
+pub fn footprint(pid: i32) -> Option<u64> {
+    let mut info: libc::rusage_info_v4 = unsafe { std::mem::zeroed() };
+    let r = unsafe {
+        libc::proc_pid_rusage(
+            pid,
+            libc::RUSAGE_INFO_V4,
+            (&mut info as *mut libc::rusage_info_v4).cast(),
+        )
+    };
+    (r == 0).then_some(info.ri_phys_footprint)
+}
+
+fn all_pids() -> Vec<i32> {
+    let n = unsafe { libc::proc_listallpids(std::ptr::null_mut(), 0) };
+    let mut buf = vec![0 as libc::pid_t; (n.max(0) as usize) * 2 + 64];
+    let n = unsafe {
+        libc::proc_listallpids(
+            buf.as_mut_ptr().cast(),
+            (buf.len() * size_of::<libc::pid_t>()) as i32,
+        )
+    };
+    buf.truncate(n.max(0) as usize);
+    buf
+}
+
+fn pid_path(pid: i32) -> Option<String> {
+    let mut buf = [0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
+    let r = unsafe { libc::proc_pidpath(pid, buf.as_mut_ptr().cast(), buf.len() as u32) };
+    (r > 0).then(|| {
+        unsafe { CStr::from_ptr(buf.as_ptr().cast()) }
+            .to_string_lossy()
+            .into_owned()
+    })
+}
+
+/// Samples the UI process and every WebKit process attributed to us. Safe on any thread.
+pub fn sample() -> Memory {
+    let me = std::process::id() as i32;
+    let launcher = unsafe { responsibility_get_pid_responsible_for_pid(me) };
+    let webkit = all_pids()
+        .into_iter()
+        .filter_map(|pid| {
+            let path = pid_path(pid)?;
+            let name = path.rsplit('/').next()?;
+            let kind = name.strip_prefix("com.apple.WebKit.")?;
+            let resp = unsafe { responsibility_get_pid_responsible_for_pid(pid) };
+            let ours = resp == me || (launcher != me && resp == launcher);
+            ours.then(|| Process {
+                pid,
+                kind: kind.to_string(),
+                footprint: footprint(pid).unwrap_or(0),
+            })
+        })
+        .collect();
+    Memory {
+        ui: footprint(me).unwrap_or(0),
+        webkit,
+    }
+}
+
+/// Main-thread stall counters. A stall is the busy time of one run loop pass (refined in 1.8).
+#[derive(Default)]
+pub struct Watchdog {
+    epoch: OnceLock<Instant>,
+    busy_since_us: AtomicU64,
+    pub over_50: AtomicU64,
+    pub over_100: AtomicU64,
+    pub over_250: AtomicU64,
+    pub max_ms: AtomicU64,
+    pub iterations: AtomicU64,
+}
+
+pub static WATCHDOG: Watchdog = Watchdog {
+    epoch: OnceLock::new(),
+    busy_since_us: AtomicU64::new(0),
+    over_50: AtomicU64::new(0),
+    over_100: AtomicU64::new(0),
+    over_250: AtomicU64::new(0),
+    max_ms: AtomicU64::new(0),
+    iterations: AtomicU64::new(0),
+};
+
+impl Watchdog {
+    fn now_us(&self) -> u64 {
+        self.epoch.get_or_init(Instant::now).elapsed().as_micros() as u64 + 1
+    }
+
+    fn record(&self, ms: u64) {
+        self.iterations.fetch_add(1, Relaxed);
+        if ms > 50 {
+            self.over_50.fetch_add(1, Relaxed);
+        }
+        if ms > 100 {
+            self.over_100.fetch_add(1, Relaxed);
+        }
+        if ms > 250 {
+            self.over_250.fetch_add(1, Relaxed);
+        }
+        self.max_ms.fetch_max(ms, Relaxed);
+    }
+
+    pub fn reset(&self) {
+        for c in [
+            &self.over_50,
+            &self.over_100,
+            &self.over_250,
+            &self.max_ms,
+            &self.iterations,
+        ] {
+            c.store(0, Relaxed);
+        }
+    }
+}
+
+/// Installs the run loop observer (common modes: modal loops like window dragging count too) and a monitor
+/// thread that reports iterations still running past 250 ms.
+pub fn install_watchdog() {
+    let wd = &WATCHDOG;
+    // A pass of the run loop runs from one checkpoint (timers / sources / wake-up) to the next. Measuring
+    // pass by pass, not wake-up to sleep, keeps a busy loop that never sleeps from looking like one huge stall.
+    let activities = CFRunLoopActivity::AfterWaiting
+        | CFRunLoopActivity::BeforeTimers
+        | CFRunLoopActivity::BeforeSources
+        | CFRunLoopActivity::BeforeWaiting;
+    let handler = RcBlock::new(
+        move |_obs: *mut CFRunLoopObserver, activity: CFRunLoopActivity| {
+            let now = wd.now_us();
+            let start = wd.busy_since_us.swap(
+                if activity == CFRunLoopActivity::BeforeWaiting {
+                    0
+                } else {
+                    now
+                },
+                Relaxed,
+            );
+            if start != 0 {
+                wd.record((now - start) / 1000);
+            }
+        },
+    );
+    let Some(observer) =
+        (unsafe { CFRunLoopObserver::with_handler(None, activities.0, true, 0, Some(&handler)) })
+    else {
+        eprintln!("purowser: watchdog unavailable");
+        return;
+    };
+    if let Some(main) = CFRunLoop::main() {
+        main.add_observer(Some(&observer), unsafe { kCFRunLoopCommonModes });
+    }
+    // Lives for the whole process.
+    std::mem::forget(observer);
+
+    let _ = std::thread::Builder::new()
+        .name("pw-watchdog".into())
+        .spawn(move || {
+            let mut warned_for = 0;
+            loop {
+                std::thread::sleep(Duration::from_millis(10));
+                let start = wd.busy_since_us.load(Relaxed);
+                if start != 0 && start != warned_for && (wd.now_us() - start) / 1000 > 250 {
+                    warned_for = start;
+                    crate::log::log("watchdog: main thread busy for more than 250 ms");
+                    if cfg!(debug_assertions) {
+                        capture_main_stack();
+                    }
+                }
+            }
+        });
+}
+
+/// Debug builds: records the stalled main thread's stack with `/usr/bin/sample` into the log directory, without
+/// waiting for it (the monitor thread keeps running).
+fn capture_main_stack() {
+    let Some(dir) = crate::log::dir() else { return };
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let file = dir.join(format!("stall-{stamp}.txt"));
+    let spawned = std::process::Command::new("/usr/bin/sample")
+        .arg(std::process::id().to_string())
+        .arg("1")
+        .arg("-file")
+        .arg(&file)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn();
+    if let Ok(mut child) = spawned {
+        std::thread::spawn(move || {
+            let _ = child.wait();
+        });
+        crate::log::log(format!("watchdog: main thread stack → {}", file.display()));
+    }
+}

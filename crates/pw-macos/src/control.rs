@@ -1,0 +1,9286 @@
+//! Agent control server: the `pw-protocol` JSON-RPC API on a Unix socket, served by the browser itself.
+//!
+//! Shared-browser mode: agents open their own tabs in the user's window. Agent tabs open in the
+//! background, never take focus, and are the only tabs an agent may touch (G2-18). Off unless the user turns on
+//! Purowser → Allow Agent Control (saved per profile), or for one run with `--control` / `PUROWSER_CONTROL=1`.
+//!
+//! Each connection is served on its own thread; every engine call hops to the main thread.
+
+use pw_core::approvals::Answer;
+use std::io::{BufReader, Write};
+use std::os::unix::fs::PermissionsExt;
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
+
+use objc2::{MainThreadMarker, msg_send};
+use pw_core::tabs::Owner;
+use pw_protocol::methods::{self as m, Method};
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+
+use pw_protocol::notes::{NoteAction, NoteKind};
+use pw_protocol::types::{ActionId, AgentId, PageId, StateToken, Target};
+use pw_protocol::{ErrorKind, Id, Outcome, PROTOCOL_VERSION, Request, Response, RpcError};
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+use serde_json::{Value, json};
+
+use crate::page::Page;
+
+type Rpc<T> = Result<T, RpcError>;
+
+/// Written into the profile so clients can find the socket.
+pub const PATH_FILE: &str = "control-socket";
+
+const HELPERS: &str = include_str!("control.js");
+
+/// What the built-in assistant gets of a page: its main content as Markdown, with no credential in it, and
+/// whether the page has a sign-in or payment field (such a page always asks before it is read).
+pub struct PageForAssistant {
+    pub text: String,
+    pub sensitive: bool,
+    /// The content was longer than `ASSISTANT_PAGE_BYTES` and was cut.
+    pub cut: bool,
+}
+
+/// The most page text a model is given at once.
+const ASSISTANT_PAGE_BYTES: usize = 48_000;
+
+/// The built-in assistant's agent id: its tabs are its own, as any agent's. No connection may take it.
+pub const ASSISTANT_AGENT: &str = "paw";
+
+/// The tools the assistant acts with in Agent mode: every tool outside agents get (the MCP server's, by name, called
+/// in this process), but runs in the background, which have no window to ask in, and asking for the user's tab: Paw
+/// opens the page beside it in a tab of its own (asked for, the user's tab came with a question outside the panel,
+/// and models reached for it instead: measured, 3 of 7 real runs).
+pub const ASSISTANT_TOOLS: &[&str] = &[
+    "open_page",
+    "navigate",
+    "history",
+    "view",
+    "read",
+    "click",
+    "type",
+    "select",
+    "check",
+    "fill_form",
+    "drag",
+    "press",
+    "hover",
+    "scroll",
+    "wait_for",
+    "screenshot",
+    "list_pages",
+    "close_page",
+    "read_pages",
+    "site_files",
+    "extract",
+    "workflows",
+    "run_workflow",
+    "learn_workflow",
+    "save_workflow",
+    "run_script",
+    "network",
+    "network_settings",
+    "send_request",
+    "replay_request",
+    "intercept",
+    "resolve_request",
+    "block_resources",
+    "upload",
+    "save_file",
+    "copy_image",
+    "paste",
+    "wake_page",
+    "sleep_after",
+    "notes",
+    "sign_in_field",
+    "save_sign_in",
+    "ask_user_to_fill",
+    "ask_user_help",
+    "credentials",
+    "dialog",
+];
+
+/// Who an assistant's call is for: the window whose panel asks the user, and whether the user said not to be asked
+/// (YOLO). Carried by the call's own connection, so calls a tool makes on threads of its own (`read_pages` reads
+/// pages side by side) carry it too.
+#[derive(Clone, Copy)]
+struct AssistantCall {
+    window: usize,
+    yolo: bool,
+}
+
+/// The assistant's panel closed (nothing it allowed outlives it today; kept for what will).
+pub fn assistant_closed() {}
+
+/// Opens the profile's journal if agent control didn't (it opens it when it starts): the assistant's actions are
+/// journaled with agent control off too.
+pub fn open_journal() {
+    if let Some(profile) = crate::passwords::profile() {
+        crate::journal::open(&profile);
+    }
+}
+
+/// Runs one of the assistant's tools (`ASSISTANT_TOOLS`) as the MCP server runs it for an agent, in this process,
+/// off the main thread; `done` gets the result as MCP gives it (`content`, `isError`), on the main thread. Unless the
+/// user chose YOLO, what can't be taken back (`assistant_call`) waits for the user's yes; a password, card or
+/// one-time-code field is never typed into, whatever the user chose.
+pub fn assistant_tool(
+    window: usize,
+    yolo: bool,
+    name: String,
+    arguments: Value,
+    done: impl FnOnce(Value) + 'static,
+) {
+    static TEMPLATE: Mutex<Option<pw_mcp::client::Client>> = Mutex::new(None);
+    // Paw's actions are journaled like any agent's, agent control on or off.
+    open_journal();
+    if !ASSISTANT_TOOLS.contains(&name.as_str()) {
+        return done(
+            json!({ "content": [{ "type": "text", "text": format!("forbidden: no tool `{name}`") }], "isError": true }),
+        );
+    }
+    // The browser asks the user before anything sends, posts, buys or deletes (`assistant_call`): the tool layer's
+    // own look first, which leaves the go-ahead to the model, is skipped.
+    let mut arguments = arguments;
+    if matches!(name.as_str(), "click" | "type" | "press")
+        && let Some(o) = arguments.as_object_mut()
+    {
+        o.insert("confirm".into(), json!(true));
+    }
+    crate::passwords::off_main(
+        false,
+        move || {
+            // One client for the assistant (what it last saw of each page is kept for `view {changes}`); a sibling
+            // per call, since calls run alongside, whose connection says who the call is for.
+            let call = AssistantCall { window, yolo };
+            let mut client = {
+                let mut template = TEMPLATE.lock().unwrap_or_else(|e| e.into_inner());
+                template
+                    .get_or_insert_with(|| {
+                        pw_mcp::client::Client::new(
+                            pw_mcp::client::Endpoint::Local(pw_mcp::client::Local(Arc::new(
+                                |_: &str, _: Value| -> Rpc<Value> {
+                                    Err(RpcError::new(
+                                        ErrorKind::Forbidden,
+                                        "the assistant's call came from nowhere",
+                                    ))
+                                },
+                            ))),
+                            ASSISTANT_AGENT,
+                        )
+                    })
+                    .sibling_with(pw_mcp::client::Endpoint::Local(pw_mcp::client::Local(
+                        Arc::new(move |method: &str, params: Value| {
+                            assistant_call(call, method, params)
+                        }),
+                    )))
+            };
+            pw_mcp::server::call_tool(
+                &mut client,
+                &json!({ "name": name, "arguments": arguments }),
+            )
+        },
+        done,
+    );
+}
+
+/// What a step of the assistant aims at (`stepFacts` in control.js).
+#[derive(serde::Deserialize, Default)]
+#[serde(default)]
+struct StepFacts {
+    role: String,
+    name: String,
+    field: String,
+    site: String,
+}
+
+/// The assistant never types into a password, card or one-time-code field (the user fills those in, or
+/// the browser does with a saved sign-in): checked where typing happens, so a script of its gets the same. Other
+/// agents: nothing here.
+fn assistant_field_guard(agent: &AgentId, page: &PageId, target: Option<&Target>) -> Rpc<()> {
+    if agent.0 != ASSISTANT_AGENT {
+        return Ok(());
+    }
+    let facts: StepFacts = helper(
+        agent,
+        page,
+        "stepFacts",
+        json!({ "target": target.map(target_json) }),
+    )
+    .unwrap_or_default();
+    if facts.field.is_empty() {
+        return Ok(());
+    }
+    Err(RpcError::new(
+        ErrorKind::Forbidden,
+        format!(
+            "Paw never types into a {} field: the user fills it in themselves (or sign_in_field, with a saved sign-in)",
+            match facts.field.as_str() {
+                "password" => "password",
+                "card" => "payment card",
+                _ => "one-time code",
+            }
+        ),
+    ))
+}
+
+/// One control-plane call of the assistant's tools: checked, asked of the user when it can't be taken back (unless
+/// the user chose YOLO), then made as the assistant's agent.
+fn assistant_call(call: AssistantCall, method: &str, mut params: Value) -> Rpc<Value> {
+    use crate::assistant::{Ask, Choice};
+    let refused = |why: &str| Err(RpcError::new(ErrorKind::Forbidden, why.to_string()));
+    // Sessions are the user's, and the connection's greeting means nothing here.
+    if method.starts_with("session.") || method == "hello" {
+        return refused(&format!("the assistant doesn't use `{method}`"));
+    }
+    let agent = AgentId(ASSISTANT_AGENT.into());
+    // Only the user's yes, below, goes ahead with something held: never a key that came with the call.
+    if let Some(o) = params.as_object_mut() {
+        o.remove("confirm");
+    }
+    let text = |k: &str| {
+        params
+            .get(k)
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string()
+    };
+    let site_of = |url: &str| pw_core::site_notes::site_of(url).unwrap_or_default();
+    let page = params
+        .get("page")
+        .and_then(Value::as_str)
+        .map(|p| PageId(p.to_string()));
+    let page_site = |agent: &AgentId| -> String {
+        page.as_ref()
+            .and_then(|p| {
+                helper::<StepFacts>(agent, p, "stepFacts", json!({ "target": null })).ok()
+            })
+            .map(|f| f.site)
+            .unwrap_or_default()
+    };
+    // What can't be taken back, asked before it is done: files leaving the Mac, a request that sends data, a saved
+    // workflow run with the steps that send.
+    let files: Vec<String> = params
+        .get("files")
+        .and_then(Value::as_array)
+        .map(|f| {
+            f.iter()
+                .filter_map(Value::as_str)
+                .map(|p| {
+                    std::path::Path::new(p)
+                        .file_name()
+                        .map_or(p.to_string(), |n| n.to_string_lossy().into_owned())
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let method_of = |m: &str| m.to_ascii_uppercase();
+    let ask = if !files.is_empty() {
+        Some(Ask::Send {
+            site: page_site(&agent),
+            what: pw_i18n::ASSISTANT_SEND_UPLOAD.replace("{files}", &files.join(", ")),
+            fields: String::new(),
+        })
+    } else if matches!(method, "net.send" | "net.fetch")
+        && !matches!(
+            method_of(&text("method")).as_str(),
+            "" | "GET" | "HEAD" | "OPTIONS"
+        )
+    {
+        let body = crate::net::mask_text(text("body"));
+        Some(Ask::Send {
+            site: site_of(&text("url")),
+            what: pw_i18n::ASSISTANT_SEND_REQUEST
+                .replace("{method}", &method_of(&text("method")))
+                .replace("{url}", &crate::net::mask_url(text("url"))),
+            fields: body.chars().take(800).collect(),
+        })
+    } else if method == "net.replay" {
+        Some(Ask::Send {
+            site: String::new(),
+            what: pw_i18n::ASSISTANT_SEND_REPLAY.replace(
+                "{id}",
+                &params.get("id").map(Value::to_string).unwrap_or_default(),
+            ),
+            fields: String::new(),
+        })
+    } else if matches!(method, "workflow.run" | "workflow.resume")
+        && params.get("allow_side_effects") == Some(&Value::Bool(true))
+    {
+        Some(Ask::Send {
+            site: String::new(),
+            what: pw_i18n::ASSISTANT_SEND_WORKFLOW.replace("{name}", &text("name")),
+            fields: String::new(),
+        })
+    } else {
+        None
+    };
+    if let Some(ask) = ask
+        && !call.yolo
+        && crate::assistant::ask_user(call.window, ask) == Choice::Refuse
+    {
+        return refused(
+            "the user said no: it would have sent something that can't be taken back. Don't try it again another way; say so",
+        );
+    }
+    match Exec.run(&agent, method, params.clone()) {
+        // It sends, posts, buys or deletes: unless the user chose YOLO, the user sees what would go and says yes. The
+        // model never gets the key that would let it go ahead by itself.
+        Err(e) if e.kind() == ErrorKind::NeedsConfirmation => {
+            let detail = |k: &str| {
+                e.data
+                    .detail
+                    .get(k)
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string()
+            };
+            let (preview, key) = (detail("preview"), detail("confirm"));
+            if !call.yolo {
+                let facts: StepFacts = page
+                    .as_ref()
+                    .and_then(|p| {
+                        helper(
+                            &agent,
+                            p,
+                            "stepFacts",
+                            json!({ "target": params.get("target") }),
+                        )
+                        .ok()
+                    })
+                    .unwrap_or_default();
+                // What its form holds, field by field (`“Comment”: Lovely kettle.`), without the words meant for
+                // a model.
+                let fields = preview
+                    .split_once("Its form holds:\n")
+                    .map(|(_, f)| {
+                        f.lines()
+                            .map(|l| match l.split_once(' ') {
+                                Some((_, rest)) if rest.starts_with('“') => rest,
+                                _ => l,
+                            })
+                            .collect::<Vec<_>>()
+                            .join("\n")
+                    })
+                    .unwrap_or_default();
+                let ask = Ask::Send {
+                    site: facts.site.clone(),
+                    what: step_words(method, &params, &facts),
+                    fields,
+                };
+                if crate::assistant::ask_user(call.window, ask) == Choice::Refuse {
+                    return refused(
+                        "the user said no: it would have sent, posted, bought or deleted something. Don't try it again another way; say so",
+                    );
+                }
+            }
+            if let Some(o) = params.as_object_mut() {
+                o.insert("confirm".into(), json!(key));
+                // A new id: the first try's answer (held) isn't the one to repeat (D-28).
+                if let Some(id) = o
+                    .get("request_id")
+                    .and_then(Value::as_str)
+                    .map(|i| format!("{i}-yes"))
+                {
+                    o.insert("request_id".into(), json!(id));
+                }
+            }
+            Exec.run(&agent, method, params)
+        }
+        other => other,
+    }
+}
+
+/// A step of the assistant in the user's words, for the question before it.
+fn step_words(method: &str, params: &Value, facts: &StepFacts) -> String {
+    use pw_i18n as l;
+    let name = if facts.name.is_empty() {
+        facts.role.clone()
+    } else {
+        facts.name.clone()
+    };
+    let text = |k: &str| {
+        params
+            .get(k)
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string()
+    };
+    let template = match method {
+        "act.press" => l::ASSISTANT_STEP_PRESS,
+        _ => l::ASSISTANT_STEP_CLICK,
+    };
+    template
+        .replace("{name}", &crate::net::mask_text(name))
+        .replace("{key}", &text("key"))
+}
+
+/// Reads `page` for the built-in assistant, on the main thread, answering later: its main content (the same reading
+/// agents get, with full addresses), or its links and buttons (`links`). Either way every known secret, every
+/// credential in an address and every token-shaped value is masked.
+pub fn page_for_assistant(
+    page: &crate::page::Page,
+    want: &crate::assistant::Want,
+    done: impl FnOnce(Result<PageForAssistant, String>) + 'static,
+) {
+    use crate::assistant::Want;
+    let read = match want {
+        Want::Page => "{ text: globalThis.__pw.markdown({ absolute: true }).text }".to_string(),
+        Want::Links(query) => format!(
+            "{{ links: globalThis.__pw.links({{ query: {} }}) }}",
+            serde_json::json!(query)
+        ),
+    };
+    let body = format!(
+        "if (!globalThis.__pw) {{\n{HELPERS}\n}}\n\
+         const sensitive = !!document.querySelector('input[type=password], input[autocomplete^=\"cc-\"], input[autocomplete=\"one-time-code\"]');\n\
+         return JSON.stringify(Object.assign({read}, {{ sensitive }}));"
+    );
+    page.call_isolated(&body, move |result| {
+        done(result.and_then(|json| {
+            let v: Value = serde_json::from_str(&json).map_err(|e| e.to_string())?;
+            let mut text = match v.get("links") {
+                Some(links) => links_for_assistant(links),
+                None => mask_link_targets(&crate::net::mask_text(
+                    v["text"].as_str().unwrap_or_default().to_string(),
+                )),
+            };
+            let cut = text.len() > ASSISTANT_PAGE_BYTES;
+            if cut {
+                let mut end = ASSISTANT_PAGE_BYTES;
+                while !text.is_char_boundary(end) {
+                    end -= 1;
+                }
+                text.truncate(end);
+            }
+            Ok(PageForAssistant {
+                text,
+                sensitive: v["sensitive"] == true,
+                cut,
+            })
+        }))
+    });
+}
+
+/// The page's links and buttons (`__pw.links`) as the model reads them: one line each, where it is and where it
+/// goes. Words and addresses masked.
+fn links_for_assistant(links: &Value) -> String {
+    let items = links["items"].as_array().cloned().unwrap_or_default();
+    let total = links["total"].as_u64().unwrap_or(items.len() as u64);
+    if items.is_empty() {
+        return "No links or buttons on this page match.".into();
+    }
+    let mut out = format!(
+        "Links and buttons on this page ({total}{}): where each is, its words, and where it goes.\n",
+        if total as usize > items.len() {
+            format!(", the first {}", items.len())
+        } else {
+            String::new()
+        }
+    );
+    for item in &items {
+        let text = crate::net::mask_text(item["text"].as_str().unwrap_or_default().to_string());
+        let url = item["url"]
+            .as_str()
+            .map(|u| crate::net::mask_url(u.to_string()));
+        let goes = match (item["via"].as_str(), url) {
+            (Some("link"), Some(url)) if item["tab"] == "new" => format!("{url} (in a new tab)"),
+            (Some("link"), Some(url)) => url,
+            (Some("form"), Some(url)) => format!(
+                "sends a form: {} {url}",
+                item["method"].as_str().unwrap_or("GET")
+            ),
+            (Some("script"), Some(url)) => format!("{url} (opened by the page's script)"),
+            _ => "no address: pressing it runs the page's script".into(),
+        };
+        out.push_str(&format!(
+            "- [{}] {} \"{}\" -> {goes}\n",
+            item["where"].as_str().unwrap_or("page"),
+            item["kind"].as_str().unwrap_or("link"),
+            text.replace('"', "'")
+        ));
+    }
+    out
+}
+
+/// The addresses of a Markdown reading's links and images (`](address)`), with the credentials in them masked as
+/// in an exchange's address (a reset link's token, a signed address's signature).
+fn mask_link_targets(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find("](") {
+        let (before, after) = rest.split_at(at + 2);
+        out.push_str(before);
+        // The address ends at its closing bracket: brackets of its own (`/wiki/A_(b)`) are part of it.
+        let mut depth = 0usize;
+        let end = after
+            .char_indices()
+            .find(|&(_, c)| match c {
+                '(' => {
+                    depth += 1;
+                    false
+                }
+                ')' if depth > 0 => {
+                    depth -= 1;
+                    false
+                }
+                ')' => true,
+                c => c.is_whitespace(),
+            })
+            .map_or(after.len(), |(i, _)| i);
+        let (target, tail) = after.split_at(end);
+        if target.starts_with("http://") || target.starts_with("https://") {
+            out.push_str(&crate::net::mask_url(target.to_string()));
+        } else {
+            out.push_str(target);
+        }
+        rest = tail;
+    }
+    out.push_str(rest);
+    out
+}
+const DEFAULT_TREE_BUDGET: u64 = 12_000;
+/// After this long, a navigation whose document is usable returns even if subresources are still loading.
+const LOAD_GRACE: Duration = Duration::from_secs(10);
+/// A parsed document whose stylesheets are in is handed over this long after it was parsed, its other
+/// subresources (a docs site's multi-MB search index, fonts, images) still loading: readiness then judges its
+/// content. Waiting for all of them cost up to `LOAD_GRACE` on pages that had long been readable.
+const PARSED_GRACE: Duration = Duration::from_millis(1000);
+
+/// `PARSED_GRACE`, or what a measurement asks for (`PUROWSER_PARSED_GRACE_MS`, test builds:).
+fn parsed_grace() -> Duration {
+    static GRACE: std::sync::LazyLock<Duration> = std::sync::LazyLock::new(|| {
+        cfg!(feature = "test-hooks")
+            .then(|| std::env::var("PUROWSER_PARSED_GRACE_MS").ok()?.parse().ok())
+            .flatten()
+            .map_or(PARSED_GRACE, Duration::from_millis)
+    });
+    *GRACE
+}
+const NAV_TIMEOUT: Duration = Duration::from_secs(30);
+/// Longest wait for the page to report a key / text stroke handled before sending the next anyway.
+const KEY_ACK: Duration = Duration::from_millis(1000);
+const SETTLE_QUIET: Duration = Duration::from_millis(400);
+const SETTLE_GRACE: Duration = Duration::from_millis(1500);
+const SETTLE_GRACE_TYPING: Duration = Duration::from_millis(600);
+const SETTLE_MAX: Duration = Duration::from_secs(5);
+/// The longest one look at the page's activity is waited on while settling.
+const SETTLE_ASK_MAX: Duration = Duration::from_secs(1);
+
+/// The app menu choice ("Allow Agent Control"), saved per profile: present = on.
+const SETTING_FILE: &str = "agent-control-enabled";
+
+static ENABLED: AtomicBool = AtomicBool::new(false);
+
+thread_local! {
+    static MENU_ITEM: std::cell::RefCell<Option<objc2::rc::Retained<objc2_app_kit::NSMenuItem>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// On at launch when asked for (`--control`, `PUROWSER_CONTROL=1`; not saved) or left on from the menu.
+pub fn wanted_at_launch(profile: &Path) -> bool {
+    std::env::var_os("PUROWSER_CONTROL").is_some()
+        || std::env::args().any(|a| a == "--control")
+        || crate::app::headless()
+        || profile.join(SETTING_FILE).exists()
+}
+
+/// The menu toggle: switches and remembers the choice in the profile.
+pub fn toggle(profile: &Path) {
+    set_enabled(!is_enabled(), profile);
+    let file = profile.join(SETTING_FILE);
+    let saved = if is_enabled() {
+        std::fs::write(&file, b"")
+    } else {
+        std::fs::remove_file(&file)
+    };
+    if let Err(e) = saved
+        && e.kind() != std::io::ErrorKind::NotFound
+    {
+        eprintln!("purowser: could not save the agent control setting: {e}");
+    }
+}
+
+pub fn is_enabled() -> bool {
+    ENABLED.load(Ordering::SeqCst)
+}
+
+pub fn set_menu_item(item: objc2::rc::Retained<objc2_app_kit::NSMenuItem>) {
+    item.setState(if is_enabled() { 1 } else { 0 });
+    MENU_ITEM.with(|m| *m.borrow_mut() = Some(item));
+}
+
+/// Turns agent control on (socket up) or off (socket removed; connected agents get `forbidden` and are dropped).
+/// Main thread.
+pub fn set_enabled(on: bool, profile: &Path) {
+    if on && !is_enabled() {
+        // Set first: the accept loop checks it.
+        ENABLED.store(true, Ordering::SeqCst);
+        match start(profile) {
+            Ok(socket) => eprintln!("[control] listening on {}", socket.display()),
+            Err(e) => {
+                ENABLED.store(false, Ordering::SeqCst);
+                eprintln!("purowser: agent control failed to start: {e}");
+            }
+        }
+    } else if !on && is_enabled() {
+        ENABLED.store(false, Ordering::SeqCst);
+        let socket = socket_path(profile);
+        // Wake the accept loop so it sees the flag and exits, then make the path unreachable.
+        let _ = UnixStream::connect(&socket);
+        let _ = std::fs::remove_file(&socket);
+        let _ = std::fs::remove_file(profile.join(PATH_FILE));
+    }
+    MENU_ITEM.with(|m| {
+        if let Some(item) = m.borrow().as_ref() {
+            item.setState(if is_enabled() { 1 } else { 0 });
+        }
+    });
+}
+
+/// `$TMPDIR/pw/ctl-<hash of profile>.sock`: short enough for the 104-byte limit.
+fn socket_path(profile: &Path) -> PathBuf {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    profile.hash(&mut h);
+    std::env::temp_dir()
+        .join("pw")
+        .join(format!("ctl-{:012x}.sock", h.finish() & 0xffff_ffff_ffff))
+}
+
+/// An agent's requests are work the user asked for: the threads serving them (and the journal writer they wait
+/// on) run at that priority instead of the default, which macOS may schedule late (T2-ACT).
+pub fn user_initiated_thread() {
+    unsafe { libc::pthread_set_qos_class_self_np(libc::qos_class_t::QOS_CLASS_USER_INITIATED, 0) };
+}
+
+pub fn start(profile: &Path) -> std::io::Result<PathBuf> {
+    calltrace::open(profile);
+
+    crate::clipboard::load(profile);
+    crate::notes::open(profile);
+    crate::workflows::open(profile);
+    batches::open(profile);
+    crate::credentials::open(profile);
+    crate::journal::open(profile);
+    if let Ok(mut p) = PROFILE.lock() {
+        *p = Some(profile.to_path_buf());
+    }
+    let socket = socket_path(profile);
+    let dir = socket.parent().expect("socket has a parent");
+    std::fs::create_dir_all(dir)?;
+    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+    // The profile lock guarantees no other instance owns this socket.
+    let _ = std::fs::remove_file(&socket);
+    let listener = UnixListener::bind(&socket)?;
+    std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o600))?;
+    std::fs::write(profile.join(PATH_FILE), socket.to_string_lossy().as_bytes())?;
+    if let Some(minutes) = limit("PUROWSER_MAX_MINUTES") {
+        let stop_profile = profile.to_path_buf();
+        // The session's time is up: the host stops cleanly (session saved, journal committed).
+        std::thread::Builder::new()
+            .name("pw-session-limit".into())
+            .spawn(move || {
+                std::thread::sleep(Duration::from_secs(u64::from(minutes) * 60));
+                crate::log::log(format!("the session's {minutes} minutes are up: stopping"));
+                // Not to be restarted by the daemon: the session's time is up, not its host broken.
+                let _ = std::fs::remove_file(stop_profile.join("host.wanted"));
+                let _ = on_main(|mtm| {
+                    objc2_app_kit::NSApplication::sharedApplication(mtm).terminate(None);
+                    Ok(())
+                });
+            })?;
+    }
+    std::sync::LazyLock::force(&STARTED);
+    let max_connections = limit("PUROWSER_MAX_CONNECTIONS").unwrap_or(64) as usize;
+    std::thread::Builder::new()
+        .name("pw-control".into())
+        .spawn(move || {
+            let open = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            for stream in listener.incoming().flatten() {
+                if !is_enabled() {
+                    break;
+                }
+                // Bounded: past the limit a connection hears why and is closed.
+                if open.load(Ordering::SeqCst) >= max_connections {
+                    let e = RpcError::new(
+                        ErrorKind::LimitExceeded,
+                        format!("{max_connections} agent connections are open: try again later"),
+                    );
+                    let _ =
+                        write_line(&Arc::new(Mutex::new(stream)), &Response::err(None::<Id>, e));
+                    continue;
+                }
+                open.fetch_add(1, Ordering::SeqCst);
+                let open = open.clone();
+                let _ = std::thread::Builder::new()
+                    .name("pw-control-conn".into())
+                    .spawn(move || {
+                        user_initiated_thread();
+                        serve(stream);
+                        open.fetch_sub(1, Ordering::SeqCst);
+                    });
+            }
+        })?;
+    Ok(socket)
+}
+
+/// A run record that couldn't be written: logged (the run's own answer still goes out).
+fn logged_run_update(r: std::io::Result<()>) {
+    if let Err(e) = r {
+        crate::log::log(format!("saving a workflow run failed: {e}"));
+    }
+}
+
+/// When the control server started (the host's uptime).
+static STARTED: std::sync::LazyLock<Instant> = std::sync::LazyLock::new(Instant::now);
+
+/// A session limit from the environment (the daemon sets them from `session.create` `limits`).
+fn limit(name: &str) -> Option<u32> {
+    std::env::var(name).ok()?.parse().ok().filter(|n| *n > 0)
+}
+
+// ── Connection ──────────────────────────────────────────────────────────────────────────────────────────────────
+
+struct Conn {
+    agent: Option<AgentId>,
+    /// Speculative workflows are on for this connection (`hello` asked for them, or the browser was started with
+    /// them): `workflow.spawn` and its run's methods answer.
+    speculative: bool,
+    /// Responses and pushed events share it; one line at a time.
+    writer: Arc<Mutex<UnixStream>>,
+    /// `events.subscribe` subscriptions: their stop flags.
+    subs: HashMap<u64, Arc<AtomicBool>>,
+}
+
+impl Drop for Conn {
+    fn drop(&mut self) {
+        for stop in self.subs.values() {
+            stop.store(true, Ordering::Relaxed);
+        }
+        if let Some(agent) = &self.agent {
+            set_connected(&agent.0, -1);
+        }
+    }
+}
+
+static NEXT_SUBSCRIPTION: AtomicU64 = AtomicU64::new(1);
+static NEXT_SCRIPT: AtomicU64 = AtomicU64::new(1);
+/// For the test hooks: forgets which sites refused requests (their slower pace), as a new launch would.
+#[cfg(feature = "test-hooks")]
+pub fn forget_refusals() {
+    batches::forget_refusals();
+}
+
+/// The most navigations a script may be given (`script.run` `max_navigations`; 50 unless asked).
+const MAX_SCRIPT_NAVIGATIONS: u32 = 500;
+
+/// Running scripts: id → (agent, worker pid), for `script.cancel`.
+static RUNNING_SCRIPTS: std::sync::LazyLock<Mutex<HashMap<String, (String, u32)>>> =
+    std::sync::LazyLock::new(Default::default);
+
+thread_local! {
+    /// The script whose call this connection thread is running, if any.
+    static CURRENT_SCRIPT: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+}
+
+/// The script this thread is working for was cancelled: long waits stop instead of running out.
+fn script_cancelled() -> bool {
+    CURRENT_SCRIPT.with(|s| {
+        s.borrow()
+            .as_ref()
+            .is_some_and(|id| RUNNING_SCRIPTS.lock().is_ok_and(|r| !r.contains_key(id)))
+    })
+}
+
+/// Stops a running script by id, whoever's it is (a spawned run cancelled).
+fn kill_script(id: &str) {
+    if let Ok(mut running) = RUNNING_SCRIPTS.lock()
+        && let Some((_, pid)) = running.remove(id)
+    {
+        unsafe { libc::kill(pid as i32, libc::SIGKILL) };
+    }
+}
+
+/// Text that goes back to an agent, with the secrets it typed masked (D-39).
+fn masked(text: &str) -> String {
+    crate::net::mask_typed(text.to_string())
+}
+
+/// Stops one of the caller's running scripts (its `script.run` then fails with "cancelled").
+fn script_cancel(agent: &AgentId, script: &str) -> Rpc<m::Empty> {
+    let mut running = RUNNING_SCRIPTS.lock().map_err(|_| busy())?;
+    match running.get(script) {
+        Some((owner, pid)) if owner == &agent.0 => {
+            unsafe { libc::kill(*pid as i32, libc::SIGKILL) };
+            running.remove(script);
+            Ok(m::Empty {})
+        }
+        _ => Err(RpcError::new(
+            ErrorKind::InvalidRequest,
+            format!("no running script `{script}` of yours"),
+        )),
+    }
+}
+
+/// Writes one JSON line; false when the connection is gone.
+fn write_line(writer: &Mutex<UnixStream>, value: &impl Serialize) -> bool {
+    let text = serde_json::to_string(value).unwrap_or_default();
+    let Ok(mut w) = writer.lock() else {
+        return false;
+    };
+    writeln!(w, "{text}").is_ok()
+}
+
+/// An event kind a subscription wants: exact or family (`page.`); by default all but the high-volume `dom.` family.
+fn wanted(kinds: Option<&[String]>, kind: &str) -> bool {
+    match kinds {
+        None => !kind.starts_with("dom."),
+        Some(k) => k
+            .iter()
+            .any(|w| kind == w || (w.ends_with('.') && kind.starts_with(w.as_str()))),
+    }
+}
+
+/// Pushes `agent`'s events to its connection until stopped, the connection is gone or agent control is turned
+/// off. Runs on its own thread: a slow reader only delays itself; if the buffer moved past it, it says so
+/// (`events.lagged`) and goes on.
+fn push_events(
+    agent: String,
+    subscription: u64,
+    p: m::EventsSubscribeParams,
+    writer: Arc<Mutex<UnixStream>>,
+    stop: Arc<AtomicBool>,
+) {
+    let mut since = p.since.unwrap_or(0);
+    let mut last_ts = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
+    while !stop.load(Ordering::Relaxed) && is_enabled() {
+        let got = crate::events::poll(
+            &agent,
+            since,
+            p.page.as_ref(),
+            256,
+            Duration::from_millis(500),
+        );
+        if got.lagged
+            && !write_line(
+                &writer,
+                &pw_protocol::Notification::lagged(subscription, last_ts),
+            )
+        {
+            return;
+        }
+        for e in got.events {
+            last_ts = e.ts;
+            if wanted(p.kinds.as_deref(), &e.kind)
+                && !write_line(&writer, &pw_protocol::Notification::event(subscription, e))
+            {
+                return;
+            }
+        }
+        since = got.next;
+    }
+}
+
+/// Results of completed calls by (agent, request_id), for idempotent retries.
+static DONE: std::sync::LazyLock<std::sync::Mutex<Recent>> =
+    std::sync::LazyLock::new(|| std::sync::Mutex::new(Recent::default()));
+
+/// The last `RECENT` results; older ids are forgotten.
+#[derive(Clone)]
+enum Slot {
+    /// With the digest of its method and params.
+    Running(String),
+    Done(String, Value),
+}
+
+#[derive(Default)]
+struct Recent {
+    map: std::collections::HashMap<(String, String), Slot>,
+    order: std::collections::VecDeque<(String, String)>,
+}
+
+const RECENT: usize = 512;
+
+impl Recent {
+    fn get(&self, key: &(String, String)) -> Option<Slot> {
+        self.map.get(key).cloned()
+    }
+
+    fn remove(&mut self, key: &(String, String)) {
+        if self.map.remove(key).is_some() {
+            self.order.retain(|k| k != key);
+        }
+    }
+
+    fn insert(&mut self, key: (String, String), value: Slot) {
+        if self.map.insert(key.clone(), value).is_none() {
+            self.order.push_back(key);
+        }
+        while self.order.len() > RECENT {
+            if let Some(old) = self.order.pop_front() {
+                self.map.remove(&old);
+            }
+        }
+    }
+}
+
+/// Agents with an open connection: id → number of connections. Offered in "Share a Copy with …".
+static CONNECTED: std::sync::LazyLock<Mutex<HashMap<String, usize>>> =
+    std::sync::LazyLock::new(Default::default);
+
+/// Connected agent ids, sorted.
+pub fn connected_agents() -> Vec<String> {
+    let mut v: Vec<String> = CONNECTED
+        .lock()
+        .map(|c| c.keys().cloned().collect())
+        .unwrap_or_default();
+    v.sort();
+    v
+}
+
+fn set_connected(agent: &str, delta: isize) {
+    if let Ok(mut c) = CONNECTED.lock() {
+        let n = c.entry(agent.to_owned()).or_insert(0);
+        *n = n.saturating_add_signed(delta);
+        if *n == 0 {
+            c.remove(agent);
+            // Nobody left to answer: its held requests would only wait out their timeout.
+            if let Some(p) = crate::net::proxy() {
+                for r in p.rules(Some(agent)) {
+                    if r.rule.action == pw_protocol::net::RuleAction::Hold {
+                        p.remove_rule(r.id, Some(agent));
+                    }
+                }
+            }
+        }
+    }
+}
+
+// ── Agent identity ──────────────────────────────────────────────────────────────────────────────────────────────
+
+/// `<profile>/agent-identities.json`: agent name → SHA-256 of its secret. A name is claimed by the first `hello`
+/// that brings a secret (`"name:secret"`); afterwards only that secret opens it, so one agent can't impersonate
+/// another to reach its tabs and notes (G2-18 / G2-22). Unclaimed names (`hello` with a bare name) stay usable
+/// without a secret, unprotected.
+const IDENTITY_FILE: &str = "agent-identities.json";
+const MIN_SECRET: usize = 16;
+
+static PROFILE: Mutex<Option<PathBuf>> = Mutex::new(None);
+
+fn sha256_hex(data: &[u8]) -> String {
+    unsafe extern "C" {
+        fn CC_SHA256(data: *const u8, len: u32, md: *mut u8) -> *mut u8;
+    }
+    let mut out = [0u8; 32];
+    unsafe { CC_SHA256(data.as_ptr(), data.len() as u32, out.as_mut_ptr()) };
+    out.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// The agent id for a `hello` token, claiming the name on first use with a secret. The built-in assistant's is
+/// never given to a connection.
+fn identity(token: &str) -> Rpc<String> {
+    let id = identity_of(token)?;
+    if id.eq_ignore_ascii_case(ASSISTANT_AGENT) {
+        return Err(RpcError::new(
+            ErrorKind::Forbidden,
+            format!("the agent name `{id}` is the browser's own assistant's"),
+        ));
+    }
+    Ok(id)
+}
+
+fn identity_of(token: &str) -> Rpc<String> {
+    let (name, secret) = match token.split_once(':') {
+        Some((n, s)) => (n, Some(s)),
+        None => (token, None),
+    };
+    let name: String = name
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+        .take(32)
+        .collect();
+    if name.is_empty() {
+        return Err(RpcError::new(
+            ErrorKind::InvalidRequest,
+            "the token has no usable agent name",
+        ));
+    }
+    if secret.is_some_and(|s| s.len() < MIN_SECRET) {
+        return Err(RpcError::new(
+            ErrorKind::InvalidRequest,
+            format!("the secret in `name:secret` needs at least {MIN_SECRET} characters"),
+        ));
+    }
+    let Some(profile) = PROFILE.lock().ok().and_then(|p| p.clone()) else {
+        return Ok(name);
+    };
+    let path = profile.join(IDENTITY_FILE);
+    // One claim at a time: two first `hello`s must not both read the file and lose one write.
+    static CLAIMS: Mutex<()> = Mutex::new(());
+    let _claims = CLAIMS.lock().unwrap_or_else(|e| e.into_inner());
+    // Fails closed: a registry that can't be read or parsed protects nothing, so no name is accepted.
+    let mut claimed: HashMap<String, String> = match std::fs::read(&path) {
+        Ok(b) => serde_json::from_slice(&b).map_err(|e| {
+            RpcError::new(
+                ErrorKind::EngineCrashed,
+                format!("the agent identity file is damaged ({e}): fix or remove {IDENTITY_FILE}"),
+            )
+        })?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => HashMap::new(),
+        Err(e) => {
+            return Err(RpcError::new(
+                ErrorKind::EngineCrashed,
+                format!("the agent identity file can't be read: {e}"),
+            ));
+        }
+    };
+    let refused = || {
+        RpcError::new(
+            ErrorKind::Forbidden,
+            format!("the agent name `{name}` is claimed with another secret"),
+        )
+    };
+    match (claimed.get(&name), secret) {
+        (Some(hash), Some(s)) if *hash == sha256_hex(s.as_bytes()) => Ok(name),
+        (Some(_), _) => Err(refused()),
+        (None, None) => Ok(name),
+        (None, Some(s)) => {
+            claimed.insert(name.clone(), sha256_hex(s.as_bytes()));
+            let bytes = serde_json::to_vec_pretty(&claimed)
+                .map_err(|e| RpcError::new(ErrorKind::EngineCrashed, e.to_string()))?;
+            pw_core::session::write_file(&path, &bytes, true).map_err(|e| {
+                RpcError::new(
+                    ErrorKind::EngineCrashed,
+                    format!("saving the agent identity failed: {e}"),
+                )
+            })?;
+            Ok(name)
+        }
+    }
+}
+
+static NEXT_AGENT: AtomicU64 = AtomicU64::new(1);
+static NEXT_ACTION: AtomicU64 = AtomicU64::new(1);
+
+/// Calls of one connection running at once; past this, the next request is read when one ends.
+const IN_FLIGHT: usize = 32;
+
+/// A connection's running calls, counted.
+#[derive(Default)]
+struct Slots {
+    running: Mutex<usize>,
+    freed: std::sync::Condvar,
+}
+
+impl Slots {
+    fn take(&self) {
+        let mut n = self.running.lock().unwrap_or_else(|e| e.into_inner());
+        while *n >= IN_FLIGHT {
+            n = self.freed.wait(n).unwrap_or_else(|e| e.into_inner());
+        }
+        *n += 1;
+    }
+
+    fn give(&self) {
+        let mut n = self.running.lock().unwrap_or_else(|e| e.into_inner());
+        *n = n.saturating_sub(1);
+        self.freed.notify_one();
+    }
+}
+
+fn answer(id: Id, r: Rpc<Value>) -> Response {
+    match r {
+        Ok(v) => Response {
+            jsonrpc: Default::default(),
+            id: Some(id),
+            outcome: Outcome::Result(v),
+        },
+        Err(e) => Response::err(Some(id), e),
+    }
+}
+
+fn serve(stream: UnixStream) {
+    let Ok(writer) = stream.try_clone() else {
+        return;
+    };
+    let writer = Arc::new(Mutex::new(writer));
+    let mut conn = Conn {
+        agent: None,
+        speculative: false,
+        writer: writer.clone(),
+        subs: HashMap::new(),
+    };
+    let slots = Arc::new(Slots::default());
+    let mut reader = BufReader::new(stream);
+    let mut line = String::new();
+    loop {
+        match pw_protocol::read_message(&mut reader, &mut line) {
+            Ok(true) => {}
+            Ok(false) => break,
+            Err(e) => {
+                let e = RpcError::new(ErrorKind::InvalidRequest, e.to_string());
+                let _ = write_line(&writer, &Response::err(None::<Id>, e));
+                break;
+            }
+        }
+        if line.trim().is_empty() {
+            continue;
+        }
+        let mut off = false;
+        let response = match serde_json::from_str::<Request>(&line) {
+            // Turned off from the menu: refuse (answering the request's id) and drop the connection.
+            Ok(req) if !is_enabled() => {
+                off = true;
+                let e = RpcError::new(ErrorKind::Forbidden, "the user turned agent control off");
+                Response::err(Some(req.id), e)
+            }
+            Ok(req) => {
+                let id = req.id.clone();
+                match conn.dispatch(req) {
+                    Dispatch::Done(r) => answer(id, r),
+                    // Its own thread: the agent's independent calls (other pages) run in parallel, answered by id.
+                    Dispatch::Run(agent, name, params) => {
+                        slots.take();
+                        let (w, s) = (writer.clone(), slots.clone());
+                        let spawned = std::thread::Builder::new()
+                            .name("pw-control-call".into())
+                            .spawn(move || {
+                                let r = Exec.run(&agent, &name, params);
+                                let _ = write_line(&w, &answer(id, r));
+                                s.give();
+                            });
+                        if let Err(e) = spawned {
+                            slots.give();
+                            let e = RpcError::new(ErrorKind::EngineCrashed, e.to_string());
+                            let _ = write_line(&writer, &Response::err(None::<Id>, e));
+                        }
+                        continue;
+                    }
+                }
+            }
+            Err(e) => Response::err(
+                None::<Id>,
+                RpcError::new(
+                    ErrorKind::InvalidRequest,
+                    format!("not a JSON-RPC 2.0 request: {e}"),
+                ),
+            ),
+        };
+        if !write_line(&writer, &response) || off {
+            break;
+        }
+    }
+}
+
+/// Calls that change something: journaled, and committed before their response (G2-01).
+fn is_action(method: &str) -> bool {
+    method.starts_with("act.")
+        || matches!(
+            method,
+            "page.open"
+                | "page.close"
+                | "page.navigate"
+                | "page.back"
+                | "page.forward"
+                | "page.reload"
+                | "page.dialog"
+                | "page.fork_request"
+                | "page.access_request"
+                | "net.save"
+        )
+}
+
+/// What may be stored of an action's parameters: typed text, field values and prompt answers become their
+/// length only (G2-07); uploaded files keep only their names.
+fn redact(method: &str, params: &Value) -> Value {
+    // Typed text, in a call's own fields or in each of a form's: kept as its length only.
+    fn typed(o: &mut serde_json::Map<String, Value>) {
+        for key in ["text", "value"] {
+            if let Some(s) = o.get(key).and_then(Value::as_str) {
+                let n = s.chars().count();
+                o.insert(key.into(), json!(format!("[redacted {n} chars]")));
+            }
+        }
+    }
+    let mut v = params.clone();
+    if let Some(o) = v.as_object_mut() {
+        if matches!(method, "act.type" | "act.fill" | "page.dialog") {
+            typed(o);
+        }
+        if method == "act.fill_form"
+            && let Some(fields) = o.get_mut("fields").and_then(Value::as_array_mut)
+        {
+            for f in fields.iter_mut().filter_map(Value::as_object_mut) {
+                typed(f);
+            }
+        }
+        if let Some(files) = o.get_mut("files").and_then(Value::as_array_mut) {
+            for f in files.iter_mut() {
+                let name = f
+                    .as_str()
+                    .and_then(|p| Path::new(p).file_name())
+                    .map(|n| n.to_string_lossy().into_owned());
+                *f = json!(name.unwrap_or_default());
+            }
+        }
+    }
+    v
+}
+
+/// What an action made the page show, as the journal keeps it: where and how much, not the words. A chat's new
+/// lines are other people's messages too, and typed text isn't journaled either.
+fn redact_shown(effects: &mut Value) {
+    if let Some(said) = effects.get_mut("said").and_then(Value::as_array_mut) {
+        for line in said.iter_mut() {
+            let text = line.as_str().unwrap_or_default();
+            let (region, words) = text.split_once(": ").unwrap_or(("", text));
+            let n = words.split(" · ").count();
+            *line = json!(format!(
+                "{region}: [redacted {n} line{}]",
+                if n == 1 { "" } else { "s" }
+            ));
+        }
+    }
+    if let Some(images) = effects.get_mut("images").and_then(Value::as_array_mut) {
+        for image in images.iter_mut() {
+            let text = image.as_str().unwrap_or_default();
+            // `“alt” W×H …`: the alt text is the page's words.
+            let kept = match (text.find('“'), text.find('”')) {
+                (Some(0), Some(end)) => format!("an image{}", &text[end + '”'.len_utf8()..]),
+                _ => text.to_string(),
+            };
+            *image = json!(kept);
+        }
+    }
+}
+
+thread_local! {
+    /// When the action now running on this connection started (ms since the epoch): its journal entry keeps it,
+    /// so `workflow.learn` knows how long the task took by hand.
+    static ACTION_STARTED: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
+}
+
+fn mark_action_start() {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
+    ACTION_STARTED.with(|c| c.set(Some(now)));
+}
+
+thread_local! {
+    /// A journal commit of the call now running on this connection failed (a script's or run's end, a save):
+    /// its response says so.
+    static COMMIT_FAILED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+fn note_commit(ok: bool) {
+    if !ok {
+        COMMIT_FAILED.with(|c| c.set(true));
+    }
+}
+
+/// Marks `result` `"journaled": false` if a commit of this call failed, and clears the mark.
+fn report_commit(result: &mut Rpc<Value>) {
+    if COMMIT_FAILED.with(|c| c.replace(false)) {
+        mark_unjournaled(result);
+    }
+}
+
+/// An action's result, telling the caller when the journal couldn't keep it. Not an error: the action happened,
+/// and retrying it would do it twice.
+fn mark_unjournaled(result: &mut Rpc<Value>) {
+    if let Ok(v) = result
+        && let Some(o) = v.as_object_mut()
+    {
+        o.insert("journaled".into(), json!(false));
+    }
+}
+
+/// The workflows `spec` runs with `run` steps (and those they run, three levels deep), by name. Each must neither
+/// ask nor have side effects: a run inside another can't pause.
+fn sub_workflows(
+    agent: &AgentId,
+    spec: &pw_protocol::workflow::WorkflowSpec,
+) -> Rpc<std::collections::BTreeMap<String, pw_protocol::workflow::WorkflowSpec>> {
+    use pw_protocol::workflow::Step;
+    let mut out = std::collections::BTreeMap::new();
+    let mut todo: Vec<(String, usize)> = vec![];
+    let calls = |s: &pw_protocol::workflow::WorkflowSpec| -> Vec<String> {
+        s.steps
+            .iter()
+            .filter_map(|t| match t {
+                Step::Run { workflow, .. } => Some(workflow.clone()),
+                _ => None,
+            })
+            .collect()
+    };
+    todo.extend(calls(spec).into_iter().map(|n| (n, 1)));
+    while let Some((name, depth)) = todo.pop() {
+        if out.contains_key(&name) || name == spec.name {
+            continue;
+        }
+        if depth > 3 {
+            return Err(RpcError::new(
+                ErrorKind::InvalidRequest,
+                "workflows run each other more than three levels deep",
+            ));
+        }
+        let w = crate::workflows::get(&agent.0, &name).ok_or_else(|| no_workflow(&name))?;
+        let pauses = w.spec.steps.iter().any(|t| {
+            matches!(
+                t,
+                Step::Input { .. }
+                    | Step::Act {
+                        side_effect: true,
+                        ..
+                    }
+            )
+        });
+        if pauses {
+            return Err(RpcError::new(
+                ErrorKind::InvalidRequest,
+                format!(
+                    "`{name}` asks the caller or has side effects: it can't be run from another workflow"
+                ),
+            ));
+        }
+        todo.extend(calls(&w.spec).into_iter().map(|n| (n, depth + 1)));
+        out.insert(name, w.spec);
+    }
+    Ok(out)
+}
+
+/// The inputs `workflow.learn` was given, per (agent, workflow): saving that workflow refuses their values written
+/// in as constants (a `wait` for the learned post's text, where `{match}` was meant).
+type LearnedInputs =
+    std::collections::HashMap<(String, String), std::collections::BTreeMap<String, String>>;
+
+static LEARNED_INPUTS: std::sync::LazyLock<Mutex<LearnedInputs>> =
+    std::sync::LazyLock::new(Default::default);
+
+/// How long the task took by hand before `workflow.learn`, per (agent, workflow): the saved version keeps it, for
+/// the time its runs save.
+static LEARNED_MS: std::sync::LazyLock<Mutex<std::collections::HashMap<(String, String), u64>>> =
+    std::sync::LazyLock::new(Default::default);
+
+/// The step and parameter of a learned input's value written into `spec` as a constant. Data steps are left out:
+/// their requests carry values the page derived (ids).
+fn constant_input(
+    agent: &AgentId,
+    spec: &pw_protocol::workflow::WorkflowSpec,
+) -> Option<(usize, String, String)> {
+    let learned = LEARNED_INPUTS.lock().unwrap_or_else(|e| e.into_inner());
+    let inputs = learned.get(&(agent.0.clone(), spec.name.clone()))?;
+    spec.steps.iter().enumerate().find_map(|(i, s)| {
+        if matches!(s, pw_protocol::workflow::Step::Data(_)) {
+            return None;
+        }
+        let text = serde_json::to_string(s).ok()?.to_lowercase();
+        inputs
+            .iter()
+            .filter(|(k, v)| v.chars().count() >= 6 && spec.params.contains(k))
+            .find(|(_, v)| text.contains(&v.to_lowercase()))
+            .map(|(k, v)| (i, k.clone(), v.clone()))
+    })
+}
+
+/// Where each workflow's last run diverged, per (agent, workflow): `workflow.learn` with `base` repairs it from
+/// what the agent did by hand on that page since.
+struct Diverged {
+    version: u32,
+    step: usize,
+    page: PageId,
+    ts: u64,
+}
+
+static DIVERGED: std::sync::LazyLock<Mutex<std::collections::HashMap<(String, String), Diverged>>> =
+    std::sync::LazyLock::new(Default::default);
+
+/// The agent's recent workflow results, so `workflow.learn` can tell that a URL it opened came from one.
+struct Ran {
+    agent: String,
+    name: String,
+    params: std::collections::BTreeMap<String, Value>,
+    result: Value,
+}
+
+static RAN: std::sync::LazyLock<Mutex<std::collections::VecDeque<Ran>>> =
+    std::sync::LazyLock::new(Default::default);
+
+fn remember_result(
+    agent: &AgentId,
+    name: &str,
+    params: &std::collections::BTreeMap<String, Value>,
+    result: &Value,
+) {
+    let mut ran = RAN.lock().unwrap_or_else(|e| e.into_inner());
+    if ran.len() >= 64 {
+        ran.pop_front();
+    }
+    ran.push_back(Ran {
+        agent: agent.0.clone(),
+        name: name.to_string(),
+        params: params.clone(),
+        result: result.clone(),
+    });
+}
+
+/// The latest of `agent`'s workflow results holding `url`: the workflow, its parameters, and where in its result
+/// (`""` for the result itself, `.field` / `.0.field` inside it).
+fn result_holding(
+    agent: &AgentId,
+    url: &str,
+) -> Option<(String, std::collections::BTreeMap<String, Value>, String)> {
+    fn find(v: &Value, url: &str, at: String) -> Option<String> {
+        match v {
+            Value::String(s) if s == url => Some(at),
+            Value::Array(a) => a
+                .iter()
+                .enumerate()
+                .find_map(|(i, x)| find(x, url, format!("{at}.{i}"))),
+            Value::Object(o) => o
+                .iter()
+                .find_map(|(k, x)| find(x, url, format!("{at}.{k}"))),
+            _ => None,
+        }
+    }
+    let ran = RAN.lock().unwrap_or_else(|e| e.into_inner());
+    ran.iter()
+        .rev()
+        .filter(|r| r.agent == agent.0)
+        .find_map(|r| {
+            Some((
+                r.name.clone(),
+                r.params.clone(),
+                find(&r.result, url, String::new())?,
+            ))
+        })
+}
+
+/// Typed text is never stored (G2-07). What is kept, in memory only, is a keyed digest per action (the key is
+/// random per process), so that `workflow.learn` can tell which of the caller's inputs went into a field, and
+/// nothing can recover the text.
+struct Typed {
+    key: ring::hmac::Key,
+    seen: std::collections::VecDeque<((String, String), ring::hmac::Tag)>,
+}
+
+const TYPED_KEPT: usize = 4096;
+
+static TYPED: std::sync::LazyLock<Mutex<Typed>> = std::sync::LazyLock::new(|| {
+    let rng = ring::rand::SystemRandom::new();
+    Mutex::new(Typed {
+        key: ring::hmac::Key::generate(ring::hmac::HMAC_SHA256, &rng)
+            .expect("the system's random generator"),
+        seen: Default::default(),
+    })
+});
+
+fn remember_typed(agent: &AgentId, action: &ActionId, text: &str) {
+    let mut t = TYPED.lock().unwrap_or_else(|e| e.into_inner());
+    let tag = ring::hmac::sign(&t.key, text.as_bytes());
+    if t.seen.len() >= TYPED_KEPT {
+        t.seen.pop_front();
+    }
+    t.seen.push_back(((agent.0.clone(), action.0.clone()), tag));
+}
+
+/// Whether `agent`'s action `action` typed exactly `value`.
+fn typed_was(agent: &AgentId, action: &ActionId, value: &str) -> bool {
+    let t = TYPED.lock().unwrap_or_else(|e| e.into_inner());
+    t.seen
+        .iter()
+        .rev()
+        .find(|((a, id), _)| *a == agent.0 && *id == action.0)
+        .is_some_and(|(_, tag)| ring::hmac::verify(&t.key, value.as_bytes(), tag.as_ref()).is_ok())
+}
+
+/// Journals an action; false if the journal couldn't write it (G2-01). `script`: the run the action came from
+/// (`script.run`); its actions carry its id.
+fn journal_action_in(
+    agent: &AgentId,
+    method: &str,
+    params: &Value,
+    result: &Rpc<Value>,
+    script: Option<&str>,
+) -> bool {
+    // The page acted on: from the parameters, or (page.open, page.fork_request) the result.
+    let page = params
+        .get("page")
+        .or_else(|| result.as_ref().ok().and_then(|v| v.get("page")))
+        .and_then(Value::as_str)
+        .map(|p| PageId(p.to_owned()));
+    let mut data = json!({ "method": method, "params": redact(method, params) });
+    if let Some(started) = ACTION_STARTED.with(|c| c.take()) {
+        data["started"] = json!(started);
+    }
+    if let Some(s) = script {
+        data["script"] = json!(s);
+    }
+    let (kind, action) = match result {
+        Ok(v) => {
+            for key in [
+                "effects",
+                "resolved",
+                "applied_notes",
+                "trusted",
+                "url",
+                "page",
+            ] {
+                if let Some(x) = v.get(key) {
+                    data[key] = x.clone();
+                }
+            }
+            if let Some(e) = data.get_mut("effects") {
+                redact_shown(e);
+            }
+            let action = v
+                .get("action")
+                .and_then(Value::as_str)
+                .map(|a| ActionId(a.to_owned()));
+            // The element as the agent's last view named it (its role, label and link, never its value), so the
+            // action can be found again on another visit (`workflow.learn`).
+            // Else as the page named it right before the action.
+            if let Some(d) = ACT_DESC.with(|d| d.borrow_mut().take()) {
+                data["target_desc"] = json!({"role": d.role, "name": d.name, "url": null});
+            }
+            if let (Some(page), Some(r)) = (&page, v.get("resolved").and_then(Value::as_u64)) {
+                let last = LAST_VIEW.lock().unwrap_or_else(|e| e.into_inner());
+                if let Some(nodes) = last.get(&(agent.0.clone(), page.clone())).map(|(_, n)| n)
+                    && let Some(n) = nodes.iter().find(|n| u64::from(n.node.0) == r)
+                {
+                    let name: String = n.name.chars().take(200).collect();
+                    data["target_desc"] = json!({"role": n.role, "name": name, "url": n.url});
+                    // The item it is in (a post in a feed): found again by its text on another visit.
+                    if let Some(item) = n.within.and_then(|w| nodes.iter().find(|i| i.node.0 == w))
+                    {
+                        let text: String = item.name.chars().take(200).collect();
+                        data["target_desc"]["within"] = json!({"role": item.role, "name": text});
+                    }
+                }
+            }
+            if let (Some(a), true) = (&action, matches!(method, "act.type" | "act.fill")) {
+                let typed = params.get("text").or_else(|| params.get("value"));
+                if let Some(t) = typed.and_then(Value::as_str) {
+                    remember_typed(agent, a, t);
+                }
+            }
+            ("action.done", action)
+        }
+        Err(e) => {
+            data["error"] = serde_json::to_value(e.kind()).unwrap_or_default();
+            data["message"] = json!(e.message);
+            ("action.failed", None)
+        }
+    };
+    crate::journal::record(&agent.0, page.as_ref(), kind, action.as_ref(), &data);
+    // Right after the entry: the writer takes both in one wake-up.
+    let written = crate::journal::commit();
+    if !written {
+        eprintln!("purowser: the journal couldn't write an action");
+    }
+    if let (Some(page), true) = (&page, kind == "action.done") {
+        show_last_action(agent, page, method, params, result);
+    }
+    written
+}
+
+/// Puts a short description of the action into the agent bar ("clicked “Send”"). The target is named from the
+/// agent's last view of the page; typed text is never shown.
+fn show_last_action(
+    agent: &AgentId,
+    page: &PageId,
+    method: &str,
+    params: &Value,
+    result: &Rpc<Value>,
+) {
+    let template = match method {
+        "act.click" | "act.dblclick" => pw_i18n::AGENT_ACTION_CLICK,
+        "act.type" => pw_i18n::AGENT_ACTION_TYPE,
+        "act.fill" => pw_i18n::AGENT_ACTION_FILL,
+        "act.select" => pw_i18n::AGENT_ACTION_SELECT,
+        "act.check" => pw_i18n::AGENT_ACTION_CHECK,
+        "act.press" => pw_i18n::AGENT_ACTION_PRESS,
+        "act.upload" => pw_i18n::AGENT_ACTION_UPLOAD,
+        "page.navigate" | "page.open" => pw_i18n::AGENT_ACTION_NAVIGATE,
+        _ => return,
+    };
+    let resolved = result
+        .as_ref()
+        .ok()
+        .and_then(|v| v.get("resolved"))
+        .and_then(Value::as_u64);
+    let named = resolved.and_then(|r| {
+        let last = LAST_VIEW.lock().ok()?;
+        let (_, nodes) = last.get(&(agent.0.clone(), page.clone()))?;
+        nodes
+            .iter()
+            .find(|n| u64::from(n.node.0) == r)
+            .map(|n| n.name.clone())
+            .filter(|n| !n.is_empty())
+    });
+    let target = match method {
+        "act.press" => params.get("key").and_then(Value::as_str).map(str::to_owned),
+        "page.navigate" | "page.open" => result
+            .as_ref()
+            .ok()
+            .and_then(|v| v.get("url"))
+            .and_then(Value::as_str)
+            .map(|u| {
+                u.split("://")
+                    .nth(1)
+                    .unwrap_or(u)
+                    .split('/')
+                    .next()
+                    .unwrap_or(u)
+                    .to_owned()
+            }),
+        _ => named,
+    };
+    let target = target
+        .map(|t| format!("“{}”", t.chars().take(40).collect::<String>()))
+        .unwrap_or_default();
+    let text = pw_i18n::fill(template, &[("target", &target)])
+        .trim()
+        .to_string();
+    let page = page.clone();
+    // The agent bar's line isn't part of the answer: the response doesn't wait for it.
+    dispatch2::DispatchQueue::main().exec_async(move || {
+        if let Ok(Some(p)) = crate::pages::find(&page) {
+            let _ = p.set_last_action(text);
+        }
+    });
+}
+
+fn params<P: DeserializeOwned>(v: Value) -> Rpc<P> {
+    // Methods without params accept a missing `params`.
+    let v = if v.is_null() { json!({}) } else { v };
+    serde_json::from_value(v)
+        .map_err(|e| RpcError::new(ErrorKind::InvalidRequest, format!("bad params: {e}")))
+}
+
+fn out<T: Serialize>(v: T) -> Rpc<Value> {
+    Ok(serde_json::to_value(v).expect("protocol results serialize"))
+}
+
+impl Conn {
+    fn dispatch(&mut self, req: Request) -> Dispatch {
+        match self.dispatch_inline(req) {
+            Ok(d) => d,
+            Err(e) => Dispatch::Done(Err(e)),
+        }
+    }
+
+    fn dispatch_inline(&mut self, req: Request) -> Rpc<Dispatch> {
+        let name = req.method.as_str();
+        if name == m::Hello::NAME {
+            return Ok(Dispatch::Done(out(self.hello(params(req.params)?)?)));
+        }
+        let agent = self
+            .agent
+            .clone()
+            .ok_or_else(|| RpcError::new(ErrorKind::InvalidRequest, "call `hello` first"))?;
+        let p = req.params;
+        if name == m::EventsSubscribe::NAME {
+            let mut p: m::EventsSubscribeParams = params(p)?;
+            // Fixed before answering: nothing that happens after the answer can be missed.
+            p.since = Some(p.since.unwrap_or_else(crate::events::head));
+            if let Some(page) = &p.page {
+                let (a, pg) = (agent.clone(), page.clone());
+                on_main(move |_| owned(&a, &pg).map(|_| ()))?;
+            }
+            let id = NEXT_SUBSCRIPTION.fetch_add(1, Ordering::Relaxed);
+            let stop = Arc::new(AtomicBool::new(false));
+            self.subs.insert(id, stop.clone());
+            let writer = self.writer.clone();
+            let name = agent.0.clone();
+            std::thread::Builder::new()
+                .name(format!("pw-events-{id}"))
+                .spawn(move || push_events(name, id, p, writer, stop))
+                .map_err(|e| RpcError::new(ErrorKind::EngineCrashed, e.to_string()))?;
+            return Ok(Dispatch::Done(out(m::EventsSubscribeResult {
+                subscription: id,
+            })));
+        }
+        if name == m::EventsUnsubscribe::NAME {
+            let p: m::SubscriptionRef = params(p)?;
+            let stop = self.subs.remove(&p.subscription).ok_or_else(|| {
+                RpcError::new(
+                    ErrorKind::InvalidRequest,
+                    "no such subscription on this connection",
+                )
+            })?;
+            stop.store(true, Ordering::Relaxed);
+            return Ok(Dispatch::Done(out(m::Empty {})));
+        }
+        // Speculative workflows aren't there unless the connection asked for them.
+        if !self.speculative && pw_protocol::features::SPECULATIVE_WORKFLOW_METHODS.contains(&name)
+        {
+            return Err(RpcError::new(
+                ErrorKind::Unsupported,
+                format!(
+                    "`{name}` is part of speculative workflows, which aren't on for this connection: say hello with \
+                     the feature `{}` (purowser-mcp, pw and purowserd take {})",
+                    pw_protocol::features::SPECULATIVE_WORKFLOWS,
+                    pw_protocol::features::SPECULATIVE_WORKFLOWS_FLAG
+                ),
+            )
+            .with("capability", name));
+        }
+        Ok(Dispatch::Run(agent, name.to_string(), p))
+    }
+}
+
+/// The browser was started with speculative workflows on (a daemon's session, or by hand): every connection has them.
+fn speculative_at_launch() -> bool {
+    static ON: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
+        std::env::args().any(|a| a == pw_protocol::features::SPECULATIVE_WORKFLOWS_FLAG)
+    });
+    *ON
+}
+
+/// `(agent, page)` → the lock its calls take turns on.
+type PageOrder = HashMap<(String, String), Arc<Mutex<()>>>;
+
+/// One lock per agent page: its calls take turns (`Exec::execute`).
+fn page_order(agent: &str, page: &str) -> Arc<Mutex<()>> {
+    static ORDER: std::sync::LazyLock<Mutex<PageOrder>> =
+        std::sync::LazyLock::new(Default::default);
+    let mut all = ORDER.lock().unwrap_or_else(|e| e.into_inner());
+    // Closed pages' locks go once nobody holds them.
+    if all.len() > 256 {
+        all.retain(|_, l| Arc::strong_count(l) > 1);
+    }
+    all.entry((agent.to_string(), page.to_string()))
+        .or_default()
+        .clone()
+}
+
+/// How a connection's request is answered: on the reading thread (`hello`, subscriptions: they change the
+/// connection), or on its own thread (everything else), so one agent's independent calls run in parallel.
+enum Dispatch {
+    Done(Rpc<Value>),
+    Run(AgentId, String, Value),
+}
+
+/// Runs an agent's calls; holds no connection state, so any number run at once. Calls on the same page keep
+/// their order (`page_order`).
+struct Exec;
+
+impl Exec {
+    fn run(&self, agent: &AgentId, name: &str, p: Value) -> Rpc<Value> {
+        if name == m::ScriptRun::NAME {
+            let mut r = self.script_run(agent, params(p)?).and_then(out);
+            report_commit(&mut r);
+            return r;
+        }
+        if name == m::WorkflowRun::NAME {
+            let mut r = self.workflow_run(agent, params(p)?).and_then(out);
+            report_commit(&mut r);
+            return r;
+        }
+        self.execute(agent, name, p, None)
+    }
+
+    /// Runs one call of an agent, from a connection or a script (`script`), the one way both take: a repeated
+    /// `request_id` returns its first result instead of acting twice (D-28, across restarts too), and an action is
+    /// journaled before its response (G2-01).
+    fn execute(&self, agent: &AgentId, name: &str, p: Value, script: Option<&str>) -> Rpc<Value> {
+        calltrace::begin();
+        let _awake = awake::Call::start();
+        // One page's calls run in the order they came; other pages' run alongside. Closing doesn't queue: it ends
+        // whatever runs there.
+        let order = p
+            .get("page")
+            .and_then(Value::as_str)
+            .filter(|_| name != m::PageClose::NAME)
+            .map(|page| page_order(&agent.0, page));
+        let _in_turn = order
+            .as_ref()
+            .map(|o| o.lock().unwrap_or_else(|e| e.into_inner()));
+        // D-28: a mutating call repeated with the same `request_id` returns the first result instead of acting
+        // twice (a client retrying after a lost response must not click "Buy" twice).
+        let key = p
+            .get("request_id")
+            .and_then(Value::as_str)
+            // Calls that change things outside the page: actions, navigations, and requests an agent sends.
+            .filter(|_| {
+                name.starts_with("act.")
+                    || name == m::PageNavigate::NAME
+                    || name == m::NetSend::NAME
+                    || name == m::NetReplay::NAME
+                    || name == m::NetFetch::NAME
+                    || name == m::NetSave::NAME
+            })
+            .map(|id| (agent.0.clone(), id.to_owned()));
+        // What the id stands for: the same id with another method or params is a client bug, not a retry.
+        let digest = key.as_ref().map(|_| {
+            let mut q = p.clone();
+            if let Some(o) = q.as_object_mut() {
+                o.remove("request_id");
+                // A held send retried with its key is the same request.
+                o.remove("confirm");
+            }
+            sha256_hex(format!("{name}\n{q}").as_bytes())
+        });
+        let reused = || {
+            RpcError::new(
+                ErrorKind::InvalidRequest,
+                "this request_id was used for a different request",
+            )
+        };
+        if let (Some(key), Some(digest)) = (&key, &digest) {
+            // A duplicate that arrives while the first is still running waits for its result instead of acting
+            // a second time; if the first failed, the duplicate is free to try.
+            let deadline = Instant::now() + Duration::from_secs(150);
+            loop {
+                // Looked up and taken under one lock: two connections with the same id can't both run it.
+                let slot = {
+                    let mut d = DONE.lock().unwrap_or_else(|e| e.into_inner());
+                    let slot = d.get(key);
+                    if slot.is_none() {
+                        d.insert(key.clone(), Slot::Running(digest.clone()));
+                    }
+                    slot
+                };
+                match slot {
+                    Some(Slot::Done(was, _) | Slot::Running(was)) if was != *digest => {
+                        return Err(reused());
+                    }
+                    Some(Slot::Done(_, v)) => return Ok(v),
+                    Some(Slot::Running(_)) if Instant::now() < deadline => {
+                        std::thread::sleep(Duration::from_millis(50))
+                    }
+                    Some(Slot::Running(_)) => {
+                        return Err(RpcError::new(
+                            ErrorKind::Timeout,
+                            "the same request_id is still running",
+                        ));
+                    }
+                    None => break,
+                }
+            }
+            // Done before this launch: the journal keeps completed ids for a day. Unreadable, it fails closed: an
+            // action that may have been done isn't done again on a guess.
+            let earlier = match crate::journal::request(&agent.0, &key.1) {
+                Ok(earlier) => earlier,
+                Err(e) => {
+                    DONE.lock().unwrap_or_else(|e| e.into_inner()).remove(key);
+                    return Err(RpcError::new(
+                        ErrorKind::EngineCrashed,
+                        format!(
+                            "can't tell whether this request_id was already done (the journal can't be read: {e}): \
+                             not acting"
+                        ),
+                    ));
+                }
+            };
+            if let Some((was, result)) = earlier {
+                let answer = if was != *digest {
+                    Err(reused())
+                } else {
+                    result.ok_or_else(|| {
+                        RpcError::new(
+                            ErrorKind::InvalidRequest,
+                            "this request_id was already done (its result was too large to keep)",
+                        )
+                    })
+                };
+                let mut d = DONE.lock().unwrap_or_else(|e| e.into_inner());
+                match &answer {
+                    Ok(v) => d.insert(key.clone(), Slot::Done(was, v.clone())),
+                    Err(_) => d.remove(key),
+                }
+                return answer;
+            }
+        }
+        // The agent called on this page: its sleep timer starts again, and a sleeping page wakes first.
+        let page = p
+            .get("page")
+            .and_then(Value::as_str)
+            .filter(|_| name != m::PageClose::NAME)
+            .map(|page| PageId(page.to_string()));
+        // A page never sleeps while a call runs on it, and its timer counts from the call's end.
+        let _calling = page.clone().map(InCall::start);
+        let woke = page.is_some_and(|page| before_call(agent, name, &page));
+        let logged = is_action(name).then(|| p.clone());
+        mark_action_start();
+        let mut result = self.call(agent, name, p);
+        if woke && let Ok(Value::Object(o)) = &mut result {
+            o.insert("woke".into(), Value::Bool(true));
+            o.insert("state_lost".into(), Value::Bool(true));
+        }
+        // Committed with the action's journal entry, before the response.
+        if let (Some(key), Some(digest), Ok(v)) = (&key, &digest, &result) {
+            crate::journal::record_request(&agent.0, &key.1, digest, v);
+        }
+        let journaled = match logged {
+            Some(params) => journal_action_in(agent, name, &params, &result, script),
+            None if key.is_some() => crate::journal::commit(),
+            None => true,
+        };
+        if !journaled {
+            mark_unjournaled(&mut result);
+        }
+        report_commit(&mut result);
+        if let (Some(key), Some(digest)) = (key, digest)
+            && let Ok(mut d) = DONE.lock()
+        {
+            match &result {
+                Ok(v) => d.insert(key, Slot::Done(digest, v.clone())),
+                Err(_) => d.remove(&key),
+            }
+        }
+        calltrace::end(name);
+        result
+    }
+
+    fn call(&self, agent: &AgentId, name: &str, p: Value) -> Rpc<Value> {
+        let agent = agent.clone();
+        match name {
+            n if n == m::PageOpen::NAME => out(page_open(&agent, params(p)?)?),
+            n if n == m::PageList::NAME => out(page_list(&agent)?),
+            n if n == m::HostHealth::NAME => {
+                use std::sync::atomic::Ordering::Relaxed;
+                let wd = &crate::metrics::WATCHDOG;
+                out(m::HostHealthResult {
+                    stalls_over_50: wd.over_50.load(Relaxed),
+                    stalls_over_100: wd.over_100.load(Relaxed),
+                    stalls_over_250: wd.over_250.load(Relaxed),
+                    longest_stall_ms: wd.max_ms.load(Relaxed),
+                    memory: crate::metrics::sample().total(),
+                    uptime_ms: STARTED.elapsed().as_millis() as u64,
+                })
+            }
+            n if n == m::PageClose::NAME => out(page_close(&agent, params(p)?)?),
+            n if n == m::PageNavigate::NAME => out(page_navigate(&agent, params(p)?)?),
+            n if n == m::PageDialog::NAME => out(page_dialog(&agent, params(p)?)?),
+            n if n == m::PageForkRequest::NAME => out(page_fork_request(&agent, params(p)?)?),
+            n if n == m::PageAccessRequest::NAME => out(page_access_request(&agent, params(p)?)?),
+            n if n == m::PageBack::NAME => {
+                out(history_nav(&agent, &params::<m::PageRef>(p)?.page, "back")?)
+            }
+            n if n == m::PageForward::NAME => out(history_nav(
+                &agent,
+                &params::<m::PageRef>(p)?.page,
+                "forward",
+            )?),
+            n if n == m::PageSleepAfter::NAME => out(page_sleep_after(&agent, params(p)?)?),
+            n if n == m::PageAwake::NAME => out(page_awake(&agent, params(p)?)?),
+            n if n == m::PageReload::NAME => out(history_nav(
+                &agent,
+                &params::<m::PageRef>(p)?.page,
+                "reload",
+            )?),
+            n if n == m::ActDblclick::NAME => out(act_dblclick(&agent, params(p)?)?),
+            n if n == m::ActUpload::NAME => out(act_upload(&agent, params(p)?)?),
+            n if n == m::ActCopyImage::NAME => out(act_copy_image(&agent, params(p)?)?),
+            n if n == m::ActPaste::NAME => out(act_paste(&agent, params(p)?)?),
+            n if n == m::ActDrag::NAME => out(act_drag(&agent, params(p)?)?),
+            n if n == m::PageScreenshot::NAME => out(page_screenshot(&agent, params(p)?)?),
+            n if n == m::NotesList::NAME => out(notes_list(&agent, params(p)?)?),
+            n if n == m::NotesAdd::NAME => {
+                let p: m::NoteSpecParams = params(p)?;
+                let note = resolve_note_target(&agent, p.page.as_ref(), p.note)?;
+                checked(&note)?;
+                out(crate::notes::add(&agent.0, note).map_err(note_error)?)
+            }
+            n if n == m::NotesUpdate::NAME => {
+                let p: m::NoteUpdateParams = params(p)?;
+                let note = resolve_note_target(&agent, p.page.as_ref(), p.note)?;
+                checked(&note)?;
+                out(crate::notes::update(&agent.0, &p.id, note).map_err(note_error)?)
+            }
+            n if n == m::NotesDelete::NAME => {
+                let p: m::NoteIdParams = params(p)?;
+                crate::notes::delete(&agent.0, &p.id).map_err(note_error)?;
+                out(m::Empty {})
+            }
+            n if n == m::WaitText::NAME => {
+                let p: m::WaitTextParams = params(p)?;
+                out(wait_until(
+                    &agent,
+                    &p.page,
+                    "hasText",
+                    json!(p.text),
+                    p.gone,
+                    p.timeout_ms,
+                )?)
+            }
+            n if n == m::WaitSelector::NAME => {
+                let p: m::WaitSelectorParams = params(p)?;
+                let mut r = wait_until(
+                    &agent,
+                    &p.page,
+                    "exists",
+                    json!(p.selector),
+                    p.gone,
+                    p.timeout_ms,
+                )?;
+                if !p.gone && r.waited_ms >= 300 && just_loaded(&agent, &p.page) {
+                    r.ready_hook = ready_hook(&agent, &p.page, &p.selector);
+                }
+                out(r)
+            }
+            n if n == m::JournalNote::NAME => {
+                let p: m::JournalNoteParams = params(p)?;
+                let label_ok = !p.label.is_empty()
+                    && p.label.len() <= 32
+                    && p.label
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
+                if !label_ok {
+                    return Err(RpcError::new(
+                        ErrorKind::InvalidRequest,
+                        "a label is 1-32 letters, digits, `_` or `-`",
+                    ));
+                }
+                let mut text = p.text;
+                if text.len() > 8192 {
+                    let mut cut = 8192;
+                    while !text.is_char_boundary(cut) {
+                        cut -= 1;
+                    }
+                    text.truncate(cut);
+                }
+                crate::journal::record(
+                    &agent.0,
+                    None,
+                    "agent.note",
+                    None,
+                    &json!({"label": p.label, "text": text}),
+                );
+                note_commit(crate::journal::commit());
+                out(m::Empty::default())
+            }
+            n if n == m::JournalQuery::NAME => {
+                let p: m::JournalQueryParams = params(p)?;
+                let limit = p.limit.unwrap_or(200).clamp(1, 1000);
+                let q = crate::journal::query(
+                    &agent.0,
+                    p.since,
+                    p.page.as_ref(),
+                    p.kind.as_deref(),
+                    p.since_ts,
+                    limit,
+                )
+                .map_err(|e| RpcError::new(ErrorKind::EngineCrashed, format!("journal: {e}")))?;
+                out(m::JournalQueryResult {
+                    entries: q.entries,
+                    next: q.next,
+                    complete: q.complete,
+                })
+            }
+            n if n == m::EventsPoll::NAME => out(events_poll(&agent, params(p)?)?),
+            n if n == m::TreeView::NAME => out(tree_view(&agent, params(p)?)?),
+            n if n == m::TreeDescribe::NAME => out(tree_describe(&agent, params(p)?)?),
+            n if n == m::TreeRead::NAME => out(tree_read(&agent, params(p)?)?),
+            n if n == m::TreeExtract::NAME => out(tree_extract(&agent, params(p)?)?),
+            n if n == m::ActClick::NAME => out(act_click(&agent, params(p)?)?),
+            n if n == m::ActFill::NAME => out(act_fill(&agent, params(p)?)?),
+            n if n == m::ActFillSecret::NAME => out(act_fill_secret(&agent, params(p)?)?),
+            n if n == m::PageAskHelp::NAME => out(page_ask_help(&agent, params(p)?)?),
+            n if n == m::ActFillCredential::NAME => out(act_fill_credential(&agent, params(p)?)?),
+            n if n == m::CredentialAdd::NAME => out(credential_add(&agent, params(p)?)?),
+            n if n == m::CredentialRemove::NAME => {
+                let p: m::CredentialRemoveParams = params(p)?;
+                let site = site_name(&p.site)?;
+                let (owner, kind) = if p.shared {
+                    (
+                        None,
+                        crate::pages::RequestKind::RemoveSharedSignIn(site.clone()),
+                    )
+                } else {
+                    (
+                        Some(agent.0.as_str()),
+                        crate::pages::RequestKind::RemoveSignIn(site.clone()),
+                    )
+                };
+                // Another agent's sign-ins don't exist for this one: nobody is asked about them.
+                if !crate::credentials::has(owner, &site, &p.username) {
+                    return Err(RpcError::new(
+                        ErrorKind::InvalidRequest,
+                        format!("no saved sign-in for {} on {site}", p.username),
+                    ));
+                }
+                // Saved sign-ins change only with the user's yes (a headless session is the agents').
+                data_consent(&agent, kind, None)?;
+                crate::credentials::remove(owner, &site, &p.username)
+                    .map_err(|e| RpcError::new(ErrorKind::InvalidRequest, e))?;
+                crate::journal::record(
+                    &agent.0,
+                    None,
+                    "credential.removed",
+                    None,
+                    &json!({ "site": site, "username": p.username, "shared": p.shared }),
+                );
+                note_commit(crate::journal::commit());
+                out(m::Empty {})
+            }
+            n if n == m::CredentialList::NAME => out(m::CredentialListResult {
+                // Its own and the shared vault's, all of them; the user's passwords only where it may use them.
+                credentials: crate::credentials::pool(&agent.0)
+                    .into_iter()
+                    .map(|e| m::CredentialInfo {
+                        granted: !e.needs_grant()
+                            || crate::credentials::may_use_shared(&agent.0, &e.site),
+                        vault: e.vault,
+                        site: e.site,
+                        username: e.username,
+                    })
+                    .collect(),
+            }),
+            n if n == m::ActType::NAME => out(act_type(&agent, params(p)?)?),
+            n if n == m::ActPress::NAME => out(act_press(&agent, params(p)?)?),
+            n if n == m::ActHover::NAME => out(act_hover(&agent, params(p)?)?),
+            n if n == m::ActFocus::NAME => out(act_focus(&agent, params(p)?)?),
+            n if n == m::ActScroll::NAME => out(act_scroll(&agent, params(p)?)?),
+            n if n == m::ActCheck::NAME => out(act_check(&agent, params(p)?)?),
+            n if n == m::ActSelect::NAME => out(act_select(&agent, params(p)?)?),
+            n if n == m::ActFillForm::NAME => out(act_fill_form(&agent, params(p)?)?),
+            n if n == m::ScriptCancel::NAME => {
+                let p: m::ScriptRef = params(p)?;
+                out(script_cancel(&agent, &p.script)?)
+            }
+            n if n == m::SessionExport::NAME => out(session_export(&agent, params(p)?)?),
+            n if n == m::SessionImport::NAME => out(session_import(&agent, params(p)?)?),
+            n if n == m::NetList::NAME => out(net_list(&agent, params(p)?)?),
+            n if n == m::NetGet::NAME => out(net_get(&agent, params(p)?)?),
+            n if n == m::NetConfig::NAME => out(net_config(&agent, params(p)?)?),
+            n if n == m::NetIntercept::NAME => {
+                let rule: pw_protocol::net::Rule = params(p)?;
+                // A rule's requests aren't known yet, so its placeholders couldn't be checked against them (D-39).
+                if let pw_protocol::net::RuleAction::Modify(m) = &rule.action
+                    && pw_net::carries_placeholder(m)
+                {
+                    return Err(RpcError::new(
+                        ErrorKind::Forbidden,
+                        "interception rules can't carry secret placeholders; hold the request and resolve it, or replay it",
+                    ));
+                }
+                out(net()?.add_rule(rule, Some(agent.0.clone()), crate::app::headless()))
+            }
+            n if n == m::NetRules::NAME => out(m::NetRulesResult {
+                rules: net()?.rules(Some(&agent.0)),
+            }),
+            n if n == m::NetUnintercept::NAME => {
+                let p: m::NetIdParams = params(p)?;
+                if !net()?.remove_rule(p.id, Some(&agent.0)) {
+                    return Err(RpcError::new(
+                        ErrorKind::InvalidRequest,
+                        "no such rule of yours",
+                    ));
+                }
+                out(m::Empty {})
+            }
+            n if n == m::NetResolve::NAME => out(net_resolve(&agent, params(p)?)?),
+            n if n == m::NetReplay::NAME => out(net_replay(&agent, params(p)?)?),
+            n if n == m::NetSend::NAME => out(net_send(&agent, params(p)?)?),
+            n if n == m::NetFetch::NAME => out(net_fetch(&agent, params(p)?)?),
+            n if n == m::NetSave::NAME => out(net_save(&agent, params(p)?)?),
+            n if n == m::NetCapture::NAME => out(net_capture(&agent, params(p)?)?),
+            n if n == m::WorkflowSave::NAME => out(workflow_save(&agent, params(p)?)?),
+            n if n == m::WorkflowLearn::NAME => out(workflow_learn(&agent, params(p)?)?),
+            n if n == m::WorkflowSpawn::NAME => out(batches::spawn(&agent, params(p)?)?),
+            n if n == m::WorkflowStatus::NAME => out(batches::status(&agent, params(p)?)?),
+            n if n == m::WorkflowCancel::NAME => out(batches::cancel(&agent, params(p)?)?),
+            n if n == m::WorkflowResume::NAME => out(batches::resume(&agent, params(p)?)?),
+            n if n == m::WorkflowMark::NAME => {
+                let p: m::WorkflowMarkParams = params(p)?;
+                // Only the first mark of a step counts: a second runner of the same run (or a replay) is refused, so
+                // a side effect is never done twice.
+                match crate::workflows::try_update_run(&agent.0, &p.run, |r| {
+                    let Some(mut r) = r else {
+                        return Err("no such run".to_string());
+                    };
+                    // After it ran: its outcome is known.
+                    if p.done {
+                        if r.side_effects.contains(&p.step) && !r.confirmed.contains(&p.step) {
+                            r.confirmed.push(p.step);
+                        }
+                        return Ok(Some(r));
+                    }
+                    if r.side_effects.contains(&p.step) {
+                        return Err(format!(
+                            "step {} (a side effect) was already done or started: it isn't done again",
+                            p.step + 1
+                        ));
+                    }
+                    r.side_effects.push(p.step);
+                    r.next_step = r.next_step.max(p.step + 1);
+                    Ok(Some(r))
+                }) {
+                    Ok(()) => {}
+                    Err(crate::workflows::RunUpdateError::Refused(m)) => {
+                        return Err(RpcError::new(ErrorKind::Forbidden, m));
+                    }
+                    Err(crate::workflows::RunUpdateError::Io(e)) => {
+                        return Err(RpcError::new(
+                            ErrorKind::EngineCrashed,
+                            format!("workflow runs: {e}"),
+                        ));
+                    }
+                }
+                out(m::Empty {})
+            }
+            n if n == m::JournalExport::NAME => out(journal_export(&agent, params(p)?)?),
+            n if n == m::PageObserve::NAME => out(page_observe(&agent, params(p)?)?),
+            n if n == m::ResourcesBlock::NAME => out(resources_block(params(p)?)?),
+            n if n == m::ChallengeHandle::NAME => out(challenge_handle(&agent, params(p)?)),
+            n if n == m::ChallengeDone::NAME => out(challenge_done(&agent, params(p)?)?),
+            n if n == m::ChallengeList::NAME => out(m::ChallengeListResult {
+                challenges: CHALLENGES
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .values()
+                    .filter(|c| {
+                        c.owner == agent.0 || c.handler.as_deref() == Some(agent.0.as_str())
+                    })
+                    .cloned()
+                    .collect(),
+            }),
+            n if n == m::WorkflowList::NAME => {
+                let p: m::WorkflowListParams = params(p)?;
+                out(m::WorkflowListResult {
+                    workflows: crate::workflows::list(&agent.0, p.url.as_deref())
+                        .iter()
+                        .map(|w| {
+                            let mut info: pw_protocol::workflow::WorkflowInfo = w.into();
+                            info.version_in_use = crate::workflows::in_use(&agent.0, &w.spec.name)
+                                .map(|u| u.version)
+                                .filter(|v| *v != w.version);
+                            info
+                        })
+                        .collect(),
+                })
+            }
+            n if n == m::WorkflowGet::NAME => {
+                let p: m::WorkflowNameParams = params(p)?;
+                out(crate::workflows::get(&agent.0, &p.name).ok_or_else(|| no_workflow(&p.name))?)
+            }
+            n if n == m::WorkflowDelete::NAME => {
+                let p: m::WorkflowNameParams = params(p)?;
+                crate::workflows::delete(&agent.0, &p.name)
+                    .map_err(|e| workflow_error(e, &p.name))?;
+                crate::journal::record(
+                    &agent.0,
+                    None,
+                    "workflow.deleted",
+                    None,
+                    &json!({ "workflow": p.name }),
+                );
+                note_commit(crate::journal::commit());
+                out(m::Empty {})
+            }
+            other => Err(RpcError::new(
+                ErrorKind::Unsupported,
+                format!("unknown method `{other}`"),
+            )
+            .with("capability", other)),
+        }
+    }
+
+    /// Runs `spec` from `state` in the script sandbox through the workflow runner, as `agent`: the part of a run that
+    /// isn't a saved workflow's bookkeeping (a spawned run's items use it too).
+    #[allow(clippy::too_many_arguments)]
+    fn run_spec(
+        &self,
+        agent: &AgentId,
+        spec: &pw_protocol::workflow::WorkflowSpec,
+        version: u32,
+        state: pw_protocol::workflow::RunState,
+        answer: Option<Value>,
+        allow_side_effects: bool,
+        first_run: bool,
+        timeout_ms: u64,
+        spawned: Option<&std::collections::BTreeMap<String, pw_protocol::workflow::WorkflowSpec>>,
+    ) -> Rpc<pw_protocol::workflow::RunOutcome> {
+        // A spawned run's item: the sub-workflows checked at spawn, not what they are now.
+        let subs = match spawned {
+            Some(subs) => subs.clone(),
+            None => sub_workflows(agent, spec)?,
+        };
+        let r = self.script_run(
+            agent,
+            m::ScriptRunParams {
+                source: WORKFLOW_RUNNER.into(),
+                args: serde_json::json!({
+                    "subs": subs,
+                    "workflow": spec,
+                    "version": version,
+                    "state": state,
+                    "answer": answer,
+                    "allow_side_effects": allow_side_effects,
+                    "first_run": first_run,
+                    "strict": spawned.is_some(),
+                }),
+                timeout_ms: Some(timeout_ms),
+                memory_mb: None,
+                max_actions: Some(500),
+                max_navigations: Some(100),
+            },
+        )?;
+        serde_json::from_value(r.result)
+            .map_err(|e| RpcError::new(ErrorKind::EngineCrashed, format!("workflow runner: {e}")))
+    }
+
+    /// `workflow.run`: the saved steps run in the script sandbox through the workflow runner, as `agent`; a paused
+    /// run resumes the version it started with.
+    fn workflow_run(
+        &self,
+        agent: &AgentId,
+        p: m::WorkflowRunParams,
+    ) -> Rpc<pw_protocol::workflow::RunOutcome> {
+        use pw_protocol::workflow::{RunOutcome, RunState};
+        // A learned workflow's sends are its declared side effects (run once, never repeated): its clicks go.
+        let _sends = InWorkflow::enter();
+        let started = Instant::now();
+        let w = match &p.resume {
+            Some(s) => crate::workflows::get_version(&agent.0, &p.name, s.version),
+            // A version that keeps diverging is set aside: a new run uses the newest one before it that isn't.
+            None => crate::workflows::in_use(&agent.0, &p.name),
+        }
+        .ok_or_else(|| no_workflow(&p.name))?;
+        let state = match p.resume {
+            Some(mut s) => {
+                // What the browser kept of the run (on disk, so it holds across a restart, G2-28), checked and
+                // claimed in one step: two connections resuming the same state can't both run it.
+                let marked = std::cell::RefCell::new(vec![]);
+                // Side effects that started but weren't seen to finish: reported, not run again or called done,
+                // unless the caller checked they happened (`it_happened`).
+                let unknown = std::cell::RefCell::new(vec![]);
+                let it_happened = p.it_happened;
+                let step = s.step;
+                let claimed = crate::workflows::try_update_run(&agent.0, &s.run, |r| {
+                    let Some(mut r) = r else {
+                        return Err(
+                            "no such paused run (it finished, or it is older than a week): start a new run"
+                                .to_string(),
+                        );
+                    };
+                    if r.running {
+                        return Err("this run is running".into());
+                    }
+                    // A run that ended with the browser may restart from the state its caller holds; one that
+                    // paused or diverged only from where it stopped. Either way its side effects stay done.
+                    if step < r.next_step && !r.crashed {
+                        return Err(format!(
+                            "this run already went past step {}: start a new run",
+                            step + 1
+                        ));
+                    }
+                    let open: Vec<usize> = r
+                        .side_effects
+                        .iter()
+                        .copied()
+                        .filter(|e| !r.confirmed.contains(e))
+                        .collect();
+                    if !open.is_empty() && !it_happened {
+                        *unknown.borrow_mut() = open;
+                        return Ok(Some(r));
+                    }
+                    r.confirmed.extend(open);
+                    r.running = true;
+                    r.crashed = false;
+                    *marked.borrow_mut() = r.side_effects.clone();
+                    Ok(Some(r))
+                });
+                match claimed {
+                    Ok(()) => {}
+                    Err(crate::workflows::RunUpdateError::Refused(m)) => {
+                        return Err(RpcError::new(ErrorKind::InvalidRequest, m));
+                    }
+                    Err(crate::workflows::RunUpdateError::Io(e)) => {
+                        return Err(RpcError::new(
+                            ErrorKind::EngineCrashed,
+                            format!("workflow runs: {e}"),
+                        ));
+                    }
+                }
+                if let Some(&first) = unknown.borrow().iter().min() {
+                    let what = w
+                        .spec
+                        .steps
+                        .get(first)
+                        .map(pw_protocol::workflow::describe_step)
+                        .unwrap_or_default();
+                    s.step = first;
+                    return Ok(RunOutcome::UnknownOutcome {
+                        step: first,
+                        what: format!("step {}: {what}", first + 1),
+                        how_to_check: "look on the site for what this step makes (the order, the post, the \
+                                       message); if it is there, resume with it_happened: true, if not, do it by hand"
+                            .into(),
+                        state: s,
+                    });
+                }
+                let marked = marked.into_inner();
+                // Checked by the caller: the run goes on after the last step that happened.
+                if it_happened && let Some(&last) = marked.iter().max() {
+                    s.step = s.step.max(last + 1);
+                }
+                for step in marked {
+                    if !s.side_effects.contains(&step) {
+                        s.side_effects.push(step);
+                    }
+                }
+                s
+            }
+            None => {
+                let missing: Vec<&String> = w
+                    .spec
+                    .params
+                    .iter()
+                    .filter(|n| !p.params.contains_key(*n))
+                    .collect();
+                if !missing.is_empty() {
+                    return Err(RpcError::new(
+                        ErrorKind::InvalidRequest,
+                        format!("missing parameters: {missing:?}"),
+                    ));
+                }
+                // A value the workflow has no parameter for would be ignored while the run says `done`.
+                let unknown: Vec<&String> = p
+                    .params
+                    .keys()
+                    .filter(|k| !w.spec.params.contains(k))
+                    .collect();
+                if !unknown.is_empty() {
+                    return Err(RpcError::new(
+                        ErrorKind::InvalidRequest,
+                        format!(
+                            "the workflow has no parameter {unknown:?}: it would be ignored. Its parameters: {:?}. \
+                             Do the task by hand, or save a version that uses it",
+                            w.spec.params
+                        ),
+                    ));
+                }
+                // Random: run ids must not repeat across restarts (their records outlive the process).
+                let mut id = [0u8; 8];
+                ring::rand::SecureRandom::fill(&ring::rand::SystemRandom::new(), &mut id)
+                    .map_err(|_| RpcError::new(ErrorKind::EngineCrashed, "no random numbers"))?;
+                RunState {
+                    version: w.version,
+                    run: id.iter().map(|b| format!("{b:02x}")).collect(),
+                    step: 0,
+                    vars: p.params.clone(),
+                    page: None,
+                    origin: None,
+                    side_effects: vec![],
+                }
+            }
+        };
+        let run = state.run.clone();
+        // Recorded before it runs: a second resume while this one runs is refused, and a crash leaves it marked.
+        let (name, version, step) = (w.spec.name.clone(), w.version, state.step);
+        let effects = state.side_effects.clone();
+        let (owner, id) = (agent.0.clone(), run.clone());
+        crate::workflows::update_run(&agent.0, &run, move |r| {
+            let mut r = r.unwrap_or(crate::workflows::RunRecord {
+                agent: owner,
+                run: id,
+                workflow: name,
+                version,
+                ..Default::default()
+            });
+            r.running = true;
+            r.crashed = false;
+            r.next_step = r.next_step.max(step);
+            for e in effects {
+                if !r.side_effects.contains(&e) {
+                    r.side_effects.push(e);
+                }
+            }
+            Some(r)
+        })
+        .map_err(|e| RpcError::new(ErrorKind::EngineCrashed, format!("workflow runs: {e}")))?;
+        let outcome = self
+            .run_spec(
+                agent,
+                &w.spec,
+                w.version,
+                state,
+                p.answer,
+                p.allow_side_effects,
+                // The first run of this version cross-checks its data steps against the page.
+                w.runs == 0,
+                p.timeout_ms.unwrap_or(120_000),
+                None,
+            )
+            .inspect_err(|_| {
+                logged_run_update(crate::workflows::update_run(&agent.0, &run, |r| {
+                    r.map(|mut r| {
+                        r.running = false;
+                        r
+                    })
+                }));
+            })?;
+        let elapsed = started.elapsed().as_millis() as u64;
+        let stopped_at = |step: usize, effects: &[usize]| {
+            let effects = effects.to_vec();
+            logged_run_update(crate::workflows::update_run(&agent.0, &run, move |r| {
+                r.map(|mut r| {
+                    r.running = false;
+                    r.active_ms += elapsed;
+                    r.next_step = r.next_step.max(step);
+                    for e in effects {
+                        if !r.side_effects.contains(&e) {
+                            r.side_effects.push(e);
+                        }
+                    }
+                    r
+                })
+            }));
+        };
+        match &outcome {
+            RunOutcome::Done { result, .. } => {
+                let earlier =
+                    crate::workflows::run_record(&agent.0, &run).map_or(0, |r| r.active_ms);
+                logged_run_update(crate::workflows::update_run(&agent.0, &run, |_| None));
+                remember_result(agent, &w.spec.name, &p.params, result);
+                crate::workflows::record_run(
+                    &agent.0,
+                    &w.spec.name,
+                    w.version,
+                    false,
+                    earlier + elapsed,
+                )
+            }
+            RunOutcome::Diverged { state, .. } => {
+                // Resumable from the step that diverged, once the agent did it by hand.
+                stopped_at(state.step, &state.side_effects);
+                if let Some(page) = &state.page {
+                    DIVERGED.lock().unwrap_or_else(|e| e.into_inner()).insert(
+                        (agent.0.clone(), w.spec.name.clone()),
+                        Diverged {
+                            version: w.version,
+                            step: state.step,
+                            page: page.clone(),
+                            ts: std::time::SystemTime::now()
+                                .duration_since(std::time::UNIX_EPOCH)
+                                .map(|d| d.as_millis() as u64)
+                                .unwrap_or(0),
+                        },
+                    );
+                }
+                crate::workflows::record_run(&agent.0, &w.spec.name, w.version, true, elapsed)
+            }
+            RunOutcome::NeedsInput { state, .. } | RunOutcome::UnknownOutcome { state, .. } => {
+                stopped_at(state.step, &state.side_effects);
+            }
+        }
+        // The run in the agent's history: how it ended, on the workflow's page.
+        let (kind, detail) = match &outcome {
+            RunOutcome::Done { .. } => ("workflow.done", json!({})),
+            RunOutcome::Diverged { step, reason, .. } => (
+                "workflow.diverged",
+                json!({ "step": step, "reason": reason }),
+            ),
+            RunOutcome::NeedsInput { step, .. } => {
+                ("workflow.needs_input", json!({ "step": step }))
+            }
+            RunOutcome::UnknownOutcome { step, .. } => {
+                ("workflow.unknown_outcome", json!({ "step": step }))
+            }
+        };
+        let page = match &outcome {
+            RunOutcome::Done { page, .. } => page.clone(),
+            RunOutcome::Diverged { state, .. }
+            | RunOutcome::NeedsInput { state, .. }
+            | RunOutcome::UnknownOutcome { state, .. } => state.page.clone(),
+        };
+        let mut data =
+            json!({ "workflow": w.spec.name, "version": w.version, "run": run, "ms": elapsed });
+        if let (Some(o), Some(d)) = (data.as_object_mut(), detail.as_object()) {
+            o.extend(d.clone());
+        }
+        crate::journal::record(&agent.0, page.as_ref(), kind, None, &data);
+        // In the history before the caller hears of it, like actions (G2-01).
+        note_commit(crate::journal::commit());
+
+        Ok(outcome)
+    }
+
+    /// `script.run`: the program runs in a sandboxed worker; each protocol call it makes runs here, as `agent`,
+    /// through the same dispatch as a client's (limits counted, actions journaled with the run's id).
+    fn script_run(&self, agent: &AgentId, p: m::ScriptRunParams) -> Rpc<m::ScriptRunResult> {
+        use pw_script::{FromWorker, ToWorker};
+        use std::io::BufRead as _;
+        let timeout = Duration::from_millis(p.timeout_ms.unwrap_or(60_000).clamp(100, 600_000));
+        let (max_actions, max_navs) = (
+            p.max_actions.unwrap_or(200),
+            p.max_navigations.unwrap_or(50).min(MAX_SCRIPT_NAVIGATIONS),
+        );
+        let worker = std::env::current_exe()
+            .ok()
+            .and_then(|e| Some(e.parent()?.join(pw_script::WORKER)))
+            .filter(|w| w.exists())
+            .ok_or_else(|| {
+                RpcError::new(ErrorKind::Unsupported, "the script worker isn't installed")
+                    .with("capability", "script")
+            })?;
+        let mut child = std::process::Command::new(worker)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .map_err(|e| {
+                RpcError::new(
+                    ErrorKind::EngineCrashed,
+                    format!("starting the script worker: {e}"),
+                )
+            })?;
+        let id = format!("s{}", NEXT_SCRIPT.fetch_add(1, Ordering::Relaxed));
+        if let Ok(mut r) = RUNNING_SCRIPTS.lock() {
+            r.insert(id.clone(), (agent.0.clone(), child.id()));
+        }
+        batches::script_started(&id);
+        let started = Instant::now();
+        // Written to by the calls' threads too: one line at a time.
+        let stdin = Arc::new(Mutex::new(child.stdin.take().expect("piped")));
+        let stdout = child.stdout.take().expect("piped");
+        let send = |stdin: &Mutex<std::process::ChildStdin>, m: &ToWorker| {
+            let mut stdin = stdin.lock().unwrap_or_else(|e| e.into_inner());
+            let _ = writeln!(stdin, "{}", serde_json::to_string(m).unwrap_or_default());
+        };
+        send(
+            &stdin,
+            &ToWorker::Start {
+                source: p.source,
+                args: p.args,
+                timeout_ms: timeout.as_millis() as u64,
+                memory_mb: p.memory_mb.unwrap_or(64).clamp(8, 512),
+                bare: false,
+            },
+        );
+        // A worker stuck in a host call or the engine is killed a little after its own deadline.
+        let pid = child.id();
+        let watchdog_done = Arc::new(AtomicBool::new(false));
+        {
+            let done = watchdog_done.clone();
+            std::thread::spawn(move || {
+                let end = Instant::now() + timeout + Duration::from_secs(2);
+                while !done.load(Ordering::Relaxed) && Instant::now() < end {
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+                if !done.load(Ordering::Relaxed) {
+                    unsafe { libc::kill(pid as i32, libc::SIGKILL) };
+                }
+            });
+        }
+        let (mut logs, mut actions, mut navs) = (Vec::new(), 0u32, 0u32);
+        let last_page: Arc<Mutex<Option<PageId>>> = Arc::default();
+        // A journal commit of one of the calls failed (each runs on a thread of its own).
+        let unjournaled = Arc::new(AtomicBool::new(false));
+        // A workflow's runner makes its calls one at a time, on its own thread: it takes one step after another,
+        // and what a workflow may do is that thread's to know (`IN_WORKFLOW`), as a spawned run's pacing, tab and
+        // guard are its worker's. An agent's own script's calls run side by side, as a client's do: calls on
+        // one page keep their order (`Exec::execute`), and navigations take turns (`batches::turn`).
+        let one_at_a_time = batches::serving() || IN_WORKFLOW.with(std::cell::Cell::get);
+        let mut calls: Vec<std::thread::JoinHandle<()>> = Vec::new();
+        let reply = |call: u64, r: Rpc<Value>| {
+            let (result, error) = match r {
+                Ok(v) => (Some(v), None),
+                Err(e) => (None, Some(serde_json::to_value(&e).unwrap_or_default())),
+            };
+            ToWorker::Reply {
+                id: call,
+                result,
+                error,
+            }
+        };
+        let mut outcome: Option<Result<Value, RpcError>> = None;
+        for line in std::io::BufReader::new(stdout).lines() {
+            let Ok(line) = line else { break };
+            let Ok(msg) = serde_json::from_str::<FromWorker>(&line) else {
+                continue;
+            };
+            match msg {
+                FromWorker::Log { line } => {
+                    if logs.len() < 1000 {
+                        logs.push(line);
+                    }
+                }
+                FromWorker::Call {
+                    id: call,
+                    method,
+                    params,
+                } => {
+                    // Counted and checked here, in the order the script made them.
+                    let params = match self.script_admit(
+                        &id,
+                        &method,
+                        params,
+                        &mut actions,
+                        &mut navs,
+                        (max_actions, max_navs),
+                        &last_page,
+                    ) {
+                        Ok(p) => p,
+                        Err(e) => {
+                            send(&stdin, &reply(call, Err(e)));
+                            continue;
+                        }
+                    };
+                    if one_at_a_time {
+                        let r = self.script_perform(agent, &id, &method, params, &last_page);
+                        send(&stdin, &reply(call, r));
+                        continue;
+                    }
+                    let (agent, id, to_worker, last_page, unjournaled) = (
+                        agent.clone(),
+                        id.clone(),
+                        stdin.clone(),
+                        last_page.clone(),
+                        unjournaled.clone(),
+                    );
+                    let run = std::thread::Builder::new()
+                        .name("pw-script-call".into())
+                        .spawn(move || {
+                            let r = Exec.script_perform(&agent, &id, &method, params, &last_page);
+                            if COMMIT_FAILED.with(|c| c.replace(false)) {
+                                unjournaled.store(true, Ordering::Relaxed);
+                            }
+                            send(&to_worker, &reply(call, r));
+                        });
+                    match run {
+                        Ok(handle) => calls.push(handle),
+                        Err(e) => {
+                            let e = RpcError::new(ErrorKind::EngineCrashed, e.to_string());
+                            send(&stdin, &reply(call, Err(e)));
+                        }
+                    }
+                }
+                FromWorker::Done { result } => {
+                    outcome = Some(Ok(result));
+                    break;
+                }
+                FromWorker::Failed {
+                    message,
+                    line,
+                    column,
+                    stack,
+                } => {
+                    let message = script_hint(message);
+                    let mut e = RpcError::new(ErrorKind::ScriptFailed, message);
+                    if let Some(l) = line {
+                        e = e.with("line", l);
+                    }
+                    if let Some(c) = column {
+                        e = e.with("column", c);
+                    }
+                    if let Some(s) = stack {
+                        e = e.with("stack", s);
+                    }
+                    outcome = Some(Err(e));
+                    break;
+                }
+            }
+        }
+        // What the script did is done when its run answers: calls it didn't wait for are finished first. A script
+        // that failed, ran out of time or was cancelled is taken off the list before that, so its calls still under
+        // way see it and stop their waits (`script_cancelled`).
+        if matches!(outcome, Some(Ok(_))) {
+            for call in calls.drain(..) {
+                let _ = call.join();
+            }
+        }
+        watchdog_done.store(true, Ordering::Relaxed);
+        let _ = child.kill();
+        let _ = child.wait();
+        let cancelled = RUNNING_SCRIPTS
+            .lock()
+            .map(|mut r| r.remove(&id).is_none())
+            .unwrap_or(false);
+        for call in calls {
+            let _ = call.join();
+        }
+        if unjournaled.load(Ordering::Relaxed) {
+            note_commit(false);
+        }
+        let last_page = last_page.lock().unwrap_or_else(|e| e.into_inner()).take();
+        let duration_ms = started.elapsed().as_millis() as u64;
+        let outcome = outcome.unwrap_or_else(|| {
+            Err(RpcError::new(
+                ErrorKind::ScriptFailed,
+                if cancelled {
+                    "the script was cancelled"
+                } else if started.elapsed() >= timeout {
+                    "the script ran out of time"
+                } else {
+                    "the script worker stopped"
+                },
+            ))
+        });
+        let summary = json!({"script": id, "actions": actions, "navigations": navs, "duration_ms": duration_ms});
+        match outcome {
+            Ok(result) => {
+                crate::journal::record(&agent.0, last_page.as_ref(), "script.done", None, &summary);
+                // Committed before the response, like actions.
+                note_commit(crate::journal::commit());
+                Ok(m::ScriptRunResult {
+                    script: id,
+                    result,
+                    logs,
+                    actions,
+                    navigations: navs,
+                    duration_ms,
+                })
+            }
+            Err(mut e) => {
+                let mut failed = summary;
+                failed["error"] = json!(e.kind());
+                // The script's own words (what it threw, an assertion's message) may hold what it read or typed: the
+                // journal keeps their length. The host's own (a limit, a timeout, a held send) are kept.
+                failed["message"] =
+                    if e.kind() == ErrorKind::ScriptFailed && e.data.detail.contains_key("line") {
+                        json!(format!("[redacted {} chars]", e.message.chars().count()))
+                    } else {
+                        json!(e.message.chars().take(300).collect::<String>())
+                    };
+                crate::journal::record(
+                    &agent.0,
+                    last_page.as_ref(),
+                    "script.failed",
+                    None,
+                    &failed,
+                );
+                note_commit(crate::journal::commit());
+                e = e.with("script", id).with("logs", logs);
+                // The page as the script last left it, to see what went wrong.
+                if let Some(page) = last_page
+                    && let Ok(params) =
+                        serde_json::from_value::<m::TreeViewParams>(json!({"page": page}))
+                    && let Ok(view) = tree_view(agent, params)
+                {
+                    e = e
+                        .with("page", page.0)
+                        .with("tree", serde_json::to_value(view).unwrap_or_default());
+                }
+                Err(e)
+            }
+        }
+    }
+
+    /// One protocol call from a running script, before it runs: whether scripts may make it and the run's limits
+    /// allow it, and its idempotency key. In the order the script made its calls.
+    #[allow(clippy::too_many_arguments)]
+    fn script_admit(
+        &self,
+        script: &str,
+        method: &str,
+        mut params: Value,
+        actions: &mut u32,
+        navs: &mut u32,
+        (max_actions, max_navs): (u32, u32),
+        last_page: &Mutex<Option<PageId>>,
+    ) -> Rpc<Value> {
+        // Calls bound to a connection, or that would nest or reach sessions, aren't for scripts.
+        if method == m::Hello::NAME
+            || method.starts_with("script.")
+            || (method.starts_with("workflow.") && method != m::WorkflowMark::NAME)
+            || method.starts_with("session.")
+            || method.starts_with("events.subscribe")
+            || method.starts_with("events.unsubscribe")
+        {
+            return Err(RpcError::new(
+                ErrorKind::Forbidden,
+                format!("`{method}` isn't available to scripts"),
+            ));
+        }
+        let navigation = matches!(
+            method,
+            "page.open" | "page.navigate" | "page.back" | "page.forward" | "page.reload"
+        );
+        if method.starts_with("act.") {
+            *actions += 1;
+            if *actions > max_actions {
+                return Err(RpcError::new(
+                    ErrorKind::LimitExceeded,
+                    format!("more than {max_actions} actions"),
+                )
+                .with("limit", "max_actions"));
+            }
+        }
+        if navigation {
+            *navs += 1;
+            if *navs > max_navs {
+                return Err(RpcError::new(
+                    ErrorKind::LimitExceeded,
+                    format!(
+                        "more than {max_navs} navigations: run the script with `max_navigations` (up to \
+                         {MAX_SCRIPT_NAVIGATIONS}), or do the work in parts"
+                    ),
+                )
+                .with("limit", "max_navigations"));
+            }
+        }
+        if let Some(page) = params.get("page").and_then(Value::as_str) {
+            *last_page.lock().unwrap_or_else(|e| e.into_inner()) = Some(PageId(page.to_string()));
+        }
+        // Each action keeps its own idempotency key within the run.
+        if (method.starts_with("act.") || method == m::PageNavigate::NAME)
+            && let Some(o) = params.as_object_mut()
+        {
+            o.entry("request_id")
+                .or_insert_with(|| json!(format!("{script}-{}", *actions + *navs)));
+        }
+        Ok(params)
+    }
+
+    /// One admitted call of a running script: on the script's thread for a spawned run's item, on a thread of its
+    /// own otherwise.
+    fn script_perform(
+        &self,
+        agent: &AgentId,
+        script: &str,
+        method: &str,
+        mut params: Value,
+        last_page: &Mutex<Option<PageId>>,
+    ) -> Rpc<Value> {
+        CURRENT_SCRIPT.with(|s| *s.borrow_mut() = Some(script.to_string()));
+        let result = (|| {
+            // A spawned run's navigations and data requests wait their turn (its pacing), and its tabs are
+            // light: read for their text, they load no images, fonts or media. Any other script's navigations take
+            // turns the same way, a few tabs at a time.
+            batches::pace(method, &params)?;
+            let _tab = batches::turn(agent, method, &params)?;
+            batches::lighten(method, &mut params);
+            self.execute(agent, method, params, Some(script))
+        })();
+        CURRENT_SCRIPT.with(|s| *s.borrow_mut() = None);
+        batches::opened(method, &result);
+        if is_action(method)
+            && let Ok(v) = &result
+            && let Some(page) = v.get("page").and_then(Value::as_str)
+        {
+            *last_page.lock().unwrap_or_else(|e| e.into_inner()) = Some(PageId(page.to_string()));
+        }
+        result
+    }
+}
+
+impl Conn {
+    fn hello(&mut self, p: m::HelloParams) -> Rpc<m::HelloResult> {
+        let major = |v: &str| v.split('.').next().map(str::to_owned);
+        let _compatible = major(&p.protocol) == major(PROTOCOL_VERSION);
+        // A token names a stable agent identity (its tabs and notes survive reconnects); otherwise a fresh one.
+        let id = match p.token.as_deref() {
+            Some(token) => identity(token)?,
+            None => format!("a{}", NEXT_AGENT.fetch_add(1, Ordering::Relaxed)),
+        };
+        let agent = AgentId(id);
+        if let Some(old) = self.agent.replace(agent.clone()) {
+            set_connected(&old.0, -1);
+        }
+        set_connected(&agent.0, 1);
+        use pw_protocol::features as f;
+        self.speculative =
+            speculative_at_launch() || p.features.iter().any(|x| x == f::SPECULATIVE_WORKFLOWS);
+        let speculative = self.speculative;
+        Ok(m::HelloResult {
+            protocol: PROTOCOL_VERSION.into(),
+            capabilities: m::Capabilities {
+                platform: "macos".into(),
+                engine: "webkit".into(),
+                engine_version: engine_version(),
+                headless: false,
+                trusted_input: true,
+                // Session management belongs to the daemon (`purowserd`), not to an engine host.
+                methods: m::ALL
+                    .iter()
+                    .filter(|n| {
+                        !n.starts_with("session.")
+                            || [m::SessionExport::NAME, m::SessionImport::NAME].contains(n)
+                    })
+                    // Not there unless asked for.
+                    .filter(|n| speculative || !f::SPECULATIVE_WORKFLOW_METHODS.contains(n))
+                    .map(|n| n.to_string())
+                    .collect(),
+            },
+            agent: m::AgentInfo { id: agent },
+        })
+    }
+}
+
+fn engine_version() -> String {
+    // WebKit's bundle version, e.g. "21622.2.11.11.9".
+    let bundle = objc2_foundation::NSBundle::bundleWithIdentifier(
+        &objc2_foundation::NSString::from_str("com.apple.WebKit"),
+    );
+    bundle
+        .and_then(|b| {
+            b.objectForInfoDictionaryKey(&objc2_foundation::NSString::from_str("CFBundleVersion"))
+        })
+        .map(|v| {
+            let d: objc2::rc::Retained<objc2_foundation::NSString> =
+                unsafe { msg_send![&*v, description] };
+            d.to_string()
+        })
+        .unwrap_or_default()
+}
+
+// ── Main-thread access ──────────────────────────────────────────────────────────────────────────────────────────
+
+fn busy() -> RpcError {
+    RpcError::new(ErrorKind::Timeout, "the browser did not respond")
+}
+
+/// Runs `f` on the main thread and waits for its result.
+/// The socket listens before the app has finished launching (and opened its first window); work queued to the main
+/// thread earlier could run first and find no window.
+fn wait_launched() {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !crate::app::launched() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+fn on_main<T: Send + 'static>(
+    f: impl FnOnce(MainThreadMarker) -> Rpc<T> + Send + 'static,
+) -> Rpc<T> {
+    wait_launched();
+    let (tx, rx) = mpsc::channel();
+    dispatch2::DispatchQueue::main().exec_async(move || {
+        let _ = tx.send(f(MainThreadMarker::new().expect("main thread")));
+    });
+    rx.recv_timeout(Duration::from_secs(30))
+        .map_err(|_| busy())?
+}
+
+/// Like `on_main`, for WebKit calls that complete later.
+fn on_main_async<T: Send + 'static>(
+    timeout: Duration,
+    f: impl FnOnce(MainThreadMarker, mpsc::Sender<Rpc<T>>) + Send + 'static,
+) -> Rpc<T> {
+    wait_launched();
+    let (tx, rx) = mpsc::channel();
+    dispatch2::DispatchQueue::main()
+        .exec_async(move || f(MainThreadMarker::new().expect("main thread"), tx));
+    rx.recv_timeout(timeout).map_err(|_| busy())?
+}
+
+pub use crate::pages::page_id;
+
+fn not_found(page: &PageId) -> RpcError {
+    RpcError::new(
+        ErrorKind::InvalidRequest,
+        format!("no page `{page}`: it was closed, or the id is mistyped (page.list says which pages are open)"),
+    )
+    .with("page", page.0.clone())
+}
+
+/// A page that exists, or `not_found`. Main thread.
+fn existing(page: &PageId) -> Rpc<crate::pages::PageRef> {
+    crate::pages::find(page)
+        .map_err(|_| busy())?
+        .ok_or_else(|| not_found(page))
+}
+
+/// Resolves a page the agent may act on; anything else is `forbidden` (G2-18). Main thread.
+fn owned(agent: &AgentId, page: &PageId) -> Rpc<crate::pages::PageRef> {
+    let found = existing(page)?;
+    let owner = found.owner().map_err(|_| busy())?;
+    let holder = found.lent_to().map_err(|_| busy())?;
+    // Its own tab, a user's tab the user lets it work in (`page.access_request`), or a page whose CAPTCHA / 2FA
+    // check it handles.
+    if owner != Some(Owner::Agent(agent.0.clone()))
+        && holder.as_deref() != Some(agent.0.as_str())
+        && !handles_challenge(agent, page)
+    {
+        return Err(
+            RpcError::new(ErrorKind::Forbidden, "this page belongs to someone else")
+                .with("page", page.0.clone()),
+        );
+    }
+    Ok(found)
+}
+
+fn live_page(agent: &AgentId, page: &PageId) -> Rpc<Page2> {
+    let page = owned(agent, page)?.page().map_err(|_| busy())?;
+    page.map(Page2)
+        .ok_or_else(|| RpcError::new(ErrorKind::EngineCrashed, "the page has no live engine view"))
+}
+
+/// A page handle used only on the main thread.
+struct Page2(std::rc::Rc<Page>);
+
+// ── page.* ──────────────────────────────────────────────────────────────────────────────────────────────────────
+
+fn page_open(agent: &AgentId, p: m::PageOpenParams) -> Rpc<m::PageInfo> {
+    let owner = Owner::Agent(agent.0.clone());
+    let sleep_after = p.sleep_after;
+    if sleep_after == Some(0) {
+        return Err(bad_sleep_after());
+    }
+    let url = match p.url.as_deref() {
+        Some(u) => Some(
+            pw_core::input::resolve(u, pw_core::input::DEFAULT_SEARCH)
+                .ok_or_else(|| RpcError::new(ErrorKind::InvalidRequest, "not a URL"))?
+                .url()
+                .to_string(),
+        ),
+        None => Some("about:blank".to_string()),
+    };
+    if p.reuse
+        && let Some(u) = &url
+        && let Some(page) = tab_at(agent, u)?
+    {
+        if sleep_after.is_some() {
+            set_sleep_after(agent, &page, sleep_after)?;
+        }
+        let mut info = page_info(agent, &page)?;
+        info.reused = true;
+        return Ok(info);
+    }
+    let requested = url.clone();
+    // A light tab's rules are compiled before it is made (once per launch): they must be in before its first request.
+    let light = p.light && light_rules_ready();
+    // Until it is handed over, the new page counts as in a call, so memory pressure can't put it to sleep under
+    // the agent's feet (IT-274). Registered on the main thread together with its creation: a pressure event, also
+    // handled there, never sees it unguarded.
+    let (info, _opening) = on_main(move |mtm| {
+        // The session's limit (`session.create` `limits`): the agent closes a page first.
+        if let Some(max) = limit("PUROWSER_MAX_PAGES")
+            && crate::pages::agent_page_count().map_err(|_| busy())? >= max as usize
+        {
+            return Err(RpcError::new(
+                ErrorKind::LimitExceeded,
+                format!("this session allows {max} open agent pages: close one first"),
+            )
+            .with("limit", "max_pages"));
+        }
+        let info = crate::pages::open_as(mtm, owner, url.as_deref(), light)
+            .map_err(|_| busy())?
+            .ok_or_else(|| RpcError::new(ErrorKind::EngineCrashed, "no browser window"))?
+            .info()
+            .map_err(|_| busy())?;
+        let opening = InCall::start(info.page.clone());
+        Ok((info, opening))
+    })?;
+    if let Some(u) = &requested {
+        sent_to(agent, &info.page, u);
+    }
+    if sleep_after.is_some() {
+        set_sleep_after(agent, &info.page, sleep_after)?;
+    }
+    let readiness = match (&p.url, &requested) {
+        (Some(_), Some(url)) => {
+            calltrace::mark("created");
+            let r = settle_load(agent, &info.page, url)?;
+            calltrace::mark("ready");
+            Some(r)
+        }
+        _ => None,
+    };
+    // Its sleep timer starts once it is handed over.
+    let (a, pg) = (agent.clone(), info.page.clone());
+    let mut info = on_main(move |_| {
+        let found = owned(&a, &pg)?;
+        found.touch().map_err(|_| busy())?;
+        found.info().map_err(|_| busy())
+    })?;
+    info.readiness = readiness;
+    Ok(info)
+}
+
+// ── Call timing (T2-ACT) ────────────────────────────────────────────────────────────────────────────────────
+
+/// With `PUROWSER_TRACE_CALLS=1` (test builds), one line per action in `<profile>/logs/calls.log`: the time it
+/// spent in the host, its page work (the action itself: finding the element, the click) and its settle wait. The
+/// rest, with the transport only the client sees, is the host's overhead per action that T2-ACT bounds. Lines go
+/// to the file from a thread of their own: the call doesn't wait for it.
+/// workflow++: spawned runs for the remaining items of a task.
+#[path = "batches.rs"]
+mod batches;
+
+mod calltrace {
+    use std::cell::RefCell;
+    use std::io::Write;
+    use std::path::Path;
+    use std::sync::{Mutex, OnceLock, mpsc};
+    use std::time::Instant;
+
+    static TX: OnceLock<Mutex<mpsc::Sender<String>>> = OnceLock::new();
+
+    /// When the call began, and its marks.
+    type Marks = (Instant, Vec<(&'static str, Instant)>);
+
+    thread_local! {
+        static CALL: RefCell<Option<Marks>> = const { RefCell::new(None) };
+    }
+
+    pub fn open(profile: &Path) {
+        if !cfg!(feature = "test-hooks") || std::env::var_os("PUROWSER_TRACE_CALLS").is_none() {
+            return;
+        }
+        let dir = profile.join("logs");
+        let _ = std::fs::create_dir_all(&dir); // io-ok: once at launch, test builds only
+        let Ok(mut file) = std::fs::OpenOptions::new() // io-ok: once at launch, test builds only
+            .create(true)
+            .append(true)
+            .open(dir.join("calls.log"))
+        else {
+            return;
+        };
+        let (tx, rx) = mpsc::channel::<String>();
+        let spawned = std::thread::Builder::new()
+            .name("pw-calltrace".into())
+            .spawn(move || {
+                for line in rx {
+                    let _ = writeln!(file, "{line}");
+                }
+            });
+        if spawned.is_ok() {
+            let _ = TX.set(Mutex::new(tx));
+        }
+    }
+
+    fn on() -> bool {
+        TX.get().is_some()
+    }
+
+    /// A line of its own in the log (a recording that isn't a call's phases), when tracing is on.
+    pub fn line(text: impl FnOnce() -> String) {
+        if let Some(tx) = TX.get()
+            && let Ok(tx) = tx.lock()
+        {
+            let _ = tx.send(text());
+        }
+    }
+
+    pub fn begin() {
+        if on() {
+            CALL.with(|c| *c.borrow_mut() = Some((Instant::now(), Vec::new())));
+        }
+    }
+
+    pub fn mark(label: &'static str) {
+        if on() {
+            CALL.with(|c| {
+                if let Some((_, marks)) = c.borrow_mut().as_mut() {
+                    marks.push((label, Instant::now()));
+                }
+            });
+        }
+    }
+
+    /// Writes the call's line, if it was an action (it marked its page work and settle).
+    pub fn end(name: &str) {
+        let Some(tx) = TX.get() else { return };
+        let Some((begin, marks)) = CALL.with(|c| c.borrow_mut().take()) else {
+            return;
+        };
+        let at = |l: &str| marks.iter().find(|(m, _)| *m == l).map(|(_, t)| *t);
+        let (Some(start), Some(acted), Some(settled)) = (at("act_start"), at("act"), at("settle"))
+        else {
+            // Another call that marked its phases (a page open, a look): each phase's time since the previous.
+            if !marks.is_empty() {
+                let mut prev = begin;
+                let mut line =
+                    format!("{name} total={:.3}", begin.elapsed().as_secs_f64() * 1000.0);
+                for (label, t) in &marks {
+                    line.push_str(&format!(
+                        " {label}={:.3}",
+                        t.saturating_duration_since(prev).as_secs_f64() * 1000.0
+                    ));
+                    prev = *t;
+                }
+                if let Ok(tx) = tx.lock() {
+                    let _ = tx.send(line);
+                }
+            }
+            return;
+        };
+        let ms = |a: Instant, b: Instant| b.saturating_duration_since(a).as_secs_f64() * 1000.0;
+        let line = format!(
+            "{name} total={:.3} act={:.3} settle={:.3}",
+            ms(begin, Instant::now()),
+            ms(start, acted),
+            ms(acted, settled)
+        );
+        if let Ok(tx) = tx.lock() {
+            let _ = tx.send(line);
+        }
+    }
+}
+
+// ── No App Nap while agents work ────────────────────────────────────────────────────────────────────────────
+
+/// While agents call, and for a while after their last call, macOS mustn't nap the app. App Nap coalesces its
+/// timers and lowers its threads' priority once none of its windows is visible, which is how agents usually work
+/// (behind the user's windows, or headless): it put the p95 of an action's overhead at 8.2 ms instead of 5.2 (T2-ACT,
+/// 2026-11-14). Idle system sleep stays allowed.
+mod awake {
+    use std::sync::Mutex;
+    use std::time::{Duration, Instant};
+
+    use objc2::rc::Retained;
+    use objc2::runtime::{NSObjectProtocol, ProtocolObject};
+    use objc2_foundation::{NSActivityOptions, NSProcessInfo, NSString};
+
+    /// How long after the last call the activity lasts (an agent thinks between calls).
+    const LINGER: Duration = Duration::from_secs(30);
+
+    struct Activity(Retained<ProtocolObject<dyn NSObjectProtocol>>);
+    // NSProcessInfo's activity tokens may be ended from any thread.
+    unsafe impl Send for Activity {}
+
+    struct State {
+        activity: Option<Activity>,
+        calls: usize,
+        /// When the last call ended.
+        last: Option<Instant>,
+        watcher: bool,
+    }
+
+    static STATE: Mutex<State> = Mutex::new(State {
+        activity: None,
+        calls: 0,
+        last: None,
+        watcher: false,
+    });
+
+    /// A call in progress (`Exec::execute`), until dropped.
+    pub struct Call;
+
+    impl Call {
+        pub fn start() -> Self {
+            let mut s = STATE.lock().unwrap_or_else(|e| e.into_inner());
+            s.calls += 1;
+            if s.activity.is_none() {
+                s.activity = Some(Activity(
+                    NSProcessInfo::processInfo().beginActivityWithOptions_reason(
+                        NSActivityOptions::UserInitiatedAllowingIdleSystemSleep,
+                        &NSString::from_str("Agents are working in the browser"),
+                    ),
+                ));
+            }
+            if !s.watcher {
+                s.watcher = true;
+                let _ = std::thread::Builder::new()
+                    .name("pw-awake".into())
+                    .spawn(watch);
+            }
+            Self
+        }
+    }
+
+    impl Drop for Call {
+        fn drop(&mut self) {
+            let mut s = STATE.lock().unwrap_or_else(|e| e.into_inner());
+            s.calls = s.calls.saturating_sub(1);
+            s.last = Some(Instant::now());
+        }
+    }
+
+    /// Ends the activity once no call has run for `LINGER`.
+    fn watch() {
+        loop {
+            std::thread::sleep(LINGER / 3);
+            let mut s = STATE.lock().unwrap_or_else(|e| e.into_inner());
+            if s.calls == 0
+                && s.last.is_some_and(|t| t.elapsed() >= LINGER)
+                && let Some(Activity(a)) = s.activity.take()
+            {
+                unsafe { NSProcessInfo::processInfo().endActivity(&a) };
+            }
+        }
+    }
+}
+
+// ── Sleep (redesign of 2026-11-07) ──────────────────────────────────────────────────────────────────────────
+
+/// Calls running on each page, and when the last one ended.
+static IN_CALL: std::sync::LazyLock<Mutex<HashMap<PageId, (usize, Instant)>>> =
+    std::sync::LazyLock::new(Default::default);
+
+/// A call running on a page (`Exec::execute`), until dropped.
+struct InCall(PageId);
+
+impl InCall {
+    fn start(page: PageId) -> Self {
+        let mut all = IN_CALL.lock().unwrap_or_else(|e| e.into_inner());
+        all.entry(page.clone()).or_insert((0, Instant::now())).0 += 1;
+        Self(page)
+    }
+}
+
+impl Drop for InCall {
+    fn drop(&mut self) {
+        let mut all = IN_CALL.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(c) = all.get_mut(&self.0) {
+            c.0 = c.0.saturating_sub(1);
+            c.1 = Instant::now();
+        }
+    }
+}
+
+/// An agent's calls on a page: `None` while one runs, else when the last one ended (if any did).
+pub fn call_activity(page: &PageId) -> Option<Option<Instant>> {
+    let all = IN_CALL.lock().unwrap_or_else(|e| e.into_inner());
+    match all.get(page) {
+        Some((n, _)) if *n > 0 => None,
+        Some((_, ended)) => Some(Some(*ended)),
+        None => Some(None),
+    }
+}
+
+fn bad_sleep_after() -> RpcError {
+    RpcError::new(
+        ErrorKind::InvalidRequest,
+        "`sleep_after` is a number of seconds (at least 1), or null for never",
+    )
+}
+
+/// Calls that need the page's engine view: a sleeping page wakes for them.
+fn wakes(name: &str) -> bool {
+    let page_call = ["page.", "tree.", "act.", "wait."]
+        .iter()
+        .any(|p| name.starts_with(p));
+    (page_call
+        && ![
+            m::PageClose::NAME,
+            m::PageSleepAfter::NAME,
+            m::PageAwake::NAME,
+            m::PageList::NAME,
+            m::PageOpen::NAME,
+        ]
+        .contains(&name))
+        || [m::NetFetch::NAME, m::NetSave::NAME, m::NetCapture::NAME].contains(&name)
+}
+
+/// Before a call of `agent` on `page`: the page's sleep timer starts again, and a sleeping page wakes when the
+/// call needs it (then waits until it loaded again). Whether it woke. A page the agent may not use is left for
+/// the call to refuse.
+fn before_call(agent: &AgentId, name: &str, page: &PageId) -> bool {
+    let wake = wakes(name);
+    let (a, pg) = (agent.clone(), page.clone());
+    let woke = on_main(move |_| {
+        let Ok(found) = owned(&a, &pg) else {
+            return Ok(false);
+        };
+        found.touch().map_err(|_| busy())?;
+        if !wake {
+            return Ok(false);
+        }
+        found.wake("call").map_err(|_| busy())
+    })
+    .unwrap_or(false);
+    if woke {
+        // The call itself reports a page that doesn't come back.
+        let _ = wait_loaded(agent, page, NAV_TIMEOUT).and_then(|_| wait_ready(agent, page));
+    }
+    woke
+}
+
+/// Sets how long one of the agent's own tabs may go without a call before it sleeps (`None`: never on a timer).
+fn set_sleep_after(agent: &AgentId, page: &PageId, secs: Option<u64>) -> Rpc<()> {
+    if secs == Some(0) {
+        return Err(bad_sleep_after());
+    }
+    let (a, pg) = (agent.clone(), page.clone());
+    on_main(move |_| {
+        let found = owned(&a, &pg)?;
+        // A tab the user lent stays theirs: it never sleeps on a timer.
+        if found.owner().map_err(|_| busy())? != Some(Owner::Agent(a.0.clone())) {
+            return Err(RpcError::new(
+                ErrorKind::Forbidden,
+                "only your own tabs sleep: this one is the user's",
+            ));
+        }
+        found
+            .set_sleep_after(secs.map(Duration::from_secs))
+            .map_err(|_| busy())
+    })
+}
+
+fn page_sleep_after(agent: &AgentId, p: m::PageSleepAfterParams) -> Rpc<m::Empty> {
+    set_sleep_after(agent, &p.page, p.secs)?;
+    Ok(m::Empty {})
+}
+
+fn page_awake(agent: &AgentId, p: m::PageRef) -> Rpc<m::PageAwakeResult> {
+    let (a, pg) = (agent.clone(), p.page.clone());
+    let woke = on_main(move |_| owned(&a, &pg)?.wake("awake").map_err(|_| busy()))?;
+    if woke {
+        wait_loaded(agent, &p.page, NAV_TIMEOUT)?;
+        wait_ready(agent, &p.page)?;
+    }
+    Ok(m::PageAwakeResult {
+        woke,
+        state_lost: woke,
+    })
+}
+
+/// The URL each agent tab was last opened or sent to (it may show another after redirects: x.com/messages →
+/// x.com/i/chat): `page.open` `reuse` matches both.
+static SENT_TO: std::sync::LazyLock<Mutex<HashMap<(String, PageId), String>>> =
+    std::sync::LazyLock::new(Default::default);
+
+fn sent_to(agent: &AgentId, page: &PageId, url: &str) {
+    SENT_TO
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert((agent.0.clone(), page.clone()), same_page(url).to_string());
+}
+
+/// A URL without its fragment and trailing slash: what counts as the same page.
+fn same_page(url: &str) -> &str {
+    url.split('#').next().unwrap_or(url).trim_end_matches('/')
+}
+
+/// One of the agent's tabs that shows `url`, or was opened or sent to it.
+fn tab_at(agent: &AgentId, url: &str) -> Rpc<Option<PageId>> {
+    let want = same_page(url).to_string();
+    let pages = page_list(agent)?.pages;
+    let sent = SENT_TO.lock().unwrap_or_else(|e| e.into_inner());
+    Ok(pages
+        .into_iter()
+        .find(|p| {
+            same_page(&p.url) == want || sent.get(&(agent.0.clone(), p.page.clone())) == Some(&want)
+        })
+        .map(|p| p.page))
+}
+
+fn page_info(agent: &AgentId, page: &PageId) -> Rpc<m::PageInfo> {
+    let (agent, page) = (agent.clone(), page.clone());
+    on_main(move |_| owned(&agent, &page)?.info().map_err(|_| busy()))
+}
+
+fn page_list(agent: &AgentId) -> Rpc<m::PageListResult> {
+    let agent = agent.clone();
+    on_main(move |_| {
+        let pages = crate::pages::of_agent(&agent.0)
+            .and_then(|all| all.iter().map(|p| p.info()).collect())
+            .map_err(|_| busy())?;
+        Ok(m::PageListResult { pages })
+    })
+}
+
+fn page_close(agent: &AgentId, p: m::PageRef) -> Rpc<m::Empty> {
+    forget_page(&agent.0, &p.page);
+    let agent = agent.clone();
+    on_main(move |_| {
+        let page = owned(&agent, &p.page)?;
+        if page.owner().map_err(|_| busy())? != Some(Owner::Agent(agent.0.clone())) {
+            return Err(RpcError::new(
+                ErrorKind::Forbidden,
+                "the user's tab can't be closed by an agent",
+            ));
+        }
+        page.close().map_err(|_| busy())?;
+        Ok(m::Empty {})
+    })
+}
+
+fn page_navigate(agent: &AgentId, p: m::PageNavigateParams) -> Rpc<m::NavResult> {
+    not_taken_over(agent, &p.page)?;
+    check_state(agent, &p.page, p.meta.expect_state.as_ref())?;
+    let url = pw_core::input::resolve(&p.url, pw_core::input::DEFAULT_SEARCH)
+        .ok_or_else(|| RpcError::new(ErrorKind::InvalidRequest, "not a URL"))?
+        .url()
+        .to_string();
+    sent_to(agent, &p.page, &url);
+    load_url(agent, &p.page, &url)?;
+    let readiness = settle_load(agent, &p.page, &url)?;
+    let info = page_info(agent, &p.page)?;
+    Ok(m::NavResult {
+        url: info.url,
+        status: info.status,
+        state: state_of(agent, &p.page)?,
+        readiness: Some(readiness),
+    })
+}
+
+fn load_url(agent: &AgentId, page: &PageId, url: &str) -> Rpc<()> {
+    let (a, pg, url) = (agent.clone(), page.clone(), url.to_string());
+    on_main(move |_| {
+        live_page(&a, &pg)?.0.load_url(&url);
+        Ok(())
+    })
+}
+
+/// How often a script's or a run's page is asked for again after the site refused it.
+const RELOADS_AFTER_REFUSAL: u32 = 2;
+
+/// After a navigation to `url` started: waits until the page loaded and is ready.
+///
+/// A site that refuses the page (429, 503), or a data request of the page (the page then shows "unknown", an empty
+/// list, an error of its own), was asked too fast: its origin is taken slower from now on (`batches::slow_down`),
+/// whoever asked. In a script or a spawned run the page is then asked for again, after the wait the site named and
+/// at the slower pace, at most twice: a refused page is not what the script came for, and nothing in it says so
+/// (runs ended "done" with 2 to 28 of 60 results wrong). Still refused, it is handed over as it is, with its
+/// status and `refused` saying so.
+fn settle_load(agent: &AgentId, page: &PageId, url: &str) -> Rpc<m::Readiness> {
+    let mut reloads = 0;
+    // When the page was asked for. Asked again, it still counts from here: a page refused three times in a row
+    // (a site that is down) slows its origin down once, not three times.
+    let asked = Instant::now();
+    loop {
+        wait_loaded(agent, page, NAV_TIMEOUT)?;
+        let readiness = wait_ready(agent, page)?;
+        let (a, pg) = (agent.clone(), page.clone());
+        let refusal = on_main(move |_| {
+            let page = live_page(&a, &pg)?;
+            let response = page.0.response();
+            let data = page
+                .0
+                .data_loads(READY_REQUEST_MAX_AGE)
+                .map_or(0, |l| l.refused);
+            Ok(match response {
+                Some((429 | 503, wait)) => Some(wait),
+                _ if data > 0 => Some(None),
+                _ => None,
+            })
+        })?;
+        let Some(retry_after) = refusal else {
+            return Ok(readiness);
+        };
+        let origin = batches::origin_of(url);
+        batches::slow_down(&origin, retry_after, asked);
+        let in_script = CURRENT_SCRIPT.with(|s| s.borrow().is_some());
+        if !in_script || reloads == RELOADS_AFTER_REFUSAL {
+            return Ok(readiness);
+        }
+        reloads += 1;
+        // Its turn at the origin's new pace, after the wait it asked for.
+        if !batches::wait_again(&origin, &script_cancelled) {
+            return Err(RpcError::new(
+                ErrorKind::ScriptFailed,
+                "the script was cancelled",
+            ));
+        }
+        load_url(agent, page, url)?;
+    }
+}
+
+static NEXT_FORK: AtomicU64 = AtomicU64::new(1);
+
+fn page_fork_request(agent: &AgentId, p: m::ForkRequestParams) -> Rpc<m::PageInfo> {
+    user_request(agent, crate::pages::RequestKind::Copy, p.timeout_ms)
+}
+
+fn page_access_request(agent: &AgentId, p: m::AccessRequestParams) -> Rpc<m::PageInfo> {
+    let minutes = u64::from(p.minutes.unwrap_or(10).clamp(1, 60));
+    user_request(
+        agent,
+        crate::pages::RequestKind::Access(Duration::from_secs(minutes * 60)),
+        p.timeout_ms,
+    )
+}
+
+/// Asks the user (in the bar of their window) for a copy of, or access to, the tab they are looking at.
+fn user_request(
+    agent: &AgentId,
+    kind: crate::pages::RequestKind,
+    timeout_ms: Option<u64>,
+) -> Rpc<m::PageInfo> {
+    let page = ask_user(agent, kind, timeout_ms)?;
+    wait_loaded(agent, &page, NAV_TIMEOUT)?;
+    page_info(agent, &page)
+}
+
+/// `forbidden` at once when no one can answer a question for the user (`app::can_ask_user`), so the agent
+/// doesn't wait out the approval timeout.
+fn someone_to_ask() -> Rpc<()> {
+    if crate::app::can_ask_user() {
+        return Ok(());
+    }
+    Err(RpcError::new(
+        ErrorKind::Forbidden,
+        "this needs the user, but no one can answer here: the browser is headless or was started for \
+         automation without dialogs (PUROWSER_NO_DIALOGS). Don't retry; tell the user what you need",
+    ))
+}
+
+/// Puts `kind` to the user in their window's bar and waits for the answer: the page given (any page for requests
+/// that aren't about one), `forbidden` if they decline, `timeout` if they don't answer.
+fn ask_user(
+    agent: &AgentId,
+    kind: crate::pages::RequestKind,
+    timeout_ms: Option<u64>,
+) -> Rpc<PageId> {
+    // The user's setting first (D-42): refused at once, or answered yes without a question.
+    let allowed = match crate::approvals::answer(kind.approval()) {
+        Answer::Refuse => return Err(refused(kind.approval())),
+        Answer::Allow => true,
+        Answer::Ask => {
+            someone_to_ask()?;
+            false
+        }
+    };
+    let timeout = Duration::from_millis(timeout_ms.unwrap_or(120_000).min(120_000));
+    let id = NEXT_FORK.fetch_add(1, Ordering::Relaxed);
+    let (tx, rx) = mpsc::channel();
+    let name = agent.0.clone();
+    let question = on_main(move |mtm| {
+        crate::pages::ask_fork(mtm, allowed, id, name, kind, tx)
+            .map_err(|_| busy())?
+            .map(|q| q.parts())
+            .ok_or_else(|| RpcError::new(ErrorKind::EngineCrashed, "no browser window"))
+    })?;
+    // Waited out in short slices, so turning agent control off withdraws the request too.
+    let deadline = Instant::now() + timeout;
+    let answer = loop {
+        match rx.recv_timeout(Duration::from_millis(500)) {
+            Err(mpsc::RecvTimeoutError::Timeout) if Instant::now() < deadline && is_enabled() => {
+                continue;
+            }
+            other => break other.map_err(|_| ()),
+        }
+    };
+    match answer {
+        Ok(Some(tab)) => Ok(crate::pages::forked_page(
+            &crate::pages::Question::from_parts(question),
+            tab,
+        )),
+        Ok(None) => Err(RpcError::new(
+            ErrorKind::Forbidden,
+            "the user declined the request",
+        )),
+        Err(_) => {
+            let _ = on_main(move |_| {
+                crate::pages::withdraw(&crate::pages::Question::from_parts(question));
+                Ok(())
+            });
+            Err(RpcError::new(ErrorKind::Timeout, "the user did not answer"))
+        }
+    }
+}
+
+fn history_nav(agent: &AgentId, page: &PageId, step: &'static str) -> Rpc<m::NavResult> {
+    not_taken_over(agent, page)?;
+    // A stuck page never reloads (its process doesn't answer): asked first, and restarted if it doesn't.
+    if step == "reload"
+        && isolated_for(agent, page, "return 1".into(), RELOAD_PING)
+            .is_err_and(|e| e.kind() == ErrorKind::Unresponsive)
+    {
+        return restart_page(agent, page);
+    }
+    let (a, pg) = (agent.clone(), page.clone());
+    on_main(move |_| {
+        let page = live_page(&a, &pg)?;
+        let can = match step {
+            "back" => page.0.can_go_back(),
+            "forward" => page.0.can_go_forward(),
+            _ => true,
+        };
+        if !can {
+            return Err(RpcError::new(
+                ErrorKind::InvalidRequest,
+                format!("no page to go {step} to"),
+            ));
+        }
+        match step {
+            "back" => page.0.go_back(),
+            "forward" => page.0.go_forward(),
+            _ => page.0.reload(),
+        }
+        Ok(())
+    })?;
+    wait_loaded(agent, page, NAV_TIMEOUT)?;
+    let readiness = wait_ready(agent, page)?;
+    let info = page_info(agent, page)?;
+    Ok(m::NavResult {
+        url: info.url,
+        status: info.status,
+        state: state_of(agent, page)?,
+        readiness: Some(readiness),
+    })
+}
+
+/// How long `page.reload` gives the page to answer before it restarts it.
+const RELOAD_PING: Duration = Duration::from_secs(5);
+
+/// Ends a stuck page's web process and loads its address again.
+fn restart_page(agent: &AgentId, page: &PageId) -> Rpc<m::NavResult> {
+    let url = page_info(agent, page)?.url;
+    let (a, pg) = (agent.clone(), page.clone());
+    on_main(move |_| {
+        live_page(&a, &pg)?;
+        crate::log::log(format!("{}: not answering, restarting it", pg.0));
+        // The window's restart: the process ending is expected (no crash overlay, no reload of its own).
+        if crate::pages::restart_for_caller(&pg) {
+            Ok(())
+        } else {
+            Err(RpcError::new(
+                ErrorKind::EngineCrashed,
+                "the page has no process to restart",
+            ))
+        }
+    })?;
+    // WebKit sees the process gone, then a load starts a new one.
+    std::thread::sleep(Duration::from_millis(300));
+    let (a, pg) = (agent.clone(), page.clone());
+    on_main(move |_| {
+        live_page(&a, &pg)?.0.load_url(&url);
+        Ok(())
+    })?;
+    wait_loaded(agent, page, NAV_TIMEOUT)?;
+    let readiness = wait_ready(agent, page)?;
+    let info = page_info(agent, page)?;
+    Ok(m::NavResult {
+        url: info.url,
+        status: info.status,
+        state: state_of(agent, page)?,
+        readiness: Some(readiness),
+    })
+}
+
+/// The longest a blank screenshot waits for the page's first paint before it is taken again.
+const FIRST_PAINT_WAIT_MS: u64 = 1500;
+
+/// Waits (in the page) until it has painted its content once, when it has content to paint and at most `{ms}`
+/// ms, then for a fresh frame (two animation frames; a timer when the page is hidden and frames don't run).
+const WAIT_PAINTED: &str = "
+    const painted = () => performance.getEntriesByType('paint').length > 0;
+    const quiet = ['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE', 'LINK', 'META'];
+    const content = () => !!document.body && ([...document.body.querySelectorAll('*')].some(e => !quiet.includes(e.tagName))
+        || [...document.body.childNodes].some(n => n.nodeType === 3 && /\\S/.test(n.data)));
+    const until = performance.now() + {ms};
+    while (!painted() && content() && performance.now() < until) await new Promise(r => setTimeout(r, 50));
+    await new Promise(r => { let n = 0; const f = () => ++n < 2 ? requestAnimationFrame(f) : r(); requestAnimationFrame(f); setTimeout(r, 200); });
+    return painted();";
+
+fn page_screenshot(agent: &AgentId, p: m::ScreenshotParams) -> Rpc<m::ScreenshotResult> {
+    let jpeg = p.format == m::ImageFormat::Jpeg;
+    let max_width = f64::from(p.max_width.unwrap_or(1280).max(64));
+    let mut shot = take_screenshot(agent, &p.page, jpeg, max_width)?;
+    // A frame of one colour right after a load is often a page that hasn't painted yet (2026-11-08: three pages
+    // opened and shot at once gave the same white image). Wait for its first paint, then a fresh frame, and take
+    // it again; the second retry only waits for a frame. A page that really is one colour costs these retries.
+    for paint_ms in [FIRST_PAINT_WAIT_MS, 0] {
+        if !shot.uniform {
+            break;
+        }
+        let wait = WAIT_PAINTED.replace("{ms}", &paint_ms.to_string());
+        let painted = isolated_for(agent, &p.page, wait, Duration::from_secs(5));
+        if cfg!(debug_assertions) {
+            eprintln!(
+                "[screenshot] {}: one colour, retaken (painted: {painted:?})",
+                p.page.0
+            );
+        }
+        shot = take_screenshot(agent, &p.page, jpeg, max_width)?;
+    }
+    let data = objc2_foundation::NSData::with_bytes(&shot.bytes);
+    let data =
+        data.base64EncodedStringWithOptions(objc2_foundation::NSDataBase64EncodingOptions::empty());
+    Ok(m::ScreenshotResult {
+        media_type: if jpeg { "image/jpeg" } else { "image/png" }.into(),
+        width: shot.width as u32,
+        height: shot.height as u32,
+        data: data.to_string(),
+    })
+}
+
+fn take_screenshot(
+    agent: &AgentId,
+    page: &PageId,
+    jpeg: bool,
+    max_width: f64,
+) -> Rpc<crate::page::Shot> {
+    let (a, pg) = (agent.clone(), page.clone());
+    on_main_async(Duration::from_secs(15), move |_, tx| {
+        let page = match live_page(&a, &pg) {
+            Ok(page) => page,
+            Err(e) => {
+                let _ = tx.send(Err(e));
+                return;
+            }
+        };
+        page.0.snapshot(jpeg, Some(max_width), move |r| {
+            let _ = tx.send(r.ok_or_else(|| {
+                RpcError::new(ErrorKind::EngineCrashed, "the page could not be rendered")
+            }));
+        });
+    })
+}
+
+fn events_poll(agent: &AgentId, p: m::EventsPollParams) -> Rpc<m::EventsPollResult> {
+    if let Some(page) = &p.page {
+        // Someone else's page id gets `forbidden` here too, not an empty list that hides the mistake.
+        let (a, pg) = (agent.clone(), page.clone());
+        on_main(move |_| owned(&a, &pg).map(|_| ()))?;
+    }
+    let timeout = Duration::from_millis(p.timeout_ms.unwrap_or(0).min(60_000));
+    let max = p.max.unwrap_or(256).clamp(1, 4096) as usize;
+    // Waited out in short slices, so turning agent control off ends a pending long poll too.
+    let deadline = Instant::now() + timeout;
+    let got = loop {
+        let slice = deadline
+            .saturating_duration_since(Instant::now())
+            .min(Duration::from_millis(500));
+        let got = crate::events::poll(&agent.0, p.since, p.page.as_ref(), max, slice);
+        if !got.events.is_empty() || Instant::now() >= deadline {
+            break got;
+        }
+        if !is_enabled() {
+            return Err(RpcError::new(
+                ErrorKind::Forbidden,
+                "the user turned agent control off",
+            ));
+        }
+    };
+    Ok(m::EventsPollResult {
+        events: got.events,
+        next: got.next,
+        lagged: got.lagged,
+    })
+}
+
+/// Polls a yes/no helper (`hasText`, `exists`) until it reads `!gone`, or times out. Navigations in between are
+/// fine (each poll runs in the current document).
+fn wait_until(
+    agent: &AgentId,
+    page: &PageId,
+    op: &str,
+    arg: Value,
+    gone: bool,
+    timeout_ms: Option<u64>,
+) -> Rpc<m::WaitResult> {
+    #[derive(serde::Deserialize)]
+    struct Yes {
+        ok: bool,
+    }
+    let start = Instant::now();
+    let timeout = Duration::from_millis(timeout_ms.unwrap_or(10_000).min(60_000));
+    loop {
+        match helper::<Yes>(agent, page, op, arg.clone()) {
+            Ok(y) if y.ok != gone => {
+                return Ok(m::WaitResult {
+                    ready_hook: None,
+                    waited_ms: start.elapsed().as_millis() as u64,
+                    state: state_of(agent, page).unwrap_or(StateToken(String::new())),
+                });
+            }
+            Err(e) if is_dialog(&e) || e.kind() == ErrorKind::Forbidden => return Err(e),
+            _ => {}
+        }
+        if script_cancelled() {
+            return Err(RpcError::new(
+                ErrorKind::ScriptFailed,
+                "the script was cancelled",
+            ));
+        }
+        if start.elapsed() >= timeout || !is_enabled() {
+            return Err(RpcError::new(
+                ErrorKind::Timeout,
+                format!("{op} {arg} not met in {} ms", timeout.as_millis()),
+            ));
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// Waits until the page has started and finished loading.
+fn wait_loaded(agent: &AgentId, page: &PageId, timeout: Duration) -> Rpc<()> {
+    let start = Instant::now();
+    let mut parsed_at: Option<Instant> = None;
+    // A load may not have started yet right after `load_url`; give it a moment to show up.
+    std::thread::sleep(Duration::from_millis(50));
+    loop {
+        let (a, p) = (agent.clone(), page.clone());
+        let (loading, parsed) = on_main(move |_| {
+            let page = live_page(&a, &p)?;
+            Ok((page.0.is_loading(), page.0.is_parsed()))
+        })?;
+        if !loading {
+            calltrace::mark("loaded");
+            return Ok(());
+        }
+        if parsed {
+            let at = *parsed_at.get_or_insert_with(|| {
+                calltrace::mark("parsed");
+                Instant::now()
+            });
+            // Its stylesheets are in: what is hidden is hidden and boxes are where they will be.
+            if at.elapsed() >= parsed_grace()
+                && isolated_for(agent, page, STYLES_IN.into(), Duration::from_secs(1))
+                    .is_ok_and(|s| s == "true")
+            {
+                calltrace::mark("parsed_grace");
+                return Ok(());
+            }
+        }
+        // Pages with endless subresources (ads, trackers, long polls) never "finish": once the document itself is
+        // usable after the grace period, hand it over still loading (`PageInfo.loading`). WebKit says when it is
+        // (`parsed`). Asking the page instead waits behind its own scripts: on an ad-heavy page they keep its main
+        // thread busy for seconds, and the answer used to come after the timeout. The question stays for a WebKit
+        // that doesn't say, kept short.
+        if start.elapsed() > LOAD_GRACE
+            && (parsed
+                || isolated_for(
+                    agent,
+                    page,
+                    "return document.readyState;".into(),
+                    Duration::from_secs(1),
+                )
+                .is_ok_and(|s| s == "interactive" || s == "complete"))
+        {
+            return Ok(());
+        }
+        if start.elapsed() > timeout {
+            return Err(RpcError::new(
+                ErrorKind::Timeout,
+                format!(
+                    "the page's document was not usable within {} s",
+                    timeout.as_secs()
+                ),
+            ));
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+}
+
+/// Whether every stylesheet the document links (and that applies) has loaded.
+const STYLES_IN: &str = "return String([...document.querySelectorAll('link[rel~=\"stylesheet\"]')].every((l) => \
+     !!l.sheet || l.disabled || (!!l.media && !matchMedia(l.media).matches)));";
+
+/// The longest a load waits to be ready (`PUROWSER_READY_MAX_MS` overrides): then it is handed over not ready.
+const READY_MAX: Duration = Duration::from_secs(15);
+/// The same without a ready hook for the page: then readiness is a guess, kept short.
+const READY_MAX_GUESS: Duration = Duration::from_secs(5);
+/// DOM and data requests quiet this long, with nothing in flight and nothing busy shown: ready (the longest
+/// quiet a page with text showed before more of it came was about 200 ms, over two recordings of 130 real pages).
+const READY_QUIET_MS: u64 = 300;
+/// The same where WebKit doesn't report the page's requests: quiet then also stands for "nothing is on its way",
+/// which it only does for requests quicker than this.
+const READY_QUIET_BLIND_MS: u64 = 500;
+/// After the page's own busy marker went away with nothing in flight: it said it was loading, and that it is done.
+const READY_QUIET_AFTER_BUSY_MS: u64 = 150;
+/// A page showing no text at all that could still fill itself in (it has scripts): pages were seen to sit empty and
+/// still for 0.6–2 s (a check before the real page, an app before its first request) and then load.
+const READY_QUIET_EMPTY_MS: u64 = 2000;
+/// A page that came with its text waits this long for data requests still in flight: on a page full of ads and
+/// trackers something always is, and most of what such a page will say is there.
+const READY_TEXT_WAIT: Duration = Duration::from_millis(500);
+/// A data request in flight for longer than this no longer holds the page back: a long poll, a stream.
+const READY_REQUEST_MAX_AGE: Duration = Duration::from_secs(3);
+/// Main content at least this long (characters) at load, nothing busy shown and no hook: ready right away.
+const READY_CONTENT_CHARS: usize = 600;
+/// A busy marker still shown after this much quiet is a leftover, not loading.
+const READY_STALE_BUSY_MS: u64 = 2000;
+/// After an app's empty shell (a busy marker that keeps changing, almost no content) was last seen: how long its
+/// content gets to settle, past the guess's 5 s (and never past `READY_MAX`).
+const SHELL_SETTLE: Duration = Duration::from_secs(2);
+
+static LAST_LOAD: std::sync::LazyLock<Mutex<HashMap<(String, PageId), Instant>>> =
+    std::sync::LazyLock::new(Default::default);
+
+/// After a load: waits until the page is ready (`m::Readiness`), applying the site's ready hooks (the agent's
+/// notes of kind `ready`), and tells subscribers (`page.ready`).
+fn wait_ready(agent: &AgentId, page: &PageId) -> Rpc<m::Readiness> {
+    #[derive(serde::Deserialize)]
+    struct State {
+        dom: u64,
+        net: u64,
+        busy: Option<String>,
+        missing: Option<String>,
+        #[serde(default)]
+        content: usize,
+        /// Script elements in the document; without any it can't change by itself.
+        #[serde(default = "some_scripts")]
+        scripts: usize,
+        /// Images in view that haven't loaded (recordings only:).
+        #[serde(default)]
+        images: usize,
+    }
+    fn some_scripts() -> usize {
+        1
+    }
+    let start = Instant::now();
+    let url = page_info(agent, page)?.url;
+    let hooks: Vec<String> = crate::notes::list(&agent.0, Some(&url))
+        .into_iter()
+        .filter(|n| n.spec.kind == NoteKind::Ready)
+        .filter_map(|n| n.spec.rule.wait_for)
+        .collect();
+    // Without a hook, a page that never stops changing (tickers, ads) shouldn't cost much; a hook says the wait
+    // is worth it.
+    let max = std::env::var("PUROWSER_READY_MAX_MS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .map(Duration::from_millis)
+        .unwrap_or(if hooks.is_empty() {
+            READY_MAX_GUESS
+        } else {
+            READY_MAX
+        });
+    // A page still loading its first content (a busy marker that keeps changing, next to almost no content: an
+    // app's empty shell) gets the long wait without a hook: handing it over then shows nothing to act on.
+    let overridden = std::env::var("PUROWSER_READY_MAX_MS").is_ok();
+    let mut empty_shell = false;
+    // Until when the wait goes on past `max`: a while after the shell was last seen, for its content to settle.
+    let mut shell_until: Option<Instant> = None;
+    let mut arg = json!({ "selectors": hooks });
+    // A recording for (test builds, with the call trace on): the page's state at every look, for this long
+    // after the load, whatever the wait decides meanwhile. Rules are then compared on the same recordings.
+    let record = std::env::var("PUROWSER_READY_RECORD_MS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .map(Duration::from_millis)
+        .filter(|_| cfg!(feature = "test-hooks"));
+    if record.is_some() {
+        arg["images"] = json!(true);
+    }
+    let mut decided: Option<m::Readiness> = None;
+    let mut saw_busy = false;
+    let readiness = loop {
+        if let Some(d) = &decided
+            && record.is_none_or(|r| start.elapsed() >= r)
+        {
+            break d.clone();
+        }
+        // Each question gets what is left of the wait: a page busy with its own scripts doesn't hold the load past
+        // it, it is handed over waiting for "the page to respond".
+        let cap = if shell_until.is_some() {
+            max.max(READY_MAX)
+        } else {
+            max
+        };
+        let left = cap.saturating_sub(start.elapsed()).max(MIN_CALL);
+        let state = helper_for::<State>(agent, page, "readiness", arg.clone(), left);
+        if record.is_some() {
+            let loads = data_loads(agent, page);
+            let flying_now = {
+                let (a, p) = (agent.clone(), page.clone());
+                on_main(move |_| Ok(live_page(&a, &p)?.0.loads_in_flight())).unwrap_or_default()
+            };
+            let s = state.as_ref().ok();
+            calltrace::line(|| {
+                json!({
+                    "ready_record": url, "t": start.elapsed().as_millis() as u64,
+                    "dom": s.map(|s| s.dom), "net": s.map(|s| s.net), "busy": s.and_then(|s| s.busy.clone()),
+                    "content": s.map(|s| s.content), "images": s.map(|s| s.images),
+                    "in_flight": loads.map(|l| l.in_flight), "oldest": loads.map(|l| l.oldest_ms),
+                    "loads_quiet": loads.and_then(|l| l.quiet_ms), "refused": loads.map(|l| l.refused),
+                    "flying": flying_now,
+                    "decided": decided.as_ref().map(|d| d.ms),
+                })
+                .to_string()
+            });
+            if decided.is_some() {
+                std::thread::sleep(Duration::from_millis(40));
+                continue;
+            }
+        }
+        // The page's data requests, where WebKit reports them: one in flight means content may be on its
+        // way, which no amount of quiet says.
+        let loads = data_loads(agent, page);
+        let flying = loads.map_or(0, |l| l.in_flight);
+        let waiting_for_requests = || {
+            Some(if flying == 1 {
+                "a data request of the page still in flight".to_string()
+            } else {
+                format!("{flying} data requests of the page still in flight")
+            })
+        };
+        let waiting_for = match state {
+            // A page that came with its text (a search result, an article) and nothing marked busy is ready as
+            // loaded, or once what it still asked for has come: but it doesn't wait long for that, since on a page
+            // with ads and trackers something is always in flight.
+            Ok(s) if hooks.is_empty() && s.busy.is_none() && s.content >= READY_CONTENT_CHARS => {
+                (flying > 0 && start.elapsed() < READY_TEXT_WAIT)
+                    .then(waiting_for_requests)
+                    .flatten()
+            }
+            Ok(s) => {
+                saw_busy |= s.busy.is_some();
+                let quiet = s.dom.min(match loads {
+                    Some(l) => l.quiet_ms.unwrap_or(s.net),
+                    None => s.net,
+                });
+                empty_shell = hooks.is_empty()
+                    && s.busy.is_some()
+                    && quiet < READY_STALE_BUSY_MS
+                    && s.content < READY_CONTENT_CHARS;
+                let needed = if loads.is_none() {
+                    READY_QUIET_BLIND_MS
+                } else if s.content == 0 && s.scripts > 0 {
+                    READY_QUIET_EMPTY_MS
+                } else if saw_busy && s.content > 0 {
+                    READY_QUIET_AFTER_BUSY_MS
+                } else {
+                    READY_QUIET_MS
+                };
+                s.missing
+                    .map(|m| format!("the site's ready hook `{m}`"))
+                    .or_else(|| (flying > 0).then(waiting_for_requests).flatten())
+                    // A spinner that sits there while nothing changes isn't loading anything.
+                    .or(s.busy.filter(|_| quiet < READY_STALE_BUSY_MS))
+                    .or_else(|| {
+                        (quiet < needed).then(|| {
+                            if s.content == 0 {
+                                "the page to show something".into()
+                            } else {
+                                "the page to stop changing".into()
+                            }
+                        })
+                    })
+            }
+            // A page without scripts is as ready as it gets; a dialog waits for an answer, not for time.
+            Err(e) if is_no_scripts(&e) => None,
+            Err(e) if is_dialog(&e) => Some("a dialog to be answered".into()),
+            Err(_) => Some("the page to respond".into()),
+        };
+        if empty_shell && !overridden {
+            shell_until = Some((Instant::now() + SHELL_SETTLE).min(start + READY_MAX));
+        }
+        let extended = shell_until.is_some_and(|t| Instant::now() < t);
+        let ms = start.elapsed().as_millis() as u64;
+        match waiting_for {
+            None => {
+                decided = Some(m::Readiness {
+                    ready: true,
+                    ms,
+                    waiting_for: None,
+                    in_flight: loads.map(|l| l.own_in_flight as u32).filter(|n| *n > 0),
+                });
+            }
+            Some(w) if (start.elapsed() >= max && !extended) || w.starts_with("a dialog") => {
+                decided = Some(m::Readiness {
+                    ready: false,
+                    ms,
+                    waiting_for: Some(w),
+                    in_flight: None,
+                });
+            }
+            _ => std::thread::sleep(Duration::from_millis(50)),
+        }
+    };
+    LAST_LOAD
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert((agent.0.clone(), page.clone()), Instant::now());
+    crate::events::publish(
+        &agent.0,
+        page.clone(),
+        "page.ready",
+        serde_json::to_value(&readiness).unwrap_or_default(),
+    );
+    Ok(readiness)
+}
+
+/// The page's content-bringing requests as WebKit reports them (`Page::data_loads`); `None` where it doesn't.
+fn data_loads(agent: &AgentId, page: &PageId) -> Option<crate::page::DataLoads> {
+    let (a, p) = (agent.clone(), page.clone());
+    on_main(move |_| Ok(live_page(&a, &p)?.0.data_loads(READY_REQUEST_MAX_AGE)))
+        .ok()
+        .flatten()
+}
+
+/// A wait that ended within this long of a page getting "ready" means the content came later: what it waited
+/// for is proposed as a ready hook.
+const HOOK_HINT_WINDOW: Duration = Duration::from_secs(20);
+
+/// The ready hook a wait suggests: this selector, for pages under the same directory of the same site, unless
+/// the agent has it already.
+fn ready_hook(
+    agent: &AgentId,
+    page: &PageId,
+    selector: &str,
+) -> Option<pw_protocol::notes::NoteSpec> {
+    use pw_protocol::notes::{NoteReason, NoteRule, NoteScope, NoteSpec};
+    let url = page_info(agent, page).ok()?.url;
+    let bare = url.split_once("://").map_or(url.as_str(), |(_, r)| r);
+    let bare = bare.split(['?', '#']).next().unwrap_or(bare);
+    let dir = match bare.rfind('/') {
+        Some(i) if bare[..i].contains('/') => &bare[..=i],
+        _ => bare,
+    };
+    let known = crate::notes::list(&agent.0, Some(&url)).iter().any(|n| {
+        n.spec.kind == NoteKind::Ready && n.spec.rule.wait_for.as_deref() == Some(selector)
+    });
+    (!known && selector.len() <= 200).then(|| NoteSpec {
+        scope: NoteScope::Prefix(dir.to_string()),
+        kind: NoteKind::Ready,
+        target: None,
+        action: None,
+        rule: NoteRule {
+            wait_for: Some(selector.to_string()),
+            ..Default::default()
+        },
+        reason: NoteReason::SlowLoad,
+    })
+}
+
+fn just_loaded(agent: &AgentId, page: &PageId) -> bool {
+    LAST_LOAD
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&(agent.0.clone(), page.clone()))
+        .is_some_and(|t| t.elapsed() < HOOK_HINT_WINDOW)
+}
+
+// ── tree.* ──────────────────────────────────────────────────────────────────────────────────────────────────────
+
+/// Calls a helper (`control.js`) in the isolated world and parses its JSON result.
+fn helper<T: DeserializeOwned + Send + 'static>(
+    agent: &AgentId,
+    page: &PageId,
+    op: &str,
+    arg: Value,
+) -> Rpc<T> {
+    helper_for(agent, page, op, arg, Duration::from_secs(15))
+}
+
+/// [`helper`] that gives up after `timeout` (a page busy with its own scripts answers late).
+fn helper_for<T: DeserializeOwned + Send + 'static>(
+    agent: &AgentId,
+    page: &PageId,
+    op: &str,
+    arg: Value,
+    timeout: Duration,
+) -> Rpc<T> {
+    // A call that takes long says so in the diagnostic log, with whether a document committed meanwhile: the rare
+    // 15 s stall (PL-009) looked like a look that never answered, likely racing a navigation.
+    let start = Instant::now();
+    let commits = commits_of(page);
+    let out = helper_call(agent, page, op, arg, timeout);
+    let took = start.elapsed();
+    if took > SLOW_HELPER {
+        crate::log::log(format!(
+            "slow helper: {op} on {} took {} ms ({}); documents committed meanwhile: {}",
+            page.0,
+            took.as_millis(),
+            match &out {
+                Ok(_) => "answered".to_string(),
+                Err(e) => format!("{:?}: {}", e.kind(), e.message),
+            },
+            commits_of(page).saturating_sub(commits)
+        ));
+    }
+    out
+}
+
+/// A helper call longer than this is logged.
+const SLOW_HELPER: Duration = Duration::from_secs(2);
+
+/// Per tab: how many documents it committed (`note_commit`), for the slow-call log.
+static COMMITS: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<PageId, u64>>> =
+    std::sync::LazyLock::new(Default::default);
+
+/// A tab committed a new document.
+/// Pages the memory guard stopped, with the MB they had reached: until a new document commits, a call to one is
+/// answered with why (its process is gone; WebKit's own error says nothing useful).
+static MEMORY_STOPPED: std::sync::LazyLock<Mutex<HashMap<PageId, u64>>> =
+    std::sync::LazyLock::new(Default::default);
+
+pub fn note_memory_stop(page: &PageId, mb: u64) {
+    MEMORY_STOPPED
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(page.clone(), mb);
+}
+
+fn memory_stopped(page: &PageId) -> Option<RpcError> {
+    let mb = *MEMORY_STOPPED
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(page)?;
+    Some(
+        RpcError::new(
+            ErrorKind::EngineCrashed,
+            format!(
+                "the page was stopped: it used {mb} MB, over the memory limit for one tab. Load it again \
+                 (history reload, or navigate); what it showed (scroll, typed text, an attachment) is gone"
+            ),
+        )
+        .with("reason", "memory_limit"),
+    )
+}
+
+pub fn count_commit(page: &PageId) {
+    MEMORY_STOPPED
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .remove(page);
+    *COMMITS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .entry(page.clone())
+        .or_insert(0) += 1;
+}
+
+fn commits_of(page: &PageId) -> u64 {
+    COMMITS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(page)
+        .copied()
+        .unwrap_or(0)
+}
+
+fn helper_call<T: DeserializeOwned + Send + 'static>(
+    agent: &AgentId,
+    page: &PageId,
+    op: &str,
+    arg: Value,
+    timeout: Duration,
+) -> Rpc<T> {
+    if let Some(e) = memory_stopped(page) {
+        return Err(e);
+    }
+    // The tab's ref floor in, the document's next ref out (after what the helper handed out): refs stay unique
+    // across the tab's documents (`refsFrom` in control.js).
+    let floor = ref_floor(page);
+    let call = format!(
+        "globalThis.__pw.refsFrom({floor}); const out = JSON.stringify(globalThis.__pw.{op}({arg})); \
+         return out + '{REFS_NEXT}' + globalThis.__pw.refsFrom(0);"
+    );
+    // The helpers (`control.js`, ~50 KB) are defined once per document: sending and parsing them on every call
+    // cost ~1 ms each, several times per action (T2-ACT). A document that hasn't got them yet (new, or after a
+    // navigation) says so, and the call is made once more with them.
+    let deadline = Instant::now() + timeout;
+    let text = isolated_for(
+        agent,
+        page,
+        format!("if (!globalThis.__pw) return '{HELPERS_MISSING}';\n{call}"),
+        timeout,
+    )?;
+    let text = if text == HELPERS_MISSING {
+        let left = deadline.saturating_duration_since(Instant::now());
+        isolated_for(
+            agent,
+            page,
+            format!("{HELPERS}\n{call}"),
+            left.max(MIN_CALL),
+        )?
+    } else {
+        text
+    };
+    let text = match text.rsplit_once(REFS_NEXT) {
+        Some((out, next)) => {
+            if let Ok(next) = next.parse::<u32>() {
+                let mut floors = REF_FLOORS.lock().unwrap_or_else(|e| e.into_inner());
+                let floor = floors.entry(page.clone()).or_insert(1);
+                *floor = (*floor).max(next);
+            }
+            out.to_string()
+        }
+        None => text,
+    };
+    // A secret the browser typed is never read back, wherever the page moved it.
+    helper_value(op, crate::net::mask_typed(text))
+}
+
+/// Between a helper's answer and the document's next ref. JSON escapes it, so no answer contains it.
+const REFS_NEXT: &str = "\u{1}";
+
+/// Per tab: above every ref its documents handed out (`helper_for`).
+static REF_FLOORS: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<PageId, u32>>> =
+    std::sync::LazyLock::new(Default::default);
+
+/// A tab's ref floor for its session entry: none while it handed out no ref.
+pub fn saved_ref_floor(page: &PageId) -> Option<u32> {
+    REF_FLOORS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(page)
+        .copied()
+}
+
+/// A tab that came back from the session starts above the refs it handed out before.
+pub fn restore_ref_floor(page: &PageId, floor: u32) {
+    let mut floors = REF_FLOORS.lock().unwrap_or_else(|e| e.into_inner());
+    let f = floors.entry(page.clone()).or_insert(1);
+    *f = (*f).max(floor);
+}
+
+fn ref_floor(page: &PageId) -> u32 {
+    REF_FLOORS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(page)
+        .copied()
+        .unwrap_or(1)
+}
+
+/// The least a bounded call to the page gets: below this a healthy page can miss it too.
+const MIN_CALL: Duration = Duration::from_millis(500);
+
+/// What a helper call answers in a document without the helpers.
+const HELPERS_MISSING: &str = "__pw_helpers_missing__";
+
+/// WebKit's answer when the document runs no scripts at all, not even ours: the site sent a `sandbox` CSP
+/// without `allow-scripts` (raw.githubusercontent.com does), or it's a document WebKit shows itself.
+const NO_SCRIPTS: &str = "Cannot execute JavaScript in this document";
+
+fn no_scripts() -> RpcError {
+    RpcError::new(
+        ErrorKind::Unsupported,
+        "no scripts run on this page now: the site turned them off (a sandboxed document) or it is paused in a \
+         debugger; read, screenshot and navigation work here, elements can't be seen or acted on",
+    )
+    .with("reason", "no_scripts")
+}
+
+fn is_no_scripts(e: &RpcError) -> bool {
+    e.data.detail.get("reason").and_then(Value::as_str) == Some("no_scripts")
+}
+
+/// Runs a script body in the page's isolated world; returns its string result, or `page_busy` after `timeout`.
+fn isolated_for(agent: &AgentId, page: &PageId, body: String, timeout: Duration) -> Rpc<String> {
+    let (a, p) = (agent.clone(), page.clone());
+    on_main_async(timeout, move |_, tx| {
+        // A JS dialog blocks the page's scripts until answered: fail fast instead of timing out.
+        let page = match dialog_open(&a, &p).and_then(|_| live_page(&a, &p)) {
+            Ok(page) => page,
+            Err(e) => {
+                let _ = tx.send(Err(e));
+                return;
+            }
+        };
+        page.0.call_isolated(&body, move |r| {
+            let _ = tx.send(r.map_err(|e| {
+                if e.contains(NO_SCRIPTS) {
+                    no_scripts()
+                } else {
+                    RpcError::new(ErrorKind::EngineCrashed, format!("script failed: {e}"))
+                }
+            }));
+        });
+    })
+    .map_err(|e| {
+        if e.kind() == ErrorKind::Timeout {
+            RpcError::new(
+                ErrorKind::Unresponsive,
+                format!(
+                    "the page didn't answer within {:.1} s: its scripts are busy or stuck, or its process is paused. \
+                     If it keeps not answering, page.reload restarts it",
+                    timeout.as_secs_f64()
+                ),
+            )
+            .with("reason", "page_busy")
+        } else {
+            e
+        }
+    })
+}
+
+/// `paused_by_user` while the user has taken the tab over (G2-21); reading stays allowed.
+fn not_taken_over(agent: &AgentId, page: &PageId) -> Rpc<()> {
+    let (a, p) = (agent.clone(), page.clone());
+    on_main(move |_| {
+        let page = owned(&a, &p)?;
+        // A user's tab lent to the agent: only while the user isn't looking at it.
+        if page.owner().map_err(|_| busy())? == Some(Owner::Human)
+            && page.is_shown().map_err(|_| busy())?
+        {
+            return Err(RpcError::new(
+                ErrorKind::PausedByUser,
+                "the user is looking at this tab; wait until they switch away",
+            ));
+        }
+        if page.is_taken_over().map_err(|_| busy())? {
+            return Err(RpcError::new(
+                ErrorKind::PausedByUser,
+                "the user took over this tab; wait for a `tab.return` event",
+            ));
+        }
+        if let Some(c) = open_challenge(&p)
+            && let Some(h) = c.handler.as_deref()
+            && h != a.0
+        {
+            return Err(RpcError::new(
+                ErrorKind::ChallengePending,
+                format!(
+                    "a {} check on this page is with the challenge handler `{h}`; wait for a `challenge.done` event",
+                    c.kind.replace('_', " ")
+                ),
+            )
+            .with("check", c.kind));
+        }
+        Ok(())
+    })
+}
+
+// ── Challenges (CAPTCHA, 2FA) ───────────────────────────────────────────────────────────────────────────────
+
+/// Open checks, by page.
+static CHALLENGES: std::sync::LazyLock<Mutex<std::collections::HashMap<PageId, m::Challenge>>> =
+    std::sync::LazyLock::new(Default::default);
+/// The agent that handles them, if any.
+static CHALLENGE_HANDLER: Mutex<Option<String>> = Mutex::new(None);
+
+fn open_challenge(page: &PageId) -> Option<m::Challenge> {
+    CHALLENGES
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(page)
+        .cloned()
+}
+
+/// A check (CAPTCHA, 2FA) is open on the page: it never sleeps meanwhile.
+pub fn has_challenge(page: &PageId) -> bool {
+    open_challenge(page).is_some()
+}
+
+fn handles_challenge(agent: &AgentId, page: &PageId) -> bool {
+    open_challenge(page).is_some_and(|c| c.handler.as_deref() == Some(agent.0.as_str()))
+}
+
+/// An agent's page finished loading: looks for a check now and once more 2 s later (widgets that scripts add). Off
+/// the main thread; the lookups run in the page's isolated world.
+pub fn on_agent_load(agent: String, page: PageId) {
+    std::thread::spawn(move || {
+        let agent = AgentId(agent);
+        for wait in [Duration::from_millis(300), Duration::from_secs(2)] {
+            std::thread::sleep(wait);
+            if look_for_challenge(&agent, &page, "page") {
+                break;
+            }
+        }
+    });
+}
+
+#[derive(serde::Deserialize)]
+struct Found {
+    kind: String,
+    provider: Option<String>,
+    evidence: String,
+}
+
+/// The user gave back a tab they were asked to help in: a check without a handler that is gone now ends, by them.
+fn recheck_challenge(agent: &AgentId, page: &PageId) {
+    if open_challenge(page).is_some_and(|c| c.handler.is_none()) {
+        look_for_challenge(agent, page, "user");
+    }
+}
+
+/// Records a check found on `page` and hands it to the handler; `false` when there is none. A check found earlier
+/// with no handler, gone now, is over (`by`: who ended it, "page" or "user").
+fn look_for_challenge(agent: &AgentId, page: &PageId, by: &str) -> bool {
+    let Ok(found) = helper::<Option<Found>>(agent, page, "challenge", Value::Null) else {
+        return false;
+    };
+    let mut open = CHALLENGES.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(f) = found else {
+        if open.get(page).is_some_and(|c| c.handler.is_none()) {
+            open.remove(page);
+            drop(open);
+            publish_on_main(
+                &agent.0,
+                page,
+                "challenge.done",
+                json!({"solved": true, "by": by}),
+            );
+        }
+        return false;
+    };
+    if open.contains_key(page) {
+        return true;
+    }
+    let handler = CHALLENGE_HANDLER
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
+        .filter(|h| *h != agent.0);
+    let c = m::Challenge {
+        page: page.clone(),
+        kind: f.kind,
+        provider: f.provider,
+        evidence: f.evidence,
+        owner: agent.0.clone(),
+        handler: handler.clone(),
+    };
+    open.insert(page.clone(), c.clone());
+    drop(open);
+    let data = serde_json::to_value(&c).unwrap_or_default();
+    publish_on_main(&agent.0, page, "challenge.detected", data.clone());
+    if let Some(h) = handler {
+        publish_on_main(&h, page, "challenge.detected", data);
+    }
+    true
+}
+
+fn publish_on_main(agent: &str, page: &PageId, kind: &'static str, data: Value) {
+    let (agent, page) = (agent.to_string(), page.clone());
+    let _ = on_main(move |_| {
+        crate::events::publish(&agent, page, kind, data);
+        Ok(())
+    });
+}
+
+fn challenge_handle(agent: &AgentId, p: m::ChallengeHandleParams) -> m::Empty {
+    let mut h = CHALLENGE_HANDLER.lock().unwrap_or_else(|e| e.into_inner());
+    if p.enabled {
+        *h = Some(agent.0.clone());
+    } else if h.as_deref() == Some(agent.0.as_str()) {
+        *h = None;
+    }
+    m::Empty {}
+}
+
+/// The handler (or, without one, the page's agent) ends a check; the agent hears `challenge.done`.
+fn challenge_done(agent: &AgentId, p: m::ChallengeDoneParams) -> Rpc<m::Empty> {
+    let mut open = CHALLENGES.lock().unwrap_or_else(|e| e.into_inner());
+    let c = open.get(&p.page).cloned().ok_or_else(|| {
+        RpcError::new(
+            ErrorKind::InvalidRequest,
+            "there is no open check on this page",
+        )
+    })?;
+    let allowed = match &c.handler {
+        Some(h) => *h == agent.0,
+        None => c.owner == agent.0,
+    };
+    if !allowed {
+        return Err(RpcError::new(
+            ErrorKind::Forbidden,
+            "this check is someone else's to end",
+        ));
+    }
+    open.remove(&p.page);
+    drop(open);
+    let data = json!({"solved": p.solved, "by": agent.0, "note": p.note});
+    publish_on_main(&c.owner, &p.page, "challenge.done", data.clone());
+    if let Some(h) = c.handler.filter(|h| *h != c.owner) {
+        publish_on_main(&h, &p.page, "challenge.done", data);
+    }
+    Ok(m::Empty {})
+}
+
+/// `not_actionable` (reason `dialog`) while the page waits on a JS dialog. Main thread.
+fn dialog_open(agent: &AgentId, page: &PageId) -> Rpc<()> {
+    let pending = owned(agent, page)?.pending_dialog().map_err(|_| busy())?;
+    match pending {
+        Some((kind, message, _)) => Err(RpcError::new(
+            ErrorKind::NotActionable,
+            format!("a {kind} dialog is open: answer it with page.dialog"),
+        )
+        .with("reason", "dialog")
+        .with("message", message)),
+        None => Ok(()),
+    }
+}
+
+fn is_dialog(e: &RpcError) -> bool {
+    e.data.detail.get("reason").and_then(Value::as_str) == Some("dialog")
+}
+
+fn page_dialog(agent: &AgentId, p: m::DialogParams) -> Rpc<m::Empty> {
+    let agent = agent.clone();
+    on_main(move |_| {
+        let answered = owned(&agent, &p.page)?
+            .answer_dialog(p.accept, p.text.as_deref())
+            .map_err(|_| busy())?;
+        if !answered {
+            return Err(RpcError::new(
+                ErrorKind::InvalidRequest,
+                "no dialog is open on this page",
+            ));
+        }
+        Ok(m::Empty {})
+    })
+}
+
+fn helper_value<T: DeserializeOwned>(op: &str, text: String) -> Rpc<T> {
+    let value: Value = serde_json::from_str(&text)
+        .map_err(|e| RpcError::new(ErrorKind::EngineCrashed, format!("bad helper output: {e}")))?;
+    if let Some(kind) = value.get("error").and_then(Value::as_str) {
+        let kind = serde_json::from_value(json!(kind)).unwrap_or(ErrorKind::InvalidRequest);
+        let mut e = RpcError::new(
+            kind,
+            format!(
+                "{op}: {}",
+                value
+                    .get("reason")
+                    .and_then(Value::as_str)
+                    .unwrap_or(kind_text(kind))
+            ),
+        );
+        if let Some(r) = value.get("reason") {
+            e = e.with("reason", r.clone());
+        }
+        return Err(e);
+    }
+    serde_json::from_value(value)
+        .map_err(|e| RpcError::new(ErrorKind::EngineCrashed, format!("bad helper output: {e}")))
+}
+
+fn kind_text(kind: ErrorKind) -> &'static str {
+    match kind {
+        ErrorKind::RefNotFound => "no node with this ref",
+        ErrorKind::RefStale => "the node is gone",
+        _ => "failed",
+    }
+}
+
+fn state_of(agent: &AgentId, page: &PageId) -> Rpc<StateToken> {
+    match helper(agent, page, "state", Value::Null) {
+        // Nothing on such a page changes but its address.
+        Err(e) if is_no_scripts(&e) => {
+            use std::hash::{Hash, Hasher};
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            page_info(agent, page)?.url.hash(&mut h);
+            Ok(StateToken(format!("doc-{:x}", h.finish())))
+        }
+        other => other,
+    }
+}
+
+fn check_state(agent: &AgentId, page: &PageId, expect: Option<&StateToken>) -> Rpc<()> {
+    let Some(expect) = expect else { return Ok(()) };
+    let now = state_of(agent, page)?;
+    if &now != expect {
+        return Err(
+            RpcError::new(ErrorKind::StaleState, "the page changed since that state")
+                .with("state", now.0),
+        );
+    }
+    Ok(())
+}
+
+/// `(agent, page)` → the last view sent: `(state, nodes)`, the base for `tree.view {since}` deltas.
+type ViewCache = std::collections::HashMap<(String, PageId), (StateToken, Vec<m::Node>)>;
+
+static LAST_VIEW: std::sync::LazyLock<std::sync::Mutex<ViewCache>> =
+    std::sync::LazyLock::new(Default::default);
+
+/// `(agent, page)` → the tab's ref floor when its last view was taken: an element with a ref below it was on the
+/// page then (every element a view looks at gets its ref, past the byte budget too), one at or above it came later.
+static BASE_FLOOR: std::sync::LazyLock<
+    std::sync::Mutex<std::collections::HashMap<(String, PageId), u32>>,
+> = std::sync::LazyLock::new(Default::default);
+
+fn tree_describe(agent: &AgentId, p: m::TreeDescribeParams) -> Rpc<m::TreeDescribeResult> {
+    #[derive(serde::Deserialize)]
+    struct Described {
+        role: String,
+        name: String,
+    }
+    let d: Described = helper(
+        agent,
+        &p.page,
+        "describe",
+        json!({ "target": target_json(&p.target) }),
+    )?;
+    Ok(m::TreeDescribeResult {
+        role: d.role,
+        name: d.name,
+    })
+}
+
+/// A document younger than this may still be filling itself in after it was handed over as ready: a page that
+/// arrives with its content is ready as it loads (`wait_ready`), while its own scripts still add parts (a table
+/// fetched after the load, code blocks laid out, a sign-in link).
+const YOUNG_DOC_MS: u64 = 5000;
+/// Quiet (no DOM change, no finished data request) this long counts as settled for a look at a young document.
+const YOUNG_QUIET_MS: u64 = 250;
+/// The longest a look waits for a young document to settle: a page that never stops changing is read as it is.
+const YOUNG_MAX: Duration = Duration::from_millis(1500);
+
+/// Before reading or viewing a page that just loaded: waits (up to `YOUNG_MAX`) until it stops changing, so a look
+/// right after `page.open` sees what the page shows a moment later. An older or quiet page costs one call. `true`:
+/// the wait ended at `YOUNG_MAX` with the page still changing.
+fn settle_young(agent: &AgentId, page: &PageId) -> bool {
+    #[derive(serde::Deserialize)]
+    struct Quiet {
+        dom: u64,
+        net: u64,
+        age: u64,
+    }
+    let start = Instant::now();
+    while let Ok(q) = helper::<Quiet>(agent, page, "quietness", Value::Null) {
+        let quiet = q.dom.min(q.net);
+        if q.age > YOUNG_DOC_MS || quiet >= YOUNG_QUIET_MS {
+            return false;
+        }
+        if start.elapsed() >= YOUNG_MAX {
+            return true;
+        }
+        let left = YOUNG_MAX.saturating_sub(start.elapsed());
+        std::thread::sleep(
+            Duration::from_millis(YOUNG_QUIET_MS - quiet)
+                .min(left)
+                .max(Duration::from_millis(20)),
+        );
+    }
+    false
+}
+
+fn tree_view(agent: &AgentId, p: m::TreeViewParams) -> Rpc<m::TreeViewResult> {
+    // 0 = no limit, on request only; the default keeps a typical page view small for model context.
+    let budget = p.budget_bytes.unwrap_or(DEFAULT_TREE_BUDGET);
+    let arg = match &p.find {
+        Some(find) => json!({ "budget": budget, "find": find }),
+        None => json!(budget),
+    };
+    let still_changing = !p.now && settle_young(agent, &p.page);
+    calltrace::mark("young");
+    let mut view: m::TreeViewResult = helper(agent, &p.page, "view", arg)?;
+    view.still_changing = still_changing;
+    view.notes = crate::notes::list(&agent.0, Some(&page_info(agent, &p.page)?.url));
+    view.challenge = open_challenge(&p.page);
+    attach_note_refs(agent, &p.page, &mut view);
+    // A part of the page: no delta, and not the base of the next one.
+    if p.find.is_some() {
+        return Ok(view);
+    }
+    let key = (agent.0.clone(), p.page.clone());
+    let mut last = LAST_VIEW.lock().unwrap_or_else(|e| e.into_inner());
+    // A delta only within one document: another one's elements are all new (its refs are), so it would list them
+    // all and every old one as removed.
+    let doc = |s: &StateToken| s.0.split('.').next().unwrap_or_default().to_string();
+    let base = last
+        .get(&key)
+        .filter(|(state, _)| Some(state) == p.since.as_ref() && doc(state) == doc(&view.state))
+        .map(|(_, nodes)| nodes);
+    let mut delta = base.map(|old| pw_protocol::delta::diff(old, &view.nodes));
+    let mut floors = BASE_FLOOR.lock().unwrap_or_else(|e| e.into_inner());
+    // What was there already but outside the base's byte budget: not new (`outside_base`).
+    if let (Some(d), Some(old), Some(floor)) = (delta.as_mut(), base, floors.get(&key)) {
+        let known: std::collections::HashSet<u32> = old.iter().map(|n| n.node.0).collect();
+        d.outside_base = d
+            .upserted
+            .iter()
+            .filter(|n| !known.contains(&n.node.0) && n.node.0 < *floor)
+            .map(|n| n.node)
+            .collect();
+    }
+    if !p.peek {
+        last.insert(key.clone(), (view.state.clone(), view.nodes.clone()));
+        floors.insert(key, ref_floor(&p.page));
+    }
+    drop(floors);
+    if let Some(delta) = delta {
+        view.nodes.clear();
+        view.delta = Some(delta);
+    }
+    Ok(view)
+}
+
+/// Drops what the server keeps per page (last view, note counters) when the page closes, however it closes.
+pub fn forget_page(agent: &str, page: &PageId) {
+    if let Ok(mut calls) = IN_CALL.lock()
+        && calls.get(page).is_some_and(|c| c.0 == 0)
+    {
+        calls.remove(page);
+    }
+    if let Ok(mut last) = LAST_VIEW.lock() {
+        last.remove(&(agent.to_owned(), page.clone()));
+    }
+    if let Ok(mut floors) = BASE_FLOOR.lock() {
+        floors.remove(&(agent.to_owned(), page.clone()));
+    }
+    if let Ok(mut floors) = REF_FLOORS.lock() {
+        floors.remove(page);
+    }
+    if let Ok(mut commits) = COMMITS.lock() {
+        commits.remove(page);
+    }
+    if let Ok(mut counts) = NOTE_COUNT.lock() {
+        counts.retain(|(a, _, p, _), _| !(a == agent && p == page));
+    }
+    // A check on a closed page is over; its handler hears it.
+    let closed = CHALLENGES
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .remove(page);
+    if let Some(h) = closed.and_then(|c| c.handler) {
+        crate::events::publish(
+            &h,
+            page.clone(),
+            "challenge.done",
+            json!({"solved": false, "by": "page.close"}),
+        );
+    }
+}
+
+fn tree_extract(agent: &AgentId, p: m::TreeExtractParams) -> Rpc<m::TreeExtractResult> {
+    let max = p.max_items.unwrap_or(50).clamp(1, 500);
+    let arg = json!({ "kinds": p.kinds, "target": p.target.as_ref().map(target_json), "max": max });
+    let mut r: m::TreeExtractResult = helper(agent, &p.page, "extract", arg)?;
+    r.state = state_of(agent, &p.page)?;
+    Ok(r)
+}
+
+fn tree_read(agent: &AgentId, p: m::TreeReadParams) -> Rpc<m::TreeReadResult> {
+    #[derive(serde::Deserialize)]
+    struct Read {
+        text: String,
+    }
+    let op = match p.format {
+        m::ReadFormat::Text => "read",
+        m::ReadFormat::Markdown => "markdown",
+    };
+    let still_changing = !p.now && settle_young(agent, &p.page);
+    calltrace::mark("young");
+    let mut text = match helper::<Read>(agent, &p.page, op, Value::Null) {
+        Ok(read) => read.text,
+        Err(e) if is_no_scripts(&e) => document_text(agent, &p.page)?,
+        Err(e) => return Err(e),
+    };
+    let markdown = p.format == m::ReadFormat::Markdown;
+    let mut outline = Vec::new();
+    let found = match p.find.as_deref() {
+        None => None,
+        Some(words) => {
+            let mut f = pw_core::page_text::find(&text, words, markdown);
+            let mut whole_text = false;
+            if f.parts == 0 && markdown {
+                // Markdown keeps the main content: what only a menu, a footer or a sidebar says is in the whole
+                // visible text.
+                if let Ok(all) = helper::<Read>(agent, &p.page, "read", Value::Null) {
+                    let in_all = pw_core::page_text::find(&all.text, words, false);
+                    if in_all.parts > 0 {
+                        f = in_all;
+                        whole_text = true;
+                    }
+                }
+                if f.parts == 0 {
+                    outline = pw_core::page_text::outline(&text, 0);
+                }
+            }
+            text = f.text;
+            Some(m::ReadFound {
+                parts: f.parts as u32,
+                partial: f.partial,
+                missing: f.missing,
+                whole_text,
+            })
+        }
+    };
+    let bytes = text.len() as u64;
+    let blob = match p.max_bytes {
+        Some(max) if bytes > max => {
+            let mut cut = max as usize;
+            while !text.is_char_boundary(cut) {
+                cut -= 1;
+            }
+            if found.is_none() && markdown {
+                outline = pw_core::page_text::outline(&text, cut);
+            }
+            text.truncate(cut);
+            // Blob storage arrives with the journal; report the size so the client knows it was cut.
+            Some(pw_protocol::types::BlobRef {
+                blob: String::new(),
+                bytes,
+                media_type: match p.format {
+                    m::ReadFormat::Text => "text/plain",
+                    m::ReadFormat::Markdown => "text/markdown",
+                }
+                .into(),
+                preview: None,
+            })
+        }
+        _ => None,
+    };
+    Ok(m::TreeReadResult {
+        state: state_of(agent, &p.page)?,
+        text,
+        blob,
+        found,
+        outline,
+        still_changing,
+    })
+}
+
+/// The text of a page that runs no scripts, from the document's own bytes: text types only (an image or a PDF
+/// has none to give; `screenshot` shows it).
+fn document_text(agent: &AgentId, page: &PageId) -> Rpc<String> {
+    let (a, p) = (agent.clone(), page.clone());
+    let (mime, bytes) = on_main_async(Duration::from_secs(15), move |_, tx| {
+        match live_page(&a, &p) {
+            Ok(page) => page.0.main_resource(move |r| {
+                let _ = tx.send(r.ok_or_else(|| {
+                    RpcError::new(
+                        ErrorKind::EngineCrashed,
+                        "WebKit gave no copy of the document",
+                    )
+                }));
+            }),
+            Err(e) => {
+                let _ = tx.send(Err(e));
+            }
+        }
+    })?;
+    let textual = mime.starts_with("text/")
+        || ["json", "xml", "javascript"]
+            .iter()
+            .any(|t| mime.contains(t));
+    if !textual {
+        return Err(no_scripts().with("mime", mime));
+    }
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+// ── act.* ───────────────────────────────────────────────────────────────────────────────────────────────────────
+
+#[derive(serde::Deserialize)]
+struct Located {
+    #[serde(rename = "ref")]
+    node: u32,
+    x: f64,
+    y: f64,
+    /// The settle baseline, when asked for (`locateMarked`), and the document it was taken in.
+    #[serde(default)]
+    mark: Option<u64>,
+    #[serde(default, rename = "markDoc")]
+    mark_doc: u64,
+    #[serde(default, rename = "markRaw")]
+    mark_raw: u64,
+    #[serde(default)]
+    desc: Option<Desc>,
+}
+
+/// The element an action acted on, as the page named it right before (`descOf` in control.js): the journal's
+/// `target_desc` when the agent's last view doesn't have it (the ref came in an action's answer, or the element is
+/// gone after the action).
+#[derive(serde::Deserialize, Clone)]
+struct Desc {
+    role: String,
+    name: String,
+}
+
+thread_local! {
+    static ACT_DESC: std::cell::RefCell<Option<Desc>> = const { std::cell::RefCell::new(None) };
+    /// Set by a mouse action for its `action` frame: its `locate` call takes the settle baseline too (one page
+    /// round trip fewer, T2-ACT).
+    static MARK_IN_ACT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// The baseline that call took.
+    static ACT_MARK: std::cell::Cell<Option<Mark>> = const { std::cell::Cell::new(None) };
+}
+
+#[derive(serde::Deserialize)]
+struct Filled {
+    #[serde(rename = "ref")]
+    node: u32,
+}
+
+/// What we compare before and after an action to report its effects.
+struct Before {
+    url: String,
+    /// The agent's own pages before the action.
+    pages: Vec<PageId>,
+    /// The event bus position: the action's events come after it.
+    events_from: u64,
+    /// Settle baseline.
+    mark: Mark,
+    /// The baseline comes from the action itself (`locateMarked`), not from `activity_mark`.
+    mark_in_act: bool,
+    grace: Duration,
+}
+
+fn before(agent: &AgentId, page: &PageId, grace: Duration, mark_in_act: bool) -> Rpc<Before> {
+    let mark = if mark_in_act {
+        Mark::default()
+    } else {
+        activity_mark(agent, page)
+    };
+    let (a, p) = (agent.clone(), page.clone());
+    on_main(move |_| {
+        let url = owned(&a, &p)?.url().map_err(|_| busy())?;
+        Ok(Before {
+            url,
+            pages: crate::pages::ids_of(&a.0).map_err(|_| busy())?,
+            events_from: crate::events::head(),
+            mark,
+            mark_in_act,
+            grace,
+        })
+    })
+}
+
+/// Waits for the page to settle (not loading, for a quiet moment), then reports what changed.
+/// The settle quiet window: no navigation loading, no structural DOM change and no finished network
+/// resource for this long. `PUROWSER_SETTLE_QUIET_MS` overrides it (0 = loading only, the earlier rule).
+fn settle_quiet() -> Duration {
+    std::env::var("PUROWSER_SETTLE_QUIET_MS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .map(Duration::from_millis)
+        .unwrap_or(SETTLE_QUIET)
+}
+
+/// How long to wait for the first sign of a reaction (a DOM change or a finished request) before counting
+/// quiet time: a click that starts a fetch changes nothing until the server answers. Override with
+/// `PUROWSER_SETTLE_GRACE_MS`.
+fn grace_override() -> Option<Duration> {
+    std::env::var("PUROWSER_SETTLE_GRACE_MS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .map(Duration::from_millis)
+}
+
+/// The first-reaction grace by action kind: actions that may start a request get the full grace, typing a
+/// short one (autocomplete debounces), focus / hover / scroll none.
+fn grace_for(kind: Option<NoteAction>) -> Duration {
+    match kind {
+        Some(
+            NoteAction::Click
+            | NoteAction::Press
+            | NoteAction::Check
+            | NoteAction::Select
+            | NoteAction::Upload,
+        ) => SETTLE_GRACE,
+        Some(NoteAction::Navigate) => SETTLE_GRACE,
+        Some(NoteAction::Type | NoteAction::Fill) => SETTLE_GRACE_TYPING,
+        None => Duration::ZERO,
+    }
+}
+
+#[derive(serde::Deserialize, Default, Clone, Copy)]
+struct Mark {
+    count: u64,
+    /// Every change counted, hot nodes too: whether anything changed at all.
+    #[serde(default)]
+    raw: u64,
+    /// The document the count is of (0: unknown).
+    #[serde(default)]
+    doc: u64,
+}
+
+/// Right before an action: the activity baseline (and which nodes are "hot"). Best effort.
+fn activity_mark(agent: &AgentId, page: &PageId) -> Mark {
+    if settle_quiet().is_zero() {
+        return Mark::default();
+    }
+    helper::<Mark>(agent, page, "activityMark", Value::Null).unwrap_or_default()
+}
+
+/// Waits for the page to settle; returns what changed, how long it took, and the page's state token as the loop
+/// last saw it (`None`: get it with `state_of`).
+fn settle(
+    agent: &AgentId,
+    page: &PageId,
+    b: Before,
+    start: Instant,
+) -> Rpc<(m::Effects, u64, Option<StateToken>)> {
+    let mark = b.mark;
+    let quiet = settle_quiet();
+    let grace = grace_override().unwrap_or(b.grace);
+    let mut quiet_since: Option<Instant> = None;
+    let mut state = None;
+    // Whether the document changed since the mark: else nothing new can show, and that isn't asked.
+    let mut changed = false;
+    loop {
+        if !quiet.is_zero() && start.elapsed() < SETTLE_MAX {
+            #[derive(serde::Deserialize)]
+            struct Since {
+                dom: u64,
+                net: u64,
+                count: u64,
+                #[serde(default)]
+                raw: u64,
+                #[serde(default)]
+                doc: u64,
+                state: Option<StateToken>,
+            }
+            let loading = {
+                let (a, p) = (agent.clone(), page.clone());
+                on_main(move |_| {
+                    Ok(live_page(&a, &p)
+                        .map(|pg| pg.0.is_loading())
+                        .unwrap_or(false))
+                })?
+            };
+            // Asked again rather than waited on: a call made as the document is replaced can answer only much later
+            // (15 s, once in ~700 calls), past SETTLE_MAX. A late answer never counts as quiet.
+            let wait = SETTLE_MAX
+                .saturating_sub(start.elapsed())
+                .min(SETTLE_ASK_MAX);
+            let since =
+                helper_for::<Since>(agent, page, "activitySince", json!({ "state": true }), wait);
+            state = since.as_ref().ok().and_then(|s| s.state.clone());
+            if let Ok(s) = &since {
+                changed = changed || s.raw > mark.raw || s.doc != mark.doc;
+            }
+            match since {
+                // Nothing has reacted yet: give the page its grace period before calling it quiet. A new document
+                // (the action navigated) has reacted, though its own count starts again from nothing; it settles
+                // as any load does, not loaded and quiet.
+                Ok(s)
+                    if s.count <= mark.count
+                        && (mark.doc == 0 || s.doc == mark.doc)
+                        && start.elapsed() < grace => {}
+                Ok(s) if !loading && s.dom.min(s.net) >= quiet.as_millis() as u64 => break,
+                // Dialog open or a new document mid-navigation: nothing more to learn by waiting here.
+                Err(e) if is_dialog(&e) => break,
+                _ => {}
+            }
+            std::thread::sleep(Duration::from_millis(25));
+            continue;
+        }
+        let (a, p) = (agent.clone(), page.clone());
+        let loading = on_main(move |_| {
+            Ok(live_page(&a, &p)
+                .map(|pg| pg.0.is_loading())
+                .unwrap_or(false))
+        })?;
+        match (loading, quiet_since) {
+            (true, _) => quiet_since = None,
+            (false, None) => quiet_since = Some(Instant::now()),
+            (false, Some(t)) if t.elapsed() >= Duration::from_millis(150) => break,
+            _ => {}
+        }
+        if start.elapsed() > SETTLE_MAX {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    calltrace::mark("settle");
+    // What the action made the page show (images, lines in live regions), against the mark taken before it.
+    #[derive(serde::Deserialize, Default)]
+    struct Shown {
+        #[serde(default)]
+        images: Vec<String>,
+        #[serde(default)]
+        said: Vec<String>,
+    }
+    let shown = if mark.doc != 0 && changed {
+        helper_for::<Shown>(agent, page, "contentSince", Value::Null, SETTLE_ASK_MAX)
+            .unwrap_or_default()
+    } else {
+        Shown::default()
+    };
+    let (a, p) = (agent.clone(), page.clone());
+    let effects = on_main(move |_| {
+        let page = existing(&p)?;
+        let url = page.url().map_err(|_| busy())?;
+        let dialogs = page
+            .pending_dialog()
+            .map_err(|_| busy())?
+            .map(|(kind, message, _)| vec![format!("{kind}: {message}")])
+            .unwrap_or_default();
+        let pages = crate::pages::ids_of(&a.0)
+            .map_err(|_| busy())?
+            .into_iter()
+            .filter(|id| !b.pages.contains(id))
+            .collect();
+        // Another address (a route change within the page: a chat opened) shows that view's content, old messages
+        // and all: not what the action made appear.
+        let nav = (url != b.url).then_some(url);
+        // A file chooser the action opened (an upload answers its own before settling): cancelled, so it doesn't
+        // sit held for the tab, and said, so the files go in with an upload.
+        let file_chooser = match owned(&a, &p).ok() {
+            Some(found) if found.pending_files().map_err(|_| busy())?.is_some() => {
+                let _ = found.answer_files(&[]);
+                true
+            }
+            _ => false,
+        };
+        let (images, said) = if nav.is_some() {
+            (Vec::new(), Vec::new())
+        } else {
+            (shown.images, shown.said)
+        };
+        Ok(m::Effects {
+            nav,
+            pages,
+            dialogs,
+            images,
+            said,
+            file_chooser,
+            blocked_ui: {
+                crate::native_ui::keep_users_clipboard();
+                crate::native_ui::take_blocked()
+            },
+            ..Default::default()
+        })
+    })?;
+    // An action that loaded another page answers once that page is usable, as a navigation does: settling ends at
+    // `SETTLE_MAX`, and a heavy page may not even be parsed by then (its view came back empty, a read failed).
+    if effects.nav.is_some() {
+        let (a, p) = (agent.clone(), page.clone());
+        let loading = on_main(move |_| {
+            Ok(live_page(&a, &p)
+                .map(|pg| pg.0.is_loading())
+                .unwrap_or(false))
+        })?;
+        if loading {
+            let _ = wait_loaded(agent, page, NAV_TIMEOUT).and_then(|_| wait_ready(agent, page));
+            state = None;
+        }
+    }
+    let settled_ms = start.elapsed().as_millis() as u64;
+    Ok((effects, settled_ms, state))
+}
+
+/// Adds what the bus and the proxy saw during the action to its effects (D-10: by time window).
+fn report(agent: &AgentId, page: &PageId, action: &ActionId, since: u64, effects: &mut m::Effects) {
+    const SHOWN: usize = 20;
+    let mine = |p: &Option<PageId>| {
+        p.as_ref()
+            .is_some_and(|p| p == page || effects.pages.contains(p))
+    };
+    let events = crate::events::poll(&agent.0, since, None, 1000, Duration::ZERO).events;
+    let mut downloads = vec![];
+    let mut errors = vec![];
+    for e in events.iter().filter(|e| mine(&e.page)) {
+        let text = |k: &str| {
+            e.data
+                .get(k)
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string()
+        };
+        match e.kind.as_str() {
+            "download.start" => {
+                let path = text("path");
+                downloads.push(path.rsplit('/').next().unwrap_or(&path).to_string());
+            }
+            "page.error" => errors.push(format!("{}: {}", text("url"), text("message"))),
+            "page.crash" => errors.push(match memory_stopped(page) {
+                Some(e) => e.message,
+                None => "the page's content process crashed".into(),
+            }),
+            _ => {}
+        }
+    }
+    effects.downloads.extend(downloads);
+    effects.errors.extend(errors);
+    if let Ok(proxy) = net() {
+        let sent = proxy.list(
+            0,
+            5000,
+            pw_net::View::Agent,
+            |a| a.action.as_ref() == Some(action) && crate::net::may_see(&agent.0, a),
+            None,
+            None,
+        );
+        effects.requests_more = sent.len().saturating_sub(SHOWN) as u32;
+        effects.requests = sent
+            .iter()
+            .take(SHOWN)
+            .map(|x| {
+                let status = x.status.map_or("…".to_string(), |s| s.to_string());
+                format!("{} {} {status}", x.method, x.url)
+            })
+            .collect();
+    }
+}
+
+fn action_id() -> ActionId {
+    ActionId(format!("a{}", NEXT_ACTION.fetch_add(1, Ordering::Relaxed)))
+}
+
+/// The common action frame: state check, effect baseline, the action itself (returns the node it acted on), settle,
+/// result.
+fn action(
+    agent: &AgentId,
+    page: &PageId,
+    expect: Option<&StateToken>,
+    trusted: bool,
+    notes: Option<(NoteAction, Option<&Target>)>,
+    act: impl FnOnce() -> Rpc<Option<u32>>,
+) -> Rpc<m::ActionResult> {
+    // Read (and cleared) first: an early return mustn't leave it to the next action.
+    let mark_in_act = MARK_IN_ACT.with(|m| m.replace(false));
+    ACT_MARK.with(|m| m.set(None));
+    ACT_DESC.with(|d| *d.borrow_mut() = None);
+    not_taken_over(agent, page)?;
+    check_state(agent, page, expect)?;
+    let applied = match notes {
+        Some((kind, target)) => apply_notes(agent, page, kind, target)?,
+        None => Vec::new(),
+    };
+    let mut b = before(
+        agent,
+        page,
+        grace_for(notes.map(|(kind, _)| kind)),
+        mark_in_act,
+    )?;
+    let events_from = b.events_from;
+    let start = Instant::now();
+    let id = action_id();
+    crate::net::action_started(page, &id);
+    calltrace::mark("act_start");
+    crate::native_ui::clear_blocked();
+    let acted = act();
+    if b.mark_in_act {
+        b.mark = ACT_MARK.with(|m| m.take()).unwrap_or_default();
+    }
+    calltrace::mark("act");
+    let settled = acted.and_then(|node| {
+        record_notes(agent, page, &applied);
+        Ok((node, settle(agent, page, b, start)?))
+    });
+    crate::net::action_ended(page);
+    let (node, (mut effects, settled_ms, settled_state)) = settled?;
+    report(agent, page, &id, events_from, &mut effects);
+    let state = settled_state
+        .map(Ok)
+        .unwrap_or_else(|| state_of(agent, page))
+        .unwrap_or(StateToken(String::new()));
+    Ok(m::ActionResult {
+        action: id,
+        state,
+        settled_ms,
+        trusted,
+        resolved: node.filter(|n| *n != 0).map(pw_protocol::types::NodeRef),
+        effects,
+        applied_notes: applied,
+    })
+}
+
+// ── Site data export / import ─────────────────────────────────────────────────────────────────────────
+
+fn key_from(b64: &str) -> Rpc<[u8; 32]> {
+    use base64::Engine as _;
+    base64::engine::general_purpose::STANDARD
+        .decode(b64.trim())
+        .ok()
+        .and_then(|k| <[u8; 32]>::try_from(k).ok())
+        .ok_or_else(|| RpcError::new(ErrorKind::InvalidRequest, "key: 32 bytes in base64"))
+}
+
+fn counts(c: crate::site_data::Counts) -> m::SessionDataCounts {
+    m::SessionDataCounts {
+        cookies: c.cookies,
+        origins: c.origins,
+        records: c.records,
+        partial: c.partial,
+    }
+}
+
+/// In the user's browser, their sign-ins leave (or arrive) only with their yes; a headless session is the agents'.
+fn data_consent(
+    agent: &AgentId,
+    kind: crate::pages::RequestKind,
+    timeout_ms: Option<u64>,
+) -> Rpc<()> {
+    match crate::approvals::answer(kind.approval()) {
+        Answer::Refuse => Err(refused(kind.approval())),
+        Answer::Allow => Ok(()),
+        // Asked in the browser window; a headless session has no one to ask, and its data is its agents'.
+        Answer::Ask => {
+            if !crate::app::headless() {
+                ask_user(agent, kind, timeout_ms)?;
+            }
+            Ok(())
+        }
+    }
+}
+
+/// `forbidden`: the user's setting refuses this kind of request (D-42).
+fn refused(a: pw_core::approvals::Approval) -> RpcError {
+    RpcError::new(
+        ErrorKind::Forbidden,
+        format!(
+            "the user's settings refuse this (`{}`: refuse). Don't retry; they can change it in Settings → Agent \
+             Approvals, or with `pw approval {} ask`",
+            a.name(),
+            a.name()
+        ),
+    )
+}
+
+/// The user's leave for `agent` to sign in to `site` with a shared sign-in or the user's: their setting (D-42), else
+/// a grant, else asked (headless: `forbidden`, the grant comes from `pw credential-grant`).
+fn sign_in_leave(agent: &AgentId, site: &str, timeout_ms: Option<u64>) -> Rpc<()> {
+    match crate::approvals::answer(pw_core::approvals::Approval::SignIn) {
+        Answer::Refuse => Err(refused(pw_core::approvals::Approval::SignIn)),
+        Answer::Allow => Ok(()),
+        Answer::Ask if crate::credentials::granted(&agent.0, site) => Ok(()),
+        Answer::Ask if crate::app::headless() => Err(RpcError::new(
+            ErrorKind::Forbidden,
+            format!(
+                "the user hasn't let you sign in to {site}; they can with `pw credential-grant {} {site}`",
+                agent.0
+            ),
+        )),
+        Answer::Ask => ask_user(
+            agent,
+            crate::pages::RequestKind::SignIn(site.to_string()),
+            timeout_ms,
+        )
+        .map(|_| ()),
+    }
+}
+
+fn session_export(agent: &AgentId, p: m::SessionExportParams) -> Rpc<m::SessionExportResult> {
+    use base64::Engine as _;
+    let key = match &p.key {
+        Some(k) => key_from(k)?,
+        None => {
+            crate::site_data::new_key().map_err(|e| RpcError::new(ErrorKind::EngineCrashed, e))?
+        }
+    };
+    data_consent(agent, crate::pages::RequestKind::ExportData, p.timeout_ms)?;
+    let (blob, c) =
+        crate::site_data::export(&key).map_err(|e| RpcError::new(ErrorKind::EngineCrashed, e))?;
+    let b64 = base64::engine::general_purpose::STANDARD;
+    Ok(m::SessionExportResult {
+        blob: b64.encode(blob),
+        key: b64.encode(key),
+        counts: counts(c),
+    })
+}
+
+fn session_import(agent: &AgentId, p: m::SessionImportParams) -> Rpc<m::SessionDataCounts> {
+    use base64::Engine as _;
+    let key = key_from(&p.key)?;
+    let blob = base64::engine::general_purpose::STANDARD
+        .decode(p.blob.trim())
+        .map_err(|_| RpcError::new(ErrorKind::InvalidRequest, "blob: base64"))?;
+    data_consent(agent, crate::pages::RequestKind::ImportData, p.timeout_ms)?;
+    crate::site_data::import(&key, &blob)
+        .map(counts)
+        .map_err(|e| RpcError::new(ErrorKind::InvalidRequest, e))
+}
+
+// ── Network ──────────────────────────────────────────────────────────────────────────────────────────
+
+fn net() -> Rpc<&'static pw_net::Proxy> {
+    crate::net::proxy().ok_or_else(|| {
+        RpcError::new(
+            ErrorKind::Unsupported,
+            "network capture isn't running (needs macOS 14; see the log)",
+        )
+        .with("capability", "net")
+    })
+}
+
+/// An exchange the agent may see; any other id is "no such exchange" (never `forbidden`: other pages' traffic isn't revealed).
+fn visible_exchange(agent: &AgentId, id: u64) -> Rpc<pw_net::Attribution> {
+    net()?
+        .attribution(id)
+        .filter(|a| crate::net::may_see(&agent.0, a))
+        .ok_or_else(|| RpcError::new(ErrorKind::InvalidRequest, format!("no exchange {id}")))
+}
+
+fn net_list(agent: &AgentId, p: m::NetListParams) -> Rpc<m::NetListResult> {
+    let limit = p.limit.unwrap_or(200).clamp(1, 1000) as usize;
+    let page = p.page.clone();
+    let exchanges = net()?.list(
+        p.since,
+        limit,
+        pw_net::View::Agent,
+        |a| {
+            crate::net::may_see(&agent.0, a)
+                && page.as_ref().is_none_or(|pg| a.page.as_ref() == Some(pg))
+        },
+        p.url.as_deref(),
+        p.state,
+    );
+    let next = exchanges.last().map_or(p.since, |e| e.id);
+    Ok(m::NetListResult { exchanges, next })
+}
+
+fn net_get(agent: &AgentId, p: m::NetGetParams) -> Rpc<pw_protocol::net::Exchange> {
+    visible_exchange(agent, p.id)?;
+    net()?
+        .get(p.id, p.bodies.unwrap_or(true), pw_net::View::Agent)
+        .ok_or_else(|| RpcError::new(ErrorKind::InvalidRequest, format!("no exchange {}", p.id)))
+}
+
+fn net_config(agent: &AgentId, p: m::NetConfigParams) -> Rpc<m::NetConfigResult> {
+    let proxy = net()?;
+    if let Some(on) = p.decrypt
+        && on != proxy.decrypt()
+    {
+        if on {
+            // The user's own traffic too: their call.
+            data_consent(agent, crate::pages::RequestKind::Decrypt, p.timeout_ms)?;
+        }
+        let _ = on_main(move |_| {
+            crate::net::set_decrypt(on);
+            Ok(())
+        });
+    }
+    if let Some(on) = p.contents
+        && on != crate::net::contents()
+    {
+        if on {
+            data_consent(agent, crate::pages::RequestKind::Contents, p.timeout_ms)?;
+        }
+        crate::net::set_contents(on);
+    }
+    if let Some(on) = p.bodies {
+        proxy.set_bodies(on);
+    }
+    Ok(m::NetConfigResult {
+        decrypt: proxy.decrypt(),
+        contents: crate::net::contents(),
+        bodies: proxy.bodies(),
+        body_limit: proxy.body_limit() as u64,
+        hold_timeout_ms: proxy.hold_timeout().as_millis() as u64,
+        undecryptable: proxy.undecryptable(),
+    })
+}
+
+/// `m` with its secret placeholders resolved for changing exchange `of`, or `forbidden` (D-39).
+fn with_secrets(
+    agent: &AgentId,
+    of: u64,
+    m: pw_protocol::net::Modification,
+) -> Rpc<pw_protocol::net::Modification> {
+    net()?
+        .resolve_placeholders(of, &m, |a| crate::net::may_see(&agent.0, a))
+        .map_err(|e| RpcError::new(ErrorKind::Forbidden, e))
+}
+
+fn net_resolve(agent: &AgentId, mut p: m::NetResolveParams) -> Rpc<m::Empty> {
+    visible_exchange(agent, p.id)?;
+    if let pw_protocol::net::Decision::Continue(m) = &p.decision
+        && let Some(url) = &m.url
+    {
+        // The connection is already open to this server: only the path and query can change.
+        let original = net()?
+            .get(p.id, false, pw_net::View::Agent)
+            .map(|e| e.summary.url);
+        let origin = |u: &str| u.split('/').take(3).collect::<Vec<_>>().join("/");
+        if url.contains("://") && original.as_deref().map(origin) != Some(origin(url)) {
+            return Err(RpcError::new(
+                ErrorKind::InvalidRequest,
+                "a held request can change its path and query, not its server",
+            ));
+        }
+    }
+    if let pw_protocol::net::Decision::Continue(m) = p.decision {
+        p.decision = pw_protocol::net::Decision::Continue(with_secrets(agent, p.id, m)?);
+    }
+    if !net()?.resolve(p.id, p.decision) {
+        return Err(RpcError::new(
+            ErrorKind::InvalidRequest,
+            format!("exchange {} isn't held (any more)", p.id),
+        ));
+    }
+    Ok(m::Empty {})
+}
+
+fn net_replay(agent: &AgentId, p: m::NetReplayParams) -> Rpc<pw_protocol::net::Exchange> {
+    visible_exchange(agent, p.id)?;
+    let timeout = Duration::from_millis(p.timeout_ms.unwrap_or(30_000).clamp(1, 120_000));
+    let modify = p.modify.map(|m| with_secrets(agent, p.id, m)).transpose()?;
+    let id = net()?
+        .replay(p.id, modify, Some(agent.0.clone()), timeout)
+        .map_err(|e| RpcError::new(ErrorKind::InvalidRequest, e))?;
+    net()?
+        .get(id, true, pw_net::View::Agent)
+        .ok_or_else(|| RpcError::new(ErrorKind::InvalidRequest, format!("no exchange {id}")))
+}
+
+/// The most `net.save` writes in one file.
+const SAVE_LIMIT: u64 = 25 << 20;
+
+fn net_save(agent: &AgentId, p: m::NetSaveParams) -> Rpc<m::NetSaveResult> {
+    let timeout = Duration::from_millis(p.timeout_ms.unwrap_or(60_000).clamp(1_000, 300_000));
+    let saved = download(agent, &p.page, p.url, p.name, timeout)?;
+    Ok(m::NetSaveResult {
+        path: saved.path.to_string_lossy().into_owned(),
+        bytes: saved.bytes,
+        mime: saved.mime,
+    })
+}
+
+/// Downloads `url` with the page's session into the agent's folder.
+fn download(
+    agent: &AgentId,
+    page: &PageId,
+    url: String,
+    name: Option<String>,
+    timeout: Duration,
+) -> Rpc<crate::requests::Saved> {
+    if !(url.starts_with("https://") || url.starts_with("http://")) {
+        return Err(RpcError::new(
+            ErrorKind::InvalidRequest,
+            format!("not an http(s) URL: {url}"),
+        ));
+    }
+    let dir = crate::requests::agent_assets_dir(&agent.0);
+    let (a, pg) = (agent.clone(), page.clone());
+    on_main_async(timeout, move |_, tx| match live_page(&a, &pg) {
+        Ok(page) => page.0.save_url(
+            &url,
+            crate::requests::SaveTo {
+                dir,
+                name,
+                limit: SAVE_LIMIT,
+                done: Box::new(move |r| {
+                    let _ = tx.send(r.map_err(|e| {
+                        RpcError::new(ErrorKind::NavFailed, format!("the download failed: {e}"))
+                    }));
+                }),
+            },
+        ),
+        Err(e) => {
+            let _ = tx.send(Err(e));
+        }
+    })
+}
+
+/// Each agent's own clipboard (`act.copy_image` / `act.paste`): the file last copied and its type. Never the
+/// user's pasteboard, which an agent writing to would overwrite under them.
+static CLIPBOARDS: std::sync::LazyLock<
+    std::sync::Mutex<std::collections::HashMap<String, (PathBuf, String)>>,
+> = std::sync::LazyLock::new(Default::default);
+
+/// The most `act.paste` hands a page (it goes in as base64).
+const PASTE_LIMIT: u64 = 15 << 20;
+
+fn act_copy_image(agent: &AgentId, p: m::ActCopyImageParams) -> Rpc<m::ActCopyImageResult> {
+    not_taken_over(agent, &p.page)?;
+    #[derive(serde::Deserialize)]
+    struct Image {
+        src: String,
+    }
+    let src = match (&p.url, &p.target) {
+        (Some(url), _) => url.clone(),
+        (None, Some(t)) => helper::<Image>(agent, &p.page, "imageOf", target_json(t))?.src,
+        (None, None) => {
+            return Err(RpcError::new(
+                ErrorKind::InvalidRequest,
+                "give the image (`target`) or its `url`",
+            ));
+        }
+    };
+    let (path, bytes, mime) = if let Some(inline) = src.strip_prefix("data:") {
+        // An inline image: its bytes are in the address.
+        use base64::Engine as _;
+        let (head, data) = inline.split_once(',').unwrap_or(("", inline));
+        let mime = head.trim_end_matches(";base64").to_string();
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(data)
+            .map_err(|_| {
+                RpcError::new(
+                    ErrorKind::NotActionable,
+                    "an inline image that isn't base64",
+                )
+            })?;
+        let ext = mime
+            .rsplit('/')
+            .next()
+            .unwrap_or("bin")
+            .replace("svg+xml", "svg");
+        let dir = crate::requests::agent_assets_dir(&agent.0);
+        std::fs::create_dir_all(&dir).map_err(|e| {
+            RpcError::new(ErrorKind::EngineCrashed, format!("{}: {e}", dir.display()))
+        })?;
+        let path = crate::requests::unique_path(&dir, &format!("image.{ext}"));
+        std::fs::write(&path, &bytes).map_err(|e| {
+            RpcError::new(ErrorKind::EngineCrashed, format!("{}: {e}", path.display()))
+        })?;
+        (path, bytes.len() as u64, mime)
+    } else {
+        let saved = download(agent, &p.page, src.clone(), None, Duration::from_secs(60))?;
+        (saved.path, saved.bytes, saved.mime)
+    };
+    if !mime.is_empty() && !mime.starts_with("image/") {
+        return Err(RpcError::new(
+            ErrorKind::NotActionable,
+            format!("that address gave {mime}, not an image"),
+        ));
+    }
+    CLIPBOARDS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(agent.0.clone(), (path.clone(), mime.clone()));
+    Ok(m::ActCopyImageResult {
+        path: path.to_string_lossy().into_owned(),
+        bytes,
+        mime,
+        src,
+    })
+}
+
+/// `act.paste` through the Mac clipboard, when the user allows it: the image goes on it just for the paste,
+/// WebKit's own Paste puts it in (trusted), and what the user had is put back.
+fn paste_native(
+    agent: &AgentId,
+    p: &m::ActPasteParams,
+    data: Vec<u8>,
+    mime: String,
+) -> Rpc<m::ActionResult> {
+    if !crate::clipboard::allowed() {
+        return Err(RpcError::new(
+            ErrorKind::Forbidden,
+            "the user hasn't let agents use the Mac clipboard (Purowser menu); paste without `clipboard: system`",
+        ));
+    }
+    #[derive(serde::Deserialize)]
+    struct Focused {
+        #[serde(rename = "ref")]
+        node: u32,
+    }
+    action(
+        agent,
+        &p.page,
+        p.meta.expect_state.as_ref(),
+        true,
+        None,
+        || {
+            let node = match &p.target {
+                Some(t) => Some(helper::<Focused>(agent, &p.page, "focus", target_json(t))?.node),
+                None => None,
+            };
+            let (a, pg) = (agent.clone(), p.page.clone());
+            on_main(move |_| {
+                let page = live_page(&a, &pg)?;
+                crate::clipboard::put_image(&data, &mime)
+                    .map_err(|e| RpcError::new(ErrorKind::NotActionable, e))?;
+                page.0.paste_native();
+                Ok(())
+            })?;
+            // The page reads the clipboard while it handles the paste; give it that time before putting the user's
+            // content back.
+            std::thread::sleep(Duration::from_millis(1500));
+            let _ = on_main(|_| {
+                crate::clipboard::restore();
+                Ok(())
+            });
+            Ok(node)
+        },
+    )
+}
+
+fn act_paste(agent: &AgentId, p: m::ActPasteParams) -> Rpc<m::ActionResult> {
+    assistant_field_guard(agent, &p.page, p.target.as_ref())?;
+    let (path, mime) = CLIPBOARDS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&agent.0)
+        .cloned()
+        .ok_or_else(|| {
+            RpcError::new(
+                ErrorKind::InvalidRequest,
+                "nothing copied yet: act.copy_image first",
+            )
+        })?;
+    let data = std::fs::read(&path).map_err(|e| {
+        RpcError::new(
+            ErrorKind::InvalidRequest,
+            format!("the copy is gone ({}): {e}", path.display()),
+        )
+    })?;
+    if data.len() as u64 > PASTE_LIMIT {
+        return Err(RpcError::new(
+            ErrorKind::LimitExceeded,
+            format!(
+                "{} bytes is over the {PASTE_LIMIT}-byte paste limit: upload the file instead",
+                data.len()
+            ),
+        ));
+    }
+    if p.clipboard == Some(m::ClipboardKind::System) {
+        return paste_native(agent, &p, data, mime);
+    }
+    use base64::Engine as _;
+    let arg = json!({
+        "target": p.target.as_ref().map(target_json),
+        "name": path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
+        "mime": if mime.is_empty() { "application/octet-stream".to_string() } else { mime },
+        "b64": base64::engine::general_purpose::STANDARD.encode(&data),
+    });
+    #[derive(serde::Deserialize)]
+    struct Pasted {
+        #[serde(rename = "ref")]
+        node: u32,
+        #[serde(default)]
+        desc: Option<Desc>,
+    }
+    // As for an upload: the page gets time to show what it took (its preview comes up a moment later).
+    action(
+        agent,
+        &p.page,
+        p.meta.expect_state.as_ref(),
+        false,
+        Some((NoteAction::Upload, p.target.as_ref())),
+        || {
+            let pasted: Pasted = helper(agent, &p.page, "pasteFile", arg)?;
+            ACT_DESC.with(|d| *d.borrow_mut() = pasted.desc);
+            Ok(Some(pasted.node))
+        },
+    )
+}
+
+fn net_send(agent: &AgentId, p: m::NetSendParams) -> Rpc<pw_protocol::net::Exchange> {
+    let timeout = Duration::from_millis(p.timeout_ms.unwrap_or(30_000).clamp(1, 120_000));
+    let id = net()?
+        .send(
+            p.method.as_deref().unwrap_or("GET"),
+            &p.url,
+            &p.headers,
+            p.body.as_deref(),
+            Some(agent.0.clone()),
+            |a| crate::net::may_see(&agent.0, a),
+            timeout,
+        )
+        .map_err(|e| match e {
+            pw_net::SendError::Forbidden(m) => RpcError::new(ErrorKind::Forbidden, m),
+            pw_net::SendError::Invalid(m) => RpcError::new(ErrorKind::InvalidRequest, m),
+        })?;
+    net()?
+        .get(id, true, pw_net::View::Agent)
+        .ok_or_else(|| RpcError::new(ErrorKind::InvalidRequest, format!("no exchange {id}")))
+}
+
+// ── Learned workflows ──────────────────────────────────────────────────────────────────────────────
+
+const WORKFLOW_RUNNER: &str = include_str!("workflow_runner.js");
+
+fn no_workflow(name: &str) -> RpcError {
+    RpcError::new(
+        ErrorKind::InvalidRequest,
+        format!("no workflow `{name}` of yours"),
+    )
+}
+
+fn workflow_error(e: crate::workflows::WorkflowError, name: &str) -> RpcError {
+    match e {
+        crate::workflows::WorkflowError::NotFound => no_workflow(name),
+        crate::workflows::WorkflowError::Full => RpcError::new(
+            ErrorKind::LimitExceeded,
+            format!(
+                "at most {} workflows per agent",
+                crate::workflows::MAX_PER_AGENT
+            ),
+        ),
+        crate::workflows::WorkflowError::Io(e) => RpcError::new(
+            ErrorKind::EngineCrashed,
+            format!("saving workflows failed: {e}"),
+        ),
+    }
+}
+
+// ── Engine-side capture (D-40) ──────────────────────────────────────────────────────────────────────
+
+/// Evaluates `js` in the Web Inspector frontend of the agent's page, attaching it first (never shown). `None` while
+/// the frontend isn't up yet; `unsupported` when this WebKit lacks the SPI.
+fn inspector_eval(agent: &AgentId, page: &PageId, js: String) -> Rpc<Option<String>> {
+    let (a, pg) = (agent.clone(), page.clone());
+    on_main_async(Duration::from_secs(20), move |_, tx| {
+        let unsupported = || {
+            RpcError::new(
+                ErrorKind::Unsupported,
+                "this WebKit can't share its view of the page's network",
+            )
+        };
+        let page = match live_page(&a, &pg) {
+            Ok(p) => p,
+            Err(e) => {
+                let _ = tx.send(Err(e));
+                return;
+            }
+        };
+        let wv = page.0.webview();
+        // SPI: checked at run time; without it, contents stay unavailable rather than anything breaking.
+        let frontend: Option<objc2::rc::Retained<objc2_web_kit::WKWebView>> = unsafe {
+            let has: bool = msg_send![wv, respondsToSelector: objc2::sel!(_inspector)];
+            if !has {
+                let _ = tx.send(Err(unsupported()));
+                return;
+            }
+            let insp: *mut objc2::runtime::AnyObject = msg_send![wv, _inspector];
+            let usable = !insp.is_null() && {
+                let a: bool = msg_send![insp, respondsToSelector: objc2::sel!(connect)];
+                let b: bool = msg_send![insp, respondsToSelector: objc2::sel!(inspectorWebView)];
+                a && b
+            };
+            if !usable {
+                let _ = tx.send(Err(unsupported()));
+                return;
+            }
+            let connected: bool = msg_send![insp, isConnected];
+            if !connected {
+                let _: () = msg_send![insp, connect];
+            }
+            msg_send![insp, inspectorWebView]
+        };
+        let Some(frontend) = frontend else {
+            let _ = tx.send(Ok(None));
+            return;
+        };
+        let done = std::cell::Cell::new(Some(tx));
+        let block = block2::RcBlock::new(
+            move |res: *mut objc2::runtime::AnyObject, err: *mut objc2_foundation::NSError| {
+                let Some(tx) = done.take() else { return };
+                if unsafe { err.as_ref() }.is_some() {
+                    // The frontend's script isn't ready yet.
+                    let _ = tx.send(Ok(None));
+                    return;
+                }
+                let text = unsafe { res.as_ref() }.map(|r| {
+                    let d: objc2::rc::Retained<objc2_foundation::NSString> =
+                        unsafe { msg_send![r, description] };
+                    d.to_string()
+                });
+                let _ = tx.send(Ok(Some(text.unwrap_or_default())));
+            },
+        );
+        unsafe {
+            frontend.evaluateJavaScript_completionHandler(
+                &objc2_foundation::NSString::from_str(&js),
+                Some(&block),
+            )
+        };
+    })
+}
+
+fn inspector_detach(agent: &AgentId, page: &PageId) {
+    let (a, pg) = (agent.clone(), page.clone());
+    let _ = on_main(move |_| {
+        let page = live_page(&a, &pg)?;
+        unsafe {
+            let insp: *mut objc2::runtime::AnyObject = msg_send![page.0.webview(), _inspector];
+            if !insp.is_null() {
+                let _: () = msg_send![insp, close];
+            }
+        }
+        Ok(())
+    });
+}
+
+/// Polls `js` in the frontend until it returns something other than `pending` / not-ready, or `wait` passes.
+fn inspector_poll(agent: &AgentId, page: &PageId, js: &str, wait: Duration) -> Rpc<Option<String>> {
+    let deadline = Instant::now() + wait;
+    loop {
+        match inspector_eval(agent, page, js.to_string())? {
+            Some(v) if v != "pending" && v != "0" && v != "false" => return Ok(Some(v)),
+            _ if Instant::now() > deadline => return Ok(None),
+            _ => std::thread::sleep(Duration::from_millis(200)),
+        }
+    }
+}
+
+/// What the inspector frontend collects: the page's documents, fetches and XHRs with their bodies (text only, ≤ 1 MiB
+/// each, at most 150), into `window.__pwCollected` (JSON) once all bodies are in.
+const INSPECTOR_COLLECT: &str = r#"(() => {
+  window.__pwCollected = 'pending';
+  const arr = (c) => c.items ? [...c.items] : (c.toArray ? c.toArray() : [...c]);
+  const all = [];
+  const walk = (f) => {
+    for (const r of [f.mainResource, ...arr(f.resourceCollection)]) if (r) all.push(r);
+    for (const c of arr(f.childFrameCollection)) walk(c);
+  };
+  walk(WI.networkManager.mainFrame);
+  const wanted = all.filter((r) => r.finished && !r.failed && /document|fetch|xhr/.test(String(r.type))).slice(0, 150);
+  const body = (r) => (r.target && r.target.NetworkAgent
+    ? r.target.NetworkAgent.getResponseBody(r.requestIdentifier).then((b) => b, () => null)
+    : Promise.resolve(null));
+  Promise.all(wanted.map((r) => body(r).then((b) => ({
+    method: r.requestMethod || 'GET', url: r.url, type: String(r.type), status: r.statusCode || null,
+    request_headers: r.requestHeaders || {}, response_headers: r.responseHeaders || {},
+    request_body: typeof r.requestData === 'string' ? r.requestData : null,
+    body: b && !b.base64Encoded && typeof b.body === 'string' && b.body.length <= 1048576 ? b.body : null,
+  })))).then((list) => { window.__pwCollected = JSON.stringify(list); },
+    (e) => { window.__pwCollected = JSON.stringify({error: String(e)}); });
+  return 'started';
+})()"#;
+
+/// Reads the agent page's network data through the engine (D-40, macOS): attaches the inspector (not shown), turns
+/// off what pages could notice (console formatting, `debugger;` pauses), reloads once (it records from attaching on),
+/// records what it saw as exchanges, and detaches. Returns how many exchanges were recorded.
+/// Longest response body `net.fetch` hands back.
+const FETCH_LIMIT: usize = 8_000_000;
+
+/// `net.fetch`: the request goes out from the agent's page through the engine (WebKit's TLS and HTTP stack, so
+/// sites see the browser, not the proxy's client), with the page's cookies; other placeholders are filled in here
+/// and the values never reach the page's own scripts (isolated world).
+fn net_fetch(agent: &AgentId, p: m::NetFetchParams) -> Rpc<m::NetFetchResult> {
+    page_info(agent, &p.page)?;
+    let headers: Vec<_> = p
+        .headers
+        .into_iter()
+        .filter(|h| !h.name.eq_ignore_ascii_case("cookie"))
+        .collect();
+    let resolved = net()?
+        .resolve_template(&p.url, &headers, p.body.as_deref(), |a| {
+            crate::net::may_see(&agent.0, a)
+        })
+        .map_err(|e| RpcError::new(ErrorKind::Forbidden, e))?;
+    let init = json!({
+        "method": p.method.to_ascii_uppercase(),
+        "headers": resolved.set_headers.iter().map(|h| [h.name.clone(), h.value.clone()]).collect::<Vec<_>>(),
+        "body": resolved.body,
+        "credentials": "include",
+        "redirect": "follow",
+    });
+    let url = resolved.url.unwrap_or(p.url);
+    let body = format!(
+        "const init = {init}; if (init.body === null || init.method === 'GET') delete init.body;
+         const r = await fetch({url}, init);
+         const text = await r.text();
+         return JSON.stringify({{ status: r.status, url: r.url, body: text.slice(0, {FETCH_LIMIT}), truncated: text.length > {FETCH_LIMIT} }});",
+        url = json!(url),
+    );
+    let timeout = Duration::from_millis(p.timeout_ms.unwrap_or(30_000).clamp(1_000, 120_000));
+    let text = isolated_for(agent, &p.page, body, timeout).map_err(|e| {
+        RpcError::new(
+            ErrorKind::NavFailed,
+            format!("the page couldn't send it: {}", e.message),
+        )
+    })?;
+    serde_json::from_str(&text)
+        .map_err(|e| RpcError::new(ErrorKind::EngineCrashed, format!("fetch result: {e}")))
+}
+
+/// Whether `url`'s contents come from the engine rather than the proxy: HTTPS the proxy doesn't decrypt.
+fn from_engine(proxy: &pw_net::Proxy, url: &str) -> bool {
+    let Some(rest) = url.strip_prefix("https://") else {
+        return false;
+    };
+    let host = rest.split(['/', '?', ':']).next().unwrap_or_default();
+    !proxy.decrypt() || proxy.undecryptable().iter().any(|h| h == host)
+}
+
+/// `net.capture`: the page reloaded with its traffic recorded, through the engine for a host the proxy tunnels
+/// (D-40: an agent tab, on demand, with decryption granted). A workflow's data step uses it once per session when
+/// the session no longer knows a placeholder's value (after a restart).
+fn net_capture(agent: &AgentId, p: m::NetCaptureParams) -> Rpc<m::NetCaptureResult> {
+    let info = page_info(agent, &p.page)?;
+    let proxy = net()?;
+    if from_engine(proxy, &info.url) {
+        if !crate::net::contents() {
+            return Err(RpcError::new(
+                ErrorKind::Forbidden,
+                "reading network contents is off: turn on `contents` with `net.config` (the user approves it)",
+            ));
+        }
+        let n = capture_through_engine(agent, &p.page)?;
+        return Ok(m::NetCaptureResult {
+            exchanges: n,
+            tunnelled: true,
+        });
+    }
+    let page = p.page.clone();
+    let count = || {
+        proxy
+            .list(
+                0,
+                5_000,
+                pw_net::View::Agent,
+                |a| a.page.as_ref() == Some(&page),
+                None,
+                None,
+            )
+            .len()
+    };
+    let before = count();
+    history_nav(agent, &p.page, "reload")?;
+    Ok(m::NetCaptureResult {
+        exchanges: count().saturating_sub(before),
+        tunnelled: false,
+    })
+}
+
+fn capture_through_engine(agent: &AgentId, page: &PageId) -> Rpc<usize> {
+    #[derive(serde::Deserialize)]
+    struct Seen {
+        method: String,
+        url: String,
+        #[serde(rename = "type")]
+        kind: String,
+        status: Option<u16>,
+        request_headers: std::collections::BTreeMap<String, String>,
+        response_headers: std::collections::BTreeMap<String, String>,
+        request_body: Option<String>,
+        body: Option<String>,
+    }
+    let ready = "typeof WI === 'object' && !!WI.mainTarget && !!WI.networkManager && !!WI.networkManager.mainFrame";
+    let result = (|| {
+        inspector_poll(agent, page, ready, Duration::from_secs(10))?.ok_or_else(|| {
+            RpcError::new(
+                ErrorKind::Timeout,
+                "the engine's network view didn't come up",
+            )
+        })?;
+        inspector_eval(
+            agent,
+            page,
+            "['ConsoleAgent', 'DebuggerAgent'].forEach((a) => { const x = WI.mainTarget[a]; if (x && x.disable) x.disable(); }); 'ok'".into(),
+        )?;
+        history_nav(agent, page, "reload")?;
+        // Pages fetch their data after the load event: wait until the finished requests stop growing (≤ 10 s).
+        let count = "(() => { const arr = (c) => c.items ? [...c.items] : [...c]; let n = 0; \
+            const walk = (f) => { n += arr(f.resourceCollection).filter((r) => r.finished).length; \
+            arr(f.childFrameCollection).forEach(walk); }; walk(WI.networkManager.mainFrame); return 'n' + n; })()";
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let (mut last, mut steady) = (String::new(), 0);
+        while Instant::now() < deadline && steady < 4 {
+            std::thread::sleep(Duration::from_millis(400));
+            let now = inspector_eval(agent, page, count.into())?.unwrap_or_default();
+            if now == last {
+                steady += 1;
+            } else {
+                (last, steady) = (now, 0);
+            }
+        }
+        inspector_eval(agent, page, INSPECTOR_COLLECT.into())?;
+        let json = inspector_poll(agent, page, "window.__pwCollected", Duration::from_secs(20))?
+            .ok_or_else(|| {
+                RpcError::new(ErrorKind::Timeout, "the engine didn't hand over the bodies")
+            })?;
+        let seen: Vec<Seen> = serde_json::from_str(&json).map_err(|e| {
+            RpcError::new(
+                ErrorKind::EngineCrashed,
+                format!("the engine's network data: {e}"),
+            )
+        })?;
+        let proxy = net()?;
+        let who = pw_net::Attribution {
+            page: Some(page.clone()),
+            owner: Some(agent.0.clone()),
+            action: None,
+        };
+        let headers = |m: std::collections::BTreeMap<String, String>| {
+            m.into_iter()
+                .map(|(n, v)| pw_protocol::net::Header::new(n, v))
+                .collect::<Vec<_>>()
+        };
+        let n = seen.len();
+        for s in seen {
+            proxy.record_engine(
+                pw_net::EngineExchange {
+                    method: s.method,
+                    url: s.url,
+                    request_headers: headers(s.request_headers),
+                    request_body: s.request_body.map(String::into_bytes),
+                    status: s.status,
+                    response_headers: headers(s.response_headers),
+                    response_body: s.body.map(String::into_bytes),
+                    resource: Some(s.kind.trim_start_matches("resource-type-").to_string()),
+                },
+                who.clone(),
+            );
+        }
+        Ok(n)
+    })();
+    inspector_detach(agent, page);
+    result
+}
+
+/// `{name}` where an input's value is a path segment or a query value of `url`.
+fn templated(url: &str, inputs: &std::collections::BTreeMap<String, String>) -> String {
+    let (head, query) = url.split_once('?').unwrap_or((url, ""));
+    let head: Vec<String> = head
+        .split('/')
+        .map(
+            |seg| match inputs.iter().find(|(_, v)| !v.is_empty() && *v == seg) {
+                Some((n, _)) => format!("{{{n}}}"),
+                None => seg.to_string(),
+            },
+        )
+        .collect();
+    let query: Vec<String> = query
+        .split('&')
+        .filter(|p| !p.is_empty())
+        .map(|p| match p.split_once('=') {
+            Some((k, v)) => match inputs.iter().find(|(_, x)| !x.is_empty() && *x == v) {
+                Some((n, _)) => format!("{k}={{{n}}}"),
+                None => p.to_string(),
+            },
+            None => p.to_string(),
+        })
+        .collect();
+    if query.is_empty() {
+        head.join("/")
+    } else {
+        format!("{}?{}", head.join("/"), query.join("&"))
+    }
+}
+
+/// What the agent did on its page, from the journal, as steps: each action becomes a `find` of its element (by the
+/// role, name and link the agent's view gave it) and an `act`. Typed text is matched against the caller's inputs
+/// (keyed digests, never the text); text that matches none becomes a new parameter.
+struct Acted {
+    /// The URL the page was opened at.
+    opened: Option<String>,
+    /// The steps open the page themselves (its URL came from another workflow's result).
+    own_open: bool,
+    /// The first entry's journal sequence number, and when it was.
+    first_seq: Option<u64>,
+    first_ts: Option<u64>,
+    steps: Vec<pw_protocol::workflow::Step>,
+    /// Parameters for typed text that matched no input, with the value typed when it is known (a recording).
+    params: Vec<(String, Option<String>)>,
+    notes: Vec<String>,
+}
+
+/// `since_ts`: only actions from then on (a repair: what was done by hand after a run diverged).
+fn steps_from_journal(
+    agent: &AgentId,
+    page: &PageId,
+    inputs: &std::collections::BTreeMap<String, String>,
+    since_ts: Option<u64>,
+    ask: bool,
+) -> Acted {
+    // Page ids start over with each launch: only what happened since this page was last opened is about it.
+    let mut entries = vec![];
+    let mut since = 0;
+    // Entries were lost (size or age limits, a full disk): the draft may miss steps, and says so.
+    let mut gap = false;
+    loop {
+        let q = match crate::journal::query(
+            &agent.0,
+            since,
+            Some(page),
+            Some("action.done"),
+            since_ts,
+            1000,
+        ) {
+            Ok(q) => q,
+            Err(e) => {
+                let mut out =
+                    steps_from_entries(Some(agent), vec![], inputs, &|_| TypedText::Unknown, ask);
+                out.notes.push(format!(
+                    "the journal couldn't be read ({e}): nothing you did on the page is in this draft"
+                ));
+                return out;
+            }
+        };
+        gap |= !q.complete;
+        // A short page is the last one (`complete` says nothing was lost, not that nothing is left).
+        let done = q.entries.len() < 1000;
+        since = q.next;
+        entries.extend(q.entries);
+        if done {
+            break;
+        }
+    }
+    if let Some(at) = entries
+        .iter()
+        .rposition(|e| e.data["method"] == "page.open")
+    {
+        entries.drain(..at);
+    }
+    // Typed text is matched to the inputs through the keyed digests; the journal doesn't keep it.
+    let typed = |e: &pw_protocol::types::Event| {
+        e.action
+            .as_ref()
+            .and_then(|a| {
+                inputs
+                    .iter()
+                    .find(|(_, v)| typed_was(agent, a, v))
+                    .map(|(k, _)| TypedText::Input(k.clone()))
+            })
+            .unwrap_or(TypedText::Unknown)
+    };
+    let mut out = steps_from_entries(Some(agent), entries, inputs, &typed, ask);
+    if gap {
+        out.notes.insert(
+            0,
+            "the journal lost entries of this page (its size or age limit, or a full disk): the draft may miss \
+             steps you did; check them against what you did before saving"
+                .into(),
+        );
+    }
+    // Other tabs used meanwhile (a mailbox): their steps aren't in the draft.
+    if let Some(first) = out.first_seq {
+        let others: std::collections::BTreeSet<String> =
+            crate::journal::query(&agent.0, first, None, Some("action.done"), None, 1000)
+                .map(|o| o.entries)
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|e| e.page.as_ref() != Some(page) && e.data["method"] == "page.open")
+                .filter_map(|e| e.data["url"].as_str().map(str::to_owned))
+                .collect();
+        for u in others {
+            out.notes.push(format!(
+                "you also used another tab ({u}): its steps aren't in the draft. To take something from it (a \
+                 code in an email), add a `read` with `url` (it reads that page in a tab of its own; a second \
+                 `open` would move the workflow there) and a `match`"
+            ));
+        }
+    }
+    out
+}
+
+/// What typed text was, for a draft.
+enum TypedText {
+    /// One of the caller's inputs: `{name}`.
+    Input(String),
+    /// Known text, no input (a recording): a parameter with this default.
+    Value(String),
+    /// Unknown (the journal doesn't keep it; a password): a parameter to give at run time.
+    Unknown,
+}
+
+/// The core of `steps_from_journal`, for journal entries or a recording's (as `action.done`-shaped entries):
+/// each action becomes a `find` of its element and an `act`. `agent` (none for a recording) lets a page opened at a
+/// workflow's result start with that workflow.
+fn steps_from_entries(
+    agent: Option<&AgentId>,
+    entries: Vec<pw_protocol::types::Event>,
+    inputs: &std::collections::BTreeMap<String, String>,
+    typed: &dyn Fn(&pw_protocol::types::Event) -> TypedText,
+    // A workflow asks for what the agent decided (D-36); an exported test takes it as a parameter.
+    ask: bool,
+) -> Acted {
+    use pw_protocol::workflow::{ActKind, Step};
+    let mut out = Acted {
+        opened: None,
+        own_open: false,
+        steps: vec![],
+        params: vec![],
+        notes: vec![],
+        first_seq: entries.first().map(|e| e.seq),
+        // When the first action started (its entry is written when it ends: a page load is part of the task).
+        first_ts: entries
+            .first()
+            .map(|e| e.data["started"].as_u64().unwrap_or(e.ts)),
+    };
+    let q = crate::journal::Queried {
+        entries,
+        next: 0,
+        complete: true,
+    };
+    let mut names: Vec<String> = inputs.keys().cloned().collect();
+    // A variable name from an element's label: `email_field`, never a parameter's name.
+    let mut var = |label: &str, role: &str| {
+        let base: String = label
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() {
+                    c.to_ascii_lowercase()
+                } else {
+                    '_'
+                }
+            })
+            .collect::<String>()
+            .split('_')
+            .filter(|w| !w.is_empty())
+            .take(4)
+            .collect::<Vec<_>>()
+            .join("_");
+        let base = if base.is_empty() {
+            role.to_string()
+        } else {
+            format!("{base}_{role}")
+        };
+        let mut name = base.clone();
+        let mut n = 2;
+        while names.contains(&name) {
+            name = format!("{base}_{n}");
+            n += 1;
+        }
+        names.push(name.clone());
+        name
+    };
+    let mut skipped = 0;
+    let mut last_var: Option<String> = None;
+    let typing = |e: &pw_protocol::types::Event| {
+        matches!(e.data["method"].as_str(), Some("act.type" | "act.fill"))
+    };
+    for (i, e) in q.entries.iter().enumerate() {
+        // Typing into the same field again (a retry) keeps the last.
+        if typing(e)
+            && q.entries[i + 1..]
+                .iter()
+                .find(|n| {
+                    n.data["method"]
+                        .as_str()
+                        .is_some_and(|m| m.starts_with("act."))
+                })
+                .is_some_and(|n| typing(n) && n.data["target_desc"] == e.data["target_desc"])
+        {
+            continue;
+        }
+        let method = e.data["method"].as_str().unwrap_or_default();
+        let params = &e.data["params"];
+        match method {
+            "page.open" => {
+                out.opened = e.data["url"]
+                    .as_str()
+                    .or(params["url"].as_str())
+                    .map(str::to_owned);
+                // A URL another workflow gave (the post `x-find-post` found): that workflow runs first.
+                let asked = params["url"]
+                    .as_str()
+                    .or(e.data["url"].as_str())
+                    .unwrap_or_default();
+                if let Some((name, run_params, at)) = agent.and_then(|a| result_holding(a, asked)) {
+                    let params = run_params
+                        .into_iter()
+                        .map(|(k, v)| {
+                            let v = v.as_str().map_or_else(|| v.to_string(), str::to_owned);
+                            let as_input = inputs
+                                .iter()
+                                .find(|(_, x)| **x == v)
+                                .map(|(n, _)| format!("{{{n}}}"));
+                            (k, as_input.unwrap_or(v))
+                        })
+                        .collect();
+                    let into = var(&name, "result");
+                    out.steps.push(Step::Run {
+                        workflow: name.clone(),
+                        params,
+                        into: into.clone(),
+                    });
+                    out.steps.push(Step::Open {
+                        url: format!("{{{into}{at}}}"),
+                    });
+                    out.own_open = true;
+                    out.notes.push(format!(
+                        "the page was opened at what your workflow `{name}` gave: the draft runs it first"
+                    ));
+                }
+                continue;
+            }
+            "page.navigate" => {
+                if let Some(u) = e.data["url"].as_str().or(params["url"].as_str()) {
+                    out.steps.push(Step::Navigate {
+                        url: templated(u, inputs),
+                    });
+                }
+                continue;
+            }
+            "act.type" | "act.fill" | "act.select" | "act.check" | "act.click" | "act.press" => {}
+            _ => continue,
+        }
+        if method == "act.press" {
+            let key = params["key"].as_str().unwrap_or_default().to_string();
+            match &last_var {
+                Some(t) if !key.is_empty() => out.steps.push(Step::Act {
+                    action: ActKind::Press,
+                    target: t.clone(),
+                    text: None,
+                    key: Some(key),
+                    clear: false,
+                    side_effect: false,
+                }),
+                _ => skipped += 1,
+            }
+            continue;
+        }
+        let desc = &e.data["target_desc"];
+        let (Some(role), Some(name)) = (desc["role"].as_str(), desc["name"].as_str()) else {
+            skipped += 1;
+            continue;
+        };
+        let stable = stable_name(name);
+        let name = stable.as_str();
+        if method == "act.check" && params["checked"] == json!(false) {
+            out.notes.push(format!(
+                "unchecking \"{name}\" isn't a step yet: the draft leaves it out"
+            ));
+            continue;
+        }
+        let text = match method {
+            "act.type" | "act.fill" => Some(match typed(e) {
+                TypedText::Input(k) => format!("{{{k}}}"),
+                TypedText::Value(v) => {
+                    let k = var(name, "text");
+                    out.params.push((k.clone(), Some(v)));
+                    format!("{{{k}}}")
+                }
+                TypedText::Unknown if !ask => {
+                    let k = var(name, "text");
+                    out.notes.push(format!(
+                        "the text typed into \"{name}\" is none of your inputs: it is the parameter `{k}`"
+                    ));
+                    out.params.push((k.clone(), None));
+                    format!("{{{k}}}")
+                }
+                TypedText::Unknown => {
+                    // Text the agent wrote or found elsewhere: each run asks for it, never replays this one (D-36).
+                    let k = var(name, "text");
+                    out.steps.push(Step::Input {
+                        into: k.clone(),
+                        question: format!("What to type into \"{name}\"?"),
+                        choices: None,
+                        show: None,
+                    });
+                    out.notes.push(format!(
+                        "the text typed into \"{name}\" is none of your inputs: the run asks for it (the `input` \
+                         step `{k}`). If it came from another page (a code in an email), replace that step with \
+                         steps that `read` it there and `match` it"
+                    ));
+                    format!("{{{k}}}")
+                }
+            }),
+            "act.select" => params["label"].as_str().map(|l| {
+                inputs
+                    .iter()
+                    .find(|(_, v)| v.as_str() == l)
+                    .map_or(l.to_string(), |(k, _)| format!("{{{k}}}"))
+            }),
+            _ => None,
+        };
+        let url = desc["url"].as_str().filter(|_| role == "link");
+        // Inside an item (a post in a feed): the item is found first, by the input its text holds (the post looked
+        // for), then the element within it. Its link then keeps only what all such links share: the path without
+        // the item's own id.
+        let item = desc["within"]["role"]
+            .as_str()
+            .zip(desc["within"]["name"].as_str());
+        let mut within = None;
+        let mut url_contains = url
+            .filter(|_| name.is_empty())
+            .map(|u| templated(u, inputs));
+        let mut name = (!name.is_empty()).then(|| name.to_string());
+        if let Some((item_role, item_text)) = item {
+            let low = item_text.to_lowercase();
+            // Not an input the page's URL holds (the profile's handle is in every post on it).
+            let opened = out
+                .opened
+                .as_deref()
+                .map(|u| templated(u, inputs))
+                .unwrap_or_default();
+            let by = inputs
+                .iter()
+                .filter(|(k, _)| !opened.contains(&format!("{{{k}}}")))
+                .filter(|(_, v)| v.chars().count() >= 4 && low.contains(&v.to_lowercase()))
+                .max_by_key(|(_, v)| v.len())
+                .map(|(k, _)| format!("{{{k}}}"))
+                .or_else(|| {
+                    if !ask {
+                        return None;
+                    }
+                    // The agent chose this item itself: each run asks which one, never the first (D-36).
+                    let choice = var(item_role, "choice");
+                    out.steps.push(Step::Input {
+                        into: choice.clone(),
+                        question: format!("Which {item_role}? (some of its text)"),
+                        choices: None,
+                        show: None,
+                    });
+                    out.notes.push(format!(
+                        "you chose a {item_role} that none of your inputs names: the run asks which (the `input` \
+                         step `{choice}`); if a `data` step lists them, give it `choices` and `show`"
+                    ));
+                    Some(format!("{{{choice}}}"))
+                });
+            if let Some(by) = by {
+                let item_var = var(item_role, "item");
+                out.steps.push(Step::Find {
+                    into: item_var.clone(),
+                    role: item_role.to_string(),
+                    name: Some(by),
+                    exact: false,
+                    url_contains: None,
+                    within: None,
+                    scroll: 5,
+                });
+                within = Some(item_var);
+                if let Some(u) = url {
+                    // Its path, whether the link is absolute or relative (as written in the page).
+                    let path = u
+                        .split_once("://")
+                        .map_or(u, |(_, r)| r.split_once('/').map_or("", |(_, p)| p));
+                    let path = format!("/{}", path.trim_start_matches('/'));
+                    let shared = match path.rsplit_once('/') {
+                        Some((head, last))
+                            if !last.is_empty() && last.chars().all(|c| c.is_ascii_digit()) =>
+                        {
+                            format!("{head}/")
+                        }
+                        _ => path.clone(),
+                    };
+                    url_contains = Some(templated(&shared, inputs));
+                    name = None;
+                }
+            }
+        }
+        let into = var(desc["name"].as_str().unwrap_or_default(), role);
+        out.steps.push(Step::Find {
+            into: into.clone(),
+            role: role.to_string(),
+            name,
+            exact: false,
+            url_contains,
+            within,
+            scroll: 0,
+        });
+        out.steps.push(Step::Act {
+            action: match method {
+                "act.type" | "act.fill" => ActKind::Type,
+                "act.select" => ActKind::Select,
+                "act.check" => ActKind::Check,
+                _ => ActKind::Click,
+            },
+            target: into.clone(),
+            text,
+            key: None,
+            clear: matches!(method, "act.type" | "act.fill"),
+            side_effect: false,
+        });
+        last_var = Some(into);
+    }
+    if skipped > 0 {
+        out.notes.push(format!(
+            "{skipped} action(s) left out: their element wasn't in your last view of the page (act on refs from \
+             `view`)"
+        ));
+    }
+    // The last click is taken for the one that does what the task is for (submits, posts, buys): marked as a side
+    // effect, so a run asks before it. The draft can't tell the others.
+    if let Some(Step::Act { side_effect, .. }) = out.steps.iter_mut().rev().find(|s| {
+        matches!(
+            s,
+            Step::Act {
+                action: ActKind::Click,
+                ..
+            }
+        )
+    }) {
+        *side_effect = true;
+        out.notes.push(
+            "the last click is marked `side_effect` (a run asks before it); mark any other click that posts, buys, \
+             sends or creates something, and unmark it if it doesn't"
+                .into(),
+        );
+    }
+    if !out.steps.is_empty() {
+        out.notes.push(
+            "after each click or key press that submits, add a `wait` for text the next page shows, so a refused \
+             form stops the run there"
+                .into(),
+        );
+    }
+    out
+}
+
+/// An element's name without the parts that count things ("0 reposts. Repost" → "Repost"): they change between
+/// visits.
+fn stable_name(name: &str) -> String {
+    let kept: Vec<&str> = name
+        .split(". ")
+        .filter(|p| !p.chars().any(|c| c.is_ascii_digit()))
+        .collect();
+    if kept.is_empty() || kept.len() == name.split(". ").count() {
+        name.to_string()
+    } else {
+        kept.join(". ")
+    }
+}
+
+const OBSERVER: &str = include_str!("observe.js");
+
+/// `resources.block`: compiles the session's resource policy and applies it to every agent tab.
+fn resources_block(p: m::ResourcesBlockParams) -> Rpc<m::ResourcesBlockResult> {
+    if let Some(kinds) = p.kinds {
+        let mut kinds: Vec<String> = kinds.into_iter().map(|k| k.to_ascii_lowercase()).collect();
+        kinds.sort();
+        kinds.dedup();
+        if let Some(bad) = kinds
+            .iter()
+            .find(|k| !crate::resources::KINDS.contains(&k.as_str()))
+        {
+            return Err(RpcError::new(
+                ErrorKind::InvalidRequest,
+                format!(
+                    "`{bad}` isn't a kind: {}",
+                    crate::resources::KINDS.join(", ")
+                ),
+            ));
+        }
+        on_main_async(Duration::from_secs(20), move |mtm, tx| {
+            crate::resources::set(mtm, kinds, move |r| {
+                let r = r.map(|list| crate::pages::apply_content_rules(list.as_deref()));
+                let _ = tx.send(r.map_err(|e| {
+                    RpcError::new(ErrorKind::EngineCrashed, format!("content rules: {e}"))
+                }));
+            });
+        })?;
+    }
+    let kinds = on_main(|_| Ok(crate::resources::current_kinds()))?;
+    Ok(m::ResourcesBlockResult { kinds })
+}
+
+/// Whether the light tab rules (`page.open` `light`) are compiled, compiling them the first time. A failure only
+/// means the tab loads everything (logged once).
+fn light_rules_ready() -> bool {
+    static READY: AtomicBool = AtomicBool::new(false);
+    if READY.load(Ordering::Relaxed) {
+        return true;
+    }
+    let made = on_main_async(Duration::from_secs(10), |mtm, tx| {
+        crate::resources::prepare_light(mtm, move |r| {
+            let _ = tx.send(r.map_err(|e| RpcError::new(ErrorKind::EngineCrashed, e)));
+        });
+    });
+    match made {
+        Ok(()) => {
+            READY.store(true, Ordering::Relaxed);
+            true
+        }
+        Err(e) => {
+            eprintln!("purowser: light tabs load everything: {}", e.message);
+            false
+        }
+    }
+}
+
+/// `page.observe`: observe mode's hooks on or off for an agent's page, from a reload on.
+fn page_observe(agent: &AgentId, p: m::PageObserveParams) -> Rpc<m::Empty> {
+    let on = p.on;
+    let (a, pg) = (agent.clone(), p.page.clone());
+    on_main(move |_| {
+        // Only an agent's own tab: never the user's (a lent tab included).
+        let found = owned(&a, &pg)?;
+        if found.owner().map_err(|_| busy())? != Some(Owner::Agent(a.0.clone())) {
+            return Err(RpcError::new(
+                ErrorKind::Forbidden,
+                "observe mode is only for your own tabs",
+            ));
+        }
+        let page = found.page().map_err(|_| busy())?.ok_or_else(|| {
+            RpcError::new(ErrorKind::EngineCrashed, "the page has no live engine view")
+        })?;
+        if on {
+            // A name the page can't guess for the hooks' DOM events.
+            let mut token = [0u8; 12];
+            ring::rand::SecureRandom::fill(&ring::rand::SystemRandom::new(), &mut token)
+                .map_err(|_| RpcError::new(ErrorKind::EngineCrashed, "no random numbers"))?;
+            let event: String = std::iter::once("pw".to_string())
+                .chain(token.iter().map(|b| format!("{b:02x}")))
+                .collect();
+            let hooks = OBSERVER.replace("__PW_EVENT__", &event);
+            let bridge = format!(
+                "document.addEventListener({0}, (e) => {{ try {{ window.webkit.messageHandlers.pwObserve.postMessage(String(e.detail)); }} catch (x) {{}} }}, true);",
+                json!(event)
+            );
+            page.start_observing(&hooks, &bridge);
+        } else {
+            page.stop_observing();
+        }
+        Ok(())
+    })?;
+    history_nav(agent, &p.page, "reload")?;
+    Ok(m::Empty {})
+}
+
+/// The recorder, as a user script for Purowser's content world (`Page::start_recording`).
+pub fn recorder_source() -> String {
+    format!("{HELPERS}\n__pw.record();")
+}
+
+/// A recording (the user's actions, `window::Recording`) as a test: the recorder's messages become journal-shaped
+/// entries for the same drafting as agents' actions. Typed text is a parameter whose default is what was typed;
+/// a password's isn't known (it is never recorded), so it is given when the test runs.
+pub fn recording_to_test(
+    entries: &[Value],
+    heading: Option<&str>,
+    format: m::ExportFormat,
+    name: &str,
+) -> String {
+    let mut start = None;
+    let events: Vec<pw_protocol::types::Event> = entries
+        .iter()
+        .enumerate()
+        .filter_map(|(i, r)| {
+            let (method, params) = match r["kind"].as_str()? {
+                "start" => {
+                    start = r["url"].as_str().map(str::to_owned);
+                    ("page.open", json!({ "url": r["url"] }))
+                }
+                "click" => ("act.click", json!({})),
+                "type" => ("act.type", json!({})),
+                "select" => ("act.select", json!({ "label": r["label"] })),
+                "check" => ("act.check", json!({ "checked": r["checked"] })),
+                "press" => ("act.press", json!({ "key": r["key"] })),
+                _ => return None,
+            };
+            let mut data = json!({ "method": method, "params": params, "url": r["url"], "target_desc": r["target"] });
+            if r["kind"] == "type" {
+                data["typed"] = if r["secret"] == true { Value::Null } else { r["text"].clone() };
+            }
+            Some(pw_protocol::types::Event {
+                seq: i as u64,
+                ts: 0,
+                page: None,
+                kind: "action.done".into(),
+                action: None,
+                data,
+            })
+        })
+        .collect();
+    let typed = |e: &pw_protocol::types::Event| match e.data["typed"].as_str() {
+        Some(t) => TypedText::Value(t.to_string()),
+        None => TypedText::Unknown,
+    };
+    let no_inputs = std::collections::BTreeMap::new();
+    let acted = steps_from_entries(None, events, &no_inputs, &typed, false);
+    let mut steps = vec![pw_protocol::workflow::Step::Open {
+        url: start.unwrap_or_default(),
+    }];
+    steps.extend(acted.steps);
+    let params: std::collections::BTreeMap<String, Option<String>> =
+        acted.params.into_iter().collect();
+    let test = crate::export::Test {
+        name,
+        steps: &steps,
+        params: &params,
+        expect: heading,
+        source: "a recording",
+    };
+    match format {
+        m::ExportFormat::Js => crate::export::javascript(&test),
+        m::ExportFormat::Pytest => crate::export::pytest(&test),
+    }
+}
+
+/// `journal.export`: the page's actions from the journal, as a test that does them again and checks the
+/// page's main heading at the end.
+fn journal_export(agent: &AgentId, p: m::JournalExportParams) -> Rpc<m::JournalExportResult> {
+    use pw_protocol::workflow::Step;
+    let info = page_info(agent, &p.page)?;
+    let acted = steps_from_journal(agent, &p.page, &p.inputs, None, false);
+    let mut notes: Vec<String> = acted
+        .notes
+        .into_iter()
+        .filter(|n| !n.contains("side_effect"))
+        .collect();
+    let mut steps: Vec<Step> = acted.steps;
+    // Another workflow gave the page's URL: the test opens the page itself (a fresh profile has no workflows).
+    if acted.own_open {
+        steps.retain(|s| !matches!(s, Step::Run { .. }));
+        if let Some(Step::Open { .. }) = steps.first() {
+            steps.remove(0);
+        }
+        notes.push(
+            "the page was opened at a URL another workflow gave: the test opens that URL directly"
+                .into(),
+        );
+    }
+    steps.insert(
+        0,
+        Step::Open {
+            url: templated(acted.opened.as_deref().unwrap_or(&info.url), &p.inputs),
+        },
+    );
+    let mut params: std::collections::BTreeMap<String, Option<String>> = p
+        .inputs
+        .iter()
+        .map(|(k, v)| (k.clone(), Some(v.clone())))
+        .collect();
+    for (k, v) in acted.params {
+        if v.is_none() {
+            notes.push(format!("`{k}` has no value: give it when the test runs"));
+        }
+        params.insert(k, v);
+    }
+    // The end state: the page's main heading as it shows now, with inputs as parameters.
+    let markdown = tree_read(
+        agent,
+        m::TreeReadParams {
+            now: false,
+            page: p.page.clone(),
+            format: m::ReadFormat::Markdown,
+            max_bytes: Some(100_000),
+            find: None,
+        },
+    )
+    .map(|r| r.text)
+    .unwrap_or_default();
+    let expect = markdown
+        .lines()
+        .find_map(|l| l.strip_prefix("# "))
+        .map(|h| {
+            p.inputs
+                .iter()
+                .filter(|(_, v)| v.chars().count() >= 3)
+                .fold(h.trim().to_string(), |h, (k, v)| {
+                    h.replace(v.as_str(), &format!("{{{k}}}"))
+                })
+        });
+    if expect.is_none() {
+        notes.push(
+            "the page has no main heading: add a check of what it should show at the end".into(),
+        );
+    }
+    let source = format!("page {} ({})", p.page.0, info.url);
+    let test = crate::export::Test {
+        name: &p.name,
+        steps: &steps,
+        params: &params,
+        expect: expect.as_deref(),
+        source: &source,
+    };
+    let code = match p.format {
+        m::ExportFormat::Js => crate::export::javascript(&test),
+        m::ExportFormat::Pytest => crate::export::pytest(&test),
+    };
+    Ok(m::JournalExportResult { code, notes })
+}
+
+/// `workflow.learn` with `base`: the diverged workflow's steps before the one that diverged, then what the agent did
+/// by hand on the run's page since, then its result. Saved, it is the next version.
+fn workflow_repair(
+    agent: &AgentId,
+    p: &m::WorkflowLearnParams,
+    base: &str,
+) -> Rpc<m::WorkflowLearnResult> {
+    use pw_protocol::workflow::{Step, WorkflowSpec};
+    let (version, step, page, ts) = {
+        let d = DIVERGED.lock().unwrap_or_else(|e| e.into_inner());
+        let d = d.get(&(agent.0.clone(), base.to_string())).ok_or_else(|| {
+            RpcError::new(
+                ErrorKind::InvalidRequest,
+                format!("no run of `{base}` diverged in this session: there is nothing to repair"),
+            )
+        })?;
+        (d.version, d.step, d.page.clone(), d.ts)
+    };
+    if page != p.page {
+        return Err(RpcError::new(
+            ErrorKind::InvalidRequest,
+            format!(
+                "`{base}` diverged on page {}: do the rest by hand there and learn from that page",
+                page.0
+            ),
+        ));
+    }
+    let w =
+        crate::workflows::get_version(&agent.0, base, version).ok_or_else(|| no_workflow(base))?;
+    let hand = steps_from_journal(agent, &p.page, &p.inputs, Some(ts), true);
+    let mut notes = hand.notes;
+    let kept = step.min(w.spec.steps.len());
+    let mut steps: Vec<Step> = w.spec.steps[..kept].to_vec();
+    if hand.steps.is_empty() {
+        notes.push(format!(
+            "nothing was done by hand on this page since `{base}` diverged at step {}: do that part (act on refs \
+             from `view`), then learn again",
+            step + 1
+        ));
+    }
+    // The old steps after the one that diverged that still fit: the hand-made part ends where one of them did
+    // (the same element and action), so the steps after that one are kept.
+    let shape = |s: &Step| {
+        let mut v = serde_json::to_value(s).unwrap_or_default();
+        if let Some(o) = v.as_object_mut() {
+            for k in ["into", "target", "within", "side_effect"] {
+                o.remove(k);
+            }
+        }
+        v
+    };
+    let rest: Vec<&Step> = w.spec.steps[(kept + 1).min(w.spec.steps.len())..]
+        .iter()
+        .filter(|s| !matches!(s, Step::Result { .. }))
+        .collect();
+    let resumed = hand
+        .steps
+        .last()
+        .and_then(|last| rest.iter().rposition(|s| shape(s) == shape(last)))
+        .map(|j| {
+            rest[j + 1..]
+                .iter()
+                .map(|s| (*s).clone())
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    let resumed_count = resumed.len();
+    steps.extend(hand.steps);
+    steps.extend(resumed);
+    if resumed_count > 0 {
+        notes.push(format!(
+            "what you did by hand ends where version {version}'s steps went on: its last {resumed_count} step(s) \
+             are kept after it (check their variables refer to yours)"
+        ));
+    }
+    if let Some(result @ Step::Result { .. }) = w.spec.steps.last()
+        && !matches!(steps.last(), Some(Step::Result { .. }))
+    {
+        steps.push(result.clone());
+    }
+    notes.push(format!(
+        "steps 1–{kept} are version {version}'s; from step {} on, the draft has what you did by hand instead of \
+         its {} remaining steps: add back any of those the task still needs",
+        kept + 1,
+        w.spec.steps.len().saturating_sub(kept)
+    ));
+    let mut params = w.spec.params.clone();
+    params.extend(
+        hand.params
+            .into_iter()
+            .map(|(k, _)| k)
+            .filter(|k| !w.spec.params.contains(k)),
+    );
+    LEARNED_INPUTS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert((agent.0.clone(), p.name.clone()), p.inputs.clone());
+    Ok(reviewed(
+        agent,
+        WorkflowSpec {
+            name: p.name.clone(),
+            scope: w.spec.scope.clone(),
+            description: w.spec.description.clone(),
+            params,
+            steps,
+            expect: w.spec.expect.clone(),
+        },
+        notes,
+    ))
+}
+
+/// A draft with what the agent reviews before saving: its steps, one per line, and the change from the saved
+/// version of that name.
+fn reviewed(
+    agent: &AgentId,
+    draft: pw_protocol::workflow::WorkflowSpec,
+    notes: Vec<String>,
+) -> m::WorkflowLearnResult {
+    let steps = pw_protocol::workflow::describe(&draft);
+    let changes = crate::workflows::get(&agent.0, &draft.name)
+        .map(|saved| {
+            pw_protocol::workflow::diff(&pw_protocol::workflow::describe(&saved.spec), &steps)
+        })
+        .unwrap_or_default();
+    m::WorkflowLearnResult {
+        draft,
+        notes,
+        steps,
+        changes,
+    }
+}
+
+/// `workflow.learn`: a draft from the page's network history (D-35) and what it shows; the caller finishes it.
+fn workflow_learn(agent: &AgentId, p: m::WorkflowLearnParams) -> Rpc<m::WorkflowLearnResult> {
+    if let Some(base) = p.base.clone() {
+        return workflow_repair(agent, &p, &base);
+    }
+    use pw_protocol::workflow::{DataStep, Step, WorkflowSpec};
+    let info = page_info(agent, &p.page)?;
+    // What the page shows: its text lines, and its link texts (a list item's title is often a link on a line with
+    // other things).
+    let read = |format| {
+        tree_read(
+            agent,
+            m::TreeReadParams {
+                now: false,
+                page: p.page.clone(),
+                format,
+                max_bytes: Some(400_000),
+                find: None,
+            },
+        )
+        .map(|r| r.text)
+    };
+    // The main content only (Markdown drops menus, sidebars and footers): what the page is about, not its trends
+    // panel (on X).
+    let markdown = read(m::ReadFormat::Markdown)?;
+    let mut shown: Vec<String> = vec![];
+    for line in markdown.lines().map(str::trim) {
+        // Its plain text: links as their names, without Markdown marks.
+        let mut plain = String::new();
+        let mut rest = line;
+        while let Some(i) = rest.find('[') {
+            plain.push_str(&rest[..i]);
+            match rest[i + 1..].split_once("](") {
+                Some((name, after)) => {
+                    plain.push_str(name);
+                    rest = after.split_once(')').map_or("", |(_, r)| r);
+                }
+                None => {
+                    plain.push_str(&rest[i..]);
+                    rest = "";
+                }
+            }
+        }
+        plain.push_str(rest);
+        let plain = plain
+            .trim_start_matches(['#', '>', '-', '*', ' '])
+            .replace(['*', '`'], "")
+            .replace("__", "");
+        shown.push(plain.trim().to_string());
+    }
+    for part in markdown.split('[').skip(1) {
+        if let Some((name, rest)) = part.split_once(']')
+            && rest.starts_with('(')
+        {
+            // Without Markdown emphasis (a search page highlights the term: `*WebKit*`).
+            shown.push(
+                name.replace(['*', '`'], "")
+                    .replace("__", "")
+                    .trim()
+                    .to_string(),
+            );
+            // A link's last path segment: ids the page shows only inside links (`/status/<id>`).
+            let target = rest[1..].split([')', '?', '#']).next().unwrap_or_default();
+            if let Some(last) = target.trim_end_matches('/').rsplit('/').next()
+                && last.chars().count() >= 6
+                && !last.contains('.')
+            {
+                shown.push(last.to_string());
+            }
+        }
+    }
+    shown.retain(|l| (4..=300).contains(&l.chars().count()));
+    let proxy = net()?;
+    let mut notes = vec![];
+    let host = info
+        .url
+        .split("://")
+        .nth(1)
+        .and_then(|r| r.split(['/', '?', ':']).next())
+        .unwrap_or_default()
+        .to_string();
+    // HTTPS the proxy doesn't decrypt (decryption is off by default; HSTS hosts never): its contents come from the
+    // engine (D-40), with the user's leave (`contents`).
+    if from_engine(proxy, &info.url) {
+        if crate::net::contents() {
+            match capture_through_engine(agent, &p.page) {
+                Ok(n) => notes.push(format!(
+                    "the page was loaded again and its {n} requests read"
+                )),
+                Err(e) => notes.push(format!(
+                    "reading the page's requests failed ({})",
+                    e.message
+                )),
+            }
+        } else {
+            notes.push(
+                "the page's HTTPS contents can't be read: turn on `contents` with `net.config` (the user approves \
+                 it in the browser) and learn again to look for a data request"
+                    .into(),
+            );
+        }
+    }
+    let page = p.page.clone();
+    let exchanges: Vec<pw_protocol::net::Exchange> = proxy
+        .list(
+            0,
+            5_000,
+            pw_net::View::Agent,
+            |a| crate::net::may_see(&agent.0, a) && a.page.as_ref() == Some(&page),
+            None,
+            Some(pw_protocol::net::ExchangeState::Done),
+        )
+        .iter()
+        .filter_map(|e| proxy.get(e.id, true, pw_net::View::Agent))
+        .collect();
+    LEARNED_INPUTS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert((agent.0.clone(), p.name.clone()), p.inputs.clone());
+    let acted = steps_from_journal(agent, &p.page, &p.inputs, None, true);
+    if let Some(first) = acted.first_ts {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis() as u64)
+            .unwrap_or(0);
+        LEARNED_MS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert((agent.0.clone(), p.name.clone()), now.saturating_sub(first));
+    }
+    notes.extend(acted.notes);
+    let mut steps = if acted.own_open {
+        vec![]
+    } else {
+        vec![Step::Open {
+            url: templated(acted.opened.as_deref().unwrap_or(&info.url), &p.inputs),
+        }]
+    };
+    let acted_any = !acted.steps.is_empty();
+    steps.extend(acted.steps);
+    let source = pw_net::learn::find_data_source(&exchanges, &shown, &p.inputs, &p.examples);
+    // A task done with actions is drafted as those actions: the page's own data request is only pointed out.
+    if let (true, Some(s)) = (acted_any, &source) {
+        notes.push(format!(
+            "the page's content came from {} {}: add a `data` step that fetches it if the task needs that data",
+            s.method, s.url
+        ));
+    }
+    // A request that changes state never becomes a data step: only the page's actions do it (D-38).
+    let operation = source
+        .as_ref()
+        .and_then(|s| s.body.as_deref())
+        .and_then(pw_protocol::workflow::graphql_operation);
+    let source = match source {
+        Some(s) if operation.is_some_and(|op| op != "query") => {
+            notes.push(format!(
+                "the page's content came with a GraphQL {} ({} {}): it changes state, so it isn't drafted as a \
+                 `data` step; do it with the page's actions (`act` with `side_effect`)",
+                operation.unwrap_or_default(),
+                s.method,
+                s.url
+            ));
+            None
+        }
+        other => other,
+    };
+    match source.filter(|_| !acted_any) {
+        Some(s) => {
+            notes.push(format!(
+                "the page's content came from {} {} ({} of the values it shows); the `data` step fetches it \
+                 instead of reading the page",
+                s.method, s.url, s.matched
+            ));
+            if !s.volatile.is_empty() {
+                notes.push(format!(
+                    "the request carries {} computed by the page for every request: sent again it is likely \
+                     refused, and the run then diverges; consider a `read` step instead",
+                    s.volatile.join(", ")
+                ));
+            }
+            let get = s.method.eq_ignore_ascii_case("GET");
+            if operation == Some("query") {
+                notes.push(format!(
+                    "it is a GraphQL query sent with {}: a read",
+                    s.method
+                ));
+            } else if !get {
+                notes.push(format!(
+                    "it is a {} request, which may change state: saving needs `read: true` on the `data` step, \
+                     your word that it only reads (a search, a query); if it does more, replace it with the \
+                     page's actions",
+                    s.method
+                ));
+            }
+            if s.cursor.is_none() {
+                notes.push("no pagination seen (one page of items)".into());
+            }
+            let request = format!(
+                "{} {} {:?}",
+                s.url,
+                s.body.as_deref().unwrap_or_default(),
+                s.headers
+            );
+            for name in p
+                .inputs
+                .keys()
+                .filter(|n| !request.contains(&format!("{{{n}}}")))
+            {
+                notes.push(format!(
+                    "`{name}` isn't part of the data request (the page derived what it sent from it, e.g. an id): \
+                     the request fetches the same data whatever `{name}` is"
+                ));
+            }
+            notes.push(
+                "add what the data is for: an `until` to stop paging, a `pick` (or an `input`) to choose an \
+                 item, the actions after it, and the `result` (`{item.field}`); then save"
+                    .into(),
+            );
+            let (url, cursor) = match &s.cursor {
+                Some((param, path)) => (
+                    s.url.clone(),
+                    Some(pw_protocol::workflow::Cursor {
+                        param: param.clone(),
+                        path: path.clone(),
+                    }),
+                ),
+                None => (s.url.clone(), None),
+            };
+            steps.push(Step::Data(Box::new(DataStep {
+                into: "items".into(),
+                method: (!get).then(|| s.method.clone()),
+                url,
+                headers: s.headers.clone(),
+                body: s.body.clone(),
+                // Never assumed: the agent says so when it saves.
+                read: false,
+                list: s.list.clone(),
+                fields: s.fields.clone(),
+                cursor,
+                until: None,
+                max_pages: None,
+                deep: s.deep,
+            })));
+        }
+        None if acted_any => {}
+        None => {
+            notes.push(if p.examples.is_empty() {
+                "no captured response holds what the page shows (rendered on the server, or not JSON): the \
+                 draft reads the page"
+                    .into()
+            } else {
+                "no captured response holds your examples in a list (rendered on the server, or not JSON): the \
+                 draft reads the page"
+                    .into()
+            });
+            if exchanges.iter().all(|e| e.response_body.is_none()) {
+                notes.push("no response bodies were kept: turn them on (`net.config` bodies) and run the task \
+                     again to look for a data request"
+                    .into());
+            }
+            steps.push(Step::Read {
+                into: "items".into(),
+                markdown: true,
+                url: None,
+            });
+        }
+    }
+    steps.push(Step::Result {
+        value: if acted_any { "done" } else { "{items}" }.into(),
+    });
+    let used = serde_json::to_string(&steps).unwrap_or_default();
+    for k in p
+        .inputs
+        .keys()
+        .filter(|k| !used.contains(&format!("{{{k}}}")))
+    {
+        notes.push(format!(
+            "the input `{k}` isn't in any step: nothing you did set it (a default you left as it was?). Add the \
+             step that sets it, e.g. a `find` named `{{{k}}}` and its `act` (`check` for a radio button, `select` \
+             for a list), or the workflow ignores it"
+        ));
+    }
+    let mut draft = WorkflowSpec {
+        name: p.name,
+        scope: pw_protocol::notes::NoteScope::Origin(host),
+        description: String::new(),
+        params: p
+            .inputs
+            .keys()
+            .cloned()
+            .chain(acted.params.into_iter().map(|(k, _)| k))
+            .collect(),
+        steps,
+        expect: None,
+    };
+    // A second run of a saved task: what differs between the two runs is a parameter.
+    if let Some(saved) = crate::workflows::get(&agent.0, &draft.name) {
+        for (name, old, new) in pw_protocol::workflow::infer_params(&saved.spec, &mut draft) {
+            notes.push(format!(
+                "`{name}` was \"{old}\" in the saved version and \"{new}\" this time: it is a parameter now"
+            ));
+        }
+    }
+    Ok(reviewed(agent, draft, notes))
+}
+
+/// What `workflow.save` checks before keeping a workflow: valid, no credential baked into a header, no secret value,
+/// no value that was only what a parameter was while learning. A spawned draft is checked the same (it is kept on
+/// disk with its run).
+fn check_spec(agent: &AgentId, spec: &pw_protocol::workflow::WorkflowSpec) -> Rpc<()> {
+    use pw_protocol::workflow::Step;
+    if let Some(why) = pw_protocol::workflow::validate(spec) {
+        return Err(RpcError::new(ErrorKind::InvalidRequest, why));
+    }
+    for step in &spec.steps {
+        if let Step::Data(d) = step
+            && let Some(h) = d
+                .headers
+                .iter()
+                .find(|h| pw_net::credential_header(&h.name) && !pw_net::has_placeholder(&h.value))
+        {
+            return Err(RpcError::new(
+                ErrorKind::InvalidRequest,
+                format!(
+                    "header `{}` carries a credential: use the placeholder `net.get` showed",
+                    h.name
+                ),
+            ));
+        }
+    }
+    let text = serde_json::to_string(spec).unwrap_or_default();
+    if net().is_ok_and(|p| p.reveals_secret(&text)) {
+        return Err(RpcError::new(
+            ErrorKind::InvalidRequest,
+            "the workflow holds a secret value: use placeholders (`⟦pw:…⟧`) for credentials",
+        ));
+    }
+    if let Some((i, k, v)) = constant_input(agent, spec) {
+        return Err(RpcError::new(
+            ErrorKind::InvalidRequest,
+            format!(
+                "step {}: \"{v}\" is what `{k}` was while learning: write `{{{k}}}` there, or the workflow only \
+                 works for that value",
+                i + 1
+            ),
+        ));
+    }
+    Ok(())
+}
+
+/// Saves a workflow after checking it holds no secret (G2-26): credential headers only as D-39 placeholders, and no
+/// value the session knows to be secret anywhere in it.
+fn workflow_save(
+    agent: &AgentId,
+    spec: pw_protocol::workflow::WorkflowSpec,
+) -> Rpc<pw_protocol::workflow::WorkflowInfo> {
+    check_spec(agent, &spec)?;
+    let warnings = pw_protocol::workflow::advice(&spec);
+    let learn_ms = LEARNED_MS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&(agent.0.clone(), spec.name.clone()))
+        .copied();
+    let w = crate::workflows::add(&agent.0, spec, learn_ms).map_err(|e| workflow_error(e, ""))?;
+    crate::journal::record(
+        &agent.0,
+        None,
+        "workflow.saved",
+        None,
+        &json!({ "workflow": w.spec.name, "version": w.version }),
+    );
+    note_commit(crate::journal::commit());
+    let mut info: pw_protocol::workflow::WorkflowInfo = (&w).into();
+    info.warnings = warnings;
+    Ok(info)
+}
+
+// ── Notes in the action engine ─────────────────────────────────────────────────────────────────────────
+
+/// When each (agent, note) last let an action through, for `min_interval_ms`.
+static NOTE_LAST: std::sync::LazyLock<Mutex<HashMap<(String, String), Instant>>> =
+    std::sync::LazyLock::new(Default::default);
+/// Matching actions per (agent, note, page, URL), for `max_repeat` ("per page load").
+type NoteCounts = HashMap<(String, String, PageId, String), u32>;
+static NOTE_COUNT: std::sync::LazyLock<Mutex<NoteCounts>> =
+    std::sync::LazyLock::new(Default::default);
+const WAIT_FOR_MAX: Duration = Duration::from_secs(10);
+
+/// Applies the agent's `pacing` notes that match this page, action and target: waits out `min_interval_ms`,
+/// waits for `wait_for`, refuses past `max_repeat`. Returns what was applied (for the result).
+fn apply_notes(
+    agent: &AgentId,
+    page: &PageId,
+    kind: NoteAction,
+    target: Option<&Target>,
+) -> Rpc<Vec<pw_protocol::notes::AppliedNote>> {
+    let url = page_info(agent, page)?.url;
+    let notes: Vec<pw_protocol::notes::Note> = crate::notes::list(&agent.0, Some(&url))
+        .into_iter()
+        .filter(|n| n.spec.kind == NoteKind::Pacing && n.spec.action.is_none_or(|a| a == kind))
+        .collect();
+    let mut applied = Vec::new();
+    for note in notes {
+        if let Some(want) = &note.spec.target {
+            let Some(target) = target else { continue };
+            #[derive(serde::Deserialize)]
+            struct Described {
+                role: String,
+                name: String,
+                matches: bool,
+            }
+            let arg = json!({ "target": target_json(target), "selector": want.selector });
+            let d: Described = helper(agent, page, "describe", arg)?;
+            let ok = want.selector.as_ref().is_none_or(|_| d.matches)
+                && want.role.as_ref().is_none_or(|r| *r == d.role)
+                && want.name.as_ref().is_none_or(|n| *n == d.name);
+            if !ok {
+                continue;
+            }
+        }
+        let rule = &note.spec.rule;
+        if let Some(max) = rule.max_repeat {
+            let key = (agent.0.clone(), note.id.clone(), page.clone(), url.clone());
+            let count = NOTE_COUNT
+                .lock()
+                .map(|c| c.get(&key).copied().unwrap_or(0))
+                .unwrap_or(0);
+            if count >= max {
+                return Err(RpcError::new(
+                    ErrorKind::LimitExceeded,
+                    format!("note {} allows {max} such actions per page load", note.id),
+                )
+                .with("note", note.id.clone()));
+            }
+        }
+        let start = Instant::now();
+        if let Some(min) = rule.min_interval_ms {
+            let last = NOTE_LAST
+                .lock()
+                .ok()
+                .and_then(|l| l.get(&(agent.0.clone(), note.id.clone())).copied());
+            if let Some(last) = last {
+                let wait = Duration::from_millis(min).saturating_sub(last.elapsed());
+                std::thread::sleep(wait);
+            }
+        }
+        if let Some(selector) = &rule.wait_for {
+            let deadline = Instant::now() + WAIT_FOR_MAX;
+            #[derive(serde::Deserialize)]
+            struct Exists {
+                ok: bool,
+            }
+            while !helper::<Exists>(agent, page, "exists", json!(selector))?.ok {
+                if Instant::now() > deadline {
+                    return Err(RpcError::new(
+                        ErrorKind::Timeout,
+                        format!("note {}: `{selector}` did not appear", note.id),
+                    )
+                    .with("note", note.id.clone()));
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        }
+        applied.push(pw_protocol::notes::AppliedNote {
+            id: note.id.clone(),
+            waited_ms: start.elapsed().as_millis() as u64,
+        });
+    }
+    Ok(applied)
+}
+
+/// After the action went through: start the interval and count it.
+fn record_notes(agent: &AgentId, page: &PageId, applied: &[pw_protocol::notes::AppliedNote]) {
+    if applied.is_empty() {
+        return;
+    }
+    let url = page_info(agent, page).map(|i| i.url).unwrap_or_default();
+    for a in applied {
+        if let Ok(mut l) = NOTE_LAST.lock() {
+            l.insert((agent.0.clone(), a.id.clone()), Instant::now());
+        }
+        if let Ok(mut c) = NOTE_COUNT.lock() {
+            *c.entry((agent.0.clone(), a.id.clone(), page.clone(), url.clone()))
+                .or_insert(0) += 1;
+        }
+    }
+}
+
+fn notes_list(agent: &AgentId, p: m::NotesListParams) -> Rpc<m::NotesListResult> {
+    let url = match &p.page {
+        Some(page) => Some(page_info(agent, page)?.url),
+        None => None,
+    };
+    Ok(m::NotesListResult {
+        notes: crate::notes::list(&agent.0, url.as_deref()),
+    })
+}
+
+fn note_error(e: crate::notes::NoteError) -> RpcError {
+    match e {
+        crate::notes::NoteError::NotFound => {
+            RpcError::new(ErrorKind::InvalidRequest, "no such note")
+        }
+        crate::notes::NoteError::NotYours => {
+            RpcError::new(ErrorKind::Forbidden, "this note belongs to someone else")
+        }
+        crate::notes::NoteError::Full => RpcError::new(
+            ErrorKind::LimitExceeded,
+            format!("at most {} notes per agent", crate::notes::MAX_PER_AGENT),
+        ),
+        crate::notes::NoteError::Io(e) => RpcError::new(
+            ErrorKind::EngineCrashed,
+            format!("saving notes failed: {e}"),
+        ),
+    }
+}
+
+/// A note aimed at an element by `ref`: replaced by a stable description (selector, role, name) taken from the
+/// live element, since refs don't survive navigation. The ref itself is never stored.
+fn resolve_note_target(
+    agent: &AgentId,
+    page: Option<&PageId>,
+    mut note: pw_protocol::notes::NoteSpec,
+) -> Rpc<pw_protocol::notes::NoteSpec> {
+    let Some(node) = note.target.as_ref().and_then(|t| t.node) else {
+        return Ok(note);
+    };
+    let page = page.ok_or_else(|| {
+        RpcError::new(ErrorKind::InvalidRequest, "a note on a `ref` needs `page`")
+    })?;
+    #[derive(serde::Deserialize)]
+    struct Described {
+        selector: String,
+        role: String,
+        name: String,
+    }
+    let d: Described = helper(agent, page, "noteTarget", json!({ "ref": node.0 }))?;
+    let name: String = d.name.chars().take(120).collect();
+    note.target = Some(pw_protocol::notes::NoteTarget {
+        node: None,
+        selector: (!d.selector.is_empty()).then_some(d.selector),
+        role: (!d.role.is_empty() && d.role != "generic").then_some(d.role),
+        name: (!name.is_empty()).then_some(name),
+    });
+    Ok(note)
+}
+
+/// Marks the view's nodes with the ids of the caller's notes about them: by selector (resolved in the page) or by
+/// role and name.
+fn attach_note_refs(agent: &AgentId, page: &PageId, view: &mut m::TreeViewResult) {
+    let targeted: Vec<(String, pw_protocol::notes::NoteTarget)> = view
+        .notes
+        .iter()
+        .filter_map(|n| Some((n.id.clone(), n.spec.target.clone()?)))
+        .collect();
+    if targeted.is_empty() {
+        return;
+    }
+    let selectors: serde_json::Map<String, Value> = targeted
+        .iter()
+        .filter_map(|(id, t)| Some((id.clone(), json!(t.selector.clone()?))))
+        .collect();
+    let by_selector: HashMap<String, Vec<u32>> = if selectors.is_empty() {
+        HashMap::new()
+    } else {
+        helper(agent, page, "noteRefs", Value::Object(selectors)).unwrap_or_default()
+    };
+    for node in view.nodes.iter_mut() {
+        for (id, t) in &targeted {
+            let hit = match &t.selector {
+                Some(_) => by_selector
+                    .get(id)
+                    .is_some_and(|refs| refs.contains(&node.node.0)),
+                None => {
+                    t.role.as_ref().is_none_or(|r| *r == node.role)
+                        && t.name.as_ref().is_none_or(|n| *n == node.name)
+                        && (t.role.is_some() || t.name.is_some())
+                }
+            };
+            if hit {
+                node.notes.push(id.clone());
+            }
+        }
+    }
+}
+
+fn checked(spec: &pw_protocol::notes::NoteSpec) -> Rpc<()> {
+    pw_protocol::notes::validate(spec).map_err(|e| RpcError::new(ErrorKind::InvalidRequest, e))
+}
+
+/// Locates the target (actionability checks) and sends trusted mouse events at its center.
+fn mouse(
+    agent: &AgentId,
+    page: &PageId,
+    target: &Target,
+    kinds: &'static [MouseKind],
+) -> Rpc<Option<u32>> {
+    // The settle baseline comes along (used when the action frame asked for it: `MARK_IN_ACT`).
+    let at: Located = helper(agent, page, "locateMarked", target_json(target))?;
+    ACT_DESC.with(|d| *d.borrow_mut() = at.desc.clone());
+    if let Some(count) = at.mark {
+        ACT_MARK.with(|m| {
+            m.set(Some(Mark {
+                count,
+                raw: at.mark_raw,
+                doc: at.mark_doc,
+            }))
+        });
+    }
+    let (a, pg) = (agent.clone(), page.clone());
+    on_main(move |_| mouse_at(&live_page(&a, &pg)?.0, at.x, at.y, kinds))?;
+    Ok(Some(at.node))
+}
+
+thread_local! {
+    static IN_WORKFLOW: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// While a workflow runs (dropped when it ends, a failure included).
+struct InWorkflow(bool);
+
+impl InWorkflow {
+    fn enter() -> Self {
+        Self(IN_WORKFLOW.with(|w| w.replace(true)))
+    }
+}
+
+impl Drop for InWorkflow {
+    fn drop(&mut self) {
+        IN_WORKFLOW.with(|w| w.set(self.0));
+    }
+}
+
+/// What an action that may send aims at: a click on an element, or Enter in a field (`None`: the focused one).
+#[derive(Clone, Copy)]
+enum MaySend<'a> {
+    Click(&'a pw_protocol::types::Target),
+    Enter(Option<&'a pw_protocol::types::Target>),
+}
+
+/// A click on a button that sends, posts, buys or deletes, or Enter in a field of a form that has one, goes only
+/// with the key for what it would send: shown first (`needs_confirmation`) to every client, an agent's script
+/// included, not just to the MCP server's model. A learned workflow's own steps go (`InWorkflow`).
+fn hold_send(agent: &AgentId, page: &PageId, what: MaySend, confirm: Option<&str>) -> Rpc<()> {
+    use pw_protocol::sends::goes_out;
+    use pw_protocol::types::Target;
+    if IN_WORKFLOW.with(std::cell::Cell::get) {
+        return Ok(());
+    }
+    // The element first, in one small call (most clicks and most Enters don't send, and the whole tree costs).
+    #[derive(serde::Deserialize, Default)]
+    struct Button {
+        role: String,
+        name: String,
+    }
+    #[derive(serde::Deserialize)]
+    struct Form {
+        post: bool,
+        password: bool,
+        buttons: Vec<Button>,
+    }
+    #[derive(serde::Deserialize)]
+    struct Via {
+        role: String,
+        name: String,
+        submit: bool,
+        form: Option<Form>,
+    }
+    let target = match what {
+        MaySend::Click(Target::Point(_)) => return Ok(()),
+        MaySend::Click(t) => Some(t),
+        MaySend::Enter(t) => t,
+    };
+    let via: Via = helper(
+        agent,
+        page,
+        "sendsVia",
+        json!({ "target": target.map(target_json) }),
+    )?;
+    // A form that posts sends whatever its button says, except a sign-in (its own flow: `sign_in_field`).
+    let posts = via.form.as_ref().is_some_and(|f| f.post && !f.password);
+    let via_buttons: Vec<Button> = via.form.as_ref().map_or(Vec::new(), |f| {
+        f.buttons
+            .iter()
+            .map(|b| Button {
+                role: b.role.clone(),
+                name: b.name.clone(),
+            })
+            .collect()
+    });
+    let sends = match what {
+        MaySend::Click(_) => goes_out(&via.role, &via.name) || (via.submit && posts),
+        MaySend::Enter(_) => via.form.as_ref().is_some_and(|f| {
+            f.buttons.iter().any(|b| goes_out(&b.role, &b.name)) || (posts && !f.buttons.is_empty())
+        }),
+    };
+    if !sends {
+        return Ok(());
+    }
+    let described = Some(m::TreeDescribeResult {
+        role: via.role,
+        name: via.name,
+    });
+    let tree = tree_view(
+        agent,
+        m::TreeViewParams {
+            page: page.clone(),
+            since: None,
+            budget_bytes: Some(0),
+            peek: true,
+            find: None,
+            now: true,
+        },
+    )?;
+    fn walk<'a>(nodes: &'a [m::Node], out: &mut Vec<&'a m::Node>) {
+        for n in nodes {
+            out.push(n);
+            walk(&n.kids, out);
+        }
+    }
+    let mut all = Vec::new();
+    walk(&tree.nodes, &mut all);
+    let button = match (what, &described) {
+        (MaySend::Click(Target::Ref(r)), _) => all.iter().find(|n| n.node == *r).copied(),
+        (MaySend::Click(_), Some(d)) => all
+            .iter()
+            .find(|n| n.role == d.role && n.name == d.name)
+            .copied(),
+        (MaySend::Click(_), None) => None,
+        (MaySend::Enter(t), _) => {
+            let field = all.iter().find(|n| match t {
+                Some(Target::Ref(r)) => n.node == *r,
+                _ => n.state.focused,
+            });
+            let Some(form) = field.and_then(|f| f.form.clone()) else {
+                return Ok(());
+            };
+            let named = via_buttons
+                .iter()
+                .find(|b| goes_out(&b.role, &b.name))
+                .or(via_buttons.first());
+            match all.iter().find(|b| {
+                b.form.as_ref() == Some(&form)
+                    && named.is_some_and(|n| n.role == b.role && n.name == b.name)
+            }) {
+                Some(b) => Some(*b),
+                None => return Ok(()),
+            }
+        }
+    };
+    let name = button
+        .map(|b| b.name.clone())
+        .or(described.map(|d| d.name))
+        .unwrap_or_default();
+    let (id, form) = button.map_or((0, None), |b| (b.node.0, b.form.clone()));
+    let fields: Vec<String> = all
+        .iter()
+        .filter(|n| form.is_some() && n.form == form && n.node.0 != id)
+        .map(|n| {
+            format!(
+                "{} “{}”: {}",
+                n.role,
+                n.name,
+                n.value.as_deref().unwrap_or("")
+            )
+        })
+        .collect();
+    let fields = fields.join("\n");
+    let key = pw_protocol::sends::confirm_key(&page.0, id, &fields);
+    if confirm == Some(key.as_str()) {
+        return Ok(());
+    }
+    let how = match what {
+        MaySend::Click(_) => format!("“{name}”"),
+        MaySend::Enter(_) => format!("Enter here (its form's “{name}”)"),
+    };
+    let preview = if fields.is_empty() {
+        format!(
+            "{how} sends, posts, buys or deletes, and can't be taken back (no form fields around it)"
+        )
+    } else {
+        format!(
+            "{how} sends, posts, buys or deletes, and can't be taken back. Its form holds:\n{fields}"
+        )
+    };
+    let again = if confirm.is_some() {
+        " (the form changed since that key)"
+    } else {
+        ""
+    };
+    Err(RpcError::new(
+        ErrorKind::NeedsConfirmation,
+        format!("held{again}: check what would go out, then do it again with `confirm` set to data.confirm"),
+    )
+    .with("preview", preview)
+    .with("confirm", key))
+}
+
+fn act_click(agent: &AgentId, p: m::ActTargetParams) -> Rpc<m::ActionResult> {
+    hold_send(
+        agent,
+        &p.page,
+        MaySend::Click(&p.target),
+        p.confirm.as_deref(),
+    )?;
+    MARK_IN_ACT.with(|m| m.set(true));
+    action(
+        agent,
+        &p.page,
+        p.meta.expect_state.as_ref(),
+        true,
+        Some((NoteAction::Click, Some(&p.target))),
+        || mouse(agent, &p.page, &p.target, CLICK),
+    )
+}
+
+fn act_dblclick(agent: &AgentId, p: m::ActTargetParams) -> Rpc<m::ActionResult> {
+    hold_send(
+        agent,
+        &p.page,
+        MaySend::Click(&p.target),
+        p.confirm.as_deref(),
+    )?;
+    MARK_IN_ACT.with(|m| m.set(true));
+    action(
+        agent,
+        &p.page,
+        p.meta.expect_state.as_ref(),
+        true,
+        Some((NoteAction::Click, Some(&p.target))),
+        || mouse(agent, &p.page, &p.target, DOUBLE_CLICK),
+    )
+}
+
+/// `act.upload`, then what the file input holds (`effects.files`): the page may show no preview of a file it took.
+fn act_upload(agent: &AgentId, p: m::ActUploadParams) -> Rpc<m::ActionResult> {
+    #[derive(serde::Deserialize, Default)]
+    struct Held {
+        #[serde(default)]
+        names: Vec<String>,
+    }
+    let target = target_json(&p.target);
+    let page = p.page.clone();
+    let mut r = upload_files(agent, p)?;
+    r.effects.files = helper::<Held>(agent, &page, "heldFiles", json!({ "target": target }))
+        .unwrap_or_default()
+        .names;
+    Ok(r)
+}
+
+fn upload_files(agent: &AgentId, p: m::ActUploadParams) -> Rpc<m::ActionResult> {
+    let files: Vec<std::path::PathBuf> = p.files.iter().map(std::path::PathBuf::from).collect();
+    for f in &files {
+        if !f.is_absolute() || !f.exists() {
+            return Err(RpcError::new(
+                ErrorKind::InvalidRequest,
+                format!("no such file: {}", f.display()),
+            ));
+        }
+    }
+    // A hidden file input (or the button over one: a site's "Attach"): the files go to it straight, as its chooser
+    // would give them; a click on something invisible can't open anything.
+    #[derive(serde::Deserialize)]
+    struct Plan {
+        #[serde(default)]
+        direct: bool,
+        #[serde(default)]
+        multiple: bool,
+    }
+    let plan: Plan = helper(
+        agent,
+        &p.page,
+        "uploadPlan",
+        json!({ "target": target_json(&p.target) }),
+    )?;
+    if plan.direct {
+        if !plan.multiple && files.len() > 1 {
+            return Err(RpcError::new(
+                ErrorKind::InvalidRequest,
+                "this input takes one file",
+            ));
+        }
+        use base64::Engine as _;
+        let mut list = Vec::with_capacity(files.len());
+        let mut total = 0u64;
+        for f in &files {
+            let data = std::fs::read(f).map_err(|e| {
+                RpcError::new(
+                    ErrorKind::InvalidRequest,
+                    format!("can't read {}: {e}", f.display()),
+                )
+            })?;
+            total += data.len() as u64;
+            if total > PASTE_LIMIT {
+                return Err(RpcError::new(
+                    ErrorKind::LimitExceeded,
+                    format!("over {PASTE_LIMIT} bytes of files for a hidden file input"),
+                ));
+            }
+            list.push(json!({
+                "name": f.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
+                "mime": mime_by_extension(f),
+                "b64": base64::engine::general_purpose::STANDARD.encode(&data),
+            }));
+        }
+        #[derive(serde::Deserialize)]
+        struct Set {
+            #[serde(rename = "ref")]
+            node: u32,
+            #[serde(default)]
+            desc: Option<Desc>,
+        }
+        let arg = json!({ "target": target_json(&p.target), "files": list });
+        return action(
+            agent,
+            &p.page,
+            p.meta.expect_state.as_ref(),
+            false,
+            Some((NoteAction::Upload, Some(&p.target))),
+            || {
+                let set: Set = helper(agent, &p.page, "setFiles", arg)?;
+                ACT_DESC.with(|d| *d.borrow_mut() = set.desc);
+                Ok(Some(set.node))
+            },
+        );
+    }
+    MARK_IN_ACT.with(|m| m.set(true));
+    action(
+        agent,
+        &p.page,
+        p.meta.expect_state.as_ref(),
+        true,
+        Some((NoteAction::Upload, Some(&p.target))),
+        || {
+            let node = mouse(agent, &p.page, &p.target, CLICK)?;
+            // The click opens the chooser asynchronously; it is held for the tab (never shown to the user).
+            let deadline = Instant::now() + Duration::from_secs(2);
+            loop {
+                let (a, pg, files) = (agent.clone(), p.page.clone(), files.clone());
+                let answered = on_main(move |_| {
+                    let page = owned(&a, &pg)?;
+                    match page.pending_files().map_err(|_| busy())? {
+                        Some(false) if files.len() > 1 => Err(RpcError::new(
+                            ErrorKind::InvalidRequest,
+                            "this input takes one file",
+                        )),
+                        Some(_) => page.answer_files(&files).map_err(|_| busy()),
+                        None => Ok(false),
+                    }
+                })?;
+                if answered {
+                    return Ok(node);
+                }
+                if Instant::now() > deadline {
+                    return Err(RpcError::new(
+                        ErrorKind::NotActionable,
+                        "the click opened no file chooser",
+                    )
+                    .with("reason", "no file chooser"));
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        },
+    )
+}
+
+/// A script's error, with what to do instead when the script took itself for page code (`document`, `window`
+/// aren't there: it runs beside the pages, not in them).
+fn script_hint(message: String) -> String {
+    let in_page = ["document", "window", "location", "navigator"]
+        .iter()
+        .any(|g| {
+            message.contains(&format!("{g} is not defined"))
+                || message == format!("Can't find variable: {g}")
+        });
+    let timer = ["setTimeout", "setInterval"]
+        .iter()
+        .any(|g| message.contains(&format!("{g} is not defined")));
+    if in_page {
+        format!(
+            "{message}: scripts run beside your pages, not in them; read a page with page.read() / page.view() / \
+             page.find(), act with page.click() / page.type()"
+        )
+    } else if timer {
+        format!(
+            "{message}: scripts have no timers; wait for what you expect instead: page.waitFor(text) or \
+             page.waitForSelector(css)"
+        )
+    } else {
+        message
+    }
+}
+
+/// A file's media type by its extension, for files given to a page without a chooser (the chooser's own guess).
+fn mime_by_extension(path: &std::path::Path) -> &'static str {
+    let ext = path
+        .extension()
+        .map(|e| e.to_string_lossy().to_lowercase())
+        .unwrap_or_default();
+    match ext.as_str() {
+        "jpg" | "jpeg" => "image/jpeg",
+        "png" => "image/png",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "heic" => "image/heic",
+        "svg" => "image/svg+xml",
+        "pdf" => "application/pdf",
+        "txt" => "text/plain",
+        "csv" => "text/csv",
+        "json" => "application/json",
+        "zip" => "application/zip",
+        "mp4" => "video/mp4",
+        "mov" => "video/quicktime",
+        "mp3" => "audio/mpeg",
+        "doc" => "application/msword",
+        "docx" => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        _ => "application/octet-stream",
+    }
+}
+
+fn act_drag(agent: &AgentId, p: m::ActDragParams) -> Rpc<m::ActionResult> {
+    // Native drags need mouse moves, which WebKit only delivers to the active window: script events.
+    action(
+        agent,
+        &p.page,
+        p.meta.expect_state.as_ref(),
+        false,
+        Some((NoteAction::Click, Some(&p.target))),
+        || {
+            let arg = json!({ "target": target_json(&p.target), "to": target_json(&p.to) });
+            Ok(Some(helper::<Filled>(agent, &p.page, "drag", arg)?.node))
+        },
+    )
+}
+
+fn act_hover(agent: &AgentId, p: m::ActTargetParams) -> Rpc<m::ActionResult> {
+    // WebKit only delivers mouse moves to pages in the active (key) window, and the agent stage never is one, so
+    // native hover can't reach the page. Pointer / mouse events are dispatched from script instead; CSS `:hover`
+    // doesn't apply.
+    action(
+        agent,
+        &p.page,
+        p.meta.expect_state.as_ref(),
+        false,
+        None,
+        || {
+            Ok(Some(
+                helper::<Filled>(agent, &p.page, "hover", target_json(&p.target))?.node,
+            ))
+        },
+    )
+}
+
+fn act_fill(agent: &AgentId, p: m::ActFillParams) -> Rpc<m::ActionResult> {
+    assistant_field_guard(agent, &p.page, Some(&p.target))?;
+    // The value is set from script; `act.type` is the trusted path.
+    action(
+        agent,
+        &p.page,
+        p.meta.expect_state.as_ref(),
+        false,
+        Some((NoteAction::Fill, Some(&p.target))),
+        || {
+            let arg = json!({ "target": target_json(&p.target), "value": p.value });
+            Ok(Some(helper::<Filled>(agent, &p.page, "fill", arg)?.node))
+        },
+    )
+}
+
+/// HITL secret input: the user types the value in the browser's bar, the browser fills it in. The value lives
+/// only in this function and the page; the response, the journal and the logs carry its absence.
+/// A site as the vault names it: `github.com` from `https://www.github.com/login` or `GitHub.com`.
+fn site_name(s: &str) -> Rpc<String> {
+    let s = s.trim();
+    let site = if s.contains("://") {
+        pw_core::site_notes::site_of(s)
+    } else {
+        pw_core::site_notes::site_of(&format!("https://{s}"))
+    };
+    site.filter(|x| !x.is_empty())
+        .ok_or_else(|| RpcError::new(ErrorKind::InvalidRequest, format!("not a site: {s}")))
+}
+
+fn credential_add(agent: &AgentId, p: m::CredentialAddParams) -> Rpc<m::Empty> {
+    if p.username.is_empty() || p.password.is_empty() {
+        return Err(RpcError::new(
+            ErrorKind::InvalidRequest,
+            "a username and a password are needed",
+        ));
+    }
+    let site = site_name(&p.site)?;
+    // Masked before the user is asked, so it never shows in traffic agents see meanwhile (D-39).
+    crate::net::add_secret(&p.password);
+    // The agent's own vault, or (only with the user's yes) the shared one every agent sees.
+    let (owner, kind) = if p.shared {
+        (
+            None,
+            crate::pages::RequestKind::SaveSharedSignIn(site.clone()),
+        )
+    } else {
+        (
+            Some(agent.0.as_str()),
+            crate::pages::RequestKind::SaveSignIn(site.clone()),
+        )
+    };
+    data_consent(agent, kind, None)?;
+    crate::credentials::add(owner, &site, &p.username, &p.password)
+        .map_err(|e| RpcError::new(ErrorKind::EngineCrashed, e))?;
+    // In the history, never the password.
+    crate::journal::record(
+        &agent.0,
+        None,
+        "credential.saved",
+        None,
+        &json!({ "site": site, "username": p.username, "shared": p.shared }),
+    );
+    note_commit(crate::journal::commit());
+    Ok(m::Empty {})
+}
+
+/// `act.fill_credential` (D-41): types a saved sign-in's username or password, only on a page of its site, for an
+/// agent the user allowed there. The password never reaches the agent, the journal or the page's own scripts'
+/// view of the request: it is typed like the user would.
+fn act_fill_credential(agent: &AgentId, p: m::ActFillCredentialParams) -> Rpc<m::ActionResult> {
+    let url = page_info(agent, &p.page)?.url;
+    let page_site = pw_core::site_notes::site_of(&url)
+        .ok_or_else(|| RpcError::new(ErrorKind::InvalidRequest, "this page isn't on a web site"))?;
+    let site = match &p.site {
+        Some(s) => site_name(s)?,
+        None => page_site.clone(),
+    };
+    if !crate::credentials::site_matches(&page_site, &site) {
+        return Err(RpcError::new(
+            ErrorKind::Forbidden,
+            format!("this page is on {page_site}: {site}'s sign-in is typed only on {site}"),
+        ));
+    }
+    // A password is typed only on a secure page (https, or a local address), as the user's own fill; refused
+    // before anyone is asked.
+    let secret = matches!(p.field, m::CredentialField::Password);
+    if secret && !pw_core::passwords::secure_page(&url) {
+        return Err(RpcError::new(
+            ErrorKind::Forbidden,
+            format!(
+                "this page isn't secure (not https): a saved password is never typed into {page_site} over http"
+            ),
+        ));
+    }
+    // The user's shared passwords: the grant first, so an agent that may not sign in learns no username. Not when the
+    // agent has sign-ins of its own there, or shared ones: those it already sees.
+    let in_vault = crate::credentials::list(&agent.0)
+        .iter()
+        .any(|e| e.site == site);
+    if !in_vault && crate::credentials::user_shares(&site) {
+        sign_in_leave(agent, &site, p.timeout_ms)?;
+    }
+    // A username in several vaults is the agent's own first, then the shared one's, then the user's (`pool`'s order).
+    let mut saved: Vec<crate::credentials::Entry> = Vec::new();
+    for e in crate::credentials::pool(&agent.0) {
+        if e.site == site && !saved.iter().any(|s| s.username == e.username) {
+            saved.push(e);
+        }
+    }
+    let entry = match (&p.username, saved.as_slice()) {
+        (Some(u), all) if all.iter().any(|e| &e.username == u) => all
+            .iter()
+            .find(|e| &e.username == u)
+            .cloned()
+            .expect("just found"),
+        (None, [one]) => one.clone(),
+        (_, []) => {
+            return Err(RpcError::new(
+                ErrorKind::InvalidRequest,
+                format!(
+                    "no saved sign-in for {site}: save one in your vault (`credential.add`), or the user adds one for \
+                     all agents (`pw credential-add {site} <username>`)"
+                ),
+            ));
+        }
+        (_, all) => {
+            return Err(RpcError::new(
+                ErrorKind::InvalidRequest,
+                format!(
+                    "say which sign-in for {site} (`username`): {}",
+                    all.iter()
+                        .map(|e| e.username.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ),
+            ));
+        }
+    };
+    // The agent's own sign-ins need no leave; the shared vault's and the user's do.
+    if entry.needs_grant() {
+        sign_in_leave(agent, &site, p.timeout_ms)?;
+    }
+    let value = match p.field {
+        m::CredentialField::Username => entry.username.clone(),
+        m::CredentialField::Password => {
+            let v = crate::credentials::pool_password(&agent.0, &entry)
+                .map_err(|e| RpcError::new(ErrorKind::EngineCrashed, e))?;
+            crate::net::add_secret(&v);
+            v
+        }
+    };
+    action(
+        agent,
+        &p.page,
+        p.meta.expect_state.as_ref(),
+        false,
+        Some((NoteAction::Fill, Some(&p.target))),
+        || {
+            let arg = json!({ "target": target_json(&p.target), "value": value, "secret": secret });
+            Ok(Some(helper::<Filled>(agent, &p.page, "fill", arg)?.node))
+        },
+    )
+}
+
+/// `page.ask_help`: the user does something in the caller's own tab and gives it back. The request is the
+/// window's; this call waits on it, and a later call for the same page waits on the same request.
+fn page_ask_help(agent: &AgentId, p: m::AskHelpParams) -> Rpc<m::Empty> {
+    let reason: String = p.reason.trim().chars().take(140).collect();
+    if reason.is_empty() {
+        return Err(RpcError::new(
+            ErrorKind::InvalidRequest,
+            "say what the user should do (`reason`)",
+        ));
+    }
+    someone_to_ask()?;
+    let id = NEXT_FORK.fetch_add(1, Ordering::Relaxed);
+    let (tx, rx) = mpsc::channel();
+    let (name, pg) = (agent.0.clone(), p.page.clone());
+    let question = on_main(move |_| {
+        let page = crate::pages::find(&pg)
+            .map_err(|_| busy())?
+            .ok_or_else(|| not_found(&pg))?;
+        if page.owner().map_err(|_| busy())? != Some(Owner::Agent(name.clone())) {
+            return Err(RpcError::new(
+                ErrorKind::Forbidden,
+                "only in one of your own tabs: the user's tabs are theirs to use",
+            ));
+        }
+        crate::pages::ask_help(&page, id, name, reason, tx)
+            .map(|q| q.parts())
+            .map_err(|_| busy())
+    })?;
+    let deadline =
+        Instant::now() + Duration::from_millis(p.timeout_ms.unwrap_or(300_000).min(300_000));
+    let answer = loop {
+        match rx.recv_timeout(Duration::from_millis(500)) {
+            Err(mpsc::RecvTimeoutError::Timeout) if Instant::now() < deadline && is_enabled() => {
+                continue;
+            }
+            other => break other,
+        }
+    };
+    match answer {
+        Ok(crate::window::HelpAnswer::Done) => {
+            // A check (CAPTCHA, 2FA) the user may have solved: gone now, it ends as the user's doing.
+            recheck_challenge(agent, &p.page);
+            Ok(m::Empty {})
+        }
+        Ok(crate::window::HelpAnswer::Declined) => {
+            Err(RpcError::new(ErrorKind::Forbidden, "the user declined"))
+        }
+        Err(mpsc::RecvTimeoutError::Disconnected) => Err(not_found(&p.page)),
+        Err(mpsc::RecvTimeoutError::Timeout) if !is_enabled() => {
+            // Agent control was turned off: nothing will ask again.
+            let _ = on_main(move |_| {
+                crate::pages::withdraw_help(&crate::pages::Question::from_parts(question));
+                Ok(())
+            });
+            Err(RpcError::new(
+                ErrorKind::Timeout,
+                "agent control was turned off",
+            ))
+        }
+        Err(mpsc::RecvTimeoutError::Timeout) => {
+            let _ = on_main(move |_| {
+                crate::pages::orphan_help(&crate::pages::Question::from_parts(question));
+                Ok(())
+            });
+            Err(RpcError::new(
+                ErrorKind::Timeout,
+                "the user hasn't finished yet: the request stays two more minutes; ask again (same page) to keep \
+                 waiting",
+            ))
+        }
+    }
+}
+
+fn act_fill_secret(agent: &AgentId, p: m::ActFillSecretParams) -> Rpc<m::ActionResult> {
+    #[derive(serde::Deserialize)]
+    struct Described {
+        name: String,
+    }
+    // Ownership is checked here (on the main thread) before anything is shown to the user.
+    let url = page_info(agent, &p.page)?.url;
+    let field = helper::<Described>(agent, &p.page, "noteTarget", target_json(&p.target))?.name;
+    let field = if field.is_empty() {
+        "a field".to_string()
+    } else {
+        field.chars().take(60).collect()
+    };
+    let site = pw_core::site_notes::site_of(&url).unwrap_or_default();
+    someone_to_ask()?;
+    let id = NEXT_FORK.fetch_add(1, Ordering::Relaxed);
+    let (tx, rx) = mpsc::channel();
+    let name = agent.0.clone();
+    let pg = p.page.clone();
+    let question = on_main(move |_| {
+        let page = crate::pages::find(&pg)
+            .map_err(|_| busy())?
+            .ok_or_else(|| not_found(&pg))?;
+        crate::pages::ask_secret(&page, id, name, field, site, tx)
+            .map(|q| q.parts())
+            .map_err(|_| busy())
+    })?;
+    let deadline =
+        Instant::now() + Duration::from_millis(p.timeout_ms.unwrap_or(300_000).min(300_000));
+    let answer = loop {
+        match rx.recv_timeout(Duration::from_millis(500)) {
+            Err(mpsc::RecvTimeoutError::Timeout) if Instant::now() < deadline && is_enabled() => {
+                continue;
+            }
+            other => break other.ok(),
+        }
+    };
+    let value = match answer {
+        Some(Some(v)) => {
+            crate::net::add_secret(&v);
+            v
+        }
+        Some(None) => {
+            return Err(RpcError::new(
+                ErrorKind::Forbidden,
+                "the user declined to enter the value",
+            ));
+        }
+        None => {
+            let _ = on_main(move |_| {
+                crate::pages::withdraw(&crate::pages::Question::from_parts(question));
+                Ok(())
+            });
+            return Err(RpcError::new(
+                ErrorKind::Timeout,
+                "the user did not enter the value in time",
+            ));
+        }
+    };
+    action(
+        agent,
+        &p.page,
+        p.meta.expect_state.as_ref(),
+        false,
+        Some((NoteAction::Fill, Some(&p.target))),
+        || {
+            let arg = json!({ "target": target_json(&p.target), "value": value });
+            Ok(Some(helper::<Filled>(agent, &p.page, "fill", arg)?.node))
+        },
+    )
+}
+
+fn act_focus(agent: &AgentId, p: m::ActTargetParams) -> Rpc<m::ActionResult> {
+    action(
+        agent,
+        &p.page,
+        p.meta.expect_state.as_ref(),
+        false,
+        None,
+        || {
+            Ok(Some(
+                helper::<Filled>(agent, &p.page, "focus", target_json(&p.target))?.node,
+            ))
+        },
+    )
+}
+
+fn act_scroll(agent: &AgentId, p: m::ActScrollParams) -> Rpc<m::ActionResult> {
+    let before: Option<ScrollMark> = helper(agent, &p.page, "scrollMark", Value::Null).ok();
+    let mut r = action(
+        agent,
+        &p.page,
+        p.meta.expect_state.as_ref(),
+        false,
+        None,
+        || {
+            let target = p.target.as_ref().map(target_json);
+            let arg = json!({ "target": target, "dx": p.dx, "dy": p.dy });
+            Ok(Some(helper::<Filled>(agent, &p.page, "scroll", arg)?.node))
+        },
+    )?;
+    // The page by `dy` (not an element into view): what it did, after it settled.
+    if p.target.is_none()
+        && let Some(before) = before
+        && let Ok(mut after) = helper::<ScrollMark>(agent, &p.page, "scrollMark", Value::Null)
+    {
+        // Still loading: a moment more for what comes (a feed's next posts), so one scroll tells it. A busy mark
+        // says so; so does a data request of the page in flight once the scroll reached the bottom (a list that
+        // loads more with no mark: a script's loop of scrolls otherwise ran ahead of every page of it, bench).
+        let started = Instant::now();
+        let deadline = started + Duration::from_secs(2);
+        let unchanged = |a: &ScrollMark| a.items == before.items && a.h == before.h;
+        let at_bottom = |a: &ScrollMark| p.dy > 0.0 && a.y + a.view >= a.h - 4;
+        let loading = || data_loads(agent, &p.page).is_some_and(|l| l.in_flight > 0);
+        while unchanged(&after) && Instant::now() < deadline {
+            let waiting = after.busy
+                || (at_bottom(&after) && (loading() || started.elapsed() < SCROLL_REQUEST_GRACE));
+            if !waiting {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+            match helper::<ScrollMark>(agent, &p.page, "scrollMark", Value::Null) {
+                Ok(now) => after = now,
+                Err(_) => break,
+            }
+        }
+        r.effects.scrolled = Some(scroll_words(&before, &after, p.dy));
+    }
+    Ok(r)
+}
+
+/// After a scroll to the bottom that changed nothing yet, how long a page has to start loading more (its scroll
+/// handler's request) before the scroll answers.
+const SCROLL_REQUEST_GRACE: Duration = Duration::from_millis(300);
+
+/// Where a scroll left the page (`scrollMark` in control.js).
+#[derive(serde::Deserialize, Default, Clone)]
+#[serde(default)]
+struct ScrollMark {
+    y: i64,
+    h: i64,
+    view: i64,
+    items: i64,
+    last: String,
+    busy: bool,
+}
+
+/// What a scroll of the page did, in words.
+fn scroll_words(before: &ScrollMark, after: &ScrollMark, dy: f64) -> String {
+    let mut words = Vec::new();
+    if after.y == before.y && dy != 0.0 {
+        words.push(if dy > 0.0 {
+            "didn't move: at the end, or the page scrolls inside a box (scroll an element in it)"
+                .to_string()
+        } else {
+            "didn't move: at the top".to_string()
+        });
+    }
+    let new_items = after.items - before.items;
+    if new_items > 0 {
+        words.push(format!("{new_items} new items came"));
+    } else if after.h > before.h {
+        words.push("the page grew".into());
+    } else if after.last != before.last && !after.last.is_empty() {
+        words.push(format!("the last item is now “{}”", after.last));
+    } else if dy > 0.0 {
+        words.push("nothing new came".into());
+    }
+    if after.busy {
+        words.push("still loading (a busy mark shows): wait, then look".into());
+    }
+    if dy > 0.0 && after.y + after.view >= after.h - 4 {
+        words.push(if after.busy || new_items > 0 || after.h > before.h {
+            "at the bottom for now".into()
+        } else {
+            "at the end of the page".into()
+        });
+    }
+    words.join("; ")
+}
+
+fn act_check(agent: &AgentId, p: m::ActCheckParams) -> Rpc<m::ActionResult> {
+    action(
+        agent,
+        &p.page,
+        p.meta.expect_state.as_ref(),
+        true,
+        Some((NoteAction::Check, Some(&p.target))),
+        || check_field(agent, &p.page, &p.target, p.checked),
+    )
+}
+
+/// Sets a checkbox / radio / switch with a trusted click, unless it already is (no settle).
+fn check_field(agent: &AgentId, page: &PageId, target: &Target, checked: bool) -> Rpc<Option<u32>> {
+    #[derive(serde::Deserialize)]
+    struct Checked {
+        #[serde(rename = "ref")]
+        node: u32,
+        checked: bool,
+    }
+    let now: Checked = helper(agent, page, "checkedOf", target_json(target))?;
+    if now.checked == checked {
+        return Ok(Some(now.node));
+    }
+    let node = mouse(agent, page, target, CLICK)?;
+    // Mouse events travel in their own queue, ahead of nothing a script round trip waits for: poll briefly.
+    let deadline = Instant::now() + Duration::from_secs(1);
+    loop {
+        let after: Checked = helper(agent, page, "checkedOf", target_json(target))?;
+        if after.checked == checked {
+            break;
+        }
+        if Instant::now() > deadline {
+            // A radio can't be unchecked by clicking it; custom widgets may ignore clicks.
+            return Err(RpcError::new(
+                ErrorKind::NotActionable,
+                "the click did not change the checked state",
+            )
+            .with("reason", "state unchanged"));
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    Ok(node)
+}
+
+fn act_select(agent: &AgentId, p: m::ActSelectParams) -> Rpc<m::ActionResult> {
+    if p.value.is_none() && p.label.is_none() {
+        return Err(RpcError::new(
+            ErrorKind::InvalidRequest,
+            "give `value` or `label`",
+        ));
+    }
+    // A native `<select>` popup is an AppKit menu; picking through script avoids opening it on the user's screen.
+    action(
+        agent,
+        &p.page,
+        p.meta.expect_state.as_ref(),
+        false,
+        Some((NoteAction::Select, Some(&p.target))),
+        || {
+            let arg =
+                json!({ "target": target_json(&p.target), "value": p.value, "label": p.label });
+            Ok(Some(helper::<Filled>(agent, &p.page, "select", arg)?.node))
+        },
+    )
+}
+
+/// How long `act.fill_form` looks for a field that isn't there yet: the reaction to an earlier field.
+const FIELD_WAIT: Duration = Duration::from_secs(2);
+
+/// `act.fill_form`: the fields one after another with the same paths as `act.type` (clear), `act.select` and
+/// `act.check`, then one settle and one effect report. Waiting for the page between fields is what made a form
+/// cost a settle grace per field; a field that isn't there yet (it appears after an earlier one) is waited for
+/// once instead.
+fn act_fill_form(agent: &AgentId, p: m::ActFillFormParams) -> Rpc<m::ActionResult> {
+    for field in &p.fields {
+        if field.text.is_some() || field.value.is_some() {
+            assistant_field_guard(agent, &p.page, Some(&field.target))?;
+        }
+    }
+    enum Fill<'a> {
+        Text(&'a str),
+        Select(&'a m::FormField),
+        Check(bool),
+    }
+    if p.fields.is_empty() {
+        return Err(RpcError::new(ErrorKind::InvalidRequest, "no fields"));
+    }
+    let fills = p
+        .fields
+        .iter()
+        .enumerate()
+        .map(|(i, f)| {
+            let select = f.label.is_some() || f.value.is_some();
+            match (&f.text, select, f.checked) {
+                (Some(t), false, None) => Ok(Fill::Text(t)),
+                (None, true, None) => Ok(Fill::Select(f)),
+                (None, false, Some(c)) => Ok(Fill::Check(c)),
+                _ => Err(RpcError::new(
+                    ErrorKind::InvalidRequest,
+                    format!("field {i}: give one of `text`, `label` / `value` or `checked`"),
+                )),
+            }
+        })
+        .collect::<Rpc<Vec<_>>>()?;
+    let kind = |f: &Fill| match f {
+        Fill::Text(_) => NoteAction::Type,
+        Fill::Select(_) => NoteAction::Select,
+        Fill::Check(_) => NoteAction::Check,
+    };
+    not_taken_over(agent, &p.page)?;
+    check_state(agent, &p.page, p.meta.expect_state.as_ref())?;
+    if fills.iter().any(|f| matches!(f, Fill::Text(_))) {
+        key_window(agent, &p.page)?;
+    }
+    let grace = fills
+        .iter()
+        .map(|f| grace_for(Some(kind(f))))
+        .max()
+        .unwrap_or_default();
+    let b = before(agent, &p.page, grace, false)?;
+    let events_from = b.events_from;
+    let start = Instant::now();
+    let id = action_id();
+    crate::net::action_started(&p.page, &id);
+    let fill_one = |field: &m::FormField, fill: &Fill| -> Rpc<bool> {
+        match fill {
+            Fill::Text(t) => {
+                let strokes = crate::keys::strokes_for_text(t);
+                Ok(type_strokes(agent, &p.page, Some(&field.target), true, strokes)?.1)
+            }
+            Fill::Select(f) => {
+                let arg =
+                    json!({ "target": target_json(&f.target), "value": f.value, "label": f.label });
+                helper::<Filled>(agent, &p.page, "select", arg).map(|_| false)
+            }
+            Fill::Check(c) => check_field(agent, &p.page, &field.target, *c).map(|_| false),
+        }
+    };
+    let mut applied = Vec::new();
+    let filled = (|| -> Rpc<()> {
+        for (i, (field, fill)) in p.fields.iter().zip(&fills).enumerate() {
+            applied.extend(apply_notes(
+                agent,
+                &p.page,
+                kind(fill),
+                Some(&field.target),
+            )?);
+            let mut r = fill_one(field, fill);
+            // Not there yet (or its options aren't): it may come with an earlier field's reaction, which a page
+            // can take its time over. Looked for again for a while, as a settle would have waited.
+            let deadline = Instant::now() + FIELD_WAIT;
+            while i > 0
+                && r.as_ref().is_err_and(|e| {
+                    matches!(e.kind(), ErrorKind::RefNotFound | ErrorKind::NotActionable)
+                })
+                && Instant::now() < deadline
+            {
+                std::thread::sleep(Duration::from_millis(100));
+                r = fill_one(field, fill);
+            }
+            match r {
+                // A key opened a dialog: the rest waits for its answer.
+                Ok(true) => return Ok(()),
+                Ok(false) => {}
+                Err(e) => {
+                    let message = format!("field {i}: {}", e.message);
+                    let mut e = e;
+                    e.message = message;
+                    return Err(e.with("field", i).with("filled", i));
+                }
+            }
+        }
+        Ok(())
+    })();
+    let settled = filled.and_then(|_| {
+        record_notes(agent, &p.page, &applied);
+        settle(agent, &p.page, b, start)
+    });
+    crate::net::action_ended(&p.page);
+    let (mut effects, settled_ms, settled_state) = settled?;
+    report(agent, &p.page, &id, events_from, &mut effects);
+    let state = settled_state
+        .map(Ok)
+        .unwrap_or_else(|| state_of(agent, &p.page))
+        .unwrap_or(StateToken(String::new()));
+    Ok(m::ActionResult {
+        action: id,
+        state,
+        settled_ms,
+        trusted: true,
+        resolved: None,
+        effects,
+        applied_notes: applied,
+    })
+}
+
+// ── Keyboard ────────────────────────────────────────────────────────────────────────────────────────────────────
+
+fn act_type(agent: &AgentId, p: m::ActTypeParams) -> Rpc<m::ActionResult> {
+    assistant_field_guard(agent, &p.page, p.target.as_ref())?;
+    let strokes = crate::keys::strokes_for_text(&p.text);
+    keyboard(
+        agent,
+        &p.page,
+        p.target.as_ref(),
+        p.meta.expect_state.as_ref(),
+        NoteAction::Type,
+        p.clear,
+        strokes,
+    )
+}
+
+fn act_press(agent: &AgentId, p: m::ActPressParams) -> Rpc<m::ActionResult> {
+    if p.key.chars().count() == 1 {
+        assistant_field_guard(agent, &p.page, p.target.as_ref())?;
+    }
+    if p.key.eq_ignore_ascii_case("enter") {
+        hold_send(
+            agent,
+            &p.page,
+            MaySend::Enter(p.target.as_ref()),
+            p.confirm.as_deref(),
+        )?;
+    }
+    let key = crate::keys::parse_chord(&p.key)
+        .map_err(|e| RpcError::new(ErrorKind::InvalidRequest, e))?;
+    // ⌘V pastes the Mac clipboard: what the user copied (a password, from the passwords window too). Only with the
+    // user's leave, and never what was copied as concealed.
+    if key.code == 9
+        && key
+            .flags
+            .contains(objc2_app_kit::NSEventModifierFlags::Command)
+    {
+        if !crate::clipboard::allowed() {
+            return Err(RpcError::new(
+                ErrorKind::Forbidden,
+                "⌘V would paste the user's clipboard: the user hasn't let agents use the Mac clipboard (Purowser menu); type the text instead",
+            ));
+        }
+        if on_main(|_| Ok(crate::clipboard::holds_concealed()))? {
+            return Err(RpcError::new(
+                ErrorKind::Forbidden,
+                "the clipboard holds something the user copied as concealed (a password): it isn't pasted for agents",
+            ));
+        }
+    }
+    let strokes = vec![crate::keys::Stroke::Key(key)];
+    keyboard(
+        agent,
+        &p.page,
+        p.target.as_ref(),
+        p.meta.expect_state.as_ref(),
+        NoteAction::Press,
+        false,
+        strokes,
+    )
+}
+
+/// Pause / state checks and agent notes around [`keyboard_strokes`].
+fn keyboard(
+    agent: &AgentId,
+    page: &PageId,
+    target: Option<&Target>,
+    expect: Option<&StateToken>,
+    kind: NoteAction,
+    clear: bool,
+    strokes: Vec<crate::keys::Stroke>,
+) -> Rpc<m::ActionResult> {
+    not_taken_over(agent, page)?;
+    check_state(agent, page, expect)?;
+    // Arrows and Space open a focused drop-down list's menu, which the browser draws on the user's screen.
+    // (With a target, the click into it is refused first: `popsUp`.)
+    let opens_menu = strokes
+        .iter()
+        .any(|s| matches!(s, crate::keys::Stroke::Key(k) if matches!(k.code, 49 | 125 | 126)));
+    if opens_menu && target.is_none() {
+        #[derive(serde::Deserialize, Default)]
+        struct Why {
+            #[serde(default)]
+            why: Option<String>,
+        }
+        let w: Why = helper(agent, page, "focusPopsUp", json!({}))?;
+        if let Some(why) = w.why {
+            return Err(RpcError::new(ErrorKind::NotActionable, why));
+        }
+    }
+    let applied = apply_notes(agent, page, kind, target)?;
+    let mut result = keyboard_strokes(agent, page, target, grace_for(Some(kind)), clear, strokes)?;
+    record_notes(agent, page, &applied);
+    result.applied_notes = applied;
+    Ok(result)
+}
+
+/// Focuses the target (trusted click, then checks focus landed), then sends the strokes one by one, each confirmed
+/// processed by the page before the next (back-to-back keys get reordered and leak). `clear`: the focused
+/// field's content is selected first and deleted with a real Backspace, so the page sees an ordinary edit.
+fn keyboard_strokes(
+    agent: &AgentId,
+    page: &PageId,
+    target: Option<&Target>,
+    grace: Duration,
+    clear: bool,
+    strokes: Vec<crate::keys::Stroke>,
+) -> Rpc<m::ActionResult> {
+    key_window(agent, page)?;
+    let b = before(agent, page, grace, false)?;
+    let start = Instant::now();
+    let (resolved, _) = type_strokes(agent, page, target, clear, strokes)?;
+    finish_keyboard(agent, page, b, start, resolved)
+}
+
+/// The page's web view takes key events. In the agent stage it becomes the stage's first responder. While the user
+/// watches the tab (locked) its view is in their window: the keys go straight to it, never through the window,
+/// and any WebKit sends back are dropped in `sendEvent:`; it doesn't take their window's keyboard. Refused once the
+/// user has taken the tab over.
+fn key_window(agent: &AgentId, page: &PageId) -> Rpc<()> {
+    let (a, pg) = (agent.clone(), page.clone());
+    on_main(move |_| {
+        let page = live_page(&a, &pg)?;
+        let wv = page.0.webview();
+        let window = wv
+            .window()
+            .ok_or_else(|| RpcError::new(ErrorKind::NotActionable, "page is not in a window"))?;
+        if crate::app::is_agent_stage(window.windowNumber()) {
+            window.makeFirstResponder(Some(wv));
+            return Ok(());
+        }
+        if crate::app::watched_locked(&window, wv) {
+            return Ok(());
+        }
+        Err(RpcError::new(
+            ErrorKind::PausedByUser,
+            "the user is viewing this tab",
+        ))
+    })
+}
+
+/// Focuses the target and types the strokes (no settle). The ref typed into, and whether a key opened a dialog
+/// (typing ends there).
+fn type_strokes(
+    agent: &AgentId,
+    page: &PageId,
+    target: Option<&Target>,
+    clear: bool,
+    mut strokes: Vec<crate::keys::Stroke>,
+) -> Rpc<(Option<pw_protocol::types::NodeRef>, bool)> {
+    let mut resolved = None;
+    if let Some(target) = target {
+        let at: Located = helper(agent, page, "locate", target_json(target))?;
+        let (a, pg) = (agent.clone(), page.clone());
+        on_main(move |_| mouse_at(&live_page(&a, &pg)?.0, at.x, at.y, CLICK))?;
+        // The click travels in the mouse event queue; poll until focus moves (or clearly won't).
+        let deadline = Instant::now() + Duration::from_secs(1);
+        while helper::<Filled>(agent, page, "focused", Value::Null)?.node != at.node {
+            if Instant::now() > deadline {
+                return Err(RpcError::new(
+                    ErrorKind::NotActionable,
+                    "focus did not land on the target",
+                )
+                .with("reason", "not focusable"));
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        resolved = Some(pw_protocol::types::NodeRef(at.node));
+    }
+    if clear {
+        #[derive(serde::Deserialize)]
+        struct Selected {
+            empty: bool,
+        }
+        if !helper::<Selected>(agent, page, "selectContents", Value::Null)?.empty {
+            let backspace = crate::keys::parse_chord("Backspace")
+                .map_err(|e| RpcError::new(ErrorKind::InvalidRequest, e))?;
+            strokes.insert(0, crate::keys::Stroke::Key(backspace));
+        }
+    }
+    #[derive(serde::Deserialize, Clone, Copy)]
+    struct Counts {
+        keyup: u64,
+        input: u64,
+    }
+    let counts = |agent: &AgentId| helper::<Counts>(agent, page, "keyCounts", Value::Null);
+    let mut seen = counts(agent)?;
+    for stroke in strokes {
+        let is_key = matches!(stroke, crate::keys::Stroke::Key(_));
+        let (a, pg) = (agent.clone(), page.clone());
+        on_main(move |_| {
+            let page = live_page(&a, &pg)?;
+            crate::keys::send(page.0.webview(), &stroke)
+                .map_err(|e| RpcError::new(ErrorKind::EngineCrashed, e))
+        })?;
+        // Wait until the page has handled this stroke (its keyup, or the input of inserted text) before the next:
+        // WebKit queues key events, and out-of-order keys scramble text.
+        let deadline = Instant::now() + KEY_ACK;
+        loop {
+            match counts(agent) {
+                // A key that opened a dialog (Enter on a form with `confirm`) ends the typing; it's in the effects.
+                Err(e) if is_dialog(&e) => return Ok((resolved, true)),
+                // The key navigated (Enter submitted a form): a new document, nothing more to wait for here.
+                Err(_) => break,
+                Ok(now) => {
+                    let handled = if is_key {
+                        now.keyup > seen.keyup
+                    } else {
+                        now.input > seen.input
+                    };
+                    // Counters going back means a new document.
+                    let reset = now.keyup < seen.keyup || now.input < seen.input;
+                    if handled || reset || Instant::now() > deadline {
+                        seen = now;
+                        break;
+                    }
+                }
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+    Ok((resolved, false))
+}
+
+fn finish_keyboard(
+    agent: &AgentId,
+    page: &PageId,
+    b: Before,
+    start: Instant,
+    resolved: Option<pw_protocol::types::NodeRef>,
+) -> Rpc<m::ActionResult> {
+    let (effects, settled_ms, settled_state) = settle(agent, page, b, start)?;
+    Ok(m::ActionResult {
+        action: action_id(),
+        state: settled_state
+            .map(Ok)
+            .unwrap_or_else(|| state_of(agent, page))
+            .unwrap_or(StateToken(String::new())),
+        settled_ms,
+        trusted: true,
+        resolved,
+        effects,
+        applied_notes: Vec::new(),
+    })
+}
+
+fn target_json(t: &Target) -> Value {
+    serde_json::to_value(t).expect("targets serialize")
+}
+
+#[derive(Debug, Clone, Copy)]
+enum MouseKind {
+    Move,
+    Down,
+    Up,
+    /// The second press of a double click (`clickCount` 2).
+    Down2,
+    Up2,
+}
+
+const CLICK: &[MouseKind] = &[MouseKind::Move, MouseKind::Down, MouseKind::Up];
+const DOUBLE_CLICK: &[MouseKind] = &[
+    MouseKind::Move,
+    MouseKind::Down,
+    MouseKind::Up,
+    MouseKind::Down2,
+    MouseKind::Up2,
+];
+
+/// Trusted mouse input: native events sent straight to the web view, so no window becomes key and
+/// the user's focus is untouched. `x`, `y` are CSS pixels in the viewport.
+fn mouse_at(page: &Page, x: f64, y: f64, kinds: &[MouseKind]) -> Rpc<()> {
+    use objc2_app_kit::{NSEvent, NSEventModifierFlags, NSEventType};
+    let wv = page.webview();
+    let window = wv
+        .window()
+        .ok_or_else(|| RpcError::new(ErrorKind::NotActionable, "page is not in a window"))?;
+    let h = wv.bounds().size.height;
+    let local = if wv.isFlipped() { (x, y) } else { (x, h - y) };
+    let in_window = wv.convertPoint_toView(objc2_foundation::NSPoint::new(local.0, local.1), None);
+    crate::native_ui::agent_input();
+    for kind in kinds {
+        let ty = match kind {
+            MouseKind::Move => NSEventType::MouseMoved,
+            MouseKind::Down | MouseKind::Down2 => NSEventType::LeftMouseDown,
+            MouseKind::Up | MouseKind::Up2 => NSEventType::LeftMouseUp,
+        };
+        let ev = NSEvent::mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(
+            ty,
+            in_window,
+            NSEventModifierFlags::empty(),
+            objc2_foundation::NSProcessInfo::processInfo().systemUptime(),
+            window.windowNumber(),
+            None,
+            0,
+            match kind {
+                MouseKind::Move => 0,
+                MouseKind::Down | MouseKind::Up => 1,
+                MouseKind::Down2 | MouseKind::Up2 => 2,
+            },
+            if matches!(kind, MouseKind::Move) { 0.0 } else { 1.0 },
+        )
+        .ok_or_else(|| RpcError::new(ErrorKind::EngineCrashed, "could not create a mouse event"))?;
+        unsafe {
+            match kind {
+                MouseKind::Move => {
+                    let _: () = msg_send![wv, mouseMoved: &*ev];
+                }
+                MouseKind::Down | MouseKind::Down2 => {
+                    let _: () = msg_send![wv, mouseDown: &*ev];
+                }
+                MouseKind::Up | MouseKind::Up2 => {
+                    let _: () = msg_send![wv, mouseUp: &*ev];
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn element_names_lose_their_counts() {
+        assert_eq!(stable_name("0 reposts. Repost"), "Repost");
+        assert_eq!(
+            stable_name("25 views. View post analytics"),
+            "View post analytics"
+        );
+        assert_eq!(stable_name("Repost"), "Repost");
+        assert_eq!(
+            stable_name("Oct 23"),
+            "Oct 23",
+            "nothing left without the digits: kept"
+        );
+    }
+
+    #[test]
+    fn subscription_filters() {
+        assert!(wanted(None, "page.load"));
+        assert!(!wanted(None, "dom.mutation"), "dom. is opt-in");
+        let k = vec!["page.".to_string(), "dialog.open".to_string()];
+        assert!(wanted(Some(&k), "page.commit"));
+        assert!(wanted(Some(&k), "dialog.open"));
+        assert!(!wanted(Some(&k), "dialog.opened"));
+        assert!(!wanted(Some(&k), "net.held"));
+    }
+
+    /// A subscriber that starts behind the buffer is told so (`events.lagged`), then gets the oldest buffered event.
+    #[test]
+    fn a_subscriber_behind_the_buffer_is_told_it_lagged() {
+        for i in 0..5_000 {
+            crate::events::publish(
+                "lagger",
+                PageId("p9.1".into()),
+                "page.load",
+                json!({"i": i}),
+            );
+        }
+        ENABLED.store(true, Ordering::SeqCst);
+        let (ours, theirs) = UnixStream::pair().unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let params = m::EventsSubscribeParams {
+            since: Some(0),
+            ..Default::default()
+        };
+        let (writer, flag) = (Arc::new(Mutex::new(ours)), stop.clone());
+        let t = std::thread::spawn(move || push_events("lagger".into(), 7, params, writer, flag));
+        let mut lines = std::io::BufRead::lines(BufReader::new(theirs));
+        let first: Value = serde_json::from_str(&lines.next().unwrap().unwrap()).unwrap();
+        assert_eq!(first["method"], "events.lagged", "{first}");
+        assert_eq!(first["params"]["subscription"], 7);
+        let next: Value = serde_json::from_str(&lines.next().unwrap().unwrap()).unwrap();
+        assert_eq!(next["method"], "event");
+        assert!(
+            next["params"]["data"]["i"].as_u64().unwrap() > 0,
+            "the dropped ones are skipped"
+        );
+        stop.store(true, Ordering::SeqCst);
+        drop(lines);
+        t.join().unwrap();
+    }
+}

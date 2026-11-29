@@ -1,0 +1,46 @@
+[package]
+name = "pw-macos"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "purowser"
+path = "src/main.rs"
+
+[dependencies]
+pw-core = { path = "../pw-core" }
+pw-i18n = { path = "../pw-i18n" }
+
+[features]
+# Test hooks: a JSON-lines control socket for integration and stress tests. Never enabled in release bundles (G1-08).
+test-hooks = ["dep:pw-hooks"]
+
+[target.'cfg(target_os = "macos")'.dependencies]
+pw-hooks = { path = "../pw-hooks", optional = true }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+pw-protocol = { path = "../pw-protocol" }
+pw-net = { path = "../pw-net" }
+pw-script = { path = "../pw-script" }
+# The built-in assistant acts with the tools outside agents get, called in the browser's own process.
+pw-mcp = { path = "../pw-mcp" }
+ring = "0.17"
+base64 = "0.22"
+http = "1"
+dispatch2 = "0.3.1"
+libc = "0.2"
+objc2-core-foundation = "0.3.2"
+objc2 = "0.6.5"
+objc2-foundation = "0.3.2"
+objc2-app-kit = "0.3.2"
+objc2-web-kit = "0.3.2"
+block2 = "0.6.2"
+rusqlite = { version = "0.32", features = ["bundled"] }
+# The macOS Keychain, for the credential vault (D-41).
+security-framework = "3"
+
+[lints]
+workspace = true

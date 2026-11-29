@@ -1,0 +1,503 @@
+//! Test hook protocol (test/debug builds only; never compiled into release builds — guarantee G1-08).
+//!
+//! JSON lines over a Unix socket. Each request is `{"id": n, "cmd": "...", ...}`; each response is
+//! `{"id": n, "ok": true, "result": ...}` or `{"id": n, "ok": false, "error": "..."}`.
+//! The socket lives at a short path (`$TMPDIR/pw-<hash>.sock`, Unix socket paths ≤ 104 bytes);
+//! the app writes that path to `<profile>/hooks.path`.
+
+use std::io::{BufRead, BufReader, Write};
+use std::os::unix::net::UnixStream;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+pub const PATH_FILE: &str = "hooks.path";
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "cmd", rename_all = "snake_case")]
+pub enum Command {
+    Ping,
+    /// Windows, tabs, and the last event seq.
+    State,
+    /// `url: None` opens the new tab page. `owner`: "human" (default) or "agent:<name>".
+    OpenTab {
+        url: Option<String>,
+        owner: Option<String>,
+        background: Option<bool>,
+    },
+    /// Resolves `text` like the address bar (URL or search) in the active tab.
+    Navigate {
+        text: String,
+    },
+    Back,
+    Forward,
+    Reload,
+    Stop,
+    SelectTab {
+        tab: u64,
+    },
+    CloseTab {
+        tab: u64,
+    },
+    ReopenClosedTab,
+    ForkTab {
+        tab: u64,
+        owner: Option<String>,
+    },
+    /// Waits for an event of `kind` (committed / finished / failed / crashed) on `tab` (active tab when absent)
+    /// with a seq greater than `after`.
+    Wait {
+        tab: Option<u64>,
+        kind: String,
+        after: u64,
+        timeout_ms: Option<u64>,
+    },
+    /// Evaluates JS in the page world of `tab` (active tab when absent). Test pages only.
+    Eval {
+        tab: Option<u64>,
+        js: String,
+    },
+    /// spike: connects WebKit's Web Inspector to `tab`'s page (not shown) and evaluates `js` in the inspector
+    /// frontend; an error until the frontend exists.
+    InspectorEval {
+        tab: Option<u64>,
+        js: String,
+    },
+    /// Clicks the center of the first element matching `selector` in the active tab with trusted native mouse
+    /// events (spike path). `modifiers`: "cmd", "shift", "cmd+shift".
+    ClickPage {
+        selector: String,
+        modifiers: Option<String>,
+    },
+    /// Moves the pointer onto the center of the first element matching `selector` in the active tab, with a native
+    /// mouse-moved event to the page.
+    HoverPage {
+        selector: String,
+    },
+    /// Answers dialogs, file choosers, and external-link prompts automatically instead of showing UI, and sends
+    /// downloads to `downloads_dir`. `None` fields keep their defaults (dismiss, no files, refuse, ~/Downloads).
+    SetPolicy {
+        accept_dialogs: Option<bool>,
+        prompt_text: Option<String>,
+        files: Option<Vec<String>>,
+        open_external: Option<bool>,
+        downloads_dir: Option<String>,
+    },
+    /// The app's interaction log ("dialog:confirm:…", "download_finished:<path>", …).
+    Log,
+    /// Suspends a background tab (releases its web view, keeps history).
+    Suspend {
+        tab: u64,
+    },
+    /// Runs the sleep policy as if the system reported `level` ("warn" / "critical" / "normal"), or as if Purowser's pages were
+    /// over their memory budget ("high").
+    SimulateMemoryPressure {
+        level: String,
+    },
+    /// Memory (UI + attributed WebKit processes) and watchdog counters.
+    Metrics,
+    /// Blocks the main thread for `ms` (watchdog self-test).
+    StallMain {
+        ms: u64,
+    },
+    /// Clears the watchdog counters.
+    ResetStalls,
+    /// Sends a key-down event through `NSApp.sendEvent:` (menu key equivalents, ⌘1–⌘9). `key` is the character
+    /// (e.g. "t", "1", "\t"); `modifiers` like "cmd", "cmd+shift", "ctrl".
+    Key {
+        key: String,
+        modifiers: String,
+        key_code: Option<u16>,
+    },
+    /// Gives keyboard focus to a UI element: "tab_strip", "address".
+    Focus {
+        control: String,
+    },
+    /// Diagnostics for drag-and-drop: the active web view's registered drag types and which view a hit test finds
+    /// at its center.
+    DragInfo,
+    /// The window's views holding a drawn backing store: class, width, height, hidden. A command of its own, not
+    /// part of `State`: it walks every view, and stress runs read the state often.
+    BackingStores,
+    /// Types into the address field as the user would (without submitting); suggestions appear.
+    TypeAddress {
+        text: String,
+    },
+    /// Kills `tab`'s WebContent process (SIGKILL).
+    KillWebProcess {
+        tab: Option<u64>,
+    },
+    /// Writes a PNG of the window to `path`.
+    Screenshot {
+        path: String,
+    },
+    /// Clicks a UI control (for testing the chrome): "back", "forward", "reload", "new_tab".
+    Click {
+        control: String,
+    },
+    /// Focuses the address bar and submits `text` as if typed (Enter).
+    SubmitAddress {
+        text: String,
+    },
+    /// A real left click at CSS point (x, y) of the active page, through `NSApplication sendEvent:` (the path a
+    /// physical mouse takes), unlike `ClickPage`, which targets the web view directly.
+    AppClick {
+        x: f64,
+        y: f64,
+    },
+    /// A real right click at CSS point (x, y) of the active page; the context menu WebKit opens chooses the item
+    /// titled `title` at once.
+    PageMenu {
+        x: f64,
+        y: f64,
+        title: String,
+    },
+    /// The titles of the last menu `PageMenu` chose from (`null` until it opened).
+    PageMenuTitles,
+    /// Opens the active page's site panel (as a click on the security icon) and returns its texts; with `press`,
+    /// presses that button in it afterwards.
+    SitePanel {
+        press: Option<String>,
+    },
+    /// The texts of the site panel as it shows now (`null` when it isn't open); doesn't open it.
+    SitePanelTexts,
+    /// Whether the window shows a sheet (the certificate viewer, a save panel …).
+    HasSheet,
+    /// Forgets which sites refused requests (the slower pace their origins got), as a new launch would.
+    ForgetRefusals,
+    /// The answers the assistant's model will give in panels opened from now on, played by a scripted provider
+    /// instead of a real model (`null`: none).
+    AssistantScript {
+        script: serde_json::Value,
+    },
+    /// Runs `js` as the body of an async function in the assistant's panel and answers with what it returns.
+    AssistantCall {
+        js: String,
+    },
+    /// Does to the active page's view what WebKit does for element full screen (`on`: moved into a view of its own,
+    /// sized to a screen), or gives it back as WebKit does when full screen ends. A real full screen would
+    /// take over the user's display.
+    PretendFullScreen {
+        on: bool,
+    },
+    /// A two-finger pinch on the shown page, as the trackpad sends one: a magnify event per step (what it adds as a
+    /// share of the current magnification), the first beginning the gesture and the last ending it, 30 ms apart
+    ///. Answers what each event read back as, at once; the steps arrive after.
+    Pinch {
+        steps: Vec<f64>,
+    },
+    /// The app's windows on screen (level and size), menus and panels included. Transparent ones don't count,
+    /// except in a run nobody watches, where every window is transparent.
+    VisibleWindows,
+    /// The downloads panel: "open", "close", "state" (whether it shows, its timer, its rows), or "cancel:<row>"
+    /// (the newest is row 0).
+    DownloadsPanel {
+        action: String,
+    },
+    /// Which view a click at window point (`x`, `y` from the top left) reaches, through the title bar's own views:
+    /// its class, and whether a drag there moves the window.
+    HitTest {
+        x: f64,
+        y: f64,
+    },
+    /// A left click at window point (`x`, `y` from the top left), sent through the window like a real one.
+    WindowClick {
+        x: f64,
+        y: f64,
+        clicks: Option<isize>,
+        /// Drag to this x (same y) before releasing: a press, a drag, a release.
+        drag_to: Option<f64>,
+        /// Drag to this y as well (with `drag_to`, or the same x), through a few points on the way.
+        drag_to_y: Option<f64>,
+        /// The window clicked: "bookmarks" or "history" (their windows), else the browser window.
+        window: Option<String>,
+        /// Hold the button this long before the drag and release, as a hand does (a click that's tracked takes
+        /// ~100 ms); without it the release is already queued.
+        hold_ms: Option<u64>,
+    },
+    /// Where the tabs are, as the View menu sets it: "top", "left" or "right"; `collapsed`: a side column of icons
+    /// alone (unchanged when absent).
+    TabLayout {
+        layout: String,
+        collapsed: Option<bool>,
+    },
+    /// A real scroll (a wheel event, `dy` points down) at `x`, `y` in the window's content (top-left origin), through
+    /// `sendEvent:` as the trackpad's come.
+    WindowScroll {
+        x: f64,
+        y: f64,
+        dy: f64,
+    },
+    /// The bookmarks editor: "open", "close", "state", or an action of `bookmarks_window::hook_action`.
+    BookmarksWindow {
+        action: String,
+    },
+    /// The bookmarks bar's right-click menu on bookmark `index`: its titles, choosing `title` when given.
+    BookmarkBarMenu {
+        index: usize,
+        title: Option<String>,
+    },
+    /// A link or text dropped on the tab strip.
+    DropOnStrip {
+        text: String,
+    },
+    /// Clear Browsing Data without its dialog: what, and `range` "hour", "today" or "all".
+    ClearData {
+        history: bool,
+        site_data: bool,
+        cache: bool,
+        range: String,
+    },
+    /// File → Save Page As to `path` (a web archive), or File → Open File at `path` (no panels).
+    SavePage {
+        path: String,
+    },
+    OpenFile {
+        path: String,
+    },
+    /// View → View Source ("view_source"), View → Developer → Allow Web Inspector ("allow:on" / "allow:off"), or
+    /// "state" (allowed; whether the shown page can be inspected).
+    Developer {
+        action: String,
+    },
+    /// The address field's menu with `clipboard` standing in for the Mac's clipboard: "titles" (its item titles) or
+    /// "paste_and_go" (choose Paste and Go / Paste and Search).
+    AddressMenu {
+        action: String,
+        clipboard: Option<String>,
+    },
+    /// The history window: "open", "close", "state", "search:<text>", "open_row:<n>", "clear" (as confirmed).
+    HistoryWindow {
+        action: String,
+    },
+    /// Stops (`stop: true`, SIGSTOP) or resumes (SIGCONT) a tab's web process, as macOS pausing the app does.
+    SignalPage {
+        tab: u64,
+        stop: bool,
+    },
+    /// Web notifications, delivered to a stand-in in tests: "delivered" (title, site, body, tag, window, tab;
+    /// the latest last) or "click:<n>" (the n-th is clicked in Notification Center).
+    Notifications {
+        action: String,
+    },
+    /// The user's saved passwords: "state" (the save offer's bar and the fill menu's usernames), "save" / "never"
+    /// / "later" (answer the offer), "fill:<username>" (choose it from the fill menu), "list" (what is saved: sites
+    /// and usernames, never a password), "share:on|off" (Settings → Share saved passwords with agents), and the
+    /// passwords window: "window:open", "window:close", "window:state", "window:<action>"
+    /// (`passwords_window::hook_action`).
+    Passwords {
+        action: String,
+    },
+    /// Settings → Agent Approvals… (D-42): "open", "close", "state", "pick:<name>=<answer>" (as the popup would).
+    Approvals {
+        action: String,
+    },
+    /// Saves the shown page as a paginated PDF at `path` (File → Export as PDF, without its panel).
+    ExportPdf {
+        path: String,
+    },
+    /// Drags a tab of window `window` (its index) out of the strip and drops it: onto window `onto`'s strip, or,
+    /// without one, over the window's own page (away from any strip).
+    TabTearOff {
+        window: usize,
+        tab: u64,
+        onto: Option<usize>,
+    },
+    /// Drags a tab along the strip (or the side column) by `by` points, as a hand would, and drops it.
+    TabDrag {
+        tab: u64,
+        by: f64,
+    },
+    /// Find in page: "open" (⌘F), "type:<text>" (as typed into the bar), "next", "previous", "selection" (⌘E),
+    /// "close" (Escape).
+    Find {
+        action: String,
+    },
+    /// The settings window: "open", "close", "state", or "pick:accent:<swatch>" / "pick:tint:<swatch|none>" (as a
+    /// click on a swatch).
+    SettingsWindow {
+        action: String,
+    },
+    /// The theme, as the settings window sets it: `appearance` "system" / "light" / "dark"; `accent` and `tint` a
+    /// swatch ("blue", "green", "orange", "pink", "graphite") or "none" (the system's accent; no tint). Absent:
+    /// unchanged.
+    Theme {
+        appearance: Option<String>,
+        accent: Option<String>,
+        tint: Option<String>,
+    },
+    /// The pointer onto a tab (`Some`) or off it (`None`), as for the hover card.
+    TabHover {
+        tab: Option<u64>,
+    },
+    /// Opens a tab's context menu and picks the item titled `title` (as a right click and a choice would).
+    TabMenu {
+        tab: u64,
+        title: String,
+    },
+    /// Opens the network panel; optionally filters it, selects an exchange, and writes a PNG of it to `screenshot`.
+    NetworkPanel {
+        filter: Option<String>,
+        select: Option<u64>,
+        screenshot: Option<String>,
+    },
+    /// Types into the agent bar's secret field (an open `act.fill_secret` request).
+    SetAgentSecret {
+        text: String,
+    },
+    /// Types into the open site notes panel's content.
+    TypeNotes {
+        text: String,
+    },
+    /// Sets the notes panel's `title` or `tags` field.
+    NotesField {
+        field: String,
+        text: String,
+    },
+    /// Notes panel: `new`, `delete`, or `select:<index>`.
+    NotesAction {
+        action: String,
+    },
+    /// Sends a menu action (`toggleAgentControl:`, …) through the responder chain, as choosing the menu item does.
+    MenuAction {
+        selector: String,
+    },
+    /// Resizes the browser window to `w` × `h` points, animated as a user's drag isn't, in `steps` steps.
+    WindowSize {
+        w: f64,
+        h: f64,
+        steps: Option<u32>,
+    },
+    /// The shown tab's recording as a test (`format`: "js" or "pytest"), as Export Recording as Test… writes it;
+    /// returns `{code, entries}`.
+    ExportRecording {
+        format: String,
+        name: String,
+    },
+    /// Covers the window with an opaque window of the app's own (`cover: false` takes it away), so the window
+    /// counts as occluded (the state's `occluded`) whatever else the screen shows. macOS keeps titled windows from
+    /// moving entirely off screen, so moving it away is no substitute.
+    CoverWindow {
+        cover: bool,
+    },
+    Quit,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Request {
+    pub id: u64,
+    #[serde(flatten)]
+    pub command: Command,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Response {
+    pub id: u64,
+    pub ok: bool,
+    #[serde(default, skip_serializing_if = "Value::is_null")]
+    pub result: Value,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+/// Short socket path for a profile directory (FNV-1a of the canonical path).
+pub fn socket_path(profile: &Path) -> PathBuf {
+    let canonical = profile
+        .canonicalize()
+        .unwrap_or_else(|_| profile.to_path_buf());
+    let mut h: u64 = 0xcbf29ce484222325;
+    for b in canonical.to_string_lossy().bytes() {
+        h ^= b as u64;
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    let tmp = std::env::var_os("TMPDIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("/tmp"));
+    tmp.join(format!("pw-{h:016x}.sock"))
+}
+
+/// Blocking client used by integration tests and the stress runner.
+pub struct Client {
+    reader: BufReader<UnixStream>,
+    writer: UnixStream,
+    next_id: u64,
+}
+
+impl Client {
+    /// Connects to the app using `<profile>/hooks.path`, retrying until `timeout`.
+    pub fn connect(profile: &Path, timeout: Duration) -> std::io::Result<Self> {
+        let start = Instant::now();
+        loop {
+            let attempt = std::fs::read_to_string(profile.join(PATH_FILE))
+                .and_then(|p| UnixStream::connect(p.trim()));
+            match attempt {
+                Ok(stream) => {
+                    stream.set_read_timeout(Some(Duration::from_secs(60)))?;
+                    let writer = stream.try_clone()?;
+                    return Ok(Self {
+                        reader: BufReader::new(stream),
+                        writer,
+                        next_id: 1,
+                    });
+                }
+                Err(e) if start.elapsed() > timeout => return Err(e),
+                Err(_) => std::thread::sleep(Duration::from_millis(50)),
+            }
+        }
+    }
+
+    pub fn call(&mut self, command: Command) -> Result<Value, String> {
+        let id = self.next_id;
+        self.next_id += 1;
+        let line = serde_json::to_string(&Request { id, command }).map_err(|e| e.to_string())?;
+        writeln!(self.writer, "{line}").map_err(|e| e.to_string())?;
+        let mut buf = String::new();
+        self.reader.read_line(&mut buf).map_err(|e| e.to_string())?;
+        let resp: Response = serde_json::from_str(&buf).map_err(|e| format!("{e}: {buf}"))?;
+        if resp.ok {
+            Ok(resp.result)
+        } else {
+            Err(resp.error.unwrap_or_default())
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn request_roundtrip() {
+        let r = Request {
+            id: 7,
+            command: Command::Wait {
+                tab: Some(2),
+                kind: "finished".into(),
+                after: 3,
+                timeout_ms: None,
+            },
+        };
+        let s = serde_json::to_string(&r).unwrap();
+        assert!(s.contains(r#""cmd":"wait""#), "{s}");
+        let back: Request = serde_json::from_str(&s).unwrap();
+        assert_eq!(back.id, 7);
+        assert!(matches!(
+            back.command,
+            Command::Wait {
+                tab: Some(2),
+                after: 3,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn socket_path_is_short() {
+        let deep = PathBuf::from(
+            "/Users/someone/Library/Application Support/Purowser/profiles/a-very-long-name/x/y/z",
+        );
+        assert!(socket_path(&deep).as_os_str().len() < 104);
+    }
+}

@@ -1,0 +1,126 @@
+//! Purowser macOS app.
+
+#[cfg(target_os = "macos")]
+mod address;
+#[cfg(target_os = "macos")]
+mod app;
+#[cfg(target_os = "macos")]
+mod approvals;
+#[cfg(target_os = "macos")]
+mod approvals_window;
+#[cfg(target_os = "macos")]
+mod assistant;
+#[cfg(target_os = "macos")]
+mod bookmarks_window;
+#[cfg(target_os = "macos")]
+mod clear_data;
+#[cfg(target_os = "macos")]
+mod clipboard;
+#[cfg(target_os = "macos")]
+mod control;
+#[cfg(target_os = "macos")]
+mod credentials;
+#[cfg(target_os = "macos")]
+mod download_badge;
+#[cfg(target_os = "macos")]
+mod downloads;
+#[cfg(target_os = "macos")]
+mod downloads_panel;
+#[cfg(target_os = "macos")]
+mod events;
+#[cfg(target_os = "macos")]
+mod export;
+#[cfg(target_os = "macos")]
+mod favicon;
+#[cfg(target_os = "macos")]
+mod find_bar;
+#[cfg(target_os = "macos")]
+mod history_window;
+#[cfg(all(target_os = "macos", feature = "test-hooks"))]
+mod hooks;
+#[cfg(target_os = "macos")]
+mod journal;
+#[cfg(target_os = "macos")]
+mod keyboard;
+#[cfg(target_os = "macos")]
+mod keys;
+#[cfg(target_os = "macos")]
+mod log;
+#[cfg(target_os = "macos")]
+mod memory;
+#[cfg(target_os = "macos")]
+mod menu;
+#[cfg(target_os = "macos")]
+mod metrics;
+#[cfg(target_os = "macos")]
+mod native_ui;
+#[cfg(target_os = "macos")]
+mod net;
+#[cfg(target_os = "macos")]
+mod network_panel;
+#[cfg(target_os = "macos")]
+mod newtab;
+#[cfg(target_os = "macos")]
+mod notes;
+#[cfg(target_os = "macos")]
+mod notes_panel;
+#[cfg(target_os = "macos")]
+mod notifications;
+#[cfg(target_os = "macos")]
+mod page;
+#[cfg(target_os = "macos")]
+mod pages;
+#[cfg(target_os = "macos")]
+mod passwords;
+#[cfg(target_os = "macos")]
+mod passwords_window;
+#[cfg(target_os = "macos")]
+mod permissions;
+#[cfg(target_os = "macos")]
+mod persist;
+#[cfg(target_os = "macos")]
+mod requests;
+#[cfg(target_os = "macos")]
+mod resources;
+#[cfg(target_os = "macos")]
+mod search_suggest;
+#[cfg(target_os = "macos")]
+mod secret_key;
+#[cfg(target_os = "macos")]
+mod settings_window;
+#[cfg(target_os = "macos")]
+mod site_data;
+#[cfg(target_os = "macos")]
+mod site_panel;
+#[cfg(target_os = "macos")]
+mod suggest;
+#[cfg(target_os = "macos")]
+mod tab_card;
+#[cfg(target_os = "macos")]
+mod tabstrip;
+#[cfg(target_os = "macos")]
+mod theme;
+#[cfg(target_os = "macos")]
+mod thumbnail;
+#[cfg(target_os = "macos")]
+mod ui;
+#[cfg(target_os = "macos")]
+mod unseen;
+#[cfg(target_os = "macos")]
+mod web_keys;
+#[cfg(target_os = "macos")]
+mod webview;
+#[cfg(target_os = "macos")]
+mod window;
+#[cfg(target_os = "macos")]
+mod workflows;
+
+#[cfg(target_os = "macos")]
+fn main() -> std::process::ExitCode {
+    app::run()
+}
+
+#[cfg(not(target_os = "macos"))]
+fn main() {
+    eprintln!("pw-macos only runs on macOS");
+}

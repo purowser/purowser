@@ -1,0 +1,1311 @@
+// The assistant's panel. A page of the browser's own, served from its own scheme.
+// - Every word shown comes from the browser (strings.json); none is written here.
+// - Nothing the model writes is ever turned into markup: its text is read as a small Markdown subset and built into
+//   nodes whose text is set, never parsed. A link is a button that asks the browser to open it.
+// - The page asks the browser for everything (what it may read, the model's answer); it holds no credential.
+// - The agent itself is pi's (pi.js): its loop, its events. This file draws them.
+(async () => {
+  const send = (message) => {
+    try {
+      webkit.messageHandlers.pwAssistant.postMessage(JSON.stringify(message));
+    } catch (_) {}
+  };
+  const el = (tag, cls, text) => {
+    const node = document.createElement(tag);
+    if (cls) node.className = cls;
+    if (text != null) node.textContent = text;
+    return node;
+  };
+
+  const boot = await (await fetch('strings.json')).json();
+  const s = boot.strings;
+  if (boot.accent) document.documentElement.style.setProperty('--accent', boot.accent);
+  document.title = s.title;
+  const panel = document.getElementById('panel');
+
+  // ---- The model's text, as nodes -------------------------------------------------------------------------------
+  // Inline: `code`, **strong**, *emphasis*, [text](address). Anything else is text.
+  const inline = (parent, text) => {
+    // (An address may hold one level of brackets of its own.)
+    const pattern = /`([^`\n]+)`|\*\*([^*\n]+)\*\*|\*([^*\n]+)\*|\[([^\]\n]+)\]\(((?:[^()\s]|\([^()\s]*\))+)\)/g;
+    let at = 0;
+    for (let m; (m = pattern.exec(text)); ) {
+      if (m.index > at) parent.append(text.slice(at, m.index));
+      if (m[1] != null) parent.append(el('code', null, m[1]));
+      else if (m[2] != null) parent.append(el('strong', null, m[2]));
+      else if (m[3] != null) parent.append(el('em', null, m[3]));
+      else {
+        const address = m[5];
+        // Only web addresses become links, and they open in the browser, on the user's click.
+        if (/^https?:\/\//i.test(address)) {
+          const link = el('button', 'link', m[4]);
+          link.type = 'button';
+          link.title = address;
+          link.addEventListener('click', () => send({ kind: 'open', url: address }));
+          parent.append(link);
+        } else {
+          parent.append(m[4]);
+        }
+      }
+      at = pattern.lastIndex;
+    }
+    if (at < text.length) parent.append(text.slice(at));
+  };
+  // Blocks: fenced code, headings, lists, paragraphs.
+  const render = (parent, text) => {
+    parent.replaceChildren();
+    const lines = text.split('\n');
+    let list = null;
+    let para = null;
+    const flush = () => {
+      list = null;
+      para = null;
+    };
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i];
+      if (/^```/.test(line)) {
+        flush();
+        const code = [];
+        for (i++; i < lines.length && !/^```/.test(lines[i]); i++) code.push(lines[i]);
+        const pre = el('pre');
+        pre.append(el('code', null, code.join('\n')));
+        parent.append(pre);
+        continue;
+      }
+      if (!line.trim()) {
+        flush();
+        continue;
+      }
+      const heading = /^(#{1,4})\s+(.*)$/.exec(line);
+      if (heading) {
+        flush();
+        inline(parent.appendChild(el('h3')), heading[2]);
+        continue;
+      }
+      const item = /^\s*(?:[-*+]|(\d+)[.)])\s+(.*)$/.exec(line);
+      if (item) {
+        const kind = item[1] ? 'OL' : 'UL';
+        if (!list || list.tagName !== kind) {
+          para = null;
+          list = parent.appendChild(el(kind.toLowerCase()));
+        }
+        inline(list.appendChild(el('li')), item[2]);
+        continue;
+      }
+      if (!para) {
+        list = null;
+        para = parent.appendChild(el('p'));
+      } else {
+        para.append(el('br'));
+      }
+      inline(para, line);
+    }
+  };
+
+  // ---- The panel ------------------------------------------------------------------------------------------------
+  const head = el('header', 'head');
+  head.append(el('h1', null, s.title));
+  const modes = el('div', 'modes');
+  modes.setAttribute('role', 'group');
+  modes.setAttribute('aria-label', s.modes);
+  // How far the assistant may go. The browser keeps the choice and enforces it; the page only offers it.
+  let mode = 'ask';
+  const modeButtons = [];
+  for (const m of ['ask', 'agent']) {
+    const b = el('button', null, s['mode_' + m]);
+    b.type = 'button';
+    b.dataset.mode = m;
+    b.setAttribute('aria-pressed', String(m === 'ask'));
+    if (m !== 'ask') b.title = s['mode_' + m + '_hint'];
+    b.addEventListener('click', () => setMode(m));
+    modeButtons.push(b);
+    modes.append(b);
+  }
+  const close = el('button', 'icon', '×');
+  close.type = 'button';
+  close.title = s.close;
+  close.setAttribute('aria-label', s.close);
+  close.addEventListener('click', () => send({ kind: 'close' }));
+  // The conversations: a new one, and the list of those kept (the browser keeps them in the profile).
+  const fresh = el('button', 'icon', '+');
+  fresh.type = 'button';
+  fresh.title = s.chats_new;
+  fresh.setAttribute('aria-label', s.chats_new);
+  fresh.addEventListener('click', () => newChat());
+  const chatsButton = el('button', 'icon list', '\u2630');
+  chatsButton.type = 'button';
+  chatsButton.title = s.chats;
+  chatsButton.setAttribute('aria-label', s.chats);
+  chatsButton.addEventListener('click', () => (chatsView.hidden ? showChats() : hideChats()));
+  head.append(modes, fresh, chatsButton, close);
+
+  // The sight line: what the assistant can see.
+  const sight = el('section', 'sight');
+  const what = el('span', 'what');
+  const page = el('div', 'page');
+  const site = el('div', 'site');
+  sight.append(el('span', 'dot'), what, page, site);
+
+  // The conversation.
+  const talk = el('main', 'talk');
+  const empty = el('div', 'empty');
+  const emptyBody = el('p', null, s.empty_body);
+  empty.append(el('h2', null, s.empty_title), emptyBody);
+  const starters = el('ul', 'starters');
+  const starterButtons = [];
+  for (const key of ['starter_about', 'starter_points', 'starter_find']) {
+    const b = el('button', null, s[key]);
+    b.type = 'button';
+    b.addEventListener('click', () => ask(s[key]));
+    starterButtons.push(b);
+    starters.appendChild(el('li')).append(b);
+  }
+  empty.append(starters);
+  talk.append(empty);
+
+  // The composer.
+  const compose = el('footer', 'compose');
+  const field = el('div', 'field');
+  const input = el('textarea');
+  input.rows = 1;
+  input.placeholder = s.placeholder;
+  input.setAttribute('aria-label', s.placeholder);
+  const go = el('button', 'send');
+  go.type = 'button';
+  // Files for the next question: pictures go to the model as pictures, text files as their text. Picked with the
+  // paperclip (the system's chooser), dropped on the panel, or pasted.
+  const attachButton = el('button', 'attach');
+  attachButton.type = 'button';
+  attachButton.title = s.attach;
+  attachButton.setAttribute('aria-label', s.attach);
+  attachButton.innerHTML = '<svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true"><path d="M10.5 4.5 5.8 9.2a1.4 1.4 0 0 0 2 2l5-5a2.8 2.8 0 0 0-4-4l-5.2 5.2a4.2 4.2 0 0 0 6 6l4-4" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+  const picker = el('input');
+  picker.type = 'file';
+  picker.multiple = true;
+  picker.hidden = true;
+  attachButton.addEventListener('click', () => picker.click());
+  picker.addEventListener('change', () => {
+    addFiles([...picker.files]);
+    picker.value = '';
+  });
+  field.append(attachButton, input, go, picker);
+  const tray = el('div', 'tray');
+  tray.hidden = true;
+  // In the composer's place while there is no model: what is missing, and the way to it.
+  const setup = el('section', 'setup');
+  const hint = el('p', 'hint');
+  const signIn = el('button', 'signin', s.sign_in);
+  signIn.type = 'button';
+  signIn.addEventListener('click', () => {
+    signing = true;
+    failed = false;
+    send({ kind: 'sign_in' });
+    refresh();
+  });
+  // Or a key for a provider that takes one: typed in the browser's bar above the page, never here.
+  const useKey = el('button', 'signin key', s.key_openrouter);
+  useKey.type = 'button';
+  useKey.addEventListener('click', () => {
+    keying = true;
+    send({ kind: 'enter_key', provider: 'openrouter' });
+    refresh();
+  });
+  setup.append(hint, signIn, useKey);
+  // Under the composer while there is a model: which model answers and how hard it thinks (the user's to choose; the
+  // browser keeps the choice), and, for the user's own sign-in, the way out.
+  const account = el('div', 'account');
+  // Which provider: those the user signed in with or gave a key for, and the way to add a key.
+  const providerPick = el('select', 'provider');
+  providerPick.setAttribute('aria-label', s.provider);
+  providerPick.title = s.provider;
+  providerPick.addEventListener('change', () => {
+    if (providerPick.value === '+key') {
+      providerPick.value = (modelInfo && modelInfo.provider) || '';
+      keying = true;
+      send({ kind: 'enter_key', provider: 'openrouter' });
+      refresh();
+    } else {
+      send({ kind: 'choose_provider', provider: providerPick.value });
+    }
+  });
+  const modelPick = el('select', 'model');
+  modelPick.setAttribute('aria-label', s.model);
+  modelPick.title = s.model;
+  const effortPick = el('select', 'effort');
+  effortPick.setAttribute('aria-label', s.effort);
+  effortPick.title = s.effort;
+  // Whether acting asks first (only what can't be taken back ever asks), or not at all.
+  const approvalsPick = el('select', 'approvals');
+  approvalsPick.setAttribute('aria-label', s.approvals);
+  approvalsPick.title = s.approvals;
+  for (const [value, label] of [['ask', s.approvals_ask], ['yolo', s.approvals_yolo]]) {
+    const o = el('option', null, label);
+    o.value = value;
+    approvalsPick.append(o);
+  }
+  approvalsPick.value = boot.approvals === 'yolo' ? 'yolo' : 'ask';
+  approvalsPick.addEventListener('change', () => send({ kind: 'approvals', approvals: approvalsPick.value }));
+  const signOut = el('button', 'out', s.sign_out);
+  signOut.type = 'button';
+  signOut.addEventListener('click', () =>
+    send(modelInfo && modelInfo.provider === 'openrouter' ? { kind: 'forget_key', provider: 'openrouter' } : { kind: 'sign_out' })
+  );
+  account.append(providerPick, modelPick, effortPick, approvalsPick, signOut);
+  // The models a provider has, as pi lists them (OpenRouter's: those that talk chat completions, as the browser
+  // sends only those on).
+  const modelsOf = (provider) => {
+    const p = globalThis.pwPi;
+    if (!p) return {};
+    if (provider === 'openrouter') {
+      return Object.fromEntries(Object.values(p.openrouter.models).filter((m) => m.api === 'openai-completions').map((m) => [m.id, m]));
+    }
+    return p.codex.models;
+  };
+  const LEVELS = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
+  // The levels a model takes: those its own map names.
+  const levelsOf = (m) => LEVELS.filter((l) => m && m.thinkingLevelMap && m.thinkingLevelMap[l] != null);
+  const choose = () => {
+    const provider = (modelInfo && modelInfo.provider) || 'chatgpt';
+    const m = modelsOf(provider)[modelPick.value];
+    const levels = levelsOf(m);
+    const thinking = levels.includes(effortPick.value) ? effortPick.value : levels.includes('medium') ? 'medium' : levels[0] || 'medium';
+    send({ kind: 'choose_model', provider, id: modelPick.value, thinking });
+  };
+  modelPick.addEventListener('change', choose);
+  effortPick.addEventListener('change', choose);
+  // The pickers as the model there is now says.
+  const drawPickers = () => {
+    const provider = (modelInfo && modelInfo.provider) || 'chatgpt';
+    const ready = (modelInfo && modelInfo.available) || [provider];
+    providerPick.replaceChildren(...ready.map((p) => {
+      const o = el('option', null, s['provider_' + p] || p);
+      o.value = p;
+      return o;
+    }));
+    if (!ready.includes('openrouter')) {
+      const o = el('option', null, s.key_add);
+      o.value = '+key';
+      providerPick.append(o);
+    }
+    providerPick.value = provider;
+    const models = modelsOf(provider);
+    const id = modelInfo && modelInfo.id;
+    const list = Object.values(models).sort((a, b) => String(a.name || a.id).localeCompare(String(b.name || b.id)));
+    if (id && !models[id]) list.unshift({ id, name: id });
+    modelPick.replaceChildren(...list.map((m) => {
+      const o = el('option', null, m.name || m.id);
+      o.value = m.id;
+      return o;
+    }));
+    modelPick.value = id || '';
+    const levels = levelsOf(models[id]);
+    const shown = levels.length ? levels : [modelInfo && modelInfo.thinking].filter(Boolean);
+    effortPick.replaceChildren(...shown.map((l) => {
+      const o = el('option', null, s['effort_' + l] || l);
+      o.value = l;
+      return o;
+    }));
+    effortPick.value = (modelInfo && modelInfo.thinking) || '';
+  };
+  compose.append(tray, field, setup, account);
+  // The list of conversations, in the conversation's place while it is shown.
+  const chatsView = el('section', 'chats');
+  chatsView.hidden = true;
+  panel.append(head, sight, talk, chatsView, compose);
+
+  // ---- The agent ------------------------------------------------------------------------------------------------
+  const pi = globalThis.pwPi;
+  // Which model the browser set up, and the stand-in for its credential (the browser says so again when it changes).
+  let modelInfo = boot.model;
+  // A sign-in the user started is under way; the last one didn't work.
+  let signing = false;
+  let failed = false;
+  // The user asked to give a key (the bar above the page asks for it).
+  let keying = false;
+  let agent = null;
+  let running = false;
+  // The files for the next question (see Attachments below).
+  let attached = [];
+  // The answer being written: its node, its text so far, and whether a redraw is due.
+  let answer = null;
+  let written = '';
+  let due = false;
+  // The lines of tool calls under way, by call, and when each started.
+  const toolNotes = new Map();
+  const toolStarts = new Map();
+
+  const build = () => {
+    if (!pi) return null;
+    const models = pi.createModels();
+    let model = null;
+    if (boot.scripted) {
+      // A test build's browser handed a script: the model is pi's scripted provider playing it.
+      const play = pi.scripted.provider({ tokensPerSecond: boot.scripted.tokens_per_second || 400 });
+      models.setProvider(play.provider);
+      play.setResponses(
+        boot.scripted.responses.map((r) =>
+          pi.scripted.message(
+            r.blocks.map((b) => (b.tool ? pi.scripted.toolCall(b.tool, b.args || {}) : pi.scripted.text(b.text))),
+            r.stop ? { stopReason: r.stop } : undefined
+          )
+        )
+      );
+      model = play.getModel();
+    }
+    // What a request to the model carries beside pi's own options, and the stand-in sent in place of a credential.
+    let extra = {};
+    let standIn = null;
+    let thinking;
+    if (!model && modelInfo && modelInfo.provider === 'chatgpt') {
+      // ChatGPT: pi's API and model list. The credential is in the browser's keeping: the page has a stand-in, and
+      // its requests go to the browser over this page's own scheme, which sends them on.
+      const base = new URL('model/chatgpt', location.href).href;
+      const browserSignedIn = {
+        name: 'ChatGPT',
+        login: async () => {
+          throw new Error('the browser signs in');
+        },
+        resolve: async ({ credential }) =>
+          credential && credential.key ? { auth: { apiKey: credential.key }, source: 'browser' } : undefined,
+      };
+      models.setProvider(
+        pi.createProvider({
+          id: 'openai-codex',
+          name: 'ChatGPT',
+          baseUrl: base,
+          auth: { apiKey: browserSignedIn },
+          models: Object.values(pi.codex.models),
+          api: pi.codex.api(),
+        })
+      );
+      const found = models.getModel('openai-codex', modelInfo.id);
+      if (found) {
+        model = { ...found, baseUrl: base };
+        // A page can't open the socket pi would rather use (it can't set the headers): a streamed answer instead.
+        extra = { transport: 'sse' };
+        standIn = modelInfo.stand_in;
+        thinking = modelInfo.thinking;
+      }
+    }
+    if (!model && modelInfo && modelInfo.provider === 'openrouter') {
+      // OpenRouter with the user's key: pi's chat-completions API and OpenRouter's models, the key in the browser's
+      // keeping like ChatGPT's credential.
+      const base = new URL('model/openrouter', location.href).href;
+      const keyed = {
+        name: 'OpenRouter',
+        login: async () => {
+          throw new Error('the browser keeps the key');
+        },
+        resolve: async ({ credential }) =>
+          credential && credential.key ? { auth: { apiKey: credential.key }, source: 'browser' } : undefined,
+      };
+      const list = Object.values(modelsOf('openrouter'));
+      models.setProvider(
+        pi.createProvider({ id: 'openrouter', name: 'OpenRouter', baseUrl: base, auth: { apiKey: keyed }, models: list, api: pi.openrouter.api() })
+      );
+      const found = models.getModel('openrouter', modelInfo.id);
+      if (found) {
+        model = { ...found, baseUrl: base };
+        standIn = modelInfo.stand_in;
+        thinking = modelInfo.thinking;
+      }
+    }
+    if (!model) return null;
+    // Reading the page beside the panel. The page only asks the browser: whether the assistant may read, and what
+    // it gets (with no credential in it), is the browser's to say. It may first ask the user, here in the panel.
+    const readPage = {
+      name: 'read_page',
+      label: s.tool_read,
+      description: 'The content of the web page the user is looking at, as Markdown.',
+      parameters: { type: 'object', properties: {}, additionalProperties: false },
+      execute: async () => {
+        const answer = await fetch('tool/read_page', { method: 'POST' });
+        if (answer.status === 403) throw new Error('The user did not allow reading this page.');
+        if (!answer.ok) throw new Error('There is no page to read.');
+        const read = await answer.json();
+        const head = '# ' + read.title + '\nAddress: ' + (read.url || read.site) + '\n\n';
+        return {
+          content: [{ type: 'text', text: head + read.text + (read.cut ? '\n\n(The page is longer: this is its beginning.)' : '') }],
+          details: { bytes: read.bytes },
+        };
+      },
+    };
+    // The page's links and buttons, wherever they are, and where they go: what the main content reading leaves out.
+    const pageLinks = {
+      name: 'page_links',
+      label: s.tool_links_read,
+      description:
+        "The links and buttons of the web page the user is looking at, wherever they are (header, menus, content, " +
+        'footer, forms), each with where it goes. Give words to look for to get only the ones holding them.',
+      parameters: {
+        type: 'object',
+        properties: { query: { type: 'string', description: "Words of the link's or button's text or address." } },
+        additionalProperties: false,
+      },
+      execute: async (_id, args) => {
+        const answer = await fetch('tool/page_links', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ query: (args && args.query) || '' }),
+        });
+        if (answer.status === 403) throw new Error('The user did not allow reading this page.');
+        if (!answer.ok) throw new Error('There is no page to read.');
+        const read = await answer.json();
+        const count = read.text.split('\n').filter((l) => l.startsWith('- ')).length;
+        const text = 'Page: ' + read.title + ' (' + (read.url || read.site) + ')\n' + read.text;
+        return { content: [{ type: 'text', text }], details: { links: count } };
+      },
+    };
+    const made = new pi.Agent({
+      initialState: { systemPrompt: boot.prompt, model, ...(thinking ? { thinkingLevel: thinking } : {}) },
+      streamFn: (m, context, options) => models.streamSimple(m, context, { ...options, ...extra }),
+      ...(standIn ? { getApiKey: async () => standIn } : {}),
+    });
+    pageTools = [readPage, pageLinks];
+    made.state.tools = toolsFor(mode);
+    made.state.systemPrompt = promptFor(mode);
+    made.subscribe(onEvent);
+    return made;
+  };
+
+  // The browser's tools (Agent and Auto mode), as the browser describes them. Each call goes to the browser, which
+  // decides whether it may happen now (the mode, the user's yes) and runs it in a tab of the assistant's own.
+  let pageTools = [];
+  const browserTools = (boot.tools || []).map((t) => ({
+    name: t.name,
+    label: t.name,
+    description: t.description,
+    parameters: t.inputSchema,
+    execute: async (_id, args, signal) => {
+      const answer = await fetch('tool/browser', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name: t.name, arguments: args || {} }),
+        signal,
+      });
+      const result = await answer.json();
+      const content = result.content || [];
+      const text = content.filter((c) => c.type === 'text').map((c) => c.text).join('\n');
+      if (result.isError) throw new Error(text || 'The browser refused.');
+      // A screenshot comes as an image: the model is given it as one.
+      const images = content
+        .filter((c) => c.type === 'image' && c.data)
+        .map((c) => ({ type: 'image', data: c.data, mimeType: c.mimeType || 'image/png' }));
+      return { content: [...(text ? [{ type: 'text', text }] : []), ...images], details: { tool: t.name } };
+    },
+  }));
+  // ---- Charts, drawn here from data the model gives (never markup of the model's) ------------------------------
+  const SVG = 'http://www.w3.org/2000/svg';
+  const svg = (tag, attrs, text) => {
+    const n = document.createElementNS(SVG, tag);
+    for (const [k, v] of Object.entries(attrs || {})) n.setAttribute(k, String(v));
+    if (text != null) n.textContent = String(text);
+    return n;
+  };
+  const PALETTE = ['var(--accent)', '#e8833a', '#3aa76d', '#c94f7c', '#8a6fd1', '#c9a227', '#3a9ec9', '#7f8c8d'];
+  const short = (v) => {
+    const n = Number(v);
+    if (!isFinite(n)) return String(v);
+    const a = Math.abs(n);
+    return a >= 1e9 ? (n / 1e9).toFixed(1) + 'B' : a >= 1e6 ? (n / 1e6).toFixed(1) + 'M' : a >= 1e4 ? (n / 1e3).toFixed(0) + 'k' : String(Math.round(n * 100) / 100);
+  };
+  // A calendar of days, a column a week (as a code host shows contributions): a day's shade is its value; a day
+  // with no value (null, or not given) is outlined only, so "unknown" never reads as zero.
+  const drawCalendar = (spec, figure) => {
+    const day = (d) => {
+      const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(d));
+      return m ? Date.UTC(+m[1], +m[2] - 1, +m[3]) : NaN;
+    };
+    const values = new Map();
+    const labels = (spec.labels || []).slice(0, 800);
+    const vals = ((spec.series || [])[0] || {}).values || [];
+    labels.forEach((d, i) => {
+      const t = day(d);
+      if (isFinite(t) && vals[i] !== null && vals[i] !== undefined && isFinite(Number(vals[i]))) values.set(t, Number(vals[i]));
+    });
+    const days = labels.map(day).filter(isFinite);
+    if (!days.length) throw new Error('A calendar needs labels that are dates (YYYY-MM-DD).');
+    const DAY = 86400000;
+    const first = Math.min(...days), last = Math.max(...days);
+    const start = first - new Date(first).getUTCDay() * DAY;
+    const weeks = Math.min(60, Math.floor((last - start) / DAY / 7) + 1);
+    const cell = 11, gap = 2, L = 22, T = 14;
+    // At its own size (a few weeks stay small), never wider than the chat; room for the key below.
+    const W = Math.max(L + weeks * (cell + gap), 130), H = T + 7 * (cell + gap) + 18;
+    const root = svg('svg', { viewBox: `0 0 ${W} ${H}`, width: W * 1.5, height: H * 1.5, role: 'img', 'aria-label': String(spec.title || 'calendar') });
+    const top = Math.max(1, ...values.values());
+    const shade = (v) => (v <= 0 ? 0 : Math.min(4, Math.ceil((v / top) * 4)));
+    const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+    let shownMonth = -1;
+    for (let w = 0; w < weeks; w++) {
+      for (let d = 0; d < 7; d++) {
+        const t = start + (w * 7 + d) * DAY;
+        if (t < first || t > last) continue;
+        const known = values.has(t);
+        const x = L + w * (cell + gap), y = T + d * (cell + gap);
+        const r = svg('rect', { x, y, width: cell, height: cell, rx: 2, class: known ? 'day level' + shade(values.get(t)) : 'day unknown' });
+        r.append(svg('title', null, new Date(t).toISOString().slice(0, 10) + ': ' + (known ? values.get(t) : '?')));
+        root.append(r);
+        const month = new Date(t).getUTCMonth();
+        if (d === 0 || t === first) {
+          if (month !== shownMonth && new Date(t).getUTCDate() <= 7) {
+            root.append(svg('text', { x, y: T - 4, class: 'tick' }, months[month]));
+            shownMonth = month;
+          }
+        }
+      }
+    }
+    for (const [d, name] of [[1, 'Mon'], [3, 'Wed'], [5, 'Fri']]) root.append(svg('text', { x: 0, y: T + d * (cell + gap) + 9, class: 'tick' }, name));
+    // The key: unknown, then less to more.
+    const ky = H - 9;
+    root.append(svg('rect', { x: L, y: ky - 8, width: 9, height: 9, rx: 2, class: 'day unknown' }));
+    root.append(svg('text', { x: L + 12, y: ky, class: 'legend' }, '?'));
+    for (let k = 0; k <= 4; k++) root.append(svg('rect', { x: L + 30 + k * 12, y: ky - 8, width: 9, height: 9, rx: 2, class: 'day level' + k }));
+    figure.append(root);
+  };
+  const drawChart = (spec) => {
+    if (spec.type === 'calendar') {
+      const figure = el('figure', 'chart calendar');
+      if (spec.title) figure.append(el('figcaption', null, String(spec.title).slice(0, 120)));
+      drawCalendar(spec, figure);
+      const was = atBottom();
+      talk.append(figure);
+      follow(was);
+      return figure;
+    }
+    const type = ['bar', 'line', 'scatter', 'pie'].includes(spec.type) ? spec.type : 'bar';
+    const labels = (spec.labels || []).map(String).slice(0, 200);
+    const series = (spec.series || []).slice(0, 8).map((s) => ({ name: String(s.name || ''), values: (s.values || []).slice(0, 200).map(Number) }));
+    if (!series.length || !series[0].values.length) throw new Error('A chart needs at least one series with values.');
+    const W = 340, H = 220, L = 44, R = 10, T = 12, B = 38;
+    const figure = el('figure', 'chart');
+    if (spec.title) figure.append(el('figcaption', null, String(spec.title).slice(0, 120)));
+    const root = svg('svg', { viewBox: `0 0 ${W} ${H}`, role: 'img', 'aria-label': String(spec.title || type) });
+    if (type === 'pie') {
+      const values = series[0].values.map((v) => Math.max(0, v || 0));
+      const total = values.reduce((a, b) => a + b, 0) || 1;
+      let at = -Math.PI / 2;
+      const cx = 110, cy = H / 2, r = 90;
+      values.forEach((v, i) => {
+        const a = (v / total) * Math.PI * 2;
+        const x1 = cx + r * Math.cos(at), y1 = cy + r * Math.sin(at);
+        const x2 = cx + r * Math.cos(at + a), y2 = cy + r * Math.sin(at + a);
+        root.append(svg('path', { d: `M${cx},${cy} L${x1},${y1} A${r},${r} 0 ${a > Math.PI ? 1 : 0} 1 ${x2},${y2} Z`, fill: PALETTE[i % PALETTE.length], stroke: 'var(--ground)', 'stroke-width': 1.5 }));
+        at += a;
+        root.append(svg('rect', { x: 220, y: 20 + i * 18, width: 10, height: 10, rx: 2, fill: PALETTE[i % PALETTE.length] }));
+        root.append(svg('text', { x: 236, y: 29 + i * 18, class: 'legend' }, `${labels[i] ?? i + 1} · ${Math.round((v / total) * 100)}%`));
+      });
+    } else {
+      const all = series.flatMap((s) => s.values).filter((v) => isFinite(v));
+      let lo = Math.min(0, ...all), hi = Math.max(...all);
+      if (hi === lo) hi = lo + 1;
+      const n = Math.max(...series.map((s) => s.values.length));
+      const pw = W - L - R, ph = H - T - B;
+      const y = (v) => T + ph - ((v - lo) / (hi - lo)) * ph;
+      const x = (i) => L + (type === 'bar' ? (i + 0.5) * (pw / n) : n === 1 ? pw / 2 : (i / (n - 1)) * pw);
+      for (let k = 0; k <= 4; k++) {
+        const v = lo + ((hi - lo) * k) / 4;
+        root.append(svg('line', { x1: L, x2: W - R, y1: y(v), y2: y(v), class: 'grid' }));
+        root.append(svg('text', { x: L - 6, y: y(v) + 3, 'text-anchor': 'end', class: 'tick' }, short(v)));
+      }
+      const every = Math.ceil(n / 8);
+      for (let i = 0; i < n; i += every) root.append(svg('text', { x: x(i), y: H - B + 14, 'text-anchor': 'middle', class: 'tick' }, (labels[i] ?? String(i + 1)).slice(0, 10)));
+      series.forEach((s, si) => {
+        const color = PALETTE[si % PALETTE.length];
+        if (type === 'bar') {
+          const slot = pw / n, bw = Math.max(2, (slot * 0.7) / series.length);
+          s.values.forEach((v, i) => {
+            const top = y(Math.max(v, 0)), bottom = y(Math.min(v, 0));
+            root.append(svg('rect', { x: L + i * slot + slot * 0.15 + si * bw, y: top, width: bw, height: Math.max(1, bottom - top), rx: 2, fill: color, class: 'bar' }));
+          });
+        } else {
+          const points = s.values.map((v, i) => `${x(i)},${y(v)}`);
+          if (type === 'line') root.append(svg('polyline', { points: points.join(' '), fill: 'none', stroke: color, 'stroke-width': 2, 'stroke-linejoin': 'round' }));
+          s.values.forEach((v, i) => root.append(svg('circle', { cx: x(i), cy: y(v), r: type === 'scatter' ? 3.5 : 2.5, fill: color, class: 'point' })));
+        }
+      });
+      if (series.length > 1) series.forEach((s, si) => {
+        root.append(svg('rect', { x: L + si * 80, y: H - 14, width: 10, height: 10, rx: 2, fill: PALETTE[si % PALETTE.length] }));
+        root.append(svg('text', { x: L + si * 80 + 14, y: H - 5, class: 'legend' }, s.name.slice(0, 12)));
+      });
+      if (spec.y_label) root.append(svg('text', { x: 4, y: T + 4, class: 'axis' }, String(spec.y_label).slice(0, 30)));
+    }
+    figure.append(root);
+    const was = atBottom();
+    talk.append(figure);
+    follow(was);
+    return figure;
+  };
+  const chartTool = {
+    name: 'draw_chart',
+    label: s.chart_drawn,
+    description: 'Draws a chart in the chat from data: bar, line, scatter, pie, or calendar (days in weekly columns, shaded by ' +
+      'value, as a code host shows activity). Give labels (the x values, slice names, or for a calendar the days as YYYY-MM-DD) ' +
+      'and one or more series of numbers; in a calendar a day you have no data for is null (shown as unknown, not as zero). ' +
+      'The user sees it; you get back that it was drawn.',
+    parameters: {
+      type: 'object',
+      properties: {
+        type: { type: 'string', enum: ['bar', 'line', 'scatter', 'pie', 'calendar'] },
+        title: { type: 'string' },
+        labels: { type: 'array', items: { type: ['string', 'number'] } },
+        series: { type: 'array', items: { type: 'object', properties: { name: { type: 'string' }, values: { type: 'array', items: { type: ['number', 'null'] } } }, required: ['values'] } },
+        y_label: { type: 'string' },
+      },
+      required: ['type', 'series'],
+    },
+    execute: async (_id, args) => {
+      drawChart(args || {});
+      return { content: [{ type: 'text', text: 'Drawn in the chat.' }], details: { chart: true } };
+    },
+  };
+
+  // ---- Code mode: JavaScript in a QuickJS VM whose only capability is calling the tools it is given --------
+  let quickjs = null;
+  const quickjsModule = () => (quickjs ||= quickjsBytes().then((b) => WebAssembly.compile(b)));
+  let quickjsRaw = null;
+  const quickjsBytes = () => (quickjsRaw ||= fetch('quickjs.wasm').then((r) => r.arrayBuffer()));
+  // The worker a script runs in: a new one each run, ended when it is done or stopped. Where the page can't
+  // start one, the script runs on this thread as before.
+  let workers = true;
+  const inWorker = async (code, tools, signal) => {
+    let worker;
+    try {
+      worker = new Worker('codeworker.js');
+    } catch (_) {
+      workers = false;
+      return null;
+    }
+    const wasm = await quickjsBytes();
+    return new Promise((ok) => {
+      const end = (run) => {
+        worker.terminate();
+        if (signal) signal.removeEventListener('abort', stop);
+        ok(run);
+      };
+      const stop = () => end({ ok: false, error: { kind: 'aborted', message: 'stopped' }, output: [] });
+      if (signal) {
+        if (signal.aborted) return stop();
+        signal.addEventListener('abort', stop);
+      }
+      worker.onerror = (e) => {
+        e.preventDefault();
+        workers = false;
+        end(null);
+      };
+      worker.onmessage = async (e) => {
+        const m = e.data;
+        if (m.type === 'done') return end(m.run);
+        if (m.type !== 'call') return;
+        const tool = tools.find((t) => t.name === m.name);
+        try {
+          if (!tool) throw new Error('no tool ' + m.name);
+          worker.postMessage({ type: 'result', id: m.id, value: await tool.execute(m.args) });
+        } catch (err) {
+          worker.postMessage({ type: 'result', id: m.id, error: String((err && err.message) || err) });
+        }
+      };
+      worker.postMessage({ type: 'run', code, wasm, tools: tools.map((t) => ({ name: t.name, description: t.description })) });
+    });
+  };
+  const codeTool = {
+    name: 'run_code',
+    label: s.code_ran,
+    description: 'Runs JavaScript (the body of an async function) in a sandbox with no network and no page access of its own. ' +
+      'It can call your other tools: `await tools.<name>(args)` returns the tool\'s text (JSON is parsed when it is JSON). ' +
+      '`text(value)` prints; `return` a value. Use it to compute, transform data, or call tools many times in one go.',
+    parameters: { type: 'object', properties: { code: { type: 'string' } }, required: ['code'] },
+    execute: async (id, args, signal) => {
+      const own = (agent ? agent.state.tools : []).filter((t) => t.name !== 'run_code');
+      let calls = 0;
+      const tools = own.map((t) => ({
+        name: t.name,
+        description: t.description,
+        execute: async (a) => {
+          calls++;
+          const r = await t.execute(id + ':' + calls, a || {}, signal);
+          const text = (r.content || []).filter((c) => c.type === 'text').map((c) => c.text).join('\n');
+          try {
+            return JSON.parse(text);
+          } catch (_) {
+            return text;
+          }
+        },
+      }));
+      const code = String((args && args.code) || '');
+      let run = workers ? await inWorker(code, tools, signal) : null;
+      const where = run ? 'worker' : 'page';
+      if (!run) {
+        const sandbox = new pi.codemode.InlineCodemodeSandbox({ wasm: quickjsModule(), tools });
+        try {
+          run = await sandbox.execute(code, signal ? { signal } : undefined);
+        } finally {
+          await (sandbox.close && sandbox.close());
+        }
+      }
+      const printed = (run.output || []).filter((o) => o.type === 'text').map((o) => o.text).join('\n');
+      const value = run.ok && run.value !== undefined ? 'Returned: ' + JSON.stringify(run.value) : '';
+      if (!run.ok) throw new Error((printed ? printed + '\n' : '') + (run.error ? run.error.kind + ': ' + run.error.message : 'failed'));
+      return { content: [{ type: 'text', text: [printed, value].filter(Boolean).join('\n') || '(no output)' }], details: { calls, where } };
+    },
+  };
+
+  const toolsFor = (m) => [...pageTools, chartTool, codeTool, ...(m === 'ask' ? [] : browserTools)];
+  const promptFor = (m) => (m === 'ask' ? boot.prompt : boot.prompt + '\n\n' + boot.acting);
+  // A tool call of the browser's, in the user's words.
+  const actLine = (name, args) => {
+    let url = (args && args.url) || '';
+    try {
+      url = new URL(url).hostname || url;
+    } catch (_) {}
+    return (s['act_' + name] || name).replace('{url}', url).replace('{key}', (args && args.key) || '');
+  };
+  function setMode(m) {
+    if (running || m === mode) return;
+    mode = m;
+    for (const b of modeButtons) b.setAttribute('aria-pressed', String(b.dataset.mode === m));
+    emptyBody.textContent = m === 'ask' ? s.empty_body : s['mode_' + m + '_hint'] + '.';
+    send({ kind: 'mode', mode: m });
+    if (agent) {
+      agent.state.tools = toolsFor(m);
+      agent.state.systemPrompt = promptFor(m);
+    }
+    refresh();
+  }
+
+  const atBottom = () => talk.scrollHeight - talk.scrollTop - talk.clientHeight < 40;
+  const follow = (was) => {
+    if (was) talk.scrollTop = talk.scrollHeight;
+  };
+  const note = (text) => {
+    const was = atBottom();
+    const line = talk.appendChild(el('p', 'note', text));
+    follow(was);
+    return line;
+  };
+  const redraw = () => {
+    due = false;
+    if (!answer) return;
+    const was = atBottom();
+    render(answer, written);
+    follow(was);
+  };
+
+  function onEvent(event) {
+    if (event.type === 'message_update' && event.assistantMessageEvent.type === 'text_delta') {
+      if (!answer) {
+        answer = talk.appendChild(el('div', 'answer'));
+        written = '';
+      }
+      written += event.assistantMessageEvent.delta;
+      // Drawn at most every 30 ms, by a timer: a frame callback never comes while the page isn't being shown.
+      if (!due) {
+        due = true;
+        setTimeout(redraw, 30);
+      }
+    } else if (event.type === 'message_end') {
+      // One message of the model's is whole: what follows (after a tool) is another.
+      if (answer) redraw();
+      answer = null;
+      const m = event.message;
+      if (m && m.role === 'assistant' && m.stopReason === 'error') {
+        note(m.errorMessage ? s.failed + ' ' + m.errorMessage : s.failed);
+      }
+    } else if (event.type === 'tool_execution_start') {
+      // A tool call is drawn where it happens: what the assistant is doing, then what it did.
+      const was = atBottom();
+      const links = event.toolName === 'page_links';
+      const own = event.toolName === 'run_code' || event.toolName === 'draw_chart';
+      const browser = event.toolName !== 'read_page' && !links && !own;
+      const text = event.toolName === 'run_code' ? s.code_running : event.toolName === 'draw_chart' ? s.chart_drawn
+        : browser ? actLine(event.toolName, event.args) + '\u2026' : links ? s.tool_links_reading : s.tool_reading;
+      const line = talk.appendChild(el('p', 'note', text));
+      if (browser) line.dataset.act = actLine(event.toolName, event.args);
+      if (own) line.dataset.own = event.toolName;
+      toolNotes.set(event.toolCallId, line);
+      toolStarts.set(event.toolCallId, { at: performance.now(), page: event.args && event.args.page });
+      follow(was);
+    } else if (event.type === 'tool_execution_end') {
+      // Into the browser's journal: Paw's own tools always, the browser's when they failed (their actions are
+      // journaled by the browser already).
+      const started = toolStarts.get(event.toolCallId);
+      toolStarts.delete(event.toolCallId);
+      const mine = ['read_page', 'page_links', 'run_code', 'draw_chart'].includes(event.toolName);
+      if (mine || event.isError) {
+        const text = event.result && event.result.content && event.result.content[0] && event.result.content[0].text;
+        send({
+          kind: 'tool_done',
+          name: event.toolName,
+          ok: !event.isError,
+          ms: started ? Math.round(performance.now() - started.at) : undefined,
+          page: started && typeof started.page === 'string' ? started.page : undefined,
+          error: event.isError ? String(text || '') : undefined,
+        });
+      }
+      const line = toolNotes.get(event.toolCallId);
+      toolNotes.delete(event.toolCallId);
+      if (line) {
+        const details = (event.result && event.result.details) || {};
+        const bytes = details.bytes;
+        const said = event.result && event.result.content && event.result.content[0] && event.result.content[0].text;
+        if (line.dataset.own && event.isError) {
+          line.textContent = line.dataset.own === 'run_code' ? s.code_failed : s.chart_failed;
+        } else if (details.calls != null && !event.isError) {
+          if (details.where) line.dataset.where = details.where;
+          line.textContent = details.calls === 1 ? s.code_ran_one : s.code_ran.replace('{n}', String(details.calls));
+        } else if (details.chart) {
+          line.textContent = s.chart_drawn;
+        } else if (line.dataset.act) {
+          line.textContent = event.isError ? line.dataset.act + ' \u00b7 ' + s.act_failed : line.dataset.act;
+        } else if (!event.isError && details.links != null) {
+          line.textContent = s.tool_links_read.replace('{n}', String(details.links));
+        } else if (!event.isError && bytes != null) {
+          line.textContent = s.tool_read + ' \u00b7 ' + s.size_kb.replace('{n}', (bytes / 1024).toFixed(1));
+        } else {
+          line.textContent = /no page/i.test(said || '') ? s.tool_none : s.tool_refused;
+        }
+      }
+    } else if (event.type === 'agent_end') {
+      setRunning(false);
+    }
+  }
+
+  // The browser asks the user about a step of the assistant's: in Agent mode a step that changes something, in any
+  // mode one that sends, posts, buys or deletes (with what would go). The answer goes to the browser; page text can't
+  // give it (this card is the panel's, not the page's).
+  function askStep(req) {
+    const card = el('section', 'permit ask');
+    card.dataset.id = String(req.id);
+    card.dataset.what = req.what || s.send_title;
+    card.append(el('h3', null, s.send_title));
+    if (req.site) card.append(el('p', 'where', req.site));
+    if (req.what) card.append(el('p', 'what', req.what));
+    card.append(el('p', null, s.send_goes + (req.fields ? ' ' + s.send_fields : '')));
+    if (req.fields) card.append(el('pre', 'goes', req.fields));
+    const row = el('div', 'choices');
+    const choices = [['once', s.send_once], ['refuse', s.send_refuse]];
+    for (const [choice, label] of choices) {
+      const b = el('button', choice === 'refuse' ? 'quiet' : null, label);
+      b.type = 'button';
+      b.dataset.choice = choice;
+      b.addEventListener('click', () => answerStep(card, choice));
+      row.append(b);
+    }
+    card.append(row);
+    const was = atBottom();
+    empty.remove();
+    talk.append(card);
+    follow(was);
+  }
+  function answerStep(card, choice) {
+    const id = Number(card.dataset.id);
+    const note = el('p', 'note', (choice === 'refuse' ? s.answered_no : s.answered_yes) + ': ' + card.dataset.what);
+    card.replaceWith(note);
+    send({ kind: 'answer', id, choice });
+  }
+
+  const setRunning = (on) => {
+    running = on;
+    for (const b of modeButtons) b.disabled = on;
+    fresh.disabled = chatsButton.disabled = on;
+    go.textContent = on ? '■' : '↑';
+    go.title = on ? s.stop : s.send;
+    go.setAttribute('aria-label', go.title);
+    go.dataset.state = on ? 'stop' : 'send';
+    refresh();
+  };
+  const refresh = () => {
+    const can = !!agent;
+    go.disabled = !can || (!running && !input.value.trim() && !attached.length);
+    attachButton.disabled = !can || running;
+    input.disabled = !can;
+    for (const b of starterButtons) b.disabled = !can || running;
+    field.hidden = !can;
+    setup.hidden = can;
+    hint.textContent = can ? '' : keying ? s.key_waiting : signing ? s.signing_in : failed ? s.sign_in_failed : s.not_set_up;
+    hint.hidden = can;
+    const real = can && !boot.scripted && !!modelInfo;
+    account.hidden = !real;
+    const keyed = real && modelInfo.provider === 'openrouter';
+    signOut.textContent = keyed ? s.key_forget : s.sign_out;
+    signOut.hidden = !(real && (modelInfo.signed_in || keyed));
+    if (real) drawPickers();
+  };
+
+  async function ask(text) {
+    const question = text.trim();
+    if (!agent || running || (!question && !attached.length)) return;
+    empty.remove();
+    const files = attached;
+    attached = [];
+    drawTray();
+    const bubble = el('div', 'asked');
+    if (question) bubble.append(el('p', null, question));
+    if (files.length) bubble.append(filesRow(files));
+    talk.append(bubble);
+    talk.scrollTop = talk.scrollHeight;
+    input.value = '';
+    setRunning(true);
+    const started = performance.now();
+    try {
+      const images = files.filter((a) => a.kind === 'image').map((a) => ({ type: 'image', data: a.data, mimeType: a.mimeType }));
+      await agent.prompt(withFiles(question, files), images.length ? images : undefined);
+    } catch (e) {
+      note(s.failed + ' ' + String((e && e.message) || e));
+    }
+    // How long it took, from the question to the answer.
+    const took = note(s.took.replace('{s}', ((performance.now() - started) / 1000).toFixed(1)));
+    took.classList.add('took');
+    saveChat();
+    setRunning(false);
+  }
+
+  go.addEventListener('click', () => {
+    if (running) {
+      // The browser's questions waiting for the user are withdrawn: a no.
+      for (const card of talk.querySelectorAll('.ask[data-id]')) answerStep(card, 'refuse');
+      agent.abort();
+      note(s.stopped);
+    } else {
+      ask(input.value);
+    }
+  });
+  input.addEventListener('input', refresh);
+  input.addEventListener('keydown', (e) => {
+    // Enter asks; with Shift it is a new line. Never while text is being composed (an input method's Enter).
+    if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
+      e.preventDefault();
+      ask(input.value);
+    }
+  });
+
+  agent = build();
+  setRunning(false);
+
+  // The browser tells the page which tab it sits beside.
+  // The question "may the assistant read this page?": for a request of the model's (`id`), drawn where the
+  // conversation stands, or once, the first time the assistant opens (no `id`). The answer goes to the browser,
+  // which keeps it: the page decides nothing.
+  const permit = (request) => {
+    const card = el('section', 'permit');
+    card.append(el('h3', null, s.permit_title));
+    if (request.page && request.page.site) card.append(el('p', 'where', (request.page.title || request.page.site) + ' \u2014 ' + request.page.site));
+    card.append(el('p', null, request.sensitive ? s.permit_sensitive : s.permit_goes));
+    const row = el('div', 'choices');
+    for (const [choice, label] of [['always', s.permit_always], ['once', s.permit_once], ['refuse', s.permit_refuse]]) {
+      // A page that always asks has no "always".
+      if (choice === 'always' && request.sensitive) continue;
+      const b = el('button', choice === 'refuse' ? 'quiet' : null, label);
+      b.type = 'button';
+      b.dataset.choice = choice;
+      b.addEventListener('click', () => {
+        card.remove();
+        send({ kind: 'permission', id: request.id == null ? null : request.id, choice });
+      });
+      row.append(b);
+    }
+    card.append(row);
+    const was = atBottom();
+    (request.id == null ? empty : talk).append(card);
+    follow(was);
+  };
+
+  // ---- Attachments ----------------------------------------------------------------------------------------------
+  const MAX_FILES = 6;
+  const MAX_TEXT = 400 * 1024;
+  const MAX_SIDE = 2048;
+  const TEXT_NAMES = /\.(txt|md|markdown|csv|tsv|json|jsonl|xml|ya?ml|toml|ini|log|html?|css|js|mjs|ts|tsx|jsx|py|rs|go|java|kt|swift|c|h|cpp|hpp|rb|php|sh|sql)$/i;
+  const readAs = (file, how) =>
+    new Promise((ok, fail) => {
+      const r = new FileReader();
+      r.onload = () => ok(r.result);
+      r.onerror = () => fail(r.error);
+      r[how](file);
+    });
+  // A picture as the model gets it: at most MAX_SIDE on its longer side (a phone's photo is resized), as JPEG then.
+  const picture = async (file) => {
+    const url = await readAs(file, 'readAsDataURL');
+    const bitmap = await createImageBitmap(file).catch(() => null);
+    if (bitmap && Math.max(bitmap.width, bitmap.height) > MAX_SIDE) {
+      const k = MAX_SIDE / Math.max(bitmap.width, bitmap.height);
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.round(bitmap.width * k);
+      canvas.height = Math.round(bitmap.height * k);
+      canvas.getContext('2d').drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+      const small = canvas.toDataURL('image/jpeg', 0.86);
+      return { kind: 'image', name: file.name, mimeType: 'image/jpeg', data: small.split(',')[1], url: small };
+    }
+    const [head, data] = String(url).split(',');
+    return { kind: 'image', name: file.name, mimeType: (head.match(/data:([^;]+)/) || [])[1] || file.type, data, url };
+  };
+  async function addFiles(list) {
+    for (const file of list) {
+      if (attached.length >= MAX_FILES) {
+        note(s.attach_too_many.replace('{n}', String(MAX_FILES)));
+        break;
+      }
+      try {
+        if (/^image\/(png|jpe?g|gif|webp|heic|heif)$/i.test(file.type)) {
+          attached.push(await picture(file));
+        } else if ((file.type.startsWith('text/') || /json|xml|csv|yaml|javascript/.test(file.type) || TEXT_NAMES.test(file.name)) && file.size <= MAX_TEXT) {
+          attached.push({ kind: 'text', name: file.name, text: await readAs(file, 'readAsText') });
+        } else {
+          note(s.attach_unsupported.replace('{name}', file.name));
+        }
+      } catch (_) {
+        note(s.attach_unsupported.replace('{name}', file.name));
+      }
+    }
+    drawTray();
+    refresh();
+  }
+  const chip = (a, onRemove) => {
+    const c = el('span', 'chip ' + a.kind);
+    if (a.kind === 'image' && a.url) {
+      const img = el('img');
+      img.src = a.url;
+      img.alt = '';
+      c.append(img);
+    }
+    c.append(el('span', 'name', a.name));
+    if (onRemove) {
+      const x = el('button', 'remove', '\u00d7');
+      x.type = 'button';
+      x.title = s.attach_remove;
+      x.setAttribute('aria-label', s.attach_remove + ' ' + a.name);
+      x.addEventListener('click', onRemove);
+      c.append(x);
+    }
+    return c;
+  };
+  const filesRow = (list) => {
+    const row = el('div', 'files');
+    row.append(...list.map((a) => chip(a)));
+    return row;
+  };
+  function drawTray() {
+    tray.replaceChildren(...attached.map((a, i) => chip(a, () => {
+      attached.splice(i, 1);
+      drawTray();
+      refresh();
+    })));
+    tray.hidden = !attached.length;
+  }
+  // A question with its files: the text files' text after the words, in tags the model can tell apart; the
+  // pictures beside it.
+  const withFiles = (question, files) => {
+    let text = question || s.attach_only;
+    for (const a of files.filter((f) => f.kind === 'text')) {
+      text += '\n\n<file name="' + a.name.replace(/"/g, "'") + '">\n' + a.text + '\n</file>';
+    }
+    return text;
+  };
+  // A kept question drawn again: the files' text as a chip each.
+  const FILE_BLOCK = /\n\n<file name="([^"]*)">\n[\s\S]*?\n<\/file>/g;
+  panel.addEventListener('dragover', (e) => {
+    if (e.dataTransfer && [...e.dataTransfer.types].includes('Files')) e.preventDefault();
+  });
+  panel.addEventListener('drop', (e) => {
+    if (!e.dataTransfer || !e.dataTransfer.files.length) return;
+    e.preventDefault();
+    if (agent && !running) addFiles([...e.dataTransfer.files]);
+  });
+  input.addEventListener('paste', (e) => {
+    const list = e.clipboardData ? [...e.clipboardData.files] : [];
+    if (!list.length) return;
+    e.preventDefault();
+    addFiles(list);
+  });
+
+  // ---- Conversations ------------------------------------------------------------------------------------------
+  const newId = () => 's-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 8);
+  let chatId = newId();
+  let chatCreated = Date.now();
+  const titleOf = (messages) => {
+    const first = messages.find((m) => m.role === 'user');
+    const text = first ? (typeof first.content === 'string' ? first.content : (first.content || []).filter((c) => c.type === 'text').map((c) => c.text).join(' ')) : '';
+    return text.replace(/\s+/g, ' ').trim().slice(0, 90);
+  };
+  // Kept by the browser after each turn.
+  const saveChat = async () => {
+    const messages = agent ? agent.state.messages : [];
+    if (!messages.some((m) => m.role === 'user')) return;
+    try {
+      await fetch('sessions/' + chatId, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ title: titleOf(messages), created: chatCreated, updated: Date.now(), model: modelInfo && modelInfo.id, messages }),
+      });
+    } catch (_) {}
+  };
+  const listChats = async () => {
+    try {
+      return await (await fetch('sessions')).json();
+    } catch (_) {
+      return [];
+    }
+  };
+  const when = (ms) => {
+    const d = new Date(ms);
+    const today = new Date();
+    return d.toDateString() === today.toDateString()
+      ? d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+      : d.toLocaleDateString([], { month: 'short', day: 'numeric' });
+  };
+  const chatItem = (c, onOpen) => {
+    const b = el('button', 'chat');
+    b.type = 'button';
+    b.dataset.id = c.id;
+    b.append(el('span', 'title', c.title || '\u2026'), el('span', 'when', when(c.updated || 0)));
+    b.addEventListener('click', () => onOpen(c.id));
+    return b;
+  };
+  // A kept conversation drawn again: what the user asked, the answers, and a line for each tool it used.
+  const drawTranscript = (messages) => {
+    talk.replaceChildren();
+    for (const m of messages) {
+      if (m.role === 'user') {
+        const raw = typeof m.content === 'string' ? m.content : (m.content || []).filter((c) => c.type === 'text').map((c) => c.text).join('\n');
+        const names = [...raw.matchAll(FILE_BLOCK)].map((x) => x[1]);
+        const pictures = typeof m.content === 'string' ? 0 : (m.content || []).filter((c) => c.type === 'image').length;
+        const text = raw.replace(FILE_BLOCK, '').replace(s.attach_only, '').trim();
+        const bubble = el('div', 'asked');
+        if (text) bubble.append(el('p', null, text));
+        const kept = [...names.map((name) => ({ kind: 'text', name })), ...Array.from({ length: pictures }, () => ({ kind: 'image', name: '\u{1F5BC}' }))];
+        if (kept.length) bubble.append(filesRow(kept));
+        if (text || kept.length) talk.append(bubble);
+      } else if (m.role === 'assistant') {
+        for (const c of m.content || []) {
+          if (c.type === 'text' && c.text) render(talk.appendChild(el('div', 'answer')), c.text);
+          else if (c.type === 'toolCall' && c.name === 'draw_chart') {
+            // A chart is drawn again from the data it was drawn from.
+            talk.append(el('p', 'note', s.chart_drawn));
+            try {
+              drawChart(c.arguments || {});
+            } catch (_) {}
+          } else if (c.type === 'toolCall') {
+            const label = c.name === 'read_page' ? s.tool_read : c.name === 'page_links' ? s.tool_links_read.replace(' \u00b7 {n}', '')
+              : c.name === 'run_code' ? s.code_ran.replace(' \u00b7 {n}', '').replace('{n}', '') : actLine(c.name, c.arguments);
+            talk.append(el('p', 'note', label));
+          }
+        }
+      }
+    }
+    talk.scrollTop = talk.scrollHeight;
+  };
+  async function openChat(id) {
+    if (running) return;
+    let kept;
+    try {
+      kept = await (await fetch('sessions/' + id)).json();
+    } catch (_) {
+      return;
+    }
+    hideChats();
+    chatId = kept.id || id;
+    chatCreated = kept.created || Date.now();
+    if (agent) agent.state.messages = forModel(kept.messages || []);
+    drawTranscript(kept.messages || []);
+  }
+  // A kept conversation as the model can take it again: a picture is kept without its data, and a model refuses
+  // an empty picture, so its place is taken by a line saying one was there.
+  function forModel(messages) {
+    return messages.map((m) => {
+      if (!Array.isArray(m.content) || !m.content.some((c) => c.type === 'image' && !c.data)) return m;
+      return {
+        ...m,
+        content: m.content.map((c) =>
+          c.type === 'image' && !c.data ? { type: 'text', text: '[A picture was here. It is no longer kept: ask for it again if you need it.]' } : c),
+      };
+    });
+  }
+  function newChat() {
+    if (running) return;
+    hideChats();
+    chatId = newId();
+    chatCreated = Date.now();
+    if (agent) agent.state.messages = [];
+    talk.replaceChildren(empty);
+    drawRecent();
+  }
+  async function showChats() {
+    if (running) return;
+    const chats = await listChats();
+    const head2 = el('div', 'chats-head');
+    head2.append(el('h2', null, s.chats));
+    const back = el('button', 'quiet', s.chats_back);
+    back.type = 'button';
+    back.addEventListener('click', hideChats);
+    head2.append(back);
+    const list = el('div', 'chat-list');
+    if (!chats.length) list.append(el('p', 'none', s.chats_none));
+    for (const c of chats) list.append(chatItem(c, openChat));
+    chatsView.replaceChildren(head2, list);
+    chatsView.hidden = false;
+    talk.hidden = true;
+    chatsButton.setAttribute('aria-pressed', 'true');
+  }
+  function hideChats() {
+    chatsView.hidden = true;
+    talk.hidden = false;
+    chatsButton.setAttribute('aria-pressed', 'false');
+  }
+  // On an empty conversation: the latest kept ones, to go back to.
+  const recent = el('div', 'recent');
+  empty.append(recent);
+  async function drawRecent() {
+    const chats = (await listChats()).slice(0, 4);
+    recent.replaceChildren();
+    if (!chats.length) return;
+    recent.append(el('h3', null, s.chats_recent));
+    for (const c of chats) recent.append(chatItem(c, openChat));
+  }
+  drawRecent();
+
+  window.pwAssistant = {
+    setPage(info) {
+      const has = !!(info && info.site);
+      sight.dataset.state = !has ? 'none' : info.may_read ? 'reads' : 'asks';
+      what.textContent = !has ? s.sight_none : info.may_read ? s.sight_reads : s.sight_asks;
+      page.textContent = has ? info.title || info.site : '';
+      site.textContent = has ? info.site : '';
+      page.hidden = site.hidden = !has;
+    },
+    permission: permit,
+    askStep,
+    // What was said so far, briefly: each message's role, its text, the tools it called and what they gave (for the
+    // browser's own checks; the page holds nothing else).
+    transcript() {
+      const short = (t) => (t.length > 600 ? t.slice(0, 600) + '…' : t);
+      return JSON.stringify(((agent && agent.state.messages) || []).map((m) => ({
+        role: m.role,
+        text: short((Array.isArray(m.content) ? m.content : [{ type: 'text', text: String(m.content || '') }])
+          .filter((c) => c.type === 'text').map((c) => c.text).join(' ')),
+        calls: (Array.isArray(m.content) ? m.content : []).filter((c) => c.type === 'toolCall').map((c) => ({ name: c.name, args: c.arguments })),
+        tool: m.toolName,
+        images: (Array.isArray(m.content) ? m.content : []).filter((c) => c.type === 'image').length || undefined,
+        error: m.isError || undefined,
+        stop: m.stopReason,
+      })));
+    },
+    // Which model there is now (signed in, signed out, the sign-in was read), and how a sign-in the user started
+    // ended. What was said so far goes on with the model there is.
+    setModel(info, outcome) {
+      if (outcome || info) signing = false;
+      if (info) keying = false;
+      failed = outcome === 'failed' && !info;
+      if (!boot.scripted && JSON.stringify(info || null) !== JSON.stringify(modelInfo || null)) {
+        const said = agent ? agent.state.messages : [];
+        if (agent && running) agent.abort();
+        modelInfo = info;
+        agent = build();
+        if (agent && said.length) agent.state.messages = said;
+      }
+      refresh();
+    },
+  };
+  window.pwAssistant.setPage(boot.page);
+  // Never answered whether the assistant may read: it says what it can do, and asks, before anything else.
+  if (boot.first && boot.page && boot.page.site) permit({ id: null, page: boot.page, sensitive: false });
+  send({ kind: 'ready' });
+})();

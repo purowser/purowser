@@ -1,0 +1,19 @@
+//! Platform-independent browser core: profile, tab model, address resolution, suspension policy, session, page
+//! text.
+
+pub mod approvals;
+pub mod assistant_account;
+pub mod bookmarks;
+pub mod history;
+pub mod input;
+pub mod origins;
+pub mod page_text;
+pub mod passwords;
+pub mod profile;
+pub mod sealed;
+pub mod session;
+pub mod settings;
+pub mod site_notes;
+pub mod suspend;
+pub mod tabs;
+pub mod web_keys;

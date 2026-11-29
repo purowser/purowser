@@ -1,0 +1,61 @@
+# Purowser
+
+A native, minimal browser (no Chromium) that people browse with and agents can control. macOS (WKWebView) today; Linux (WebKitGTK / WPE) planned.
+
+- Design language: [docs/design.md](docs/design.md)
+- Decisions: [docs/decisions/](docs/decisions/) · Guides: [docs/guides/](docs/guides/) · Protocol: [docs/reference/](docs/reference/)
+
+## Requirements
+- macOS 14 or newer, Xcode command line tools
+- Rust (pinned in `rust-toolchain.toml`), `cargo-deny`
+
+## Build and run
+```sh
+cargo xtask run                 # debug bundle, opens a window
+cargo xtask run --release       # optimized bundle
+cargo xtask run -- https://example.com --profile /tmp/pw-profile
+cargo xtask bundle --release    # target/release/Purowser.app
+```
+The default profile lives in `~/Library/Application Support/Purowser/default` (session, bookmarks, logs). One app instance per profile.
+
+Interface language is chosen at build time: `PUROWSER_LOCALE=<code> cargo xtask bundle` (packs in `locales/`, English only for now).
+
+## Agent control
+Turn on **Purowser → Allow Agent Control** (remembered per profile), or start with `--control` / `PUROWSER_CONTROL=1` for one run: the browser serves the control protocol ([docs/design/protocol-v0.md](docs/design/protocol-v0.md), schema in `schema/protocol.json`) on a private Unix socket whose path is written to `<profile>/control-socket`. Agents only see and act on tabs they opened; those run in the background without taking the user's focus. Turning the setting off drops connected agents.
+
+Separate headless sessions (each with its own profile and an invisible engine host) come from the session daemon: run `Purowser.app/Contents/MacOS/purowserd`, then `session.create` / `session.attach` on `$TMPDIR/pw/daemon.sock`.
+
+From a terminal: `Purowser.app/Contents/MacOS/pw open https://example.com`, then `pw view <page>`, `pw type <page> <ref> "text" --enter`, `pw read <page>` (`pw help` for the rest; `--session <id>` for a daemon session).
+
+MCP clients connect through `purowser-mcp`:
+```sh
+cargo build --release -p pw-mcp
+claude mcp add purowser -- "$PWD/target/release/purowser-mcp" --agent claude
+```
+The model is given the `core` tools (pages, elements, actions, forms, drag and drop, waiting, screenshots, sign-ins) and turns on other groups when a task needs them (`more_tools`: research, workflows, script, network, files, tabs, notes, credentials). Some come on by themselves: a site with saved workflows, a third page read, a refused user's tab. `--tools all` or e.g. `--tools core,workflows` lists them from the start.
+
+## Tests
+```sh
+cargo xtask check               # fmt, clippy (with and without test hooks), unit + property tests, cargo-deny
+cargo xtask it                  # integration tests: drives the real app through test hooks (serial)
+cargo xtask stress <ID…|all>    # stress / soak scenarios on the optimized `profiling` build; reports in reports/stress/
+cargo xtask schema              # regenerate schema/protocol.json after changing pw-protocol types
+```
+
+## Layout
+```
+crates/pw-core      platform-independent model: tabs, address resolution, suspension policy, session, bookmarks
+crates/pw-macos     the macOS app (AppKit + WKWebView via objc2)
+crates/pw-i18n      build-time language packs
+crates/pw-hooks     test hook protocol (never compiled into release builds)
+crates/pw-protocol  control protocol types (JSON-RPC 2.0); source of schema/protocol.json
+crates/pw-mcp       MCP server (`purowser-mcp`) bridging MCP clients to the control socket
+crates/pw-daemon    session daemon (`purowserd`, in the app bundle): headless sessions, each its own engine host
+crates/pw-cli       `pw` command line client (in the app bundle)
+sdk/python          Python client (`purowser` package, stdlib only)
+crates/pw-stress    fixture server, integration tests, stress runner
+xtask/              cargo xtask commands
+```
+
+## License
+[Apache License 2.0](LICENSE)

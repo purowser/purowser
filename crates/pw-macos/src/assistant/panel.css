@@ -1,0 +1,201 @@
+/* The assistant's panel. Its text comes from the browser (strings.json); nothing here is loaded from outside.
+   Two voices: the browser's own (the system face, for controls and for what the user wrote) and the assistant's (the
+   system serif, set like a note in the margin beside the page). */
+:root {
+  color-scheme: light dark;
+  --ground: #f3f4f6;
+  --sheet: #ffffff;
+  --ink: #1b1c1f;
+  --ink-soft: #62666d;
+  --rule: rgba(0, 0, 0, 0.1);
+  --press: rgba(0, 0, 0, 0.06);
+  --accent: #2f6fde;
+  --ui: -apple-system, system-ui, "Helvetica Neue", sans-serif;
+  --voice: ui-serif, "New York", "Iowan Old Style", Georgia, serif;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --ground: #1d1f22;
+    --sheet: #27292d;
+    --ink: #ecedef;
+    --ink-soft: #9da1a8;
+    --rule: rgba(255, 255, 255, 0.12);
+    --press: rgba(255, 255, 255, 0.08);
+  }
+}
+* { box-sizing: border-box; }
+html, body { height: 100%; margin: 0; }
+body {
+  background: var(--ground);
+  color: var(--ink);
+  font: 13px/1.4 var(--ui);
+  -webkit-font-smoothing: antialiased;
+  overflow: hidden;
+  cursor: default;
+  -webkit-user-select: none;
+}
+#panel { display: grid; grid-template-rows: auto auto 1fr auto; grid-template-columns: minmax(0, 1fr); height: 100%; }
+#panel > .chats:not([hidden]) { grid-row: 3; }
+
+/* Header: what this is, how far it may go, and the way out. */
+.head { display: flex; align-items: center; gap: 8px; padding: 10px 10px 8px 14px; }
+.head h1 { flex: 1; margin: 0; font: 600 13px/1 var(--ui); letter-spacing: -0.005em; }
+.modes { display: flex; padding: 2px; border-radius: 8px; background: var(--press); }
+.modes button {
+  appearance: none; border: 0; background: none; color: var(--ink-soft);
+  font: 500 12px/1 var(--ui); padding: 5px 9px; border-radius: 6px;
+}
+.modes button[aria-pressed="true"] { background: var(--sheet); color: var(--ink); box-shadow: 0 0 0 0.5px var(--rule), 0 1px 1px rgba(0, 0, 0, 0.08); }
+.modes button:disabled { opacity: 0.45; }
+.icon {
+  appearance: none; border: 0; background: none; color: var(--ink-soft);
+  width: 24px; height: 24px; border-radius: 6px; font: 400 15px/24px var(--ui); padding: 0;
+}
+.icon:hover { background: var(--press); color: var(--ink); }
+
+/* The sight line: what the assistant can see right now. The one loud thing in the panel. */
+.sight {
+  display: grid; grid-template-columns: auto 1fr; column-gap: 9px; align-items: baseline;
+  margin: 0 10px; padding: 9px 12px 10px; border-radius: 9px; background: var(--sheet);
+  box-shadow: 0 0 0 0.5px var(--rule);
+}
+.sight .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--ink-soft); transform: translateY(-1px); }
+.sight[data-state="reads"] .dot { background: var(--accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 22%, transparent); }
+.sight .what { font: 500 12px/1.3 var(--ui); color: var(--ink-soft); }
+.sight .page { grid-column: 2; font: 600 13px/1.3 var(--ui); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.sight .site { grid-column: 2; font: 400 12px/1.3 var(--ui); color: var(--ink-soft); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+/* The conversation: the user's words in the browser's voice, the assistant's as a note. */
+.talk { overflow-y: auto; overflow-x: hidden; padding: 14px 14px 8px; -webkit-user-select: text; cursor: auto; }
+.empty h2 { margin: 6px 0 2px; font: 400 19px/1.25 var(--voice); letter-spacing: -0.01em; }
+.empty p { margin: 0 0 12px; color: var(--ink-soft); }
+.starters { list-style: none; margin: 0; padding: 0; }
+.starters button {
+  appearance: none; display: block; width: 100%; text-align: left; border: 0; background: none; color: var(--ink);
+  font: 400 13px/1.35 var(--ui); padding: 7px 8px; margin: 0 -8px; border-radius: 7px;
+}
+.starters button:hover:not(:disabled) { background: var(--press); }
+.starters button:disabled { color: var(--ink-soft); }
+/* What the user asked: their own bubble, at the right, in the browser's voice; Paw's answer runs the panel's width in
+   its own (the serif). */
+.asked {
+  width: fit-content; max-width: 86%; margin: 16px 0 10px auto; padding: 7px 11px 8px;
+  border-radius: 14px 14px 4px 14px; background: color-mix(in srgb, var(--accent) 16%, var(--sheet));
+  box-shadow: 0 0 0 0.5px color-mix(in srgb, var(--accent) 22%, transparent);
+  color: var(--ink); font: 400 13px/1.42 var(--ui); white-space: pre-wrap; overflow-wrap: anywhere;
+}
+.talk > .asked:first-child { margin-top: 2px; }
+.answer { margin: 0 0 4px; font: 400 15px/1.55 var(--voice); overflow-wrap: anywhere; min-width: 0; }
+.answer > :first-child { margin-top: 0; }
+.answer > :last-child { margin-bottom: 0; }
+.answer p { margin: 0 0 9px; }
+.answer h3 { margin: 12px 0 4px; font: 600 15px/1.35 var(--voice); }
+.answer ul, .answer ol { margin: 0 0 9px; padding-left: 20px; }
+.answer li { margin: 2px 0; }
+.answer code { font: 12px/1.45 ui-monospace, "SF Mono", Menlo, monospace; background: var(--press); border-radius: 4px; padding: 1px 4px; }
+.answer pre { max-width: 100%; margin: 0 0 9px; padding: 9px 11px; border-radius: 8px; background: var(--sheet); box-shadow: 0 0 0 0.5px var(--rule); overflow-x: auto; }
+.answer pre code { background: none; padding: 0; white-space: pre; }
+.answer .link {
+  appearance: none; border: 0; background: none; padding: 0; font: inherit; color: var(--accent);
+  text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 2px; cursor: pointer;
+}
+.note { overflow-wrap: anywhere; margin: 6px 0; padding: 2px 0 2px 10px; border-left: 2px solid var(--rule); color: var(--ink-soft); font: 400 12px/1.4 var(--ui); }
+/* How long a question took: under the answer, quieter than a tool's line. */
+.note.took { border-left: 0; padding-left: 0; margin: 2px 0 10px; font-size: 11px; font-variant-numeric: tabular-nums; }
+
+/* The question about reading: the only card in the panel, because it is the only thing that waits for the user. */
+.permit { margin: 10px 0; padding: 12px 13px 11px; border-radius: 10px; background: var(--sheet); box-shadow: 0 0 0 0.5px var(--rule), 0 4px 14px rgba(0, 0, 0, 0.1); -webkit-user-select: none; cursor: default; }
+.permit h3 { margin: 0 0 3px; font: 600 13px/1.3 var(--ui); }
+.permit p { margin: 0 0 4px; color: var(--ink-soft); font: 400 12px/1.4 var(--ui); }
+.permit .where { color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.permit .choices { display: flex; gap: 6px; margin-top: 9px; }
+.permit button { appearance: none; border: 0; border-radius: 7px; padding: 6px 11px; font: 500 12px/1 var(--ui); background: var(--accent); color: #fff; }
+.permit button + button { background: var(--press); color: var(--ink); }
+.permit button.quiet { margin-left: auto; background: none; color: var(--ink-soft); }
+.permit button.quiet:hover { background: var(--press); color: var(--ink); }
+.permit .what { color: var(--ink); }
+.permit pre.goes { margin: 6px 0 2px; padding: 8px 9px; max-height: 180px; overflow: auto; white-space: pre-wrap; word-break: break-word; border-radius: 6px; background: var(--ground); color: var(--ink); font: 400 11.5px/1.45 ui-monospace, "SF Mono", Menlo, monospace; -webkit-user-select: text; }
+.sight[data-state="asks"] .dot { background: none; box-shadow: inset 0 0 0 1.5px var(--ink-soft); }
+
+/* The composer. */
+.compose { padding: 8px 10px 10px; }
+.compose .field {
+  display: grid; grid-template-columns: auto 1fr auto; align-items: end; gap: 6px;
+  background: var(--sheet); border-radius: 11px; padding: 7px 7px 7px 5px; box-shadow: 0 0 0 0.5px var(--rule);
+}
+.compose .field:focus-within { box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 55%, transparent); }
+.compose textarea {
+  appearance: none; resize: none; border: 0; outline: 0; background: none; color: var(--ink);
+  font: 400 13px/1.4 var(--ui); min-height: 20px; max-height: 120px; padding: 2px 0; -webkit-user-select: text;
+}
+.compose textarea::placeholder { color: var(--ink-soft); }
+.compose .send {
+  appearance: none; border: 0; width: 26px; height: 26px; border-radius: 13px; background: var(--accent); color: #fff;
+  font: 600 14px/26px var(--ui); padding: 0;
+}
+.compose .send:disabled { background: var(--press); color: var(--ink-soft); }
+.compose .send[data-state="stop"] { background: var(--ink); color: var(--ground); font-size: 10px; }
+.compose .hint { margin: 6px 4px 0; color: var(--ink-soft); font: 400 11px/1.3 var(--ui); }
+/* No model yet: what is missing and the way to it, where the composer would be. */
+.compose .setup { background: var(--sheet); border-radius: 11px; padding: 11px 12px 12px; box-shadow: 0 0 0 0.5px var(--rule); -webkit-user-select: none; cursor: default; }
+.compose .setup .hint { margin: 0 0 10px; color: var(--ink); font: 400 12px/1.45 var(--ui); }
+.compose .signin { appearance: none; border: 0; border-radius: 7px; padding: 7px 12px; font: 500 12px/1 var(--ui); background: var(--accent); color: #fff; }
+.compose .signin:active { filter: brightness(0.92); }
+/* Which model answers and how hard it thinks, and the way out: quiet menus that read as text. */
+.compose .account { display: flex; flex-wrap: wrap; align-items: center; gap: 0 2px; margin: 5px 0 0; color: var(--ink-soft); font: 400 11px/1.3 var(--ui); -webkit-user-select: none; cursor: default; }
+.compose .account select { appearance: none; -webkit-appearance: none; border: 0; border-radius: 6px; background: none; color: inherit; font: inherit; padding: 3px 14px 3px 5px; flex: none; max-width: 100%; text-overflow: ellipsis;
+  background-image: linear-gradient(45deg, transparent 50%, currentColor 50%), linear-gradient(135deg, currentColor 50%, transparent 50%);
+  background-position: right 6px top 55%, right 3px top 55%; background-size: 3px 3px; background-repeat: no-repeat; }
+.compose .account select.model { max-width: 58%; }
+.compose .account select:hover { background-color: var(--press); color: var(--ink); }
+.compose .account .out { appearance: none; border: 0; background: none; padding: 3px 5px; margin-left: auto; color: inherit; font: inherit; flex: none; border-radius: 6px; }
+.compose .account .out:hover { background: var(--press); color: var(--ink); }
+[hidden] { display: none !important; }
+
+:focus-visible { outline: 2px solid color-mix(in srgb, var(--accent) 70%, transparent); outline-offset: 1px; }
+@media (prefers-reduced-motion: no-preference) {
+  .sight .dot { transition: background-color 160ms ease, box-shadow 160ms ease; }
+}
+
+/* The conversations kept: on an empty conversation the latest few, and the whole list in the conversation's place. */
+.recent h3 { margin: 18px 0 4px; color: var(--ink-soft); font: 600 11px/1.3 var(--ui); }
+.chat { display: flex; align-items: baseline; gap: 10px; width: 100%; appearance: none; border: 0; background: none; text-align: left; padding: 7px 8px; margin: 0 -8px; border-radius: 7px; color: var(--ink); font: 400 13px/1.35 var(--ui); cursor: default; }
+.chat:hover { background: var(--press); }
+.chat .title { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.chat .when { flex: none; color: var(--ink-soft); font-size: 11px; font-variant-numeric: tabular-nums; }
+.chats { overflow-y: auto; padding: 8px 14px; -webkit-user-select: none; }
+.chats-head { display: flex; align-items: baseline; justify-content: space-between; margin: 4px 0 8px; }
+.chats-head h2 { margin: 0; font: 400 19px/1.25 var(--voice); }
+.chats-head .quiet { appearance: none; border: 0; background: none; color: var(--ink-soft); font: 400 12px/1 var(--ui); padding: 4px 6px; border-radius: 6px; }
+.chats-head .quiet:hover { background: var(--press); color: var(--ink); }
+.chats .none { color: var(--ink-soft); font: 400 13px/1.4 var(--ui); }
+.icon[aria-pressed="true"] { background: var(--press); color: var(--ink); }
+
+/* A chart Paw drew from data. */
+.chart { margin: 6px 0 12px; padding: 10px 10px 6px; border-radius: 10px; background: var(--sheet); box-shadow: 0 0 0 0.5px var(--rule); }
+.chart figcaption { margin: 0 2px 6px; font: 600 12px/1.3 var(--ui); color: var(--ink); }
+.chart svg { display: block; width: 100%; height: auto; overflow: visible; }
+.chart .grid { stroke: var(--rule); stroke-width: 1; }
+.chart .tick, .chart .legend, .chart .axis { fill: var(--ink-soft); font: 400 9px/1 var(--ui); font-variant-numeric: tabular-nums; }
+.chart .legend { fill: var(--ink); }
+.compose .setup .key { margin-left: 6px; }
+
+/* Files for the next question, and those a question was asked with. */
+.compose .attach { appearance: none; border: 0; background: none; color: var(--ink-soft); width: 24px; height: 26px; padding: 0; border-radius: 6px; display: grid; place-items: center; }
+.compose .attach:hover:not(:disabled) { background: var(--press); color: var(--ink); }
+.compose .attach:disabled { opacity: 0.45; }
+.tray { display: flex; flex-wrap: wrap; gap: 5px; margin: 0 0 6px; }
+.chip { display: inline-flex; align-items: center; gap: 5px; max-width: 100%; padding: 3px 4px 3px 6px; border-radius: 7px; background: var(--sheet); box-shadow: 0 0 0 0.5px var(--rule); font: 400 11px/1.3 var(--ui); color: var(--ink); }
+.chip img { width: 22px; height: 22px; object-fit: cover; border-radius: 4px; }
+.chip .name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 150px; }
+.chip .remove { appearance: none; border: 0; background: none; color: var(--ink-soft); padding: 0 3px; font: 400 13px/1 var(--ui); border-radius: 4px; }
+.chip .remove:hover { background: var(--press); color: var(--ink); }
+.asked .files { display: flex; flex-wrap: wrap; gap: 4px; justify-content: flex-end; margin-top: 4px; }
+.asked > p { margin: 0; }
+.chart .day.unknown { fill: none; stroke: var(--rule); stroke-width: 1; stroke-dasharray: 2 1.5; }
+.chart .day.level0 { fill: color-mix(in srgb, var(--ink) 9%, transparent); }
+.chart .day.level1 { fill: color-mix(in srgb, #2ea043 30%, transparent); }
+.chart .day.level2 { fill: color-mix(in srgb, #2ea043 55%, transparent); }
+.chart .day.level3 { fill: color-mix(in srgb, #2ea043 78%, transparent); }
+.chart .day.level4 { fill: #2ea043; }
+.chart.calendar svg { width: auto; max-width: 100%; height: auto; }

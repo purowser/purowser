@@ -1,0 +1,1146 @@
+//! UI building blocks: a closure-driven general view (`PwView`), a button target, color / icon / drawing helpers.
+//! Design tokens: docs/design.md.
+
+use std::cell::RefCell;
+
+use objc2::rc::Retained;
+use objc2::runtime::{AnyObject, Bool, Sel};
+use objc2::{
+    AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel,
+};
+use objc2_app_kit::{
+    NSAccessibility, NSAccessibilityRole, NSBezelStyle, NSBezierPath, NSButton, NSColor, NSEvent,
+    NSFont, NSImage, NSImageView, NSLineBreakMode, NSTextField, NSTrackingArea,
+    NSTrackingAreaOptions, NSView, NSWorkspace,
+};
+use objc2_foundation::{NSObject, NSPoint, NSRect, NSSize, NSString};
+
+/// Metrics (docs/design.md).
+pub mod metrics {
+    pub const TAB_ROW: f64 = 38.0;
+    pub const TOOLBAR: f64 = 40.0;
+    pub const CONTENT_INSET: f64 = 8.0;
+    pub const CONTENT_RADIUS: f64 = 10.0;
+    pub const TRAFFIC_LIGHTS: f64 = 78.0;
+    pub const TAB_HEIGHT: f64 = 28.0;
+    pub const TAB_RADIUS: f64 = 7.0;
+    pub const TAB_MIN: f64 = 96.0;
+    pub const TAB_MAX: f64 = 220.0;
+    /// A pinned tab: its icon only.
+    pub const TAB_PINNED: f64 = 40.0;
+    pub const TAB_GAP: f64 = 4.0;
+    pub const ICON_BUTTON: f64 = 28.0;
+    pub const ADDRESS_HEIGHT: f64 = 30.0;
+    pub const ADDRESS_RADIUS: f64 = 8.0;
+    pub const PROGRESS: f64 = 2.0;
+    pub const BOOKMARKS_BAR: f64 = 28.0;
+}
+
+/// Colors derive from system semantic colors and are resolved at draw time, so light/dark mode just works.
+pub mod colors {
+    use super::*;
+
+    fn high_contrast() -> bool {
+        NSWorkspace::sharedWorkspace().accessibilityDisplayShouldIncreaseContrast()
+    }
+
+    pub fn fill_active() -> Retained<NSColor> {
+        NSColor::labelColor().colorWithAlphaComponent(if high_contrast() { 0.16 } else { 0.10 })
+    }
+
+    pub fn fill_hover() -> Retained<NSColor> {
+        NSColor::labelColor().colorWithAlphaComponent(0.06)
+    }
+
+    pub fn fill_field() -> Retained<NSColor> {
+        NSColor::labelColor().colorWithAlphaComponent(if high_contrast() { 0.12 } else { 0.06 })
+    }
+
+    pub fn focus_ring() -> Retained<NSColor> {
+        crate::theme::accent().colorWithAlphaComponent(0.7)
+    }
+
+    pub fn border() -> Retained<NSColor> {
+        if high_contrast() {
+            NSColor::labelColor().colorWithAlphaComponent(0.4)
+        } else {
+            NSColor::separatorColor()
+        }
+    }
+
+    pub fn agent() -> Retained<NSColor> {
+        NSColor::systemPurpleColor()
+    }
+
+    /// An agent that needs the user: the attention dot.
+    pub fn attention() -> Retained<NSColor> {
+        NSColor::systemOrangeColor()
+    }
+
+    pub fn agent_fill() -> Retained<NSColor> {
+        NSColor::systemPurpleColor().colorWithAlphaComponent(0.14)
+    }
+
+    /// A panel's own surface (popovers draw it instead of the system material, so text stays legible over any page):
+    /// a light grey under white cards in light, the window background in dark.
+    pub fn panel(dark: bool) -> Retained<NSColor> {
+        let window = NSColor::windowBackgroundColor();
+        if dark {
+            window
+        } else {
+            window
+                .blendedColorWithFraction_ofColor(0.045, &NSColor::blackColor())
+                .unwrap_or(window)
+        }
+    }
+
+    /// A group of rows on a panel: white on the light grey surface, a faint lift on the dark one.
+    pub fn card(dark: bool) -> Retained<NSColor> {
+        if dark {
+            fill_field()
+        } else {
+            NSColor::controlBackgroundColor()
+        }
+    }
+
+    /// A tinted badge or chip behind a state color.
+    pub fn tint(color: &NSColor) -> Retained<NSColor> {
+        color.colorWithAlphaComponent(if high_contrast() { 0.26 } else { 0.16 })
+    }
+}
+
+/// A popover kept for the app's life and reused by one kind of panel. macOS keeps about 1.6 MB of surfaces for every
+/// `NSPopover` after it closes, for good: a test app showing 30 new popovers grew from 29 to 75 MB, and one popover
+/// shown 30 times stayed at 27 MB. The site and notes panels grew the same way, by 2 to 2.5 MB per opening.
+pub struct ReusedPopover(RefCell<Option<Retained<objc2_app_kit::NSPopover>>>);
+
+impl ReusedPopover {
+    pub const fn new() -> Self {
+        Self(RefCell::new(None))
+    }
+
+    /// The popover, ready for new content: made on first use, closed at once if it still shows (or is still closing).
+    /// The panel it showed doesn't hear that close: its "closed" handling could run after the next panel opened.
+    pub fn prepare(&self, mtm: MainThreadMarker) -> Retained<objc2_app_kit::NSPopover> {
+        let popover = self
+            .0
+            .borrow_mut()
+            .get_or_insert_with(|| objc2_app_kit::NSPopover::new(mtm))
+            .clone();
+        if popover.isShown() {
+            popover.setDelegate(None);
+            popover.close();
+        }
+        popover
+    }
+
+    #[cfg_attr(not(feature = "test-hooks"), allow(dead_code))] // used by test hooks
+    /// The popover's address once made (the same one every time it is reused).
+    pub fn id(&self) -> Option<usize> {
+        self.0
+            .borrow()
+            .as_ref()
+            .map(|p| Retained::as_ptr(p) as usize)
+    }
+}
+
+/// The loading ring: a three-quarter arc that Core Animation turns in the render server, so the app does no work per
+/// frame. Still when the user asked for reduced motion. It costs nothing once its view is removed.
+pub fn spinner(mtm: MainThreadMarker, size: f64, color: &NSColor) -> Retained<NSView> {
+    use std::ffi::c_void;
+    let view = NSView::new(mtm);
+    view.setFrame(rect(0.0, 0.0, size, size));
+    view.setWantsLayer(true);
+    let (Some(shape_class), Some(animation_class)) = (
+        objc2::runtime::AnyClass::get(c"CAShapeLayer"),
+        objc2::runtime::AnyClass::get(c"CABasicAnimation"),
+    ) else {
+        return view;
+    };
+    let path = NSBezierPath::bezierPath();
+    path.appendBezierPathWithArcWithCenter_radius_startAngle_endAngle_clockwise(
+        NSPoint::new(size / 2.0, size / 2.0),
+        size / 2.0 - 1.5,
+        0.0,
+        270.0,
+        false,
+    );
+    unsafe {
+        let shape: Retained<AnyObject> = msg_send![shape_class, layer];
+        // Untyped sends: a `CGPathRef` isn't an Objective-C object, and typed sends check the encoding.
+        let get: unsafe extern "C" fn(*const c_void, Sel) -> *const c_void =
+            std::mem::transmute(objc2::ffi::objc_msgSend as *const ());
+        let set: unsafe extern "C" fn(*const c_void, Sel, *const c_void) =
+            std::mem::transmute(objc2::ffi::objc_msgSend as *const ());
+        let cg_path = get(Retained::as_ptr(&path).cast(), sel!(CGPath)); // NSBezierPath.CGPath: macOS 14
+        set(Retained::as_ptr(&shape).cast(), sel!(setPath:), cg_path);
+        let clear = NSColor::clearColor().CGColor();
+        let stroke = color.CGColor();
+        let _: () = msg_send![&*shape, setFillColor: &*clear];
+        let _: () = msg_send![&*shape, setStrokeColor: &*stroke];
+        let _: () = msg_send![&*shape, setLineWidth: 1.75f64];
+        let _: () = msg_send![&*shape, setLineCap: &*NSString::from_str("round")];
+        let _: () = msg_send![&*shape, setFrame: rect(0.0, 0.0, size, size)];
+        if !NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion() {
+            let spin: Retained<AnyObject> = msg_send![
+                animation_class,
+                animationWithKeyPath: &*NSString::from_str("transform.rotation.z")
+            ];
+            let (from, to) = (
+                objc2_foundation::NSNumber::new_f64(0.0),
+                objc2_foundation::NSNumber::new_f64(-2.0 * std::f64::consts::PI),
+            );
+            let _: () = msg_send![&*spin, setFromValue: &*from];
+            let _: () = msg_send![&*spin, setToValue: &*to];
+            let _: () = msg_send![&*spin, setDuration: 0.9f64];
+            let _: () = msg_send![&*spin, setRepeatCount: f32::INFINITY];
+            let _: () = msg_send![&*spin, setRemovedOnCompletion: false];
+            let _: () =
+                msg_send![&*shape, addAnimation: &*spin, forKey: &*NSString::from_str("spin")];
+        }
+        let layer: Option<Retained<AnyObject>> = msg_send![&*view, layer];
+        if let Some(layer) = layer {
+            let _: () = msg_send![&*layer, addSublayer: &*shape];
+        }
+    }
+    view
+}
+
+/// Copy when the view takes drops and the drag carries something to open, else nothing.
+fn drop_operation(
+    takes: bool,
+    info: &objc2::runtime::ProtocolObject<dyn objc2_app_kit::NSDraggingInfo>,
+) -> objc2_app_kit::NSDragOperation {
+    if takes && dropped_text(info).is_some() {
+        objc2_app_kit::NSDragOperation::Copy
+    } else {
+        objc2_app_kit::NSDragOperation::None
+    }
+}
+
+/// What a drag carries: a link's address, else its text (trimmed; none when empty).
+fn dropped_text(
+    info: &objc2::runtime::ProtocolObject<dyn objc2_app_kit::NSDraggingInfo>,
+) -> Option<String> {
+    let pb = objc2_app_kit::NSDraggingInfo::draggingPasteboard(info);
+    let text = unsafe {
+        pb.stringForType(objc2_app_kit::NSPasteboardTypeURL)
+            .or_else(|| pb.stringForType(objc2_app_kit::NSPasteboardTypeString))
+    }?;
+    let text = text.to_string().trim().to_string();
+    (!text.is_empty()).then_some(text)
+}
+
+/// A ring (a circle's stroke) centred in `bounds`, starting at the top and going clockwise, for `strokeEnd`
+/// progress. A `CAShapeLayer`; `None` if Core Animation's class is missing.
+pub fn ring_layer(bounds: NSRect, radius: f64, width: f64) -> Option<Retained<AnyObject>> {
+    use std::ffi::c_void;
+    let class = objc2::runtime::AnyClass::get(c"CAShapeLayer")?;
+    let path = NSBezierPath::bezierPath();
+    // The button's layer is flipped (y down): from -90° (the top) with growing angles is clockwise on screen.
+    path.appendBezierPathWithArcWithCenter_radius_startAngle_endAngle_clockwise(
+        NSPoint::new(bounds.size.width / 2.0, bounds.size.height / 2.0),
+        radius,
+        -90.0,
+        270.0,
+        false,
+    );
+    unsafe {
+        let shape: Retained<AnyObject> = msg_send![class, layer];
+        let get: unsafe extern "C" fn(*const c_void, Sel) -> *const c_void =
+            std::mem::transmute(objc2::ffi::objc_msgSend as *const ());
+        let set: unsafe extern "C" fn(*const c_void, Sel, *const c_void) =
+            std::mem::transmute(objc2::ffi::objc_msgSend as *const ());
+        let cg_path = get(Retained::as_ptr(&path).cast(), sel!(CGPath)); // NSBezierPath.CGPath: macOS 14
+        set(Retained::as_ptr(&shape).cast(), sel!(setPath:), cg_path);
+        let clear = NSColor::clearColor().CGColor();
+        let _: () = msg_send![&*shape, setFillColor: &*clear];
+        let _: () = msg_send![&*shape, setLineWidth: width];
+        let _: () = msg_send![&*shape, setLineCap: &*NSString::from_str("round")];
+        let _: () = msg_send![&*shape, setFrame: bounds];
+        Some(shape)
+    }
+}
+
+fn basic_animation(key_path: &str) -> Option<Retained<AnyObject>> {
+    let class = objc2::runtime::AnyClass::get(c"CABasicAnimation")?;
+    Some(unsafe { msg_send![class, animationWithKeyPath: &*NSString::from_str(key_path)] })
+}
+
+fn ease(animation: &AnyObject, name: &str) {
+    if let Some(timing) = objc2::runtime::AnyClass::get(c"CAMediaTimingFunction") {
+        unsafe {
+            let f: Retained<AnyObject> =
+                msg_send![timing, functionWithName: &*NSString::from_str(name)];
+            let _: () = msg_send![animation, setTimingFunction: &*f];
+        }
+    }
+}
+
+/// Turns the layer around its centre, one turn per `seconds`, until the "spin" animation is removed.
+pub fn spin_forever(layer: &AnyObject, seconds: f64) {
+    let Some(spin) = basic_animation("transform.rotation.z") else {
+        return;
+    };
+    unsafe {
+        let _: () = msg_send![&*spin, setFromValue: &*objc2_foundation::NSNumber::new_f64(0.0)];
+        let to = objc2_foundation::NSNumber::new_f64(2.0 * std::f64::consts::PI);
+        let _: () = msg_send![&*spin, setToValue: &*to];
+        let _: () = msg_send![&*spin, setDuration: seconds];
+        let _: () = msg_send![&*spin, setRepeatCount: f32::INFINITY];
+        let _: () = msg_send![layer, addAnimation: &*spin, forKey: &*NSString::from_str("spin")];
+    }
+}
+
+/// The view's layer drops in from a few points above (once, ~0.35 s): something arrived there.
+/// A view that appears to ask for attention: it fades in and out twice, then stays (0.9 s). Nothing when motion is
+/// reduced.
+pub fn pulse_once(view: &NSView) {
+    if !motion_allowed() {
+        return;
+    }
+    let layer: Option<Retained<AnyObject>> = unsafe { msg_send![view, layer] };
+    let (Some(layer), Some(fade)) = (layer, basic_animation("opacity")) else {
+        return;
+    };
+    unsafe {
+        let _: () = msg_send![&*fade, setFromValue: &*objc2_foundation::NSNumber::new_f64(0.2)];
+        let _: () = msg_send![&*fade, setToValue: &*objc2_foundation::NSNumber::new_f64(1.0)];
+        let _: () = msg_send![&*fade, setDuration: 0.45f64];
+        let _: () = msg_send![&*fade, setRepeatCount: 2.0f32];
+        ease(&fade, "easeInEaseOut");
+        let _: () = msg_send![&*layer, addAnimation: &*fade, forKey: &*NSString::from_str("pulse")];
+    }
+}
+
+pub fn drop_in(view: &NSView) {
+    let layer: Option<Retained<AnyObject>> = unsafe { msg_send![view, layer] };
+    let (Some(layer), Some(drop), Some(fade)) = (
+        layer,
+        basic_animation("transform.translation.y"),
+        basic_animation("opacity"),
+    ) else {
+        return;
+    };
+    unsafe {
+        let _: () = msg_send![&*drop, setFromValue: &*objc2_foundation::NSNumber::new_f64(-7.0)];
+        let _: () = msg_send![&*drop, setToValue: &*objc2_foundation::NSNumber::new_f64(0.0)];
+        let _: () = msg_send![&*drop, setDuration: 0.35f64];
+        ease(&drop, "easeOut");
+        let _: () = msg_send![&*fade, setFromValue: &*objc2_foundation::NSNumber::new_f64(0.25)];
+        let _: () = msg_send![&*fade, setToValue: &*objc2_foundation::NSNumber::new_f64(1.0)];
+        let _: () = msg_send![&*fade, setDuration: 0.25f64];
+        let _: () = msg_send![&*layer, addAnimation: &*drop, forKey: &*NSString::from_str("drop")];
+        let _: () =
+            msg_send![&*layer, addAnimation: &*fade, forKey: &*NSString::from_str("drop-fade")];
+    }
+    FADES.with(|f| f.set(f.get() + 1));
+}
+
+/// Fades the layer out over `seconds` (its opacity stays 0 until set again).
+pub fn fade_out(layer: &AnyObject, seconds: f64) {
+    let Some(fade) = basic_animation("opacity") else {
+        return;
+    };
+    unsafe {
+        let _: () = msg_send![&*fade, setFromValue: &*objc2_foundation::NSNumber::new_f64(1.0)];
+        let _: () = msg_send![&*fade, setToValue: &*objc2_foundation::NSNumber::new_f64(0.0)];
+        let _: () = msg_send![&*fade, setDuration: seconds];
+        ease(&fade, "easeIn");
+        let _: () = msg_send![layer, setOpacity: 0.0f32];
+        let _: () = msg_send![layer, addAnimation: &*fade, forKey: &*NSString::from_str("fade")];
+    }
+    FADES.with(|f| f.set(f.get() + 1));
+}
+
+thread_local! {
+    /// Fades started so far (test hooks: agent-caused changes must start none).
+    static FADES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg_attr(not(feature = "test-hooks"), allow(dead_code))] // used by test hooks
+pub fn fades_started() -> u64 {
+    FADES.with(|f| f.get())
+}
+
+/// Whether a change may animate at all: not with Reduce Motion, not in a window nobody looks at.
+pub fn motion_allowed() -> bool {
+    // Tests run in background mode; `PUROWSER_TEST_MOTION` lets them watch motion anyway (test builds only).
+    let test_motion =
+        cfg!(feature = "test-hooks") && std::env::var_os("PUROWSER_TEST_MOTION").is_some();
+    !NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion()
+        && (!crate::app::background_mode() || test_motion)
+}
+
+/// Makes the layer's next background color change fade in over `seconds`, from the color it has now. Call just before
+/// setting the new color, only for a change the user's own input caused. Core Animation runs it; nothing repeats.
+pub fn fade_background(layer: &AnyObject, seconds: f64) {
+    let Some(class) = objc2::runtime::AnyClass::get(c"CABasicAnimation") else {
+        return;
+    };
+    unsafe {
+        // Untyped read: a `CGColorRef` isn't an Objective-C object to a typed send.
+        let get: unsafe extern "C" fn(*const AnyObject, Sel) -> *const AnyObject =
+            std::mem::transmute(objc2::ffi::objc_msgSend as *const ());
+        let from = get(layer, sel!(backgroundColor));
+        let fade: Retained<AnyObject> = msg_send![
+            class,
+            animationWithKeyPath: &*NSString::from_str("backgroundColor")
+        ];
+        let set: unsafe extern "C" fn(*const AnyObject, Sel, *const AnyObject) =
+            std::mem::transmute(objc2::ffi::objc_msgSend as *const ());
+        set(Retained::as_ptr(&fade), sel!(setFromValue:), from);
+        let _: () = msg_send![&*fade, setDuration: seconds];
+        if let Some(timing) = objc2::runtime::AnyClass::get(c"CAMediaTimingFunction") {
+            let ease: Retained<AnyObject> =
+                msg_send![timing, functionWithName: &*NSString::from_str("easeOut")];
+            let _: () = msg_send![&*fade, setTimingFunction: &*ease];
+        }
+        let _: () = msg_send![layer, addAnimation: &*fade, forKey: &*NSString::from_str("fill")];
+    }
+    FADES.with(|f| f.set(f.get() + 1));
+}
+
+/// Whether the view shows in a dark appearance.
+pub fn is_dark(view: &NSView) -> bool {
+    use objc2_app_kit::{
+        NSAppearanceCustomization, NSAppearanceNameAqua, NSAppearanceNameDarkAqua,
+    };
+    let (light, dark) = unsafe { (NSAppearanceNameAqua, NSAppearanceNameDarkAqua) };
+    let names = objc2_foundation::NSArray::from_slice(&[light, dark]);
+    view.effectiveAppearance()
+        .bestMatchFromAppearancesWithNames(&names)
+        .is_some_and(|n| n.isEqualToString(dark))
+}
+
+/// A layer's fill (clear when `None`), border (color and width, drawn inside the bounds) and corner radius. Call from
+/// an `on_layer` closure, where colors resolve for the view's appearance.
+pub fn style_layer(
+    layer: &AnyObject,
+    fill: Option<&NSColor>,
+    border: Option<(&NSColor, f64)>,
+    radius: f64,
+) {
+    let clear = NSColor::clearColor();
+    let fill = fill.unwrap_or(&clear).CGColor();
+    let (border_color, border_width) = border.unwrap_or((&clear, 0.0));
+    let border_color = border_color.CGColor();
+    unsafe {
+        let _: () = msg_send![layer, setBackgroundColor: &*fill];
+        let _: () = msg_send![layer, setBorderColor: &*border_color];
+        let _: () = msg_send![layer, setBorderWidth: border_width];
+        let _: () = msg_send![layer, setCornerRadius: radius];
+    }
+}
+
+pub fn fill_rounded(rect: NSRect, radius: f64, color: &NSColor) {
+    color.setFill();
+    NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(rect, radius, radius).fill();
+}
+
+pub fn stroke_rounded(rect: NSRect, radius: f64, width: f64, color: &NSColor) {
+    let inset = width / 2.0;
+    let r = NSRect::new(
+        NSPoint::new(rect.origin.x + inset, rect.origin.y + inset),
+        NSSize::new(rect.size.width - width, rect.size.height - width),
+    );
+    let path = NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(r, radius, radius);
+    path.setLineWidth(width);
+    color.setStroke();
+    path.stroke();
+}
+
+pub fn symbol(name: &str, description: &str) -> Option<Retained<NSImage>> {
+    NSImage::imageWithSystemSymbolName_accessibilityDescription(
+        &NSString::from_str(name),
+        Some(&NSString::from_str(description)),
+    )
+}
+
+/// A symbol drawn in its own colors (one per layer, e.g. the arrow, then the circle of `arrow.down.circle.fill`). A
+/// toolbar button's bezel ignores `contentTintColor`, so a colored state needs a colored image (not a template).
+pub fn colored_symbol(
+    name: &str,
+    description: &str,
+    palette: &[&NSColor],
+) -> Option<Retained<NSImage>> {
+    let image = symbol(name, description)?;
+    let colors: Vec<Retained<NSColor>> =
+        palette.iter().map(|c| objc2::Message::retain(*c)).collect();
+    let config = objc2_app_kit::NSImageSymbolConfiguration::configurationWithPaletteColors(
+        &objc2_foundation::NSArray::from_retained_slice(&colors),
+    );
+    image.imageWithSymbolConfiguration(&config)
+}
+
+/// A button's symbol, label and tooltip, in `palette`'s colors (a template image, taking the bezel's color, without).
+pub fn set_button_symbol_colored(
+    button: &NSButton,
+    symbol_name: &str,
+    label: &str,
+    palette: Option<&[&NSColor]>,
+) {
+    let image = match palette {
+        Some(p) => colored_symbol(symbol_name, label, p),
+        None => symbol(symbol_name, label),
+    };
+    if let Some(img) = image {
+        button.setImage(Some(&img));
+    }
+    button.setToolTip(Some(&NSString::from_str(label)));
+    button.setAccessibilityLabel(Some(&NSString::from_str(label)));
+}
+
+/// Corner radius + clipping on a layer-backed view (the content area clips the WKWebView to rounded corners).
+pub fn clip_corners(view: &NSView, radius: f64) {
+    view.setWantsLayer(true);
+    let layer: Option<Retained<AnyObject>> = unsafe { msg_send![view, layer] };
+    if let Some(layer) = layer {
+        unsafe {
+            let _: () = msg_send![&*layer, setCornerRadius: radius];
+            let _: () = msg_send![&*layer, setMasksToBounds: true];
+            let _: () = msg_send![&*layer, setCornerCurve: &*NSString::from_str("continuous")];
+        }
+    }
+}
+
+pub fn rect(x: f64, y: f64, w: f64, h: f64) -> NSRect {
+    NSRect::new(NSPoint::new(x, y), NSSize::new(w.max(0.0), h.max(0.0)))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mouse {
+    Down {
+        clicks: isize,
+    },
+    Up,
+    Entered,
+    Exited,
+    /// Middle button (closes tabs).
+    OtherUp,
+}
+
+type Paint = Box<dyn Fn(&NSView, NSRect)>;
+type LayerStyle = Box<dyn Fn(&NSView, &AnyObject)>;
+type Layout = Box<dyn Fn(&NSView)>;
+type MouseHandler = Box<dyn Fn(&NSView, Mouse)>;
+type MenuFn = Box<dyn Fn() -> Retained<objc2_app_kit::NSMenu>>;
+type Press = Box<dyn Fn()>;
+type KeyHandler = Box<dyn Fn(&NSView, u16) -> bool>;
+/// Scroll wheel: the vertical delta in points (positive: towards the top) → handled.
+type ScrollHandler = Box<dyn Fn(&NSView, f64) -> bool>;
+/// A link or text dropped on the view (its address or the text) → taken.
+type DropHandler = Box<dyn Fn(&NSView, String) -> bool>;
+
+#[derive(Default)]
+pub struct PwViewIvars {
+    paint: RefCell<Option<Paint>>,
+    /// Sets layer properties (fill, border) instead of drawing; see `on_layer`.
+    layer_style: RefCell<Option<LayerStyle>>,
+    layout: RefCell<Option<Layout>>,
+    mouse: RefCell<Option<MouseHandler>>,
+    press: RefCell<Option<Press>>,
+    /// Keyboard handler (key code → handled). A view with one accepts first responder.
+    keys: RefCell<Option<KeyHandler>>,
+    scroll: RefCell<Option<ScrollHandler>>,
+    drop: RefCell<Option<DropHandler>>,
+    /// Pass mouse events through to the view below (e.g. an overlay that only draws a border).
+    passthrough: std::cell::Cell<bool>,
+    /// Dragging empty space moves the window (tab row background).
+    moves_window: std::cell::Cell<bool>,
+    tracking: RefCell<Option<Retained<NSTrackingArea>>>,
+    /// Builds the context menu on right-click / control-click.
+    context_menu: RefCell<Option<MenuFn>>,
+}
+
+define_class!(
+    /// A view that delegates drawing, layout, mouse events and the accessibility "press" action to Rust closures.
+    /// Flipped coordinates (origin at top left).
+    #[unsafe(super(NSView, objc2_app_kit::NSResponder, NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "PWView"]
+    #[ivars = PwViewIvars]
+    pub struct PwView;
+
+    impl PwView {
+        #[unsafe(method(isFlipped))]
+        fn is_flipped(&self) -> bool {
+            true
+        }
+
+        #[unsafe(method(drawRect:))]
+        fn draw_rect(&self, dirty: NSRect) {
+            if let Some(p) = self.ivars().paint.borrow().as_ref() {
+                p(self, dirty);
+            }
+        }
+
+        /// A view that doesn't paint holds no backing store: AppKit calls `updateLayer` instead of `drawRect:`
+        /// (a window-sized view that draws nothing would otherwise keep a window-sized bitmap).
+        #[unsafe(method(wantsUpdateLayer))]
+        fn wants_update_layer(&self) -> bool {
+            self.ivars().paint.borrow().is_none()
+        }
+
+        /// Layer colors are resolved once (a CGColor doesn't follow the appearance): style the layer again.
+        #[unsafe(method(viewDidChangeEffectiveAppearance))]
+        fn view_did_change_effective_appearance(&self) {
+            unsafe {
+                let _: () = msg_send![super(self), viewDidChangeEffectiveAppearance];
+            }
+            if self.ivars().layer_style.borrow().is_some() {
+                self.setNeedsDisplay(true);
+            }
+        }
+
+        #[unsafe(method(updateLayer))]
+        fn update_layer(&self) {
+            if let Some(style) = self.ivars().layer_style.borrow().as_ref() {
+                let layer: Option<Retained<AnyObject>> = unsafe { msg_send![self, layer] };
+                if let Some(layer) = layer {
+                    style(self, &layer);
+                }
+            }
+        }
+
+        #[unsafe(method(resizeSubviewsWithOldSize:))]
+        fn resize_subviews(&self, _old: NSSize) {
+            if let Some(l) = self.ivars().layout.borrow().as_ref() {
+                l(self);
+            }
+        }
+
+        #[unsafe(method(hitTest:))]
+        fn hit_test(&self, point: NSPoint) -> *mut NSView {
+            if self.ivars().passthrough.get() {
+                return std::ptr::null_mut();
+            }
+            unsafe { msg_send![super(self), hitTest: point] }
+        }
+
+        #[unsafe(method(mouseDownCanMoveWindow))]
+        fn mouse_down_can_move_window(&self) -> bool {
+            self.ivars().moves_window.get()
+        }
+
+        #[unsafe(method(acceptsFirstMouse:))]
+        fn accepts_first_mouse(&self, _e: Option<&NSEvent>) -> bool {
+            true
+        }
+
+        #[unsafe(method(mouseDown:))]
+        fn mouse_down(&self, e: &NSEvent) {
+            if !self.emit(Mouse::Down { clicks: e.clickCount() }) {
+                unsafe { msg_send![super(self), mouseDown: e] }
+            }
+        }
+
+        #[unsafe(method(draggingEntered:))]
+        fn dragging_entered(&self, info: &objc2::runtime::ProtocolObject<dyn objc2_app_kit::NSDraggingInfo>) -> objc2_app_kit::NSDragOperation {
+            drop_operation(self.ivars().drop.borrow().is_some(), info)
+        }
+
+        #[unsafe(method(draggingUpdated:))]
+        fn dragging_updated(&self, info: &objc2::runtime::ProtocolObject<dyn objc2_app_kit::NSDraggingInfo>) -> objc2_app_kit::NSDragOperation {
+            drop_operation(self.ivars().drop.borrow().is_some(), info)
+        }
+
+        #[unsafe(method(performDragOperation:))]
+        fn perform_drag(&self, info: &objc2::runtime::ProtocolObject<dyn objc2_app_kit::NSDraggingInfo>) -> Bool {
+            let Some(text) = dropped_text(info) else {
+                return Bool::NO;
+            };
+            let taken = self.ivars().drop.borrow().as_ref().is_some_and(|f| f(self, text));
+            Bool::new(taken)
+        }
+
+        #[unsafe(method(mouseUp:))]
+        fn mouse_up(&self, e: &NSEvent) {
+            if !self.emit(Mouse::Up) {
+                unsafe { msg_send![super(self), mouseUp: e] }
+            }
+        }
+
+        #[unsafe(method(otherMouseUp:))]
+        fn other_mouse_up(&self, e: &NSEvent) {
+            if !self.emit(Mouse::OtherUp) {
+                unsafe { msg_send![super(self), otherMouseUp: e] }
+            }
+        }
+
+        #[unsafe(method(mouseEntered:))]
+        fn mouse_entered(&self, _e: &NSEvent) {
+            self.emit(Mouse::Entered);
+        }
+
+        #[unsafe(method(mouseExited:))]
+        fn mouse_exited(&self, _e: &NSEvent) {
+            self.emit(Mouse::Exited);
+        }
+
+        #[unsafe(method(updateTrackingAreas))]
+        fn update_tracking_areas(&self) {
+            unsafe {
+                let _: () = msg_send![super(self), updateTrackingAreas];
+            }
+            if self.ivars().mouse.borrow().is_none() {
+                return;
+            }
+            if let Some(old) = self.ivars().tracking.borrow_mut().take() {
+                self.removeTrackingArea(&old);
+            }
+            let area = unsafe {
+                NSTrackingArea::initWithRect_options_owner_userInfo(
+                    NSTrackingArea::alloc(),
+                    self.bounds(),
+                    NSTrackingAreaOptions::MouseEnteredAndExited
+                        | NSTrackingAreaOptions::ActiveInActiveApp
+                        | NSTrackingAreaOptions::InVisibleRect,
+                    Some(self),
+                    None,
+                )
+            };
+            self.addTrackingArea(&area);
+            *self.ivars().tracking.borrow_mut() = Some(area);
+        }
+
+        #[unsafe(method(acceptsFirstResponder))]
+        fn accepts_first_responder(&self) -> bool {
+            self.ivars().keys.borrow().is_some()
+        }
+
+        #[unsafe(method(becomeFirstResponder))]
+        fn become_first_responder(&self) -> bool {
+            self.setNeedsDisplay(true);
+            self.ivars().keys.borrow().is_some()
+        }
+
+        #[unsafe(method(resignFirstResponder))]
+        fn resign_first_responder(&self) -> bool {
+            self.setNeedsDisplay(true);
+            true
+        }
+
+        #[unsafe(method(keyDown:))]
+        fn key_down(&self, e: &NSEvent) {
+            let handled = self.ivars().keys.borrow().as_ref().is_some_and(|k| k(self, e.keyCode()));
+            if !handled {
+                unsafe { msg_send![super(self), keyDown: e] }
+            }
+        }
+
+        #[unsafe(method(scrollWheel:))]
+        fn scroll_wheel(&self, e: &NSEvent) {
+            // A mouse wheel reports lines; a trackpad, points.
+            let dy = if e.hasPreciseScrollingDeltas() {
+                e.scrollingDeltaY()
+            } else {
+                e.scrollingDeltaY() * 16.0
+            };
+            let handled = self.ivars().scroll.borrow().as_ref().is_some_and(|f| f(self, dy));
+            if !handled {
+                unsafe { msg_send![super(self), scrollWheel: e] }
+            }
+        }
+
+        #[unsafe(method_id(menuForEvent:))]
+        fn menu_for_event(&self, _e: &NSEvent) -> Option<Retained<objc2_app_kit::NSMenu>> {
+            self.ivars().context_menu.borrow().as_ref().map(|f| f())
+        }
+
+        #[unsafe(method(accessibilityPerformPress))]
+        fn accessibility_perform_press(&self) -> Bool {
+            match self.ivars().press.borrow().as_ref() {
+                Some(p) => {
+                    p();
+                    Bool::YES
+                }
+                None => Bool::NO,
+            }
+        }
+    }
+);
+
+impl PwView {
+    pub fn new(mtm: MainThreadMarker) -> Retained<Self> {
+        let this = Self::alloc(mtm).set_ivars(PwViewIvars::default());
+        unsafe { msg_send![super(this), initWithFrame: NSRect::ZERO] }
+    }
+
+    pub fn on_paint(&self, f: impl Fn(&NSView, NSRect) + 'static) -> &Self {
+        *self.ivars().paint.borrow_mut() = Some(Box::new(f));
+        self.setNeedsDisplay(true);
+        self
+    }
+
+    /// Styles the view's layer (see `style_layer`) instead of painting it: no backing store. Runs again on
+    /// `setNeedsDisplay` and when the appearance changes (colors are resolved for the view's appearance then). The
+    /// layer is the view's own, so property changes don't animate.
+    pub fn on_layer(&self, f: impl Fn(&NSView, &AnyObject) + 'static) -> &Self {
+        *self.ivars().layer_style.borrow_mut() = Some(Box::new(f));
+        self.setWantsLayer(true);
+        self.setNeedsDisplay(true);
+        self
+    }
+
+    pub fn on_layout(&self, f: impl Fn(&NSView) + 'static) -> &Self {
+        *self.ivars().layout.borrow_mut() = Some(Box::new(f));
+        self
+    }
+
+    pub fn on_mouse(&self, f: impl Fn(&NSView, Mouse) + 'static) -> &Self {
+        *self.ivars().mouse.borrow_mut() = Some(Box::new(f));
+        self.updateTrackingAreas();
+        self
+    }
+
+    pub fn on_keys(&self, f: impl Fn(&NSView, u16) -> bool + 'static) -> &Self {
+        *self.ivars().keys.borrow_mut() = Some(Box::new(f));
+        self
+    }
+
+    /// Takes links (and text) dropped on the view: the handler gets the address (or the text).
+    pub fn on_drop(&self, f: impl Fn(&NSView, String) -> bool + 'static) -> &Self {
+        *self.ivars().drop.borrow_mut() = Some(Box::new(f));
+        let kinds = unsafe {
+            [
+                objc2_app_kit::NSPasteboardTypeURL,
+                objc2_app_kit::NSPasteboardTypeString,
+            ]
+        };
+        let types = objc2_foundation::NSArray::from_slice(&kinds);
+        self.registerForDraggedTypes(&types);
+        self
+    }
+
+    /// Scroll wheel handler (vertical delta in points, positive towards the top → handled); unhandled scrolls go up
+    /// the responder chain.
+    pub fn on_scroll(&self, f: impl Fn(&NSView, f64) -> bool + 'static) -> &Self {
+        *self.ivars().scroll.borrow_mut() = Some(Box::new(f));
+        self
+    }
+
+    /// True while this view is its window's first responder (for drawing a focus ring).
+    pub fn has_focus(&self) -> bool {
+        self.window()
+            .and_then(|w| w.firstResponder())
+            .is_some_and(|r| {
+                std::ptr::eq(
+                    Retained::as_ptr(&r) as *const AnyObject,
+                    self as *const Self as *const AnyObject,
+                )
+            })
+    }
+
+    /// Context menu for a right click in the window's title bar area. The tab strip sits under the transparent
+    /// title bar, which swallows right clicks before they reach our views, so `sendEvent:` routes them here.
+    pub fn titlebar_context_menu(self_mtm: MainThreadMarker, event: &NSEvent) -> bool {
+        let Some(window) = event.window(self_mtm) else {
+            return false;
+        };
+        let Some(content) = window.contentView() else {
+            return false;
+        };
+        let point = event.locationInWindow();
+        let Some(frame) = (unsafe { content.superview() }) else {
+            return false;
+        };
+        let local = frame.convertPoint_fromView(point, None);
+        let hit: Option<Retained<NSView>> = unsafe { msg_send![&*content, hitTest: local] };
+        let mut view = hit;
+        while let Some(v) = view {
+            if let Some(pw) = v.downcast_ref::<PwView>() {
+                // An empty menu: nothing here for this spot (e.g. between bookmarks); ask the view under it.
+                let menu = pw.ivars().context_menu.borrow().as_ref().map(|f| f());
+                if let Some(menu) = menu.filter(|m| m.numberOfItems() > 0) {
+                    objc2_app_kit::NSMenu::popUpContextMenu_withEvent_forView(&menu, event, &v);
+                    return true;
+                }
+            }
+            view = unsafe { v.superview() };
+        }
+        false
+    }
+
+    #[cfg_attr(not(feature = "test-hooks"), allow(dead_code))] // used by test hooks
+    /// Builds the view's context menu, as a right click would.
+    pub fn context_menu(&self) -> Option<Retained<objc2_app_kit::NSMenu>> {
+        self.ivars().context_menu.borrow().as_ref().map(|f| f())
+    }
+
+    pub fn on_context_menu(
+        &self,
+        f: impl Fn() -> Retained<objc2_app_kit::NSMenu> + 'static,
+    ) -> &Self {
+        *self.ivars().context_menu.borrow_mut() = Some(Box::new(f));
+        self
+    }
+
+    pub fn on_press(&self, f: impl Fn() + 'static) -> &Self {
+        *self.ivars().press.borrow_mut() = Some(Box::new(f));
+        self
+    }
+
+    pub fn set_passthrough(&self, v: bool) -> &Self {
+        self.ivars().passthrough.set(v);
+        self
+    }
+
+    pub fn set_moves_window(&self, v: bool) -> &Self {
+        self.ivars().moves_window.set(v);
+        self
+    }
+
+    /// Runs the layout closure now.
+    pub fn relayout(&self) {
+        if let Some(l) = self.ivars().layout.borrow().as_ref() {
+            l(self);
+        }
+    }
+
+    pub fn set_accessibility(&self, role: &NSAccessibilityRole, label: &str) {
+        self.setAccessibilityElement(true);
+        self.setAccessibilityRole(Some(role));
+        self.setAccessibilityLabel(Some(&NSString::from_str(label)));
+    }
+
+    /// True if a mouse handler consumed the event.
+    fn emit(&self, m: Mouse) -> bool {
+        let guard = self.ivars().mouse.borrow();
+        match guard.as_ref() {
+            Some(h) => {
+                h(self, m);
+                true
+            }
+            None => false,
+        }
+    }
+}
+
+pub struct TargetIvars {
+    action: Box<dyn Fn()>,
+}
+
+define_class!(
+    /// Closure target for AppKit target-action. The owner must keep it alive (controls hold targets weakly).
+    #[unsafe(super(NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "PWTarget"]
+    #[ivars = TargetIvars]
+    pub struct Target;
+
+    impl Target {
+        #[unsafe(method(fire:))]
+        fn fire(&self, _sender: Option<&AnyObject>) {
+            (self.ivars().action)();
+        }
+    }
+);
+
+impl Target {
+    pub fn new(mtm: MainThreadMarker, action: impl Fn() + 'static) -> Retained<Self> {
+        let this = Self::alloc(mtm).set_ivars(TargetIvars {
+            action: Box::new(action),
+        });
+        unsafe { msg_send![super(this), init] }
+    }
+
+    pub fn selector() -> Sel {
+        sel!(fire:)
+    }
+}
+
+/// Icon button with an SF Symbol. Returns the target too; the caller must keep it (NSButton holds it weakly).
+pub fn icon_button(
+    mtm: MainThreadMarker,
+    symbol_name: &str,
+    label: &str,
+    action: impl Fn() + 'static,
+) -> (Retained<NSButton>, Retained<Target>) {
+    let target = Target::new(mtm, action);
+    let image = symbol(symbol_name, label).unwrap_or_default();
+    let button = unsafe {
+        NSButton::buttonWithImage_target_action(
+            &image,
+            Some(&target),
+            Some(Target::selector()),
+            mtm,
+        )
+    };
+    button.setBezelStyle(NSBezelStyle::AccessoryBarAction);
+    button.setShowsBorderOnlyWhileMouseInside(true);
+    button.setToolTip(Some(&NSString::from_str(label)));
+    button.setAccessibilityLabel(Some(&NSString::from_str(label)));
+    (button, target)
+}
+
+pub fn set_button_symbol(button: &NSButton, symbol_name: &str, label: &str) {
+    if let Some(img) = symbol(symbol_name, label) {
+        button.setImage(Some(&img));
+    }
+    button.setToolTip(Some(&NSString::from_str(label)));
+    button.setAccessibilityLabel(Some(&NSString::from_str(label)));
+}
+
+pub fn label(mtm: MainThreadMarker, text: &str, size: f64) -> Retained<NSTextField> {
+    let l = NSTextField::labelWithString(&NSString::from_str(text), mtm);
+    l.setFont(Some(&NSFont::systemFontOfSize(size)));
+    l.setLineBreakMode(NSLineBreakMode::ByTruncatingTail);
+    l
+}
+
+pub fn image_view(mtm: MainThreadMarker, image: Option<&NSImage>) -> Retained<NSImageView> {
+    let v = NSImageView::new(mtm);
+    v.setImage(image);
+    v
+}
+
+define_class!(
+    /// An image view that takes no clicks: they reach the view under it (which decides what a click on the image
+    /// means). A plain image view swallows the first click in a window that isn't key.
+    #[unsafe(super(NSImageView, objc2_app_kit::NSControl, NSView, objc2_app_kit::NSResponder, NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "PWPassiveImageView"]
+    struct PassiveImageView;
+
+    impl PassiveImageView {
+        #[unsafe(method(hitTest:))]
+        fn hit_test(&self, _point: NSPoint) -> *mut NSView {
+            std::ptr::null_mut()
+        }
+    }
+);
+
+define_class!(
+    /// A label that takes no clicks: they reach the view under it (a row that is clicked, dragged or double-clicked
+    /// as a whole).
+    #[unsafe(super(NSTextField, objc2_app_kit::NSControl, NSView, objc2_app_kit::NSResponder, NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "PWPassiveLabel"]
+    struct PassiveLabel;
+
+    impl PassiveLabel {
+        #[unsafe(method(hitTest:))]
+        fn hit_test(&self, _point: NSPoint) -> *mut NSView {
+            std::ptr::null_mut()
+        }
+    }
+);
+
+/// A label (as `label`) whose clicks go to the view under it.
+pub fn passive_label(mtm: MainThreadMarker, text: &str, size: f64) -> Retained<NSTextField> {
+    let l: Retained<PassiveLabel> = unsafe { msg_send![PassiveLabel::alloc(mtm), init] };
+    let l = Retained::into_super(l);
+    l.setStringValue(&NSString::from_str(text));
+    l.setBezeled(false);
+    l.setDrawsBackground(false);
+    l.setEditable(false);
+    l.setSelectable(false);
+    l.setFont(Some(&NSFont::systemFontOfSize(size)));
+    l.setTextColor(Some(&objc2_app_kit::NSColor::labelColor()));
+    l.setLineBreakMode(NSLineBreakMode::ByTruncatingTail);
+    if let Some(cell) = l.cell() {
+        cell.setWraps(false);
+        cell.setScrollable(false);
+        cell.setLineBreakMode(NSLineBreakMode::ByTruncatingTail);
+    }
+    l
+}
+
+/// An image view whose clicks go to the view under it (see `PassiveImageView`).
+pub fn passive_image_view(mtm: MainThreadMarker, image: Option<&NSImage>) -> Retained<NSImageView> {
+    let v: Retained<PassiveImageView> = unsafe { msg_send![PassiveImageView::alloc(mtm), init] };
+    let v = Retained::into_super(v);
+    v.setImage(image);
+    v
+}
+
+/// A flat icon button: just the symbol, centered; a circle appears behind it on hover and darkens while pressed.
+/// Used where a bezel would be too heavy (tab close).
+pub fn circle_button(
+    mtm: MainThreadMarker,
+    symbol_name: &str,
+    label: &str,
+    point_size: f64,
+    action: impl Fn() + 'static,
+) -> Retained<PwView> {
+    let view = PwView::new(mtm);
+    let hover = std::rc::Rc::new(std::cell::Cell::new(false));
+    let pressed = std::rc::Rc::new(std::cell::Cell::new(false));
+    let (h, p) = (hover.clone(), pressed.clone());
+    view.on_paint(move |v, _| {
+        if h.get() || p.get() {
+            let b = v.bounds();
+            let d = b.size.width.min(b.size.height);
+            let circle = rect((b.size.width - d) / 2.0, (b.size.height - d) / 2.0, d, d);
+            let color = if p.get() {
+                colors::fill_active()
+            } else {
+                colors::fill_hover()
+            };
+            fill_rounded(circle, d / 2.0, &color);
+        }
+    });
+    let config = objc2_app_kit::NSImageSymbolConfiguration::configurationWithPointSize_weight(
+        point_size,
+        unsafe { objc2_app_kit::NSFontWeightSemibold },
+    );
+    let image = symbol(symbol_name, label).and_then(|i| i.imageWithSymbolConfiguration(&config));
+    let icon = image_view(mtm, image.as_deref());
+    icon.setContentTintColor(Some(&NSColor::secondaryLabelColor()));
+    view.addSubview(&icon);
+    let icon_l = icon.clone();
+    view.on_layout(move |v| icon_l.setFrame(v.bounds()));
+    let action = std::rc::Rc::new(action);
+    let (h, p, a) = (hover, pressed, action.clone());
+    view.on_mouse(move |v, m| {
+        match m {
+            Mouse::Entered => h.set(true),
+            Mouse::Exited => {
+                h.set(false);
+                p.set(false);
+            }
+            Mouse::Down { .. } => {
+                // Inactive windows get no hover events; the press itself shows the circle.
+                h.set(true);
+                p.set(true);
+            }
+            Mouse::Up => {
+                // Dragging out (Exited) cancels the press; releasing over the button fires.
+                if p.get() {
+                    a();
+                }
+                p.set(false);
+            }
+            Mouse::OtherUp => {}
+        }
+        v.setNeedsDisplay(true);
+    });
+    view.on_press(move || action());
+    view.setToolTip(Some(&NSString::from_str(label)));
+    view.set_accessibility(unsafe { objc2_app_kit::NSAccessibilityButtonRole }, label);
+    view
+}
+
+/// A menu item that runs `action`. The closure target is stored as the item's represented object, so it lives as
+/// long as the item (menu items hold their target weakly).
+pub fn menu_item(
+    mtm: MainThreadMarker,
+    title: &str,
+    action: impl Fn() + 'static,
+) -> Retained<objc2_app_kit::NSMenuItem> {
+    let target = Target::new(mtm, action);
+    let item = unsafe {
+        objc2_app_kit::NSMenuItem::initWithTitle_action_keyEquivalent(
+            objc2_app_kit::NSMenuItem::alloc(mtm),
+            &NSString::from_str(title),
+            Some(Target::selector()),
+            &NSString::from_str(""),
+        )
+    };
+    unsafe {
+        item.setTarget(Some(&target));
+        item.setRepresentedObject(Some(&target));
+    }
+    item
+}

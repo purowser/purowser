@@ -1,0 +1,11 @@
+{
+  "description": "The conformance scenario every client runs against the same fixture: each step names an element by role and name, as an agent would.",
+  "steps": [
+    {"op": "open", "path": "/keys"},
+    {"op": "type", "role": "textbox", "name": "Query", "text": "conformance", "clear": true},
+    {"op": "press", "key": "Enter"},
+    {"op": "wait", "text": "submitted conformance"},
+    {"op": "read_contains", "text": "submitted conformance"},
+    {"op": "close"}
+  ]
+}

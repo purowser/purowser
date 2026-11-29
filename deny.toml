@@ -1,0 +1,19 @@
+[graph]
+all-features = true
+
+[licenses]
+# GPL/AGPL dependencies are not allowed.
+allow = [
+  "MIT", "Apache-2.0", "Apache-2.0 WITH LLVM-exception", "BSD-2-Clause", "BSD-3-Clause",
+  "ISC", "Zlib", "Unicode-3.0", "MPL-2.0", "CC0-1.0", "0BSD",
+  # Permissive data license of the Mozilla root certificate list (webpki-root-certs, via rustls-platform-verifier).
+  "CDLA-Permissive-2.0",
+]
+confidence-threshold = 0.9
+private = { ignore = true }
+
+[bans]
+multiple-versions = "allow"
+
+[advisories]
+yanked = "deny"

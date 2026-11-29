@@ -1,0 +1,5441 @@
+//! MCP server (stdio, newline-delimited JSON-RPC): exposes the browser to MCP clients as a small set of tools.
+//! Every tool maps to one `pw-protocol` call on the agent's own tabs.
+
+use std::io::{BufRead, Write};
+use std::sync::Mutex;
+
+use pw_protocol::RpcError;
+use pw_protocol::methods as m;
+use pw_protocol::types::{CallMeta, NodeRef, PageId, Target};
+use schemars::JsonSchema;
+use schemars::generate::SchemaSettings;
+use serde::Deserialize;
+use serde::de::DeserializeOwned;
+use serde_json::{Value, json};
+
+use crate::client::Client;
+
+/// MCP revisions this server speaks, newest first.
+const MCP_VERSIONS: &[&str] = &["2025-06-18", "2025-03-26", "2024-11-05"];
+
+/// Tool calls answered at once at most; each has its own connection to the browser (the same agent).
+const PARALLEL: usize = 8;
+
+/// The browser connections tool calls use, opened as needed up to `PARALLEL`.
+struct Pool {
+    idle: Mutex<(Vec<Client>, usize)>,
+    freed: std::sync::Condvar,
+    template: Client,
+}
+
+impl Pool {
+    fn take(&self) -> Client {
+        let mut g = self.idle.lock().unwrap_or_else(|e| e.into_inner());
+        loop {
+            if let Some(c) = g.0.pop() {
+                return c;
+            }
+            if g.1 < PARALLEL {
+                g.1 += 1;
+                return self.template.sibling();
+            }
+            g = self.freed.wait(g).unwrap_or_else(|e| e.into_inner());
+        }
+    }
+
+    fn give(&self, c: Client) {
+        self.idle
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .0
+            .push(c);
+        self.freed.notify_one();
+    }
+}
+
+/// Serves MCP over newline-delimited JSON with the `core` tools (others come with `more_tools`).
+pub fn serve(
+    input: impl BufRead,
+    output: impl Write + Send,
+    client: Client,
+) -> std::io::Result<()> {
+    serve_with(input, output, client, ToolGroups::default())
+}
+
+/// Serves MCP over newline-delimited JSON. Tool calls run in parallel (a model's parallel tool calls really
+/// are), answered as each ends; the browser keeps one page's calls in order. `groups` are the tools listed to
+/// start with; `more_tools` turns on others and tells the client its list changed.
+pub fn serve_with(
+    input: impl BufRead,
+    output: impl Write + Send,
+    client: Client,
+    groups: ToolGroups,
+) -> std::io::Result<()> {
+    // Speculative workflows' tools are listed (with the core ones, from the start) only when this server was started
+    // with them: the client then asks the browser for the feature. Otherwise nothing here knows of them.
+    let speculative = speculative(&client);
+    let groups = Mutex::new(if speculative {
+        groups.with_speculative()
+    } else {
+        groups
+    });
+    let seen = Mutex::new(Seen::default());
+    let out = Mutex::new(output);
+    let send = |msg: &Value| write_msg(&mut *out.lock().unwrap_or_else(|e| e.into_inner()), msg);
+    let pool = Pool {
+        template: client.sibling(),
+        idle: Mutex::new((vec![client], 1)),
+        freed: Default::default(),
+    };
+    std::thread::scope(|scope| {
+        for line in input.lines() {
+            let line = line?;
+            if line.trim().is_empty() {
+                continue;
+            }
+            let Ok(msg) = serde_json::from_str::<Value>(&line) else {
+                send(
+                    &json!({"jsonrpc": "2.0", "id": null, "error": {"code": -32700, "message": "parse error"}}),
+                )?;
+                continue;
+            };
+            // Notifications (no id) need no answer.
+            let Some(id) = msg.get("id").cloned() else {
+                continue;
+            };
+            let method = msg["method"].as_str().unwrap_or_default();
+            let params = msg.get("params").cloned().unwrap_or(Value::Null);
+            if method == "tools/call" && params["name"] == MORE_TOOLS {
+                let (result, changed) = more_tools(
+                    &mut groups.lock().unwrap_or_else(|e| e.into_inner()),
+                    params.get("arguments").unwrap_or(&Value::Null),
+                );
+                // The change first: a client that fetches the list again before acting on the answer sees it.
+                if changed {
+                    send(&json!({"jsonrpc": "2.0", "method": "notifications/tools/list_changed"}))?;
+                }
+                send(&json!({"jsonrpc": "2.0", "id": id, "result": result}))?;
+                continue;
+            }
+            if method == "tools/call" {
+                let mut client = pool.take();
+                let (pool, send, groups, seen) = (&pool, &send, &groups, &seen);
+                scope.spawn(move || {
+                    HINTS.with(|v| v.borrow_mut().clear());
+                    let mut result = call_tool(&mut client, &params);
+                    let hints = HINTS.with(|v| std::mem::take(&mut *v.borrow_mut()));
+                    let (on, mut notes) = turn_on_for(&mut client, hints, groups, seen);
+                    notes.extend(run_notes(&mut client));
+                    pool.give(client);
+                    if !notes.is_empty()
+                        && let Some(text) = result["content"][0]["text"].as_str()
+                    {
+                        result["content"][0]["text"] = Value::String(format!("{text}\n({})", notes.join("; ")));
+                    }
+                    if !on.is_empty() {
+                        let _ = send(&json!({"jsonrpc": "2.0", "method": "notifications/tools/list_changed"}));
+                    }
+                    let _ = send(&json!({"jsonrpc": "2.0", "id": id, "result": result}));
+                });
+                continue;
+            }
+            let reply = match method {
+                "initialize" => Ok(initialize(&params, speculative)),
+                "ping" => Ok(json!({})),
+                "tools/list" => Ok(
+                    json!({ "tools": tools_in(&groups.lock().unwrap_or_else(|e| e.into_inner())) }),
+                ),
+                _ => Err(json!({"code": -32601, "message": format!("method not found: {method}")})),
+            };
+            let msg = match reply {
+                Ok(result) => json!({"jsonrpc": "2.0", "id": id, "result": result}),
+                Err(error) => json!({"jsonrpc": "2.0", "id": id, "error": error}),
+            };
+            send(&msg)?;
+        }
+        Ok(())
+    })
+}
+
+fn write_msg(out: &mut impl Write, msg: &Value) -> std::io::Result<()> {
+    writeln!(out, "{msg}")?;
+    out.flush()
+}
+
+/// What a tool call showed about the task, for turning tool groups on by themselves (`more_tools` without the
+/// model asking). Set by tools on the thread that runs the call.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Hint {
+    /// A page loaded at this URL (its site's saved workflows are worth knowing).
+    Opened(String),
+    /// A call was refused on a page that isn't the agent's (a user's tab).
+    Forbidden,
+    /// The page has what only a group's tools handle: a password field or a code to enter (`credentials`), a file
+    /// field (`files`), an open dialog (`dialogs`).
+    Needs(&'static str),
+}
+
+thread_local! {
+    static HINTS: std::cell::RefCell<Vec<Hint>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+fn hint(h: Hint) {
+    HINTS.with(|v| v.borrow_mut().push(h));
+}
+
+/// What the session saw so far (`Hint`s), across the parallel calls.
+#[derive(Default)]
+struct Seen {
+    /// Pages opened, newest last (a few): a second one like an earlier one suggests a background run.
+    opened: Vec<String>,
+    /// The URL shapes a background run was suggested for: each once.
+    suggested: std::collections::BTreeSet<String>,
+}
+
+/// How many opened pages are kept to compare with.
+const OPENED_KEPT: usize = 40;
+
+/// A URL as compared: its origin, path segments and query pairs.
+type UrlParts = (String, Vec<String>, Vec<(String, String)>);
+
+/// `a` and `b` are pages of one kind, as items of a list are: the same origin and path but for one segment, or the same
+/// path and query names with other values, where what differs holds a digit (an id: `item/7`, `sharp-objects_997`,
+/// `?id=3`; two docs pages aren't items). Then the template, the part that differs as `{…}`.
+fn same_shape(a: &str, b: &str) -> Option<String> {
+    let split = |u: &str| -> Option<UrlParts> {
+        let (scheme, rest) = u.split_once("://")?;
+        let rest = rest.split('#').next().unwrap_or_default();
+        let (path, query) = rest.split_once('?').unwrap_or((rest, ""));
+        let mut segs = path.split('/');
+        let host = segs.next()?.to_string();
+        let segs: Vec<String> = segs.map(str::to_string).collect();
+        let query = query
+            .split('&')
+            .filter(|kv| !kv.is_empty())
+            .map(|kv| {
+                let (k, v) = kv.split_once('=').unwrap_or((kv, ""));
+                (k.to_string(), v.to_string())
+            })
+            .collect();
+        Some((format!("{scheme}://{host}"), segs, query))
+    };
+    let (oa, sa, qa) = split(a)?;
+    let (ob, sb, qb) = split(b)?;
+    if oa != ob || sa.len() != sb.len() || a == b {
+        return None;
+    }
+    let differ: Vec<usize> = (0..sa.len()).filter(|&i| sa[i] != sb[i]).collect();
+    let id = |x: &str, y: &str| {
+        x.chars().any(|c| c.is_ascii_digit()) && y.chars().any(|c| c.is_ascii_digit())
+    };
+    let names = |q: &[(String, String)]| q.iter().map(|(k, _)| k.clone()).collect::<Vec<_>>();
+    let query_template = |q: &[(String, String)], other: &[(String, String)]| -> String {
+        q.iter()
+            .zip(other)
+            .map(|((k, v), (_, w))| {
+                if v == w {
+                    format!("{k}={v}")
+                } else {
+                    format!("{k}={{…}}")
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("&")
+    };
+    let path = |segs: &[String], at: Option<usize>| -> String {
+        segs.iter()
+            .enumerate()
+            .map(|(i, s)| {
+                if Some(i) == at {
+                    "{…}".to_string()
+                } else {
+                    s.clone()
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("/")
+    };
+    match differ.as_slice() {
+        // One segment differs (and not an empty one: a path and its directory aren't items of a list).
+        [i] if id(&sa[*i], &sb[*i]) && qa == qb => {
+            let q = if qa.is_empty() {
+                String::new()
+            } else {
+                format!("?{}", query_template(&qa, &qb))
+            };
+            Some(format!("{oa}/{}{q}", path(&sa, Some(*i))))
+        }
+        // The same path, the same query names, other values.
+        [] if !qa.is_empty()
+            && names(&qa) == names(&qb)
+            && qa
+                .iter()
+                .zip(&qb)
+                .any(|((_, v), (_, w))| v != w && id(v, w)) =>
+        {
+            Some(format!(
+                "{oa}/{}?{}",
+                path(&sa, None),
+                query_template(&qa, &qb)
+            ))
+        }
+        _ => None,
+    }
+}
+
+/// After a call: the groups its hints turn on, and what to tell the model (appended to the answer). A site with
+/// saved workflows has them listed on every load (and the group comes on); the third page read brings `research`;
+/// a refusal on a user's tab brings `tabs` (`request_access`).
+fn turn_on_for(
+    client: &mut Client,
+    hints: Vec<Hint>,
+    groups: &Mutex<ToolGroups>,
+    seen: &Mutex<Seen>,
+) -> (Vec<&'static str>, Vec<String>) {
+    let mut want = Vec::new();
+    let mut notes = Vec::new();
+    for h in hints {
+        match h {
+            Hint::Opened(url) => {
+                // A second page of one kind: the rest of such pages can go to a background run.
+                {
+                    let mut s = seen.lock().unwrap_or_else(|e| e.into_inner());
+                    let template = s.opened.iter().rev().find_map(|o| same_shape(o, &url));
+                    if let Some(t) = template
+                        && speculative(client)
+                        && s.suggested.insert(t.clone())
+                    {
+                        notes.push(format!(
+                            "a second page like {t}: if more follow, hand them to a background run instead of one by \
+                             one: spawn_workflow with these two as `done` and the list's pages as `items_from`"
+                        ));
+                    }
+                    if !s.opened.contains(&url) {
+                        s.opened.push(url.clone());
+                        if s.opened.len() > OPENED_KEPT {
+                            s.opened.remove(0);
+                        }
+                    }
+                }
+                let list =
+                    client.call::<m::WorkflowList>(&m::WorkflowListParams { url: Some(url) });
+                if let Ok(list) = list
+                    && !list.workflows.is_empty()
+                {
+                    // With what each takes and whether it changes something, so a run needs no look at the list
+                    // first: `x-find-post(handle, text) · sends`.
+                    let names: Vec<String> = list
+                        .workflows
+                        .iter()
+                        .map(|w| {
+                            let mut s = w.name.clone();
+                            if !w.params.is_empty() {
+                                s.push_str(&format!("({})", w.params.join(", ")));
+                            }
+                            if w.side_effects {
+                                s.push_str(" · changes something");
+                            }
+                            if w.set_aside {
+                                s.push_str(" · set aside (it kept diverging)");
+                            }
+                            if !w.description.is_empty() {
+                                let d: String = w.description.chars().take(80).collect();
+                                s.push_str(&format!(" — {d}"));
+                            }
+                            s
+                        })
+                        .collect();
+                    notes.push(format!(
+                        "your saved workflows for this page: {} (run_workflow runs one, with its parameters)",
+                        names.join("; ")
+                    ));
+                    want.push("workflows");
+                }
+            }
+            Hint::Forbidden => want.push("tabs"),
+            Hint::Needs(group) => want.push(group),
+        }
+    }
+    let mut g = groups.lock().unwrap_or_else(|e| e.into_inner());
+    let mut on = Vec::new();
+    for w in want {
+        if let Some(name) = group(w)
+            && g.add(name)
+        {
+            on.push(name);
+        }
+    }
+    for name in &on {
+        let tools = GROUPS
+            .iter()
+            .find(|(n, _, _)| n == name)
+            .map_or(&[][..], |(_, _, t)| *t);
+        let why = match *name {
+            "tabs" => " (request_access asks the user for one of their tabs)",
+            _ => "",
+        };
+        notes.push(format!(
+            "turned on for you: {name}: {}{why}",
+            tools.join(", ")
+        ));
+    }
+    (on, notes)
+}
+
+/// What any MCP client is told up front: how to work, and what Purowser can do that a model wouldn't guess.
+const INSTRUCTIONS: &str = "Drive the Purowser browser. You see and act only on your own tabs; they run in the \
+background and the user keeps browsing undisturbed.
+How to work: plan first (the steps and what each needs; get what you'll send or paste before opening where it \
+goes). Calls on different tabs run in parallel: make independent calls in one turn (open several pages, read \
+several pages). open_page answers when the page is ready, with its elements ([ref] numbers) or its content \
+(then=read); act on refs with click / type / select / check / press. open_page gives back a tab you already \
+have for that URL: never reopen pages, keep a tab per site and navigate it.
+Pages you only need to read: read_pages (a few, in one call).
+What it can do beyond pages and actions: research (site_files: a site's llms.txt / sitemap.xml, read these before \
+crawling docs; extract: tables, lists, forms, JSON-LD, images), \
+files (save_file, copy_image + paste: an image into any message or post), network (a page's own data requests), \
+workflows (learn_workflow / run_workflow: repeat a task fast), script (run_script), notes (what a site needs; a \
+`ready` note makes loads wait for content), tabs (the user's tabs, sleeping tabs). Tools of a group that \
+is off are turned on with more_tools; some come on with a page that needs them: credentials with a password \
+field, a code to enter or a security check (sign_in_field / ask_user_to_fill: sign-ins and secrets, never typed \
+by you; ask_user_help: the user does it in your tab), upload with a file field, dialog with an open dialog.
+Hard-to-undo steps (post, send, buy, delete) only when the task asks for exactly that.";
+
+/// Whether this server's client asks for speculative workflows (`purowser-mcp --speculative-workflows`).
+fn speculative(client: &Client) -> bool {
+    client.has_feature(pw_protocol::features::SPECULATIVE_WORKFLOWS)
+}
+
+/// The instructions' line on pages that are only read, and what speculative workflows add to it.
+const READ_ONLY_PAGES: &str = "Pages you only need to read: read_pages (a few, in one call).";
+const SPECULATIVE_PAGES: &str = " For many of one kind (a list's items), spawn_workflow: they are read in the \
+background, outside your context, and only each one's result comes back.";
+
+fn initialize(params: &Value, speculative: bool) -> Value {
+    let asked = params["protocolVersion"].as_str().unwrap_or_default();
+    let version = MCP_VERSIONS
+        .iter()
+        .find(|v| **v == asked)
+        .unwrap_or(&MCP_VERSIONS[0]);
+    json!({
+        "protocolVersion": version,
+        "capabilities": { "tools": { "listChanged": true } },
+        "serverInfo": { "name": "purowser", "version": env!("CARGO_PKG_VERSION") },
+        "instructions": if speculative {
+            INSTRUCTIONS.replace(READ_ONLY_PAGES, &format!("{READ_ONLY_PAGES}{SPECULATIVE_PAGES}"))
+        } else {
+            INSTRUCTIONS.to_string()
+        },
+    })
+}
+
+// ── Tools ───────────────────────────────────────────────────────────────────────────────────────────────────────
+
+/// What an action aims at: a `ref` from `view`, or a CSS selector as a fallback.
+#[derive(Debug, Deserialize, JsonSchema)]
+struct TargetArgs {
+    /// Element ref from the latest `view`.
+    #[serde(rename = "ref", default)]
+    node: Option<u32>,
+    /// CSS selector, when no ref fits.
+    #[serde(default)]
+    selector: Option<String>,
+}
+
+impl TargetArgs {
+    fn target(&self) -> Result<Target, RpcError> {
+        match (self.node, &self.selector) {
+            (Some(r), _) => Ok(Target::Ref(NodeRef(r))),
+            (None, Some(s)) => Ok(Target::Selector(s.clone())),
+            (None, None) => Err(invalid("give `ref` or `selector`")),
+        }
+    }
+}
+
+fn invalid(msg: &str) -> RpcError {
+    RpcError::new(pw_protocol::ErrorKind::InvalidRequest, msg)
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct OpenArgs {
+    /// URL or search text.
+    url: String,
+    /// `view` (default: elements with refs), `read` (content) or `none`.
+    #[serde(default)]
+    then: Option<String>,
+    /// Words (or a heading) to look for: the answer is then the parts of the page with them, as `read` with find.
+    #[serde(default)]
+    find: Option<String>,
+    /// A new tab even if one of yours shows this URL.
+    #[serde(default)]
+    new: bool,
+    /// Seconds without a call before the tab sleeps (default 600).
+    #[serde(default)]
+    sleep_after: Option<u64>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct SleepAfterArgs {
+    page: String,
+    /// Seconds without a call from you after which the tab sleeps; null or absent: never on a timer.
+    #[serde(default)]
+    secs: Option<u64>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct PageArgs {
+    /// Page id from `open_page` / `list_pages`.
+    page: String,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct NavigateArgs {
+    page: String,
+    url: String,
+    /// `view` (default), `read` or `none`.
+    #[serde(default)]
+    then: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct ViewArgs {
+    page: String,
+    /// Max bytes (default 12000; 0: all); on-screen elements first.
+    #[serde(default)]
+    budget_bytes: Option<u64>,
+    /// Only what changed since your last view (cheaper after an action).
+    #[serde(default)]
+    changes: bool,
+    /// Words: only the elements with them in their name or heading (a heading: its section's elements), and text on
+    /// the page with them (a message, a label: given a ref, to hover for the controls it shows, or to click).
+    #[serde(default)]
+    find: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct ReadArgs {
+    page: String,
+    /// `markdown` (default; menus and footers dropped) or `text`.
+    #[serde(default)]
+    format: Option<String>,
+    /// Max bytes (default 20000; 0: all).
+    #[serde(default)]
+    max_bytes: Option<u64>,
+    /// Words: only the parts with them (table rows with their header, under their heading). A heading: its section.
+    #[serde(default)]
+    find: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct SecretArgs {
+    page: String,
+    #[serde(flatten)]
+    target: TargetArgs,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct HelpArgs {
+    page: String,
+    /// What the user should do there, in a few words ("solve the security check", "sign in to your account").
+    reason: String,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct BlockArgs {
+    /// Any of `image`, `font`, `media`, `tracker`; empty: block nothing.
+    kinds: Vec<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct CredentialFillArgs {
+    page: String,
+    #[serde(flatten)]
+    target: TargetArgs,
+    field: pw_protocol::methods::CredentialField,
+    /// Default: the page's site.
+    #[serde(default)]
+    site: Option<String>,
+    /// Which saved sign-in, when the site has several.
+    #[serde(default)]
+    username: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct SaveSignInArgs {
+    /// The site (`github.com`): its subdomains share it.
+    site: String,
+    username: String,
+    /// One you already know (an account you made). Never the user's: they save theirs themselves.
+    password: String,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct ClickArgs {
+    page: String,
+    #[serde(flatten)]
+    target: TargetArgs,
+    /// Double click.
+    #[serde(default)]
+    double: bool,
+    /// Send it: after the first click showed what goes out and it matches the task.
+    #[serde(default)]
+    confirm: bool,
+    /// `read` (the page's content) or `view` (its elements) after it, in this answer; with words (`read Version`)
+    /// only the parts with them. Default: what changed.
+    #[serde(default)]
+    then: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct NotesArgs {
+    /// `list` (your notes for `page`, or all), `add` (with `note`) or `delete` (with `id`).
+    action: String,
+    #[serde(default)]
+    page: Option<String>,
+    /// A structured note: scope, kind, optional target / action / rule, reason. No free text. `target` can be
+    /// `{"ref": N}` from your latest `view` of `page`.
+    #[serde(default)]
+    note: Option<pw_protocol::notes::NoteSpec>,
+    #[serde(default)]
+    id: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct ExtractArgs {
+    page: String,
+    /// Any of tables, lists, forms, jsonld, meta, images (default: all but images).
+    #[serde(default)]
+    kinds: Vec<m::ExtractKind>,
+    /// Only inside this element: a ref…
+    #[serde(rename = "ref", default)]
+    node: Option<u32>,
+    /// …or a CSS selector.
+    #[serde(default)]
+    selector: Option<String>,
+    /// Max items per kind and rows per table (default 50).
+    #[serde(default)]
+    max_items: Option<u32>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct DragArgs {
+    page: String,
+    /// What to drag: a ref…
+    #[serde(rename = "ref", default)]
+    from_ref: Option<u32>,
+    /// …or a CSS selector.
+    #[serde(default)]
+    from_selector: Option<String>,
+    /// Where to drop it: a ref…
+    #[serde(default)]
+    to_ref: Option<u32>,
+    /// …or a CSS selector.
+    #[serde(default)]
+    to_selector: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct WaitArgs {
+    page: String,
+    /// Text…
+    #[serde(default)]
+    text: Option<String>,
+    /// …or a CSS selector.
+    #[serde(default)]
+    selector: Option<String>,
+    /// Disappear instead.
+    #[serde(default)]
+    gone: bool,
+    /// Seconds (default 10, max 60).
+    #[serde(default)]
+    timeout_s: Option<f64>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct ScriptArgs {
+    /// JavaScript; top-level `await` (await every call). Pages: `await browser.open(url, {reuse: true})`, or a page
+    /// you have: `browser.page("p1.2")`. Elements: `await page.find(role, name)` → `{ref, role, name, value}` (exact
+    /// name, else containing it; throws with the names there are), `page.findAll(role, name?)`,
+    /// `page.exists(role, name)`. Acting (a node, a ref like `114` or a CSS selector): `click`, `dblclick`, `type(t,
+    /// text, {submit: true})`, `fill(t, value)`, `select(t, label)`, `check(t, bool)`, `press(key)`, `hover`,
+    /// `scroll(t?)`, `navigate(url)`, `back()`. Reading: `page.read()` (text), `page.read({find: words})`, `page.view({find})`,
+    /// `page.extract("tables")`, `page.waitFor(text)`, `page.waitForSelector(css)`. A button that sends, posts,
+    /// buys or deletes throws `e.kind == "needs_confirmation"`: check `e.data.preview`, then `click(t, {confirm:
+    /// e.data.confirm})`. Errors are `PurowserError` with `kind`. Pages in parallel: `Promise.all` (they load a few at a
+    /// time, at a pace the site can take). Give back
+    /// `result(value)`; `log(...)` lines come back too; `args` is what you passed.
+    source: String,
+    /// Passed to the script as `args`.
+    #[serde(default)]
+    args: Option<serde_json::Value>,
+    /// Seconds (default 60, max 600).
+    #[serde(default)]
+    timeout_s: Option<f64>,
+    /// Pages it may open or navigate (default 50, max 500).
+    #[serde(default)]
+    max_navigations: Option<u32>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct NetworkArgs {
+    /// Reload `page` once and record its requests again, also on sites whose traffic is otherwise sealed (x.com,
+    /// github.com …: read from inside the browser). Needs network contents on (network_settings).
+    #[serde(default)]
+    capture: bool,
+    /// One request in full (headers, bodies) by its number from the list.
+    #[serde(default)]
+    id: Option<u64>,
+    /// Only this page's requests.
+    #[serde(default)]
+    page: Option<String>,
+    /// Only URLs containing this.
+    #[serde(default)]
+    url: Option<String>,
+    /// Only `pending`, `held`, `done` or `failed` ones.
+    #[serde(default)]
+    state: Option<pw_protocol::net::ExchangeState>,
+    /// Only requests after this number (from the end of the previous list).
+    #[serde(default)]
+    since: Option<u64>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+enum InterceptDo {
+    /// Hold matching requests until you decide (resolve_request).
+    Hold,
+    /// Fail them like a network error.
+    Drop,
+    /// Answer them yourself (mock_status, mock_body, headers).
+    Mock,
+    /// Change them (headers, remove_headers, body), then send them on.
+    Modify,
+    /// Remove rule `id`.
+    Remove,
+    /// List your rules.
+    List,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct InterceptArgs {
+    action: InterceptDo,
+    /// URL glob (`*` any run, `?` one character), e.g. `https://api.example.com/v1/*`. All URLs when absent.
+    #[serde(default)]
+    url: Option<String>,
+    /// Only this method (`POST`).
+    #[serde(default)]
+    method: Option<String>,
+    #[serde(default)]
+    mock_status: Option<u16>,
+    #[serde(default)]
+    mock_body: Option<String>,
+    /// Headers to set (`modify`) or to answer with (`mock`).
+    #[serde(default)]
+    headers: Vec<pw_protocol::net::Header>,
+    #[serde(default)]
+    remove_headers: Vec<String>,
+    /// New request body (`modify`).
+    #[serde(default)]
+    body: Option<String>,
+    /// Rule to remove.
+    #[serde(default)]
+    id: Option<u64>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+enum ResolveDo {
+    /// Send it on (with any changes given).
+    Continue,
+    Drop,
+    /// Answer it yourself.
+    Mock,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct ResolveArgs {
+    /// The held request's number.
+    id: u64,
+    decision: ResolveDo,
+    /// `continue`: new path and query (same server).
+    #[serde(default)]
+    url: Option<String>,
+    #[serde(default)]
+    method: Option<String>,
+    /// `continue`: headers to set; `mock`: response headers.
+    #[serde(default)]
+    headers: Vec<pw_protocol::net::Header>,
+    #[serde(default)]
+    remove_headers: Vec<String>,
+    /// `continue`: new request body; `mock`: response body.
+    #[serde(default)]
+    body: Option<String>,
+    #[serde(default)]
+    mock_status: Option<u16>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct ReplayArgs {
+    /// The captured request's number.
+    id: u64,
+    #[serde(default)]
+    method: Option<String>,
+    /// New path and query (same server).
+    #[serde(default)]
+    url: Option<String>,
+    #[serde(default)]
+    headers: Vec<pw_protocol::net::Header>,
+    #[serde(default)]
+    remove_headers: Vec<String>,
+    #[serde(default)]
+    body: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct WorkflowsArgs {
+    /// One workflow in full (its steps) by name.
+    #[serde(default)]
+    name: Option<String>,
+    /// Only those that apply to this page URL.
+    #[serde(default)]
+    url: Option<String>,
+    /// Delete the workflow `name`.
+    #[serde(default)]
+    delete: bool,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct LearnWorkflowArgs {
+    /// The workflow's name.
+    name: String,
+    /// The page you did the task on.
+    page: String,
+    /// The values you used (e.g. `{"user": "alice"}`): they become parameters.
+    #[serde(default)]
+    inputs: std::collections::BTreeMap<String, String>,
+    /// Values you read on the page and used (the post you looked for, the result you picked): they tell which of
+    /// the page's lists the workflow is about.
+    #[serde(default)]
+    examples: Vec<String>,
+    /// To repair a workflow whose run diverged: its name. Do the rest of the task by hand on the run's page first;
+    /// the draft keeps the steps before the one that diverged and puts what you did in its place.
+    #[serde(default)]
+    base: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct RunWorkflowArgs {
+    name: String,
+    /// Values for the workflow's parameters.
+    #[serde(default)]
+    params: std::collections::BTreeMap<String, Value>,
+    /// The `state` a paused run returned, to go on from there.
+    #[serde(default)]
+    resume: Option<pw_protocol::workflow::RunState>,
+    /// The answer to the question it paused on (for a choice: its index).
+    #[serde(default)]
+    answer: Option<Value>,
+    /// Run steps that change something outside the page (posting, buying) without stopping before them.
+    #[serde(default)]
+    allow_side_effects: bool,
+    /// After `unknown_outcome`: you checked and that step's effect is there; the run goes on after it.
+    #[serde(default)]
+    it_happened: bool,
+    /// Only these fields of the result's items (e.g. ["title", "url"]).
+    #[serde(default)]
+    fields: Option<Vec<String>>,
+    /// At most this many items of each list in the result.
+    #[serde(default)]
+    limit: Option<usize>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct SpawnWorkflowArgs {
+    /// The steps, as the tool describes them (a draft: not saved).
+    #[serde(default)]
+    spec: Option<serde_json::Map<String, Value>>,
+    /// Or a saved workflow.
+    #[serde(default)]
+    name: Option<String>,
+    /// The remaining items: each one's parameters.
+    #[serde(default)]
+    items: Vec<std::collections::BTreeMap<String, Value>>,
+    /// Or the list pages' ids (every page of the list you opened): their links like your 2 done URLs become the
+    /// items.
+    #[serde(default, deserialize_with = "one_or_many")]
+    items_from: Vec<String>,
+    /// The 2 items you did by hand: they run first, and what you got must be in their results. Give what defines
+    /// an item (a name, a price), not what changes on every visit.
+    #[serde(default)]
+    done: Vec<pw_protocol::workflow::DoneItem>,
+    /// Answer with the results (waits up to 60 s). Without it you go on, and a later answer says when it stopped.
+    #[serde(default)]
+    wait: bool,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+enum RunAction {
+    Cancel,
+    Resume,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct BackgroundRunArgs {
+    run: String,
+    /// Wait (up to 60 s) for it to stop.
+    #[serde(default)]
+    wait: bool,
+    /// Only the items that changed since this (`cursor` of an earlier answer).
+    #[serde(default)]
+    cursor: Option<u64>,
+    #[serde(default)]
+    action: Option<RunAction>,
+}
+
+/// A list of texts, or one text alone (a model with one list page writes `"p1.2"`, not `["p1.2"]`).
+fn one_or_many<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Either {
+        One(String),
+        Many(Vec<String>),
+    }
+    Ok(match Option::<Either>::deserialize(d)? {
+        Some(Either::One(s)) => vec![s],
+        Some(Either::Many(v)) => v,
+        None => vec![],
+    })
+}
+
+/// `spawn_workflow` `items_from`: the links of page `list` like the two done items' URLs (the one parameter that holds a
+/// URL), in the page's order, without the done ones; and what to tell the agent (how many, the template, the first and
+/// last), since links of that shape elsewhere on the page come too.
+fn items_from_page(
+    c: &mut Client,
+    lists: &[String],
+    done: &[pw_protocol::workflow::DoneItem],
+) -> Result<(Vec<std::collections::BTreeMap<String, Value>>, String), RpcError> {
+    let list = lists.join(", ");
+    let list = list.as_str();
+    let [one, two, ..] = done else {
+        return Err(invalid(
+            "items_from needs your 2 done items: their URLs say which links are the items",
+        ));
+    };
+    let url_of = |d: &pw_protocol::workflow::DoneItem, k: &str| {
+        d.params.get(k).and_then(Value::as_str).map(str::to_string)
+    };
+    let found: Vec<(String, String)> = one
+        .params
+        .keys()
+        .filter_map(|k| {
+            let (a, b) = (url_of(one, k)?, url_of(two, k)?);
+            same_shape(&a, &b).map(|t| (k.clone(), t))
+        })
+        .collect();
+    let [(param, template)] = found.as_slice() else {
+        return Err(invalid(
+            "items_from: one parameter of your done items must hold their URLs, two pages of one kind \
+             (…/item/7, …/item/9)",
+        ));
+    };
+    if one.params.len() > 1 {
+        return Err(invalid(&format!(
+            "items_from fills only `{param}`, and the workflow takes more parameters: pass `items`"
+        )));
+    }
+    let pages = c.call::<m::PageList>(&m::PageListParams::default())?;
+    let first = url_of(one, param).unwrap_or_default();
+    let second = url_of(two, param).unwrap_or_default();
+    // Every list page's links, in the pages' order and each page's own.
+    let mut links: Vec<String> = vec![];
+    for id in lists {
+        let here = pages
+            .pages
+            .iter()
+            .find(|p| p.page.0 == *id)
+            .map(|p| p.url.clone())
+            .ok_or_else(|| invalid(&format!("no page {id} of yours")))?;
+        let origin = here
+            .split_once("://")
+            .map(|(s, r)| format!("{s}://{}", r.split('/').next().unwrap_or_default()))
+            .unwrap_or_default();
+        let tree = c.call::<m::TreeView>(&m::TreeViewParams {
+            now: false,
+            page: page(id.clone()),
+            budget_bytes: Some(0),
+            since: None,
+            peek: true,
+            find: None,
+        })?;
+        for n in &tree.nodes {
+            let Some(u) = n.url.as_deref().filter(|_| n.role == "link") else {
+                continue;
+            };
+            // Same-site links come as paths.
+            let u = if u.starts_with('/') {
+                format!("{origin}{u}")
+            } else {
+                u.to_string()
+            };
+            let fits = u == first
+                || u == second
+                || same_shape(&first, &u).as_deref() == Some(template.as_str());
+            if fits && !links.contains(&u) {
+                links.push(u);
+            }
+        }
+    }
+    if !links.contains(&first) || !links.contains(&second) {
+        return Err(invalid(&format!(
+            "your done items' URLs aren't both links on {list}: open the list they came from, or pass `items`"
+        )));
+    }
+    let items: Vec<String> = links
+        .into_iter()
+        .filter(|u| *u != first && *u != second)
+        .collect();
+    let (Some(a), Some(z)) = (items.first(), items.last()) else {
+        return Err(invalid(&format!(
+            "no other links like {template} on {list}"
+        )));
+    };
+    let note = format!(
+        "{} from {list}'s links like {template}: first {a}, last {z}; links of that shape elsewhere on the page come \
+         too, so check the count",
+        items.len()
+    );
+    let items = items
+        .into_iter()
+        .map(|u| [(param.clone(), Value::String(u))].into_iter().collect())
+        .collect();
+    Ok((items, note))
+}
+
+/// A draft's `name` and `scope` for `workflow.spawn`: the name as given when it is one (letters, digits, `-`, `_`), else
+/// made one ("mystery stock" → "mystery-stock"; none → "draft"); a missing scope is the host of `url` (an item's).
+fn draft_labels(spec: &mut serde_json::Map<String, Value>, url: Option<&str>) {
+    let given = spec.get("name").and_then(Value::as_str).unwrap_or_default();
+    let mut name: String = given
+        .trim()
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '-'
+            }
+        })
+        .take(64)
+        .collect();
+    if name.trim_matches('-').is_empty() {
+        name = "draft".into();
+    }
+    spec.insert("name".into(), Value::String(name));
+    if !spec.contains_key("scope")
+        && let Some(host) = url
+            .and_then(|u| u.split_once("://"))
+            .and_then(|(_, r)| r.split(['/', '?', '#']).next())
+            .map(|h| h.rsplit_once(':').map_or(h, |(h, _)| h))
+            .filter(|h| !h.is_empty())
+    {
+        spec.insert("scope".into(), json!({ "origin": host }));
+    }
+}
+
+/// The most of a background run's results an answer carries (bytes of JSON): past it, texts are cut.
+const RESULTS_BUDGET: usize = 8_000;
+
+/// A background run's status as the agent gets it. Every item's result comes back here: a workflow that returns whole
+/// pages would put them all in the model's context, the opposite of what a background run is for. Past
+/// `RESULTS_BUDGET`, texts are cut to fit, and the answer says so.
+fn fit_results(s: &pw_protocol::workflow::BatchStatus) -> Value {
+    let all = serde_json::to_string(&s.items).map_or(0, |t| t.len());
+    let mut out = serde_json::to_value(s).unwrap_or_default();
+    if all <= RESULTS_BUDGET {
+        return out;
+    }
+    let texts = s
+        .items
+        .iter()
+        .filter(|i| matches!(i.result, Some(Value::String(_))))
+        .count()
+        .max(1);
+    let each = (RESULTS_BUDGET / texts).max(160);
+    for item in out["items"].as_array_mut().into_iter().flatten() {
+        if let Some(t) = item["result"].as_str()
+            && t.chars().count() > each
+        {
+            let cut: String = t.chars().take(each).collect();
+            item["result"] = Value::String(format!("{cut}…"));
+        }
+    }
+    out["note"] = Value::String(format!(
+        "results cut to fit ({} KB in all): end the workflow with only the values you need (match them from the \
+         page), cancel this run if it still goes, and spawn again",
+        all / 1024
+    ));
+    out
+}
+
+/// Background runs this server spawned or resumed and hasn't yet told the agent the end of: one line in the agent's
+/// next answer says when one stopped (MCP clients don't hand pushed events to the model).
+static WATCHED: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// Lines for runs that stopped since the agent last heard: each said once.
+fn run_notes(client: &mut Client) -> Vec<String> {
+    let runs = WATCHED.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let mut notes = Vec::new();
+    for run in runs {
+        let Ok(s) = client.call::<m::WorkflowStatus>(&m::WorkflowStatusParams {
+            run: run.clone(),
+            cursor: Some(u64::MAX),
+            wait_ms: None,
+        }) else {
+            unwatch(&run);
+            continue;
+        };
+        use pw_protocol::workflow::BatchState as S;
+        if matches!(s.state, S::Running | S::Queued) {
+            continue;
+        }
+        unwatch(&run);
+        let state = serde_json::to_value(s.state).unwrap_or_default();
+        notes.push(format!(
+            "background run {run} {}: {}/{} done; background_run shows the results",
+            state.as_str().unwrap_or_default(),
+            s.done,
+            s.total
+        ));
+    }
+    notes
+}
+
+fn watch(run: &str) {
+    let mut w = WATCHED.lock().unwrap_or_else(|e| e.into_inner());
+    if !w.iter().any(|r| r == run) {
+        w.push(run.to_string());
+    }
+}
+
+fn unwatch(run: &str) {
+    WATCHED
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .retain(|r| r != run);
+}
+
+/// A workflow's result cut to what the caller asked for: in every object, only `fields` (when it has any of them),
+/// and every list to `limit` items (saying how many there were).
+fn select_fields(v: Value, fields: Option<&[String]>, limit: Option<usize>) -> Value {
+    match v {
+        Value::Array(items) => {
+            let total = items.len();
+            let mut out: Vec<Value> = items
+                .into_iter()
+                .take(limit.unwrap_or(usize::MAX))
+                .map(|i| select_fields(i, fields, limit))
+                .collect();
+            if out.len() < total {
+                out.push(Value::String(format!("… {} more", total - out.len())));
+            }
+            Value::Array(out)
+        }
+        Value::Object(map) => {
+            let keep = fields.filter(|f| f.iter().any(|k| map.contains_key(k)));
+            Value::Object(
+                map.into_iter()
+                    .filter(|(k, v)| {
+                        keep.is_none_or(|f| f.contains(k)) || v.is_array() || v.is_object()
+                    })
+                    .map(|(k, v)| (k, select_fields(v, fields, limit)))
+                    .collect(),
+            )
+        }
+        other => other,
+    }
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct SendArgs {
+    /// Default GET.
+    #[serde(default)]
+    method: Option<String>,
+    /// Full URL.
+    url: String,
+    /// Credentials only as placeholders from `network` (a `Cookie` header with `sid=⟦pw:cookie:…⟧`, an
+    /// `Authorization` header with `⟦pw:header:…⟧`).
+    #[serde(default)]
+    headers: Vec<pw_protocol::net::Header>,
+    #[serde(default)]
+    body: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct SaveFileArgs {
+    /// Your page whose session (cookies) the download uses.
+    page: String,
+    /// The file's address (http or https), e.g. an image's `src` from `extract` with kinds ["images"].
+    url: String,
+    /// File name to save as (default: the server's).
+    #[serde(default)]
+    name: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct ReadPagesArgs {
+    /// Up to 20 URLs, read 8 at a time.
+    urls: Vec<String>,
+    /// Bytes of content per page (default 6000).
+    #[serde(default)]
+    max_bytes: Option<u64>,
+    /// Only the parts of each page with these words (e.g. ["In stock"], or ["Price", "Born:"] for two facts),
+    /// not whole pages: for a fact or two from each of many pages of one kind.
+    #[serde(default)]
+    find: Option<OneOrMany>,
+}
+
+/// A string, or a list of them.
+#[derive(Deserialize, JsonSchema)]
+#[serde(untagged)]
+enum OneOrMany {
+    One(String),
+    Many(Vec<String>),
+}
+
+impl OneOrMany {
+    fn words(self) -> Vec<String> {
+        let all = match self {
+            OneOrMany::One(s) => vec![s],
+            OneOrMany::Many(v) => v,
+        };
+        // Finding is case-blind: `Born` and `born` are one search (each was a whole read of every page).
+        let mut out: Vec<String> = Vec::new();
+        for w in all {
+            let w = w.trim().to_string();
+            if !w.is_empty() && !out.iter().any(|o| o.eq_ignore_ascii_case(&w)) {
+                out.push(w);
+            }
+        }
+        out.truncate(4);
+        out
+    }
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct SiteFilesArgs {
+    /// Any URL of the site (only its scheme and host count).
+    url: String,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct NetworkSettingsArgs {
+    /// Read the network contents of your own tabs, HTTPS included (needed to learn a page's data request). In the
+    /// user's own browser this asks them first.
+    #[serde(default)]
+    contents: Option<bool>,
+    /// Decrypt HTTPS in the proxy, only to hold or change HTTPS requests: some sites refuse the browser while it
+    /// is on. In the user's own browser this asks them first.
+    #[serde(default)]
+    decrypt: Option<bool>,
+    /// Keep response bodies.
+    #[serde(default)]
+    bodies: Option<bool>,
+}
+
+/// Bodies shown to the model are cut here; the full kept body stays available to `replay_request`.
+const BODY_SHOWN: usize = 8_000;
+
+/// One line per request (`#id METHOD status url [resource] size time (rule)`), shared with the `pw` CLI.
+pub fn exchange_line(e: &pw_protocol::net::ExchangeSummary) -> String {
+    use pw_protocol::net::ExchangeState as S;
+    let status = match (e.state, e.status) {
+        (S::Held, _) => "HELD".to_string(),
+        (S::Failed, _) => "FAILED".to_string(),
+        (_, Some(s)) => s.to_string(),
+        (S::Pending, None) => "…".to_string(),
+        (S::Done, None) => "done".to_string(),
+    };
+    let mut line = format!("#{} {} {status} {}", e.id, e.method, e.url);
+    if let Some(r) = &e.resource {
+        line.push_str(&format!(" [{r}]"));
+    }
+    if let Some(s) = e.size {
+        line.push_str(&format!(" {s} B"));
+    }
+    if let Some(d) = e.duration_ms {
+        line.push_str(&format!(" {d} ms"));
+    }
+    if let Some(r) = &e.rule {
+        line.push_str(&format!(" ({r})"));
+    }
+    if !e.decrypted {
+        line.push_str(" (encrypted: turn on decrypt to see inside)");
+    }
+    line
+}
+
+fn body_text(b: &Option<pw_protocol::net::Body>) -> String {
+    match b {
+        None => String::new(),
+        Some(b) => match (&b.text, &b.base64) {
+            (Some(t), _) => {
+                let shown: String = t.chars().take(BODY_SHOWN).collect();
+                let cut = shown.len() < t.len() || b.truncated;
+                format!(
+                    "{shown}{}",
+                    if cut {
+                        format!("\n… ({} bytes in all)", b.size)
+                    } else {
+                        String::new()
+                    }
+                )
+            }
+            (None, Some(_)) => format!("({} bytes of binary data)", b.size),
+            (None, None) => String::new(),
+        },
+    }
+}
+
+/// One request in full, as text.
+pub fn exchange_text(e: &pw_protocol::net::Exchange) -> String {
+    let mut out = exchange_line(&e.summary);
+    if let Some(err) = &e.error {
+        out.push_str(&format!("\nerror: {err}"));
+    }
+    out.push_str("\n\nrequest headers:");
+    for h in &e.request_headers {
+        out.push_str(&format!("\n  {}: {}", h.name, h.value));
+    }
+    let req = body_text(&e.request_body);
+    if !req.is_empty() {
+        out.push_str(&format!("\n\nrequest body:\n{req}"));
+    }
+    if !e.response_headers.is_empty() {
+        out.push_str("\n\nresponse headers:");
+        for h in &e.response_headers {
+            out.push_str(&format!("\n  {}: {}", h.name, h.value));
+        }
+    }
+    let resp = body_text(&e.response_body);
+    if !resp.is_empty() {
+        out.push_str(&format!("\n\nresponse body:\n{resp}"));
+    }
+    if let Some(ws) = &e.ws {
+        out.push_str(&format!(
+            "\n\nwebsocket: {} frames sent, {} received{}",
+            ws.sent_frames,
+            ws.received_frames,
+            if ws.open { " (open)" } else { "" }
+        ));
+    }
+    out
+}
+
+fn mock(
+    status: Option<u16>,
+    headers: Vec<pw_protocol::net::Header>,
+    body: Option<String>,
+) -> pw_protocol::net::Mock {
+    pw_protocol::net::Mock {
+        status: status.unwrap_or(200),
+        headers,
+        body,
+        body_base64: None,
+    }
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct AccessArgs {
+    /// How long (default 10, max 60).
+    #[serde(default)]
+    minutes: Option<u32>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct HistoryArgs {
+    page: String,
+    /// `back`, `forward` or `reload`.
+    action: String,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct UploadArgs {
+    page: String,
+    /// The file input (or the button that opens the file chooser).
+    #[serde(flatten)]
+    target: TargetArgs,
+    /// Absolute paths of the files to upload.
+    files: Vec<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct CopyImageArgs {
+    page: String,
+    /// The image (its ref from `view`, or a selector)…
+    #[serde(flatten)]
+    target: TargetArgs,
+    /// …or the image's address (e.g. a `src` from `extract` with kinds ["images"]).
+    #[serde(default)]
+    url: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct PasteArgs {
+    page: String,
+    /// Where to paste (a message box, an editor, a file input); default the focused element.
+    #[serde(flatten)]
+    target: TargetArgs,
+    /// Paste through the Mac clipboard (a real paste every site takes), only if the user allowed it; use it when
+    /// a site ignored a normal paste.
+    #[serde(default)]
+    native: bool,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct TypeArgs {
+    page: String,
+    #[serde(flatten)]
+    target: TargetArgs,
+    text: String,
+    /// Replace what the field holds.
+    #[serde(default)]
+    clear: bool,
+    /// Press Enter afterwards.
+    #[serde(default)]
+    submit: bool,
+    /// Where Enter sends: press it anyway, after you checked what goes out.
+    #[serde(default)]
+    confirm: bool,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct DialogArgs {
+    page: String,
+    /// OK (true) or Cancel (false).
+    accept: bool,
+    /// Answer text for a prompt.
+    #[serde(default)]
+    text: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct PressArgs {
+    page: String,
+    /// `Enter`, `Tab`, `Escape`, `ArrowDown`, `Shift+Tab`, …
+    key: String,
+    /// Where Enter sends: press it anyway, after you checked what goes out.
+    #[serde(default)]
+    confirm: bool,
+    /// `read` (the page's content) or `view` (its elements) after it, in this answer; with words (`read Version`)
+    /// only the parts with them. Default: what changed.
+    #[serde(default)]
+    then: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct HoverArgs {
+    page: String,
+    #[serde(flatten)]
+    target: TargetArgs,
+    /// `read` or `view` after it, in this answer; with words only the parts with them. Default: what changed (the
+    /// controls the pointer brought up).
+    #[serde(default)]
+    then: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct SelectArgs {
+    page: String,
+    #[serde(flatten)]
+    target: TargetArgs,
+    /// Visible option text.
+    label: String,
+}
+
+/// A field (ref or selector) and one of `text`, `option`, `checked`.
+#[derive(Deserialize, JsonSchema)]
+struct FieldArgs {
+    #[serde(flatten)]
+    target: TargetArgs,
+    /// Text field: the text.
+    #[serde(default)]
+    text: Option<String>,
+    /// Dropdown: the option's visible text.
+    #[serde(default)]
+    option: Option<String>,
+    /// Checkbox, radio or switch.
+    #[serde(default)]
+    checked: Option<bool>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct FillFormArgs {
+    page: String,
+    /// In the order to fill them.
+    fields: Vec<FieldArgs>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct CheckArgs {
+    page: String,
+    #[serde(flatten)]
+    target: TargetArgs,
+    /// Desired state (default true).
+    #[serde(default = "yes")]
+    checked: bool,
+}
+
+fn yes() -> bool {
+    true
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct ScrollArgs {
+    page: String,
+    /// Pixels to scroll down (negative = up). Ignored when a ref / selector is given.
+    #[serde(default)]
+    dy: f64,
+    /// Keep scrolling down until no more comes (a list that loads as you scroll), in one call.
+    #[serde(default)]
+    to_end: bool,
+    #[serde(flatten)]
+    target: TargetArgs,
+    /// `read` or `view` after it, in this answer; with words (`read love`) only the parts with them.
+    #[serde(default)]
+    then: Option<String>,
+}
+
+/// `scroll {to_end}`: scrolls at most this many times, for at most this long.
+const SCROLL_TO_END_TIMES: usize = 60;
+const SCROLL_TO_END_FOR: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// A tool's output: text, or an image.
+enum Out {
+    Text(String),
+    Image { data: String, mime: String },
+}
+
+impl From<String> for Out {
+    fn from(s: String) -> Self {
+        Out::Text(s)
+    }
+}
+
+impl Out {
+    fn ok(v: impl Into<Out>) -> Result<Out, RpcError> {
+        Ok(v.into())
+    }
+}
+
+impl From<&str> for Out {
+    fn from(s: &str) -> Self {
+        Out::Text(s.to_owned())
+    }
+}
+
+struct Tool {
+    name: &'static str,
+    description: &'static str,
+    schema: fn() -> Value,
+    run: fn(&mut Client, Value) -> Result<Out, RpcError>,
+}
+
+fn schema_of<T: JsonSchema>() -> Value {
+    let mut settings = SchemaSettings::draft2020_12();
+    settings.inline_subschemas = true;
+    let mut schema = serde_json::to_value(settings.into_generator().into_root_schema_for::<T>())
+        .expect("schema");
+    if let Some(o) = schema.as_object_mut() {
+        o.remove("$schema");
+        o.remove("title");
+        // The tool's own description says what it is for; a flattened struct's doc (`TargetArgs`) would repeat
+        // itself here in every tool that has it.
+        o.remove("description");
+    }
+    prune(&mut schema);
+    schema
+}
+
+/// Drops what the generator adds that tells a model nothing, and that every request carries again: defaults that
+/// mean "absent" (`null`, `false`, empty), an optional field's `null` type (leaving it out says the same; 42 of
+/// them, 420 bytes), the integer width (`format: uint32`) and the `minimum: 0` that comes with it. Arguments are
+/// checked when they are parsed, and still take `null` there. Walks schema keywords only, so a field that is named
+/// like one (`read`'s `format`) stays.
+fn prune(schema: &mut Value) {
+    let Some(o) = schema.as_object_mut() else {
+        return;
+    };
+    if let Some(Value::Array(types)) = o.get_mut("type") {
+        types.retain(|t| t != "null");
+        if types.len() == 1 {
+            let only = types[0].clone();
+            o.insert("type".into(), only);
+        }
+    }
+    let null = json!({ "type": "null" });
+    if let Some(Value::Array(any)) = o.get("anyOf")
+        && any.len() == 2
+        && any.contains(&null)
+        && let Some(Value::Object(other)) = any.iter().find(|s| **s != null).cloned()
+    {
+        o.remove("anyOf");
+        for (k, v) in other {
+            o.entry(k).or_insert(v);
+        }
+    }
+    if o.get("default").is_some_and(|d| {
+        d.is_null()
+            || *d == Value::Bool(false)
+            || d.as_str() == Some("")
+            || d.as_array().is_some_and(|a| a.is_empty())
+            || d.as_object().is_some_and(|m| m.is_empty())
+    }) {
+        o.remove("default");
+    }
+    const NUMBER_FORMATS: [&str; 10] = [
+        "int8", "int16", "int32", "int64", "uint", "uint8", "uint16", "uint32", "uint64", "double",
+    ];
+    if let Some(f) = o.get("format").and_then(Value::as_str)
+        && (NUMBER_FORMATS.contains(&f) || f == "float")
+    {
+        if f.starts_with("uint") && o.get("minimum").and_then(Value::as_u64) == Some(0) {
+            o.remove("minimum");
+        }
+        o.remove("format");
+    }
+    for (key, value) in o.iter_mut() {
+        match key.as_str() {
+            "properties" | "$defs" | "definitions" | "patternProperties" => {
+                if let Some(m) = value.as_object_mut() {
+                    m.values_mut().for_each(prune);
+                }
+            }
+            "items" | "additionalProperties" | "not" | "contains" => prune(value),
+            "anyOf" | "oneOf" | "allOf" | "prefixItems" => {
+                if let Some(a) = value.as_array_mut() {
+                    a.iter_mut().for_each(prune);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn args<T: DeserializeOwned>(v: Value) -> Result<T, RpcError> {
+    let v = if v.is_null() { json!({}) } else { v };
+    serde_json::from_value(v).map_err(|e| invalid(&format!("bad arguments: {e}")))
+}
+
+fn page(id: String) -> PageId {
+    PageId(id)
+}
+
+const TOOLS: &[Tool] = &[
+    Tool {
+        name: "open_page",
+        description: "Open a tab of yours (in the background) at a URL or search text; answers when the page is \
+            ready, with its elements (or content: then=read). A tab of yours already at that URL comes back \
+            instead. Open several in one turn: they load in parallel.",
+        schema: schema_of::<OpenArgs>,
+        run: |c, a| {
+            let a: OpenArgs = args(a)?;
+            check_then(a.then.as_deref())?;
+            // A link's path from `view` or `read` (`/job/100`): as an address it would be searched for.
+            if a.url.starts_with('/') && !a.url.starts_with("//") {
+                return Err(invalid(&format!(
+                    "`{}` is a path, not an address: put its site in front (https://site{}), or navigate your \
+                     page on that site to it",
+                    a.url, a.url
+                )));
+            }
+            if a.find.is_some() && a.then.as_deref().is_some_and(|t| t != "read") {
+                return Err(invalid("`find` goes with then=read (or no `then`)"));
+            }
+            let info = c.call::<m::PageOpen>(&m::PageOpenParams {
+                session: None,
+                url: Some(a.url),
+                reuse: !a.new,
+                sleep_after: a.sleep_after,
+                light: false,
+            })?;
+            let head = if info.reused {
+                format!("already open: {}", page_line(&info))
+            } else {
+                page_line(&info)
+            };
+            hint(Hint::Opened(info.url.clone()));
+            Out::ok(with_page(
+                c,
+                head,
+                &info.page.0,
+                a.then.as_deref(),
+                a.find.as_deref(),
+            )?)
+        },
+    },
+    Tool {
+        name: "list_pages",
+        description: "List your open tabs.",
+        schema: schema_of::<Empty>,
+        run: |c, _| {
+            let list = c.call::<m::PageList>(&m::PageListParams::default())?;
+            Out::ok(if list.pages.is_empty() {
+                "no pages".into()
+            } else {
+                list.pages
+                    .iter()
+                    .map(page_line)
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            })
+        },
+    },
+    Tool {
+        name: "close_page",
+        description: "Close one of your tabs.",
+        schema: schema_of::<PageArgs>,
+        run: |c, a| {
+            let a: PageArgs = args(a)?;
+            c.call::<m::PageClose>(&m::PageRef { page: page(a.page) })?;
+            Out::ok("closed")
+        },
+    },
+    Tool {
+        name: "sleep_after",
+        description: "How long one of your tabs may sit without a call from you before it sleeps (default 600 s; \
+            secs null: never). A sleeping tab frees its memory; your next call on it wakes it, but the page loads \
+            again: scroll, typed input and media position are lost (the answer says `woke`). Use null for a tab \
+            whose state you must keep (a half-filled form, a running chat) while you work elsewhere.",
+        schema: schema_of::<SleepAfterArgs>,
+        run: |c, a| {
+            let a: SleepAfterArgs = args(a)?;
+            c.call::<m::PageSleepAfter>(&m::PageSleepAfterParams {
+                page: page(a.page),
+                secs: a.secs,
+            })?;
+            Out::ok(match a.secs {
+                Some(s) => format!("sleeps after {s} s without a call"),
+                None => "never sleeps on a timer".into(),
+            })
+        },
+    },
+    Tool {
+        name: "wake_page",
+        description: "Wake one of your sleeping tabs now (any call on it does that too). Its page loads again \
+            from its history: scroll, typed input and media position are lost.",
+        schema: schema_of::<PageArgs>,
+        run: |c, a| {
+            let a: PageArgs = args(a)?;
+            let r = c.call::<m::PageAwake>(&m::PageRef { page: page(a.page) })?;
+            // Said below already.
+            c.woke.clear();
+            Out::ok(if r.woke {
+                "woke (it was asleep: its page loaded again, its state was lost)"
+            } else {
+                "awake (it wasn't asleep)"
+            })
+        },
+    },
+    Tool {
+        name: "navigate",
+        description: "Load a URL (or a path on the tab's site), or search text, in one of your tabs; answers \
+            when the page is ready, with its elements (or content: then=read).",
+        schema: schema_of::<NavigateArgs>,
+        run: |c, a| {
+            let a: NavigateArgs = args(a)?;
+            let page_id = a.page.clone();
+            // A path (`/job/100`, as `view` and `read` give a link on the page's own site): on the page's site.
+            let url = if a.url.starts_with('/') && !a.url.starts_with("//") {
+                let list = c.call::<m::PageList>(&m::PageListParams::default())?;
+                let here = list
+                    .pages
+                    .iter()
+                    .find(|p| p.page.0 == a.page)
+                    .map(|p| p.url.clone())
+                    .unwrap_or_default();
+                match here
+                    .find("://")
+                    .and_then(|i| here[i + 3..].find('/').map(|j| i + 3 + j))
+                {
+                    Some(end) => format!("{}{}", &here[..end], a.url),
+                    None if here.contains("://") => format!("{here}{}", a.url),
+                    None => a.url,
+                }
+            } else {
+                a.url
+            };
+            let r = c.call::<m::PageNavigate>(&m::PageNavigateParams {
+                page: page(a.page),
+                url,
+                meta: CallMeta::default(),
+            })?;
+            let head = format!(
+                "at {} (state {}){}",
+                r.url,
+                r.state,
+                readiness_note(r.readiness.as_ref())
+            );
+            hint(Hint::Opened(r.url.clone()));
+            Out::ok(with_page(c, head, &page_id, a.then.as_deref(), None)?)
+        },
+    },
+    Tool {
+        name: "notes",
+        description: "Your private notes about sites (only you see them): remember what tripped you up, as \
+            structured fields. A `pacing` note makes the browser slow down matching actions by itself \
+            (rule.min_interval_ms) or wait for an element first (rule.wait_for).",
+        schema: schema_of::<NotesArgs>,
+        run: |c, a| {
+            let a: NotesArgs = args(a)?;
+            match a.action.as_str() {
+                "list" => {
+                    let r = c.call::<m::NotesList>(&m::NotesListParams {
+                        page: a.page.map(page),
+                    })?;
+                    Out::ok(if r.notes.is_empty() {
+                        "no notes".to_string()
+                    } else {
+                        r.notes.iter().map(note_line).collect::<Vec<_>>().join("\n")
+                    })
+                }
+                "add" => {
+                    let note = a.note.ok_or_else(|| invalid("`add` needs `note`"))?;
+                    let n = c.call::<m::NotesAdd>(&m::NoteSpecParams {
+                        note,
+                        page: a.page.map(page),
+                    })?;
+                    Out::ok(format!("added {}", note_line(&n)))
+                }
+                "delete" => {
+                    let id = a.id.ok_or_else(|| invalid("`delete` needs `id`"))?;
+                    c.call::<m::NotesDelete>(&m::NoteIdParams { id })?;
+                    Out::ok("deleted")
+                }
+                other => Err(invalid(&format!("unknown action `{other}`"))),
+            }
+        },
+    },
+    Tool {
+        name: "request_tab",
+        description: "Ask the user for a copy of the tab they are looking at, including its sign-ins (for sites \
+            you can't log into yourself). Waits up to 2 minutes for their answer; they may decline.",
+        schema: schema_of::<Empty>,
+        run: |c, _| {
+            let info = c.call::<m::PageForkRequest>(&m::ForkRequestParams::default())?;
+            Out::ok(format!("shared with you: {}", page_line(&info)))
+        },
+    },
+    Tool {
+        name: "ask_user_to_fill",
+        description: "Passwords, one-time codes, other secrets: the user types the field's value in the browser \
+            themselves; you never see it. Waits up to 5 minutes.",
+        schema: schema_of::<SecretArgs>,
+        run: |c, a| {
+            let a: SecretArgs = args(a)?;
+            let r = c.call::<m::ActFillSecret>(&m::ActFillSecretParams {
+                page: page(a.page),
+                target: a.target.target()?,
+                timeout_ms: None,
+                meta: CallMeta::default(),
+            })?;
+            Out::ok(action_line("the user filled", &r))
+        },
+    },
+    Tool {
+        name: "ask_user_help",
+        description: "Ask the user to do what only they can in a tab of yours: a security check (CAPTCHA), a \
+            sign-in, a choice. They see your reason wherever they are, take your tab over, do it and give it back; \
+            then this returns and you go on. Waits up to 5 minutes; if it says they haven't finished, call it again \
+            to keep waiting. Never solve a security check yourself.",
+        schema: schema_of::<HelpArgs>,
+        run: |c, a| {
+            let a: HelpArgs = args(a)?;
+            c.call::<m::PageAskHelp>(&m::AskHelpParams {
+                page: page(a.page),
+                reason: a.reason,
+                timeout_ms: None,
+            })?;
+            Out::ok("the user did it and gave the tab back".to_string())
+        },
+    },
+    Tool {
+        name: "sign_in_field",
+        description: "Type a saved sign-in (`field`: username or password) into a field; you never see the \
+            password. Only on that site's pages. Your own sign-ins need no approval; shared ones and the user's need \
+            the user's approval the first time per site. `credentials` lists them.",
+        schema: schema_of::<CredentialFillArgs>,
+        run: |c, a| {
+            let a: CredentialFillArgs = args(a)?;
+            let r = c.call::<m::ActFillCredential>(&m::ActFillCredentialParams {
+                page: page(a.page),
+                target: a.target.target()?,
+                field: a.field,
+                site: a.site,
+                username: a.username,
+                timeout_ms: None,
+                meta: CallMeta::default(),
+            })?;
+            Out::ok(action_line("filled the saved sign-in into", &r))
+        },
+    },
+    Tool {
+        name: "save_sign_in",
+        description: "Save a sign-in you made (an account you created, a password you set) in your own vault: \
+            only you see it, and `sign_in_field` types it later without you seeing it again. Never the user's \
+            passwords: they save theirs.",
+        schema: schema_of::<SaveSignInArgs>,
+        run: |c, a| {
+            let a: SaveSignInArgs = args(a)?;
+            c.call::<m::CredentialAdd>(&m::CredentialAddParams {
+                site: a.site.clone(),
+                username: a.username.clone(),
+                password: a.password,
+                shared: false,
+            })?;
+            Out::ok(format!("saved {} on {} in your vault", a.username, a.site))
+        },
+    },
+    Tool {
+        name: "block_resources",
+        description: "Make your tabs lighter and faster: stop them loading `image`, `font`, `media` and/or \
+            `tracker` (known analytics and ad hosts). Applies to all your tabs, open or new; an empty list loads \
+            everything again. Pages you need to see as a person would (layout, images) need them loaded.",
+        schema: schema_of::<BlockArgs>,
+        run: |c, a| {
+            let a: BlockArgs = args(a)?;
+            let r = c.call::<m::ResourcesBlock>(&m::ResourcesBlockParams {
+                kinds: Some(a.kinds),
+            })?;
+            Out::ok(if r.kinds.is_empty() {
+                "your tabs load everything".to_string()
+            } else {
+                format!("your tabs don't load: {}", r.kinds.join(", "))
+            })
+        },
+    },
+    Tool {
+        name: "credentials",
+        description: "Saved sign-ins you can use (sites and usernames, never passwords): your own, the agents' \
+            shared ones, and the user's when they share them; and whether each needs the user's approval first.",
+        schema: schema_of::<Empty>,
+        run: |c, _| {
+            let r = c.call::<m::CredentialList>(&m::Empty {})?;
+            Out::ok(if r.credentials.is_empty() {
+                "no saved sign-ins".to_string()
+            } else {
+                r.credentials
+                    .iter()
+                    .map(|e| {
+                        format!(
+                            "{} as {} ({}{})",
+                            e.site,
+                            e.username,
+                            match e.vault {
+                                m::CredentialVault::Own => "yours",
+                                m::CredentialVault::Agents => "shared",
+                                m::CredentialVault::User => "the user's",
+                            },
+                            if e.granted {
+                                ""
+                            } else {
+                                "; the user approves the first use"
+                            }
+                        )
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            })
+        },
+    },
+    Tool {
+        name: "extract",
+        description: "Structured data from the page as JSON: tables (headers + rows), lists, forms (fields with \
+            labels, values and refs, submit buttons), JSON-LD and page metadata; with kinds [\"images\"], the \
+            images shown (address, alt, size, link). Cheaper and more exact than reading text when you need data \
+            or want to fill a form.",
+        schema: schema_of::<ExtractArgs>,
+        run: |c, a| {
+            let a: ExtractArgs = args(a)?;
+            let target = match (a.node, a.selector) {
+                (None, None) => None,
+                (node, selector) => Some(TargetArgs { node, selector }.target()?),
+            };
+            let r = c.call::<m::TreeExtract>(&m::TreeExtractParams {
+                page: page(a.page),
+                kinds: a.kinds,
+                target,
+                max_items: a.max_items,
+            })?;
+            Out::ok(serde_json::to_string(&r).unwrap_or_default())
+        },
+    },
+    Tool {
+        name: "drag",
+        description: "Drag an element onto another (drag and drop, sortable lists, sliders).",
+        schema: schema_of::<DragArgs>,
+        run: |c, a| {
+            let a: DragArgs = args(a)?;
+            let from = TargetArgs {
+                node: a.from_ref,
+                selector: a.from_selector,
+            }
+            .target()?;
+            let to = TargetArgs {
+                node: a.to_ref,
+                selector: a.to_selector,
+            }
+            .target()?;
+            let r = c.call::<m::ActDrag>(&m::ActDragParams {
+                page: page(a.page.clone()),
+                target: from,
+                to,
+                meta: CallMeta::default(),
+            })?;
+            // Where it went (`in [ref]`), so the move needn't be checked with a view.
+            let line = action_line("dragged", &r);
+            let navigated = new_document(c, &a.page, &r);
+            Out::ok(after_action(c, line, &a.page, None, navigated)?)
+        },
+    },
+    Tool {
+        name: "wait_for",
+        description: "Wait until text (or a CSS selector's element) appears, or with gone=true disappears: after \
+            an action whose result takes a while (search results, \"Order confirmed\").",
+        schema: schema_of::<WaitArgs>,
+        run: |c, a| {
+            let a: WaitArgs = args(a)?;
+            let timeout_ms = a.timeout_s.map(|s| (s * 1000.0) as u64);
+            let r = match (a.text, a.selector) {
+                (Some(text), _) => c.call::<m::WaitText>(&m::WaitTextParams {
+                    page: page(a.page),
+                    text,
+                    gone: a.gone,
+                    timeout_ms,
+                })?,
+                (None, Some(selector)) => c.call::<m::WaitSelector>(&m::WaitSelectorParams {
+                    page: page(a.page),
+                    selector,
+                    gone: a.gone,
+                    timeout_ms,
+                })?,
+                (None, None) => {
+                    return Err(invalid(
+                        "give `text` (words the page will show) or `selector`; a page being opened or loaded is \
+                         already waited for by open_page / navigate",
+                    ));
+                }
+            };
+            let mut text = format!("done after {} ms (state {})", r.waited_ms, r.state);
+            if let Some(hook) = &r.ready_hook {
+                text.push_str(&format!(
+                    ". It came after the page counted as ready: save it as a ready hook with notes (add: {}) and \
+                     later loads of these pages wait for it themselves",
+                    serde_json::to_string(hook).unwrap_or_default()
+                ));
+            }
+            Out::ok(text)
+        },
+    },
+    Tool {
+        name: "run_script",
+        description: "Run a JavaScript program that drives your pages step by step without a round trip per step: \
+            loops, form filling, scraping many pages. It runs sandboxed (no files or network of its own) and returns \
+            what it passes to result(), with its log() lines; on an error you get the line and the page's elements. \
+            `page.open` opens a new tab; with `reuse: true` it gives back your tab already on that URL.",
+        schema: schema_of::<ScriptArgs>,
+        run: |c, a| {
+            let a: ScriptArgs = args(a)?;
+            let r = c.call::<m::ScriptRun>(&m::ScriptRunParams {
+                source: a.source,
+                args: a.args.unwrap_or_default(),
+                timeout_ms: a.timeout_s.map(|s| (s * 1000.0) as u64),
+                max_navigations: a.max_navigations,
+                ..Default::default()
+            })?;
+            let mut out = format!(
+                "result: {}\n({} actions, {} navigations, {} ms)",
+                serde_json::to_string(&r.result).unwrap_or_default(),
+                r.actions,
+                r.navigations,
+                r.duration_ms
+            );
+            if !r.logs.is_empty() {
+                out.push_str(&format!("\nlog:\n{}", r.logs.join("\n")));
+            }
+            Out::ok(out)
+        },
+    },
+    Tool {
+        name: "network",
+        description: "The requests your pages made (URL, status, size, time), newest last; with `id`, one request \
+            in full with headers and bodies. Use it to find the API behind a page, read JSON a page loaded, or see \
+            why something failed. HTTPS content is visible only while decryption is on (network_settings); for \
+            sites whose traffic stays sealed even then (x.com, github.com), `capture` with the page reloads it \
+            once and reads its requests from inside the browser. Cookies, tokens and other credentials show as \
+            placeholders such as ⟦pw:cookie:example.com:sid⟧; you never see their values.",
+        schema: schema_of::<NetworkArgs>,
+        run: |c, a| {
+            let a: NetworkArgs = args(a)?;
+            let mut head = String::new();
+            if a.capture {
+                let page_id = a
+                    .page
+                    .clone()
+                    .ok_or_else(|| invalid("`capture` needs `page`"))?;
+                let r = c.call::<m::NetCapture>(&m::NetCaptureParams {
+                    page: page(page_id),
+                })?;
+                head = format!(
+                    "captured {} requests{}\n",
+                    r.exchanges,
+                    if r.tunnelled {
+                        " (read from inside the browser)"
+                    } else {
+                        ""
+                    }
+                );
+            }
+            if let Some(id) = a.id {
+                let e = c.call::<m::NetGet>(&m::NetGetParams {
+                    id,
+                    bodies: Some(true),
+                })?;
+                return Out::ok(exchange_text(&e));
+            }
+            let r = c.call::<m::NetList>(&m::NetListParams {
+                since: a.since.unwrap_or(0),
+                page: a.page.map(page),
+                url: a.url,
+                state: a.state,
+                limit: Some(200),
+            })?;
+            if r.exchanges.is_empty() {
+                return Out::ok(format!("{head}no requests"));
+            }
+            let mut out: Vec<String> = r.exchanges.iter().map(exchange_line).collect();
+            out.push(format!("(next: since={})", r.next));
+            Out::ok(format!("{head}{}", out.join("\n")))
+        },
+    },
+    Tool {
+        name: "intercept",
+        description: "Rules for your pages' requests: hold them for your decision, drop them, answer them with a \
+            mock, or change them on the way out. Also lists (`list`) and removes (`remove`) your rules.",
+        schema: schema_of::<InterceptArgs>,
+        run: |c, a| {
+            use pw_protocol::net::{Modification, Rule, RuleAction};
+            let a: InterceptArgs = args(a)?;
+            let action = match a.action {
+                InterceptDo::List => {
+                    let r = c.call::<m::NetRules>(&m::Empty {})?;
+                    return Out::ok(serde_json::to_string(&r.rules).unwrap_or_default());
+                }
+                InterceptDo::Remove => {
+                    let id = a.id.ok_or_else(|| invalid("give the rule `id`"))?;
+                    c.call::<m::NetUnintercept>(&m::NetIdParams { id })?;
+                    return Out::ok(format!("rule {id} removed"));
+                }
+                InterceptDo::Hold => RuleAction::Hold,
+                InterceptDo::Drop => RuleAction::Drop,
+                InterceptDo::Mock => {
+                    RuleAction::Fulfill(mock(a.mock_status, a.headers, a.mock_body))
+                }
+                InterceptDo::Modify => RuleAction::Modify(Modification {
+                    method: None,
+                    url: None,
+                    set_headers: a.headers,
+                    remove_headers: a.remove_headers,
+                    body: a.body,
+                }),
+            };
+            let r = c.call::<m::NetIntercept>(&Rule {
+                url: a.url,
+                method: a.method,
+                action,
+            })?;
+            Out::ok(format!("rule {} added", r.id))
+        },
+    },
+    Tool {
+        name: "resolve_request",
+        description: "Decide what happens to a held request (see `network` with state=held): send it on, \
+            optionally changed; drop it; or answer it yourself. Unanswered, it goes on unchanged after a minute.",
+        schema: schema_of::<ResolveArgs>,
+        run: |c, a| {
+            use pw_protocol::net::{Decision, Modification};
+            let a: ResolveArgs = args(a)?;
+            let decision = match a.decision {
+                ResolveDo::Continue => Decision::Continue(Modification {
+                    method: a.method,
+                    url: a.url,
+                    set_headers: a.headers,
+                    remove_headers: a.remove_headers,
+                    body: a.body,
+                }),
+                ResolveDo::Drop => Decision::Drop,
+                ResolveDo::Mock => Decision::Fulfill(mock(a.mock_status, a.headers, a.body)),
+            };
+            c.call::<m::NetResolve>(&m::NetResolveParams { id: a.id, decision })?;
+            Out::ok(format!("request {} resolved", a.id))
+        },
+    },
+    Tool {
+        name: "replay_request",
+        description: "Send a captured request again (with the page's cookies as captured), optionally changed, and \
+            show the response. Handy for calling the API behind a page directly. To send a credential, put its \
+            placeholder (from `network`) in the same header, cookie or query parameter, to the same site: the \
+            browser fills in the value. A placeholder anywhere else is refused.",
+        schema: schema_of::<ReplayArgs>,
+        run: |c, a| {
+            let a: ReplayArgs = args(a)?;
+            let changed = a.method.is_some()
+                || a.url.is_some()
+                || !a.headers.is_empty()
+                || !a.remove_headers.is_empty()
+                || a.body.is_some();
+            let e = c.call::<m::NetReplay>(&m::NetReplayParams {
+                request_id: None,
+                id: a.id,
+                modify: changed.then_some(pw_protocol::net::Modification {
+                    method: a.method,
+                    url: a.url,
+                    set_headers: a.headers,
+                    remove_headers: a.remove_headers,
+                    body: a.body,
+                }),
+                timeout_ms: None,
+            })?;
+            Out::ok(exchange_text(&e))
+        },
+    },
+    Tool {
+        name: "workflows",
+        description: "Your saved workflows: shortcuts for tasks you worked out before. Before doing a task step by \
+            step, list the ones for the page's URL; if one fits, use run_workflow instead. With `name`, one in \
+            full; with `delete`, remove it.",
+        schema: schema_of::<WorkflowsArgs>,
+        run: |c, a| {
+            let a: WorkflowsArgs = args(a)?;
+            match a.name {
+                Some(name) if a.delete => {
+                    c.call::<m::WorkflowDelete>(&m::WorkflowNameParams { name: name.clone() })?;
+                    Out::ok(format!("deleted workflow {name}"))
+                }
+                Some(name) => {
+                    let w = c.call::<m::WorkflowGet>(&m::WorkflowNameParams { name })?;
+                    Out::ok(serde_json::to_string(&w).unwrap_or_default())
+                }
+                None => {
+                    let l = c.call::<m::WorkflowList>(&m::WorkflowListParams { url: a.url })?;
+                    Out::ok(serde_json::to_string(&l.workflows).unwrap_or_default())
+                }
+            }
+        },
+    },
+    Tool {
+        name: "save_workflow",
+        description: "Save what you just worked out as a workflow, so next time it runs without searching: the \
+            steps (open, wait, find by role / name / link URL, act, read (with url: another page, in a tab of its own, \
+            e.g. a mailbox), data = the page's own JSON request \
+            via the network list, pick = the first item whose field contains a text, match = a regular \
+            expression's match in a text such as a code in an email, run = another of your workflows (its \
+            result into a variable), input = ask the caller, result), with \
+            `{param}` / `{var.field}` templates. After a click that submits, add a wait for what the next page \
+            shows, so a refused form stops the run there; the reply lists what isn't checked. Mark clicks that \
+            post, buy or send as `side_effect`. Credentials only as the placeholders `network` showed. Saving \
+            the same name again makes a new version.",
+        schema: schema_of::<pw_protocol::workflow::WorkflowSpec>,
+        run: |c, a| {
+            let spec: pw_protocol::workflow::WorkflowSpec = args(a)?;
+            let info = c.call::<m::WorkflowSave>(&spec)?;
+            Out::ok(serde_json::to_string(&info).unwrap_or_default())
+        },
+    },
+    Tool {
+        name: "learn_workflow",
+        description: "After doing a task on a page, get a draft workflow for it: the clicks, typing, choices and \
+            checks you did on that page, as steps (pass the values you typed as inputs: they become parameters); \
+            then, if the page's content came from its own JSON request, a `data` step that fetches it directly \
+            (fast), otherwise a `read` step. Notes say what to check and what it can't know (steps on other \
+            tabs, waits after submits). Finish it, then save_workflow.",
+        schema: schema_of::<LearnWorkflowArgs>,
+        run: |c, a| {
+            let a: LearnWorkflowArgs = args(a)?;
+            let r = c.call::<m::WorkflowLearn>(&m::WorkflowLearnParams {
+                name: a.name,
+                page: page(a.page),
+                inputs: a.inputs,
+                examples: a.examples,
+                base: a.base,
+            })?;
+            Out::ok(serde_json::to_string(&r).unwrap_or_default())
+        },
+    },
+    Tool {
+        name: "run_workflow",
+        description: "Run a saved workflow. It ends `done` (with its result), `needs_input` (answer its question \
+            and pass its `state` back as `resume`; a step with a side effect needs `allow_side_effects`), or \
+            `diverged` (the site changed: do that step by hand, then save the workflow again), or `unknown_outcome` \
+            (a step that posts or buys started but wasn't seen to finish: check the site; if it happened, resume \
+            with it_happened: true, else do it by hand).",
+        schema: schema_of::<RunWorkflowArgs>,
+        run: |c, a| {
+            let a: RunWorkflowArgs = args(a)?;
+            let mut r = c.call::<m::WorkflowRun>(&m::WorkflowRunParams {
+                name: a.name,
+                params: a.params,
+                resume: a.resume,
+                answer: a.answer,
+                allow_side_effects: a.allow_side_effects,
+                it_happened: a.it_happened,
+                timeout_ms: None,
+            })?;
+            if (a.fields.is_some() || a.limit.is_some())
+                && let pw_protocol::workflow::RunOutcome::Done { result, .. } = &mut r
+            {
+                *result = select_fields(result.take(), a.fields.as_deref(), a.limit);
+            }
+            Out::ok(serde_json::to_string(&r).unwrap_or_default())
+        },
+    },
+    Tool {
+        name: "spawn_workflow",
+        description: "Many pages of one kind (a list's items): after doing 2 by hand, hand the rest to a background \
+            run. It reads each in a tab of its own, outside your context, and gives back only each one's result. \
+            `spec`: {params: [\"url\"], steps: [{kind: open, url: \"{url}\"}, {kind: read, into: \"t\", markdown: \
+            true}, {kind: match, from: \"t\", pattern: \"regex with one group\", into: \"x\"}, {kind: result, value: \
+            \"{x}\"}]}. read with markdown: true gives the Markdown the read tool shows you, plain text without; also \
+            {kind: wait, text}. End with only the values you need, not a page's text. Reading only: nothing that \
+            clicks or posts. Optional spec.expect: JavaScript checks of each result, e.g. expect(/\\d/.test(res.result), \
+            \"skip\").",
+        schema: schema_of::<SpawnWorkflowArgs>,
+        run: |c, a| {
+            let a: SpawnWorkflowArgs = args(a)?;
+            let (items, from) = match (a.items_from.is_empty(), a.items.is_empty()) {
+                (true, _) => (a.items, None),
+                (false, true) => {
+                    let (items, note) = items_from_page(c, &a.items_from, &a.done)?;
+                    (items, Some(note))
+                }
+                (false, false) => return Err(invalid("pass `items` or `items_from`, not both")),
+            };
+            let spec = match a.spec {
+                Some(mut spec) => {
+                    // A draft isn't saved: its name and scope are only labels. A name that isn't one is made one, and
+                    // a missing scope is the items' site, so a call isn't sent back for either.
+                    let first = a
+                        .done
+                        .iter()
+                        .map(|d| &d.params)
+                        .chain(items.iter())
+                        .flat_map(|p| p.values())
+                        .find_map(|v| v.as_str().filter(|u| u.contains("://")));
+                    draft_labels(&mut spec, first);
+                    Some(args::<pw_protocol::workflow::WorkflowSpec>(Value::Object(
+                        spec,
+                    ))?)
+                }
+                None => None,
+            };
+            let r = c.call::<m::WorkflowSpawn>(&pw_protocol::workflow::SpawnParams {
+                spec,
+                name: a.name,
+                items,
+                done: a.done,
+                tabs: None,
+                interval_ms: None,
+            })?;
+            let from = from.map(|n| format!(" ({n})")).unwrap_or_default();
+            if a.wait {
+                // One call for a short list: the run's end and its results.
+                let s = c.call::<m::WorkflowStatus>(&m::WorkflowStatusParams {
+                    run: r.run.clone(),
+                    cursor: None,
+                    wait_ms: Some(60_000),
+                })?;
+                use pw_protocol::workflow::BatchState as S;
+                if matches!(s.state, S::Running | S::Queued) {
+                    watch(&r.run);
+                }
+                let mut out = fit_results(&s);
+                if !from.is_empty() {
+                    out["items_from"] =
+                        Value::String(from.trim().trim_matches(['(', ')']).to_string());
+                }
+                return Out::ok(out.to_string());
+            }
+            watch(&r.run);
+            Out::ok(format!(
+                "background run {}: {} items{from}. background_run with wait gives the end in one call",
+                r.run, r.items
+            ))
+        },
+    },
+    Tool {
+        name: "background_run",
+        description: "A background run's state and results. `diverged`: an item didn't match (its reason, its tab \
+            kept): do that one by hand, then action: resume finishes the rest.",
+        schema: schema_of::<BackgroundRunArgs>,
+        run: |c, a| {
+            let a: BackgroundRunArgs = args(a)?;
+            let r = m::WorkflowRunRef { run: a.run.clone() };
+            let s = match a.action {
+                Some(RunAction::Cancel) => c.call::<m::WorkflowCancel>(&r)?,
+                Some(RunAction::Resume) => {
+                    let s = c.call::<m::WorkflowResume>(&r)?;
+                    watch(&a.run);
+                    s
+                }
+                None => c.call::<m::WorkflowStatus>(&m::WorkflowStatusParams {
+                    run: a.run.clone(),
+                    cursor: a.cursor,
+                    wait_ms: a.wait.then_some(60_000),
+                })?,
+            };
+            use pw_protocol::workflow::BatchState as S;
+            if !matches!(s.state, S::Running | S::Queued) {
+                // The agent sees it stopped: no line about it later.
+                unwatch(&a.run);
+            }
+            let out = fit_results(&s);
+            Out::ok(out.to_string())
+        },
+    },
+    Tool {
+        name: "send_request",
+        description: "Send a new request through the browser's session and show the response, e.g. the API a page \
+            uses with other parameters. Cookies aren't added on their own: put the placeholders `network` showed \
+            for them in the same header, cookie or query parameter, to the same site, and the browser fills in the \
+            values. A placeholder anywhere else is refused.",
+        schema: schema_of::<SendArgs>,
+        run: |c, a| {
+            let a: SendArgs = args(a)?;
+            let e = c.call::<m::NetSend>(&m::NetSendParams {
+                request_id: None,
+                method: a.method,
+                url: a.url,
+                headers: a.headers,
+                body: a.body,
+                timeout_ms: None,
+            })?;
+            Out::ok(exchange_text(&e))
+        },
+    },
+    Tool {
+        name: "save_file",
+        description: "Download a file (an image, a PDF, any URL) with your page's session into your own folder \
+            (~/.purowser/agents/<you>/assets) and get its local path, e.g. to attach it with upload. At most 25 \
+            MB. To put an image into a message or post, copy_image and paste are simpler.",
+        schema: schema_of::<SaveFileArgs>,
+        run: |c, a| {
+            let a: SaveFileArgs = args(a)?;
+            let r = c.call::<m::NetSave>(&m::NetSaveParams {
+                page: page(a.page),
+                url: a.url,
+                name: a.name,
+                timeout_ms: None,
+                request_id: None,
+            })?;
+            Out::ok(format!(
+                "saved {} ({} bytes, {})",
+                r.path,
+                r.bytes,
+                if r.mime.is_empty() {
+                    "unknown type"
+                } else {
+                    &r.mime
+                }
+            ))
+        },
+    },
+    Tool {
+        name: "copy_image",
+        description: "Copy an image to your own clipboard (not the user's): an image on the page, or one at a URL. \
+            Then paste puts it into a message, a post or an editor on any site, like Copy Image and Paste would.",
+        schema: schema_of::<CopyImageArgs>,
+        run: |c, a| {
+            let a: CopyImageArgs = args(a)?;
+            let target = match (a.target.node, &a.target.selector) {
+                (None, None) => None,
+                _ => Some(a.target.target()?),
+            };
+            let r = c.call::<m::ActCopyImage>(&m::ActCopyImageParams {
+                page: page(a.page),
+                target,
+                url: a.url,
+                meta: CallMeta::default(),
+            })?;
+            // What a paste then gives: the send preview names it (and warns of a thumbnail). Said here too: a caller
+            // whose sends are confirmed by someone else (the browser's assistant) never sees that preview.
+            *LAST_COPY.lock().unwrap_or_else(|e| e.into_inner()) = Some(r.src.clone());
+            let small = looks_like_thumbnail(&r.src) || r.bytes < 12_000;
+            Out::ok(format!(
+                "copied {} ({} bytes, {}){}; kept at {}",
+                r.src,
+                r.bytes,
+                r.mime,
+                if small { THUMBNAIL_NOTE } else { "" },
+                r.path
+            ))
+        },
+    },
+    Tool {
+        name: "paste",
+        description: "Paste the image you copied (copy_image) into an element: a message box, an editor, a file \
+            input. Check with view or screenshot that the site shows it before sending.",
+        schema: schema_of::<PasteArgs>,
+        run: |c, a| {
+            let a: PasteArgs = args(a)?;
+            let page_of_paste = a.page.clone();
+            let target = match (a.target.node, &a.target.selector) {
+                (None, None) => None,
+                _ => Some(a.target.target()?),
+            };
+            let r = c.call::<m::ActPaste>(&m::ActPasteParams {
+                page: page(a.page),
+                target,
+                clipboard: a.native.then_some(m::ClipboardKind::System),
+                meta: CallMeta::default(),
+            })?;
+            let copied = LAST_COPY.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            let line = attach_line(
+                "pasted",
+                &r,
+                &page_of_paste,
+                copied.map(|c| format!("the image copied from {c}")),
+            );
+            let navigated = new_document(c, &page_of_paste, &r);
+            Out::ok(after_action(c, line, &page_of_paste, None, navigated)?)
+        },
+    },
+    Tool {
+        name: "read_pages",
+        description: "Read several pages at once, for research: each URL is opened, read as Markdown and closed, \
+            in parallel, in one call. Use it instead of opening pages one by one when you only need their \
+            content. For a fact or two from each of many pages, give `find` (the words next to each): only \
+            those parts come back.",
+        schema: schema_of::<ReadPagesArgs>,
+        run: |c, a| {
+            let a: ReadPagesArgs = args(a)?;
+            if a.urls.is_empty() || a.urls.len() > READ_PAGES_MAX {
+                return Err(invalid(&format!("give 1 to {READ_PAGES_MAX} URLs")));
+            }
+            let max = a.max_bytes.unwrap_or(6000);
+            let find = a.find.map(OneOrMany::words).unwrap_or_default();
+            let find = &find;
+            // At most READ_PAGES_AT_ONCE tabs at a time: a tab is a web process's worth of memory.
+            let next = std::sync::atomic::AtomicUsize::new(0);
+            let mut texts: Vec<Option<Result<String, RpcError>>> =
+                (0..a.urls.len()).map(|_| None).collect();
+            let done = std::sync::Mutex::new(&mut texts);
+            std::thread::scope(|scope| {
+                for _ in 0..READ_PAGES_AT_ONCE.min(a.urls.len()) {
+                    let mut c = c.sibling();
+                    let (next, done, urls) = (&next, &done, &a.urls);
+                    scope.spawn(move || {
+                        loop {
+                            let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                            let Some(url) = urls.get(i) else { break };
+                            let text = read_one(&mut c, url, max, find);
+                            if let Ok(mut d) = done.lock() {
+                                d[i] = Some(text);
+                            }
+                        }
+                    });
+                }
+            });
+            if find.is_empty() {
+                shared_lines_once(&mut texts);
+            }
+            let parts: Vec<String> = texts
+                .into_iter()
+                .zip(&a.urls)
+                .map(|(t, url)| match t {
+                    Some(Ok(text)) => format!("## {url}\n\n{text}"),
+                    Some(Err(e)) => format!("## {url}\n\n(failed: {})", e.message),
+                    None => format!("## {url}\n\n(failed)"),
+                })
+                .collect();
+            Out::ok(parts.join("\n\n---\n\n"))
+        },
+    },
+    Tool {
+        name: "site_files",
+        description: "What a site publishes for machines, checked in one call: /llms.txt and /llms-full.txt (docs \
+            written for models: read these before crawling docs), /sitemap.xml and the sitemaps robots.txt names \
+            (every page's URL), and feeds. Says which exist, their size and how they start.",
+        schema: schema_of::<SiteFilesArgs>,
+        run: |c, a| {
+            let a: SiteFilesArgs = args(a)?;
+            let origin = origin_of(&a.url).ok_or_else(|| invalid("not an http(s) URL"))?;
+            let found: Vec<Option<String>> = std::thread::scope(|scope| {
+                let jobs: Vec<_> = SITE_FILES
+                    .iter()
+                    .map(|(path, kind)| {
+                        let mut c = c.sibling();
+                        let url = format!("{origin}{path}");
+                        scope.spawn(move || site_file(&mut c, &url, kind))
+                    })
+                    .collect();
+                jobs.into_iter().map(|j| j.join().ok().flatten()).collect()
+            });
+            let found: Vec<String> = found.into_iter().flatten().collect();
+            Out::ok(if found.is_empty() {
+                format!(
+                    "{origin} publishes none of: {}",
+                    SITE_FILES
+                        .iter()
+                        .map(|f| f.0)
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                )
+            } else {
+                found.join("\n\n")
+            })
+        },
+    },
+    Tool {
+        name: "network_settings",
+        description: "Show or change what the browser records of network traffic: `contents` (read your tabs' \
+            requests and responses, HTTPS included; in the user's own browser this asks them), `bodies` (keep \
+            response bodies), and `decrypt` (only to hold or change HTTPS requests; some sites refuse the browser \
+            while it is on).",
+        schema: schema_of::<NetworkSettingsArgs>,
+        run: |c, a| {
+            let a: NetworkSettingsArgs = args(a)?;
+            let r = c.call::<m::NetConfig>(&m::NetConfigParams {
+                decrypt: a.decrypt,
+                contents: a.contents,
+                bodies: a.bodies,
+                timeout_ms: None,
+            })?;
+            Out::ok(format!(
+                "contents: {}, decrypt: {}, bodies: {} (up to {} bytes each), held requests go on after {} s",
+                r.contents,
+                r.decrypt,
+                r.bodies,
+                r.body_limit,
+                r.hold_timeout_ms / 1000
+            ))
+        },
+    },
+    Tool {
+        name: "request_access",
+        description: "Ask the user to let you work in the tab they are looking at (their own page and sign-ins) for \
+            a few minutes. You can act there only while they look at another tab, and you can't close it.",
+        schema: schema_of::<AccessArgs>,
+        run: |c, a| {
+            let a: AccessArgs = args(a)?;
+            let info = c.call::<m::PageAccessRequest>(&m::AccessRequestParams {
+                minutes: a.minutes,
+                timeout_ms: None,
+            })?;
+            Out::ok(format!("access granted: {}", page_line(&info)))
+        },
+    },
+    Tool {
+        name: "history",
+        description: "Go back, forward, or reload one of your tabs, and wait until it loaded.",
+        schema: schema_of::<HistoryArgs>,
+        run: |c, a| {
+            let a: HistoryArgs = args(a)?;
+            let p = m::PageRef { page: page(a.page) };
+            let r = match a.action.as_str() {
+                "back" => c.call::<m::PageBack>(&p)?,
+                "forward" => c.call::<m::PageForward>(&p)?,
+                "reload" => c.call::<m::PageReload>(&p)?,
+                other => return Err(invalid(&format!("unknown action `{other}`"))),
+            };
+            Out::ok(format!(
+                "at {} (state {}){}",
+                r.url,
+                r.state,
+                readiness_note(r.readiness.as_ref())
+            ))
+        },
+    },
+    Tool {
+        name: "upload",
+        description: "Upload local files through a file input, or the button that opens the file chooser (view marks \
+            it `upload here`; hidden file inputs are handled). The answer says whether the page shows them.",
+        schema: schema_of::<UploadArgs>,
+        run: |c, a| {
+            let a: UploadArgs = args(a)?;
+            let page_id = a.page.clone();
+            let names: Vec<String> = a
+                .files
+                .iter()
+                .map(|f| f.rsplit('/').next().unwrap_or(f).to_string())
+                .collect();
+            let r = c.call::<m::ActUpload>(&m::ActUploadParams {
+                page: page(a.page),
+                target: a.target.target()?,
+                files: a.files,
+                meta: CallMeta::default(),
+            })?;
+            let line = attach_line(
+                "uploaded",
+                &r,
+                &page_id,
+                Some(format!("the files {}", names.join(", "))),
+            );
+            let navigated = new_document(c, &page_id, &r);
+            Out::ok(after_action(c, line, &page_id, None, navigated)?)
+        },
+    },
+    Tool {
+        name: "dialog",
+        description: "Answer the alert / confirm / prompt dialog a page is showing (actions report it). The page \
+            is frozen until you do.",
+        schema: schema_of::<DialogArgs>,
+        run: |c, a| {
+            let a: DialogArgs = args(a)?;
+            c.call::<m::PageDialog>(&m::DialogParams {
+                page: page(a.page),
+                accept: a.accept,
+                text: a.text,
+            })?;
+            Out::ok("answered")
+        },
+    },
+    Tool {
+        name: "screenshot",
+        description: "A picture of the page's viewport. Prefer view / read; this is for layout, images, charts, or \
+            when text isn't enough.",
+        schema: schema_of::<PageArgs>,
+        run: |c, a| {
+            let a: PageArgs = args(a)?;
+            let shot = c.call::<m::PageScreenshot>(&m::ScreenshotParams {
+                page: page(a.page),
+                format: m::ImageFormat::Jpeg,
+                max_width: Some(1280),
+            })?;
+            Ok(Out::Image {
+                data: shot.data,
+                mime: shot.media_type,
+            })
+        },
+    },
+    Tool {
+        name: "view",
+        description: "The page's interactive elements, one per line: [ref] role \"name\" and state; act on the refs. \
+            Grouped by place (above the screen, on it, below it). `obscured`: covered (a banner, a dialog), not \
+            clickable until that is dismissed. An item without a name is named by the lines `in` it.",
+        schema: schema_of::<ViewArgs>,
+        run: |c, a| {
+            let a: ViewArgs = args(a)?;
+            let since = if a.changes && a.find.is_none() {
+                c.last_view(&a.page)
+            } else {
+                None
+            };
+            let tree = c.call::<m::TreeView>(&m::TreeViewParams {
+                now: look_now(),
+                page: page(a.page.clone()),
+                budget_bytes: a.budget_bytes,
+                since,
+                peek: false,
+                find: a.find.clone(),
+            })?;
+            let Some(words) = &a.find else {
+                c.set_last_view(&a.page, tree.state.clone());
+                return Out::ok(render_tree(&tree));
+            };
+            // A part of the page: not the base of the next `changes`.
+            Out::ok(if tree.nodes.is_empty() {
+                format!(
+                    "no element has “{words}” in its name or heading (read with find looks in the page's text)"
+                )
+            } else {
+                format!("elements with “{words}”:\n{}", render_tree(&tree))
+            })
+        },
+    },
+    Tool {
+        name: "read",
+        description: "The page's content as Markdown (main content: headings, lists, tables, links), or with \
+            format=text all visible text.",
+        schema: schema_of::<ReadArgs>,
+        run: |c, a| {
+            let a: ReadArgs = args(a)?;
+            let r = c.call::<m::TreeRead>(&m::TreeReadParams {
+                now: look_now(),
+                page: page(a.page),
+                format: match a.format.as_deref() {
+                    Some("text") => m::ReadFormat::Text,
+                    Some("markdown") | None => m::ReadFormat::Markdown,
+                    Some(other) => return Err(invalid(&format!("unknown format `{other}`"))),
+                },
+                // 0: all of it, as with `view`.
+                max_bytes: match a.max_bytes {
+                    Some(0) => None,
+                    n => Some(n.unwrap_or(20_000)),
+                },
+                find: a.find.clone(),
+            })?;
+            Out::ok(read_text(&r, a.find.as_deref(), PART_BY_READ))
+        },
+    },
+    Tool {
+        name: "click",
+        description: "Click an element (a real, trusted mouse click). A button that sends, posts, buys or deletes \
+            first shows what would go out instead; check it, then click again with confirm: true.",
+        schema: schema_of::<ClickArgs>,
+        run: |c, a| {
+            let a: ClickArgs = args(a)?;
+            check_then(a.then.as_deref())?;
+            if !a.confirm
+                && let Some(n) = a.target.node
+                && let Some(preview) = before_it_goes(c, &a.page, n)?
+            {
+                held(c, &a.page, &format!("click [{n}]"), &preview);
+                return Out::ok(preview);
+            }
+            if a.confirm {
+                confirmed(
+                    c,
+                    &a.page,
+                    &format!("click [{}]", a.target.node.unwrap_or(0)),
+                );
+                // What was attached went with it: the next send's preview mustn't name it.
+                forget_given(&a.page);
+            }
+            let page_id = a.page.clone();
+            let mut params = m::ActTargetParams {
+                page: page(a.page),
+                target: a.target.target()?,
+                confirm: None,
+                meta: CallMeta::default(),
+            };
+            let double = a.double;
+            let r = match held_by_host(a.confirm, |key| {
+                params.confirm = key;
+                if double {
+                    c.call::<m::ActDblclick>(&params)
+                } else {
+                    c.call::<m::ActClick>(&params)
+                }
+            })? {
+                Ok(r) => r,
+                Err(preview) => {
+                    return Out::ok(format!(
+                        "not done yet: {preview}\nIf that matches the task, click again with confirm: true."
+                    ));
+                }
+            };
+            let line = action_line(
+                if a.double {
+                    "double-clicked"
+                } else {
+                    "clicked"
+                },
+                &r,
+            );
+            let navigated = new_document(c, &page_id, &r);
+            Out::ok(after_action(
+                c,
+                line,
+                &page_id,
+                a.then.as_deref(),
+                navigated,
+            )?)
+        },
+    },
+    Tool {
+        name: "type",
+        description: "Click into a field and type text with real key presses; `submit` presses Enter after (where \
+            Enter sends, it first shows what would go out; then press Enter with confirm: true).",
+        schema: schema_of::<TypeArgs>,
+        run: |c, a| {
+            let a: TypeArgs = args(a)?;
+            let target = match (a.target.node, &a.target.selector) {
+                (None, None) => None,
+                _ => Some(a.target.target()?),
+            };
+            let p = page(a.page.clone());
+            let mut r = c.call::<m::ActType>(&m::ActTypeParams {
+                page: p.clone(),
+                target,
+                text: a.text,
+                clear: a.clear,
+                meta: CallMeta::default(),
+            })?;
+            if a.submit && a.confirm {
+                confirmed(c, &a.page, "Enter");
+                forget_given(&a.page);
+            }
+            if a.submit
+                && !a.confirm
+                && let Some(preview) = before_enter(c, &a.page, a.target.node)?
+            {
+                held(c, &a.page, "Enter", &preview);
+                return Out::ok(format!(
+                    "{}; Enter not pressed: {preview}",
+                    action_line("typed", &r)
+                ));
+            }
+            if a.submit {
+                r = match held_by_host(a.confirm, |key| {
+                    c.call::<m::ActPress>(&m::ActPressParams {
+                        page: p.clone(),
+                        key: "Enter".into(),
+                        target: None,
+                        confirm: key,
+                        meta: CallMeta::default(),
+                    })
+                })? {
+                    Ok(r) => r,
+                    Err(preview) => {
+                        return Out::ok(format!(
+                            "{}; Enter not pressed: {preview}\nIf that matches the task, type again with \
+                             confirm: true.",
+                            action_line("typed", &r)
+                        ));
+                    }
+                };
+            }
+            let line = action_line("typed", &r);
+            let navigated = new_document(c, &a.page, &r);
+            Out::ok(after_action(c, line, &a.page, None, navigated)?)
+        },
+    },
+    Tool {
+        name: "hover",
+        description: "Move the pointer onto an element and leave it there: what shows only then (a message's reactions \
+            and menu, a menu's items) appears. Text that is no control gets a ref from `view` with `find`.",
+        schema: schema_of::<HoverArgs>,
+        run: |c, a| {
+            let a: HoverArgs = args(a)?;
+            check_then(a.then.as_deref())?;
+            let r = c.call::<m::ActHover>(&m::ActTargetParams {
+                page: page(a.page.clone()),
+                target: a.target.target()?,
+                confirm: None,
+                meta: CallMeta::default(),
+            })?;
+            let line = action_line("hovered", &r);
+            let navigated = new_document(c, &a.page, &r);
+            Out::ok(after_action(
+                c,
+                line,
+                &a.page,
+                a.then.as_deref(),
+                navigated,
+            )?)
+        },
+    },
+    Tool {
+        name: "press",
+        description: "Press a key or chord in the focused element.",
+        schema: schema_of::<PressArgs>,
+        run: |c, a| {
+            let a: PressArgs = args(a)?;
+            check_then(a.then.as_deref())?;
+            if a.key.eq_ignore_ascii_case("enter")
+                && !a.confirm
+                && let Some(preview) = before_enter(c, &a.page, None)?
+            {
+                return Out::ok(preview);
+            }
+            let key = a.key.clone();
+            let r = match held_by_host(a.confirm, |k| {
+                c.call::<m::ActPress>(&m::ActPressParams {
+                    page: page(a.page.clone()),
+                    key: key.clone(),
+                    target: None,
+                    confirm: k,
+                    meta: CallMeta::default(),
+                })
+            })? {
+                Ok(r) => r,
+                Err(preview) => {
+                    return Out::ok(format!(
+                        "not done yet: {preview}\nIf that matches the task, press it again with confirm: true."
+                    ));
+                }
+            };
+            let line = action_line("pressed", &r);
+            let navigated = new_document(c, &a.page, &r);
+            Out::ok(after_action(
+                c,
+                line,
+                &a.page,
+                a.then.as_deref(),
+                navigated,
+            )?)
+        },
+    },
+    Tool {
+        name: "select",
+        description: "Pick an option of a dropdown (<select>) by its visible text.",
+        schema: schema_of::<SelectArgs>,
+        run: |c, a| {
+            let a: SelectArgs = args(a)?;
+            let r = c.call::<m::ActSelect>(&m::ActSelectParams {
+                page: page(a.page),
+                target: a.target.target()?,
+                value: None,
+                label: Some(a.label),
+                meta: CallMeta::default(),
+            })?;
+            Out::ok(action_line("selected", &r))
+        },
+    },
+    Tool {
+        name: "fill_form",
+        description: "Fill a form's fields in one call: text fields (real key presses, replacing what they hold), \
+            dropdowns (option text), checkboxes and radios; one settle at the end. If a button sends the form, the \
+            answer shows what it would send: if that matches the task, click it with confirm: true.",
+        schema: schema_of::<FillFormArgs>,
+        run: |c, a| {
+            let a: FillFormArgs = args(a)?;
+            let mut fields = Vec::with_capacity(a.fields.len());
+            let mut first_ref = None;
+            for f in &a.fields {
+                first_ref = first_ref.or(f.target.node);
+                fields.push(m::FormField {
+                    target: f.target.target()?,
+                    text: f.text.clone(),
+                    label: f.option.clone(),
+                    value: None,
+                    checked: f.checked,
+                });
+            }
+            let n = fields.len();
+            let r = c.call::<m::ActFillForm>(&m::ActFillFormParams {
+                page: page(a.page.clone()),
+                fields,
+                meta: CallMeta::default(),
+            })?;
+            let line = action_line(
+                &format!("filled {n} field{}", if n == 1 { "" } else { "s" }),
+                &r,
+            );
+            let navigated = new_document(c, &a.page, &r);
+            let preview = match first_ref {
+                Some(r) => send_preview(c, &a.page, r)?,
+                None => None,
+            };
+            Out::ok(match preview {
+                Some(p) => format!("{line}\n{p}"),
+                None => after_action(c, line, &a.page, None, navigated)?,
+            })
+        },
+    },
+    Tool {
+        name: "check",
+        description: "Set a checkbox, radio button or switch to checked (or unchecked).",
+        schema: schema_of::<CheckArgs>,
+        run: |c, a| {
+            let a: CheckArgs = args(a)?;
+            let r = c.call::<m::ActCheck>(&m::ActCheckParams {
+                page: page(a.page),
+                target: a.target.target()?,
+                checked: a.checked,
+                meta: CallMeta::default(),
+            })?;
+            Out::ok(action_line(
+                if a.checked { "checked" } else { "unchecked" },
+                &r,
+            ))
+        },
+    },
+    Tool {
+        name: "scroll",
+        description: "Scroll an element into view, or the page by `dy` pixels; `to_end` scrolls until no more \
+            comes.",
+        schema: schema_of::<ScrollArgs>,
+        run: |c, a| {
+            let a: ScrollArgs = args(a)?;
+            check_then(a.then.as_deref())?;
+            let target = match (a.target.node, &a.target.selector) {
+                (None, None) => None,
+                _ => Some(a.target.target()?),
+            };
+            if a.to_end && target.is_some() {
+                return Err(invalid("`to_end` scrolls the page: give no ref / selector"));
+            }
+            let line = if a.to_end {
+                scroll_to_end(c, &a.page)?
+            } else {
+                let r = c.call::<m::ActScroll>(&m::ActScrollParams {
+                    page: page(a.page.clone()),
+                    target,
+                    dx: 0.0,
+                    dy: a.dy,
+                    meta: CallMeta::default(),
+                })?;
+                let line = action_line("scrolled", &r);
+                match &r.effects.scrolled {
+                    Some(what) if !what.is_empty() => format!("{line}: {what}"),
+                    _ => line,
+                }
+            };
+            match a.then.as_deref() {
+                None => Out::ok(line),
+                then => Out::ok(after_action(c, line, &a.page, then, false)?),
+            }
+        },
+    },
+];
+
+#[derive(Deserialize, JsonSchema)]
+struct Empty {}
+
+/// Every tool, on or off.
+#[cfg(test)]
+fn tools() -> Vec<Value> {
+    TOOLS.iter().map(definition).collect()
+}
+
+fn definition(t: &Tool) -> Value {
+    json!({ "name": t.name, "description": t.description, "inputSchema": (t.schema)() })
+}
+
+/// The tools a model is sent with every request, by group. `core` is what most tasks need; the others are listed
+/// only once turned on (`more_tools`, or `purowser-mcp --tools`), so they don't cost every request. A tool that is
+/// off still answers when called by name: groups save context, they don't guard anything.
+/// Code mode (`purowser-mcp --tools code`), in place of `core`: pages are looked at with tools and acted on by a
+/// script, many steps per call. Its tools belong to their own groups too; the rest come on with `more_tools`.
+const CODE_TOOLS: &[&str] = &[
+    "open_page",
+    "view",
+    "read",
+    "list_pages",
+    "close_page",
+    "run_script",
+];
+
+pub const GROUPS: &[(&str, &str, &[&str])] = &[
+    (
+        "core",
+        "pages, back / forward, elements, actions, forms, drag and drop, waiting, screenshots",
+        &[
+            "open_page",
+            "navigate",
+            "history",
+            "view",
+            "read",
+            "click",
+            "type",
+            "select",
+            "check",
+            "fill_form",
+            "drag",
+            "press",
+            "hover",
+            "scroll",
+            "wait_for",
+            "screenshot",
+            "list_pages",
+            "close_page",
+            // Listed from the start, not turned on in the middle of a task: a tool list that changes then makes
+            // the model's provider bill the whole conversation again (measured: 9 of 13 runs missed the cache
+            // right there, 6–11 thousand tokens; 0 of 7 with the list unchanged).
+            "read_pages",
+        ],
+    ),
+    (
+        "research",
+        "a site's llms.txt / sitemap, tables, lists, JSON-LD, images",
+        &["site_files", "extract"],
+    ),
+    (
+        "workflows",
+        "saved shortcuts for tasks done before",
+        &[
+            "workflows",
+            "run_workflow",
+            "learn_workflow",
+            "save_workflow",
+        ],
+    ),
+    (
+        "script",
+        "a JavaScript program driving your pages, no round trip per step",
+        &["run_script"],
+    ),
+    (
+        "network",
+        "a page's own data requests: list, send, replay, intercept, block",
+        &[
+            "network",
+            "network_settings",
+            "send_request",
+            "replay_request",
+            "intercept",
+            "resolve_request",
+            "block_resources",
+        ],
+    ),
+    (
+        "files",
+        "upload a file, save files, copy an image, paste",
+        &["upload", "save_file", "copy_image", "paste"],
+    ),
+    (
+        "tabs",
+        "the user's tabs (ask for one or for access), sleeping tabs",
+        &["request_tab", "request_access", "wake_page", "sleep_after"],
+    ),
+    (
+        "notes",
+        "what you remember about a site (ready hooks, pacing)",
+        &["notes"],
+    ),
+    (
+        "credentials",
+        "sign-ins and secrets (passwords, codes), the user's help (a security check)",
+        &[
+            "sign_in_field",
+            "save_sign_in",
+            "ask_user_to_fill",
+            "ask_user_help",
+            "credentials",
+        ],
+    ),
+    ("dialogs", "a page's alert, confirm or prompt", &["dialog"]),
+];
+
+const MORE_TOOLS: &str = "more_tools";
+
+/// The tool groups a session lists (`core` always).
+/// Speculative workflows' tools (`pw_protocol::features`). Not a group a model turns on: listed with the core tools,
+/// from the start, when the server was started with `--speculative-workflows`, and unknown otherwise.
+const SPECULATIVE: &str = "speculative";
+const SPECULATIVE_TOOLS: &[&str] = &["spawn_workflow", "background_run"];
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+/// The groups on, in the order they came on (`core` first): a group's tools join the end of the list, so the part
+/// of the list a model's provider has cached stays the same.
+pub struct ToolGroups(Vec<&'static str>);
+
+impl Default for ToolGroups {
+    fn default() -> Self {
+        Self(vec!["core"])
+    }
+}
+
+impl ToolGroups {
+    /// `all`, or group names separated by commas (`core` is added).
+    pub fn parse(spec: &str) -> Result<Self, String> {
+        // `code` first: instead of `core`, not with it.
+        let mut g = if spec.split(',').next().map(str::trim) == Some("code") {
+            Self(vec!["code"])
+        } else {
+            Self::default()
+        };
+        for name in spec
+            .split(',')
+            .map(str::trim)
+            .filter(|n| !n.is_empty() && *n != "code")
+        {
+            if name == "all" {
+                for (n, _, _) in GROUPS {
+                    g.add(n);
+                }
+            } else {
+                g.add(group(name).ok_or_else(|| unknown_group(name))?);
+            }
+        }
+        Ok(g)
+    }
+
+    fn all_on(&self) -> bool {
+        GROUPS.iter().all(|(n, _, _)| self.0.contains(n))
+    }
+
+    /// With speculative workflows' tools, right after the first group (`core` or `code`): part of the list from the
+    /// start.
+    pub fn with_speculative(mut self) -> Self {
+        if !self.0.contains(&SPECULATIVE) {
+            self.0.insert(1.min(self.0.len()), SPECULATIVE);
+        }
+        self
+    }
+
+    /// Turns `name` on; `false` when it was on already.
+    fn add(&mut self, name: &'static str) -> bool {
+        if self.0.contains(&name) {
+            return false;
+        }
+        self.0.push(name);
+        true
+    }
+}
+
+fn group(name: &str) -> Option<&'static str> {
+    GROUPS.iter().map(|(n, _, _)| *n).find(|n| *n == name)
+}
+
+fn unknown_group(name: &str) -> String {
+    let names: Vec<&str> = GROUPS.iter().map(|(n, _, _)| *n).collect();
+    format!("no tool group `{name}`; there are {}", names.join(", "))
+}
+
+/// The tools of the groups that are on, and `more_tools` while some are off.
+fn tools_in(groups: &ToolGroups) -> Vec<Value> {
+    // Group by group in the order they came on, each in the tools' own order: a group turned on mid-task adds to the
+    // end instead of shifting the tools after its place in the full list.
+    let mut list: Vec<Value> = Vec::new();
+    let mut listed: Vec<&str> = Vec::new();
+    for g in &groups.0 {
+        let names = if *g == "code" {
+            CODE_TOOLS
+        } else if *g == SPECULATIVE {
+            SPECULATIVE_TOOLS
+        } else {
+            GROUPS
+                .iter()
+                .find(|(n, _, _)| n == g)
+                .map_or(&[][..], |(_, _, tools)| *tools)
+        };
+        for t in TOOLS.iter().filter(|t| names.contains(&t.name)) {
+            if !listed.contains(&t.name) {
+                listed.push(t.name);
+                list.push(definition(t));
+            }
+        }
+    }
+    if !groups.all_on() {
+        list.push(more_tools_definition(groups));
+    }
+    list
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+struct MoreToolsArgs {
+    /// Groups to turn on.
+    #[serde(default)]
+    enable: Vec<String>,
+}
+
+fn more_tools_definition(groups: &ToolGroups) -> Value {
+    let off: Vec<String> = GROUPS
+        .iter()
+        .filter(|(n, _, _)| !groups.0.contains(n))
+        .map(|(n, what, _)| format!("{n} ({what})"))
+        .collect();
+    json!({
+        "name": MORE_TOOLS,
+        "description": format!(
+            "Turn on more tools when the task needs them (they then appear in your list). Off now: {}.",
+            off.join("; ")
+        ),
+        "inputSchema": schema_of::<MoreToolsArgs>(),
+    })
+}
+
+/// `more_tools`: turns groups on. Answers which tools came on; `true` when the list changed.
+fn more_tools(groups: &mut ToolGroups, arguments: &Value) -> (Value, bool) {
+    let text = |t: String, error: bool| json!({ "content": [{ "type": "text", "text": t }], "isError": error });
+    let a: MoreToolsArgs = match args(arguments.clone()) {
+        Ok(a) => a,
+        Err(e) => return (text(e.message, true), false),
+    };
+    let mut on = Vec::new();
+    for name in &a.enable {
+        let Some(g) = group(name) else {
+            return (text(unknown_group(name), true), false);
+        };
+        if groups.add(g) {
+            let tools = GROUPS
+                .iter()
+                .find(|(n, _, _)| *n == g)
+                .map_or(&[][..], |(_, _, t)| *t);
+            on.push(format!("{g}: {}", tools.join(", ")));
+        }
+    }
+    if on.is_empty() {
+        let off: Vec<String> = GROUPS
+            .iter()
+            .filter(|(n, _, _)| !groups.0.contains(n))
+            .map(|(n, what, tools)| format!("{n} ({what}): {}", tools.join(", ")))
+            .collect();
+        let t = if off.is_empty() {
+            "every tool is on already".to_string()
+        } else {
+            format!("nothing new turned on. Off: {}", off.join("; "))
+        };
+        return (text(t, false), false);
+    }
+    (text(format!("on now: {}", on.join("; ")), false), true)
+}
+
+/// The tools named, as a model is given them (name, description, input schema), in that order; unknown names are
+/// left out.
+pub fn definitions(names: &[&str]) -> Vec<Value> {
+    names
+        .iter()
+        .filter_map(|n| TOOLS.iter().find(|t| t.name == *n))
+        .map(definition)
+        .collect()
+}
+
+/// One tool call, `{"name", "arguments"}`, as the MCP server makes it: the result as MCP gives it (`content`,
+/// `isError`).
+pub fn call_tool(client: &mut Client, params: &Value) -> Value {
+    let name = params["name"].as_str().unwrap_or_default();
+    let arguments = params.get("arguments").cloned().unwrap_or(Value::Null);
+    client.woke.clear();
+    let mut outcome = match TOOLS.iter().find(|t| t.name == name) {
+        // Speculative workflows' tools don't exist for a server started without them.
+        Some(tool) if SPECULATIVE_TOOLS.contains(&tool.name) && !speculative(client) => {
+            Err(invalid(&format!("unknown tool `{name}`")))
+        }
+        Some(tool) => (tool.run)(client, arguments.clone()),
+        None => Err(invalid(&format!("unknown tool `{name}`"))),
+    };
+    // A page this call woke from sleep: the model must know its earlier state (input, scroll) is gone.
+    let mut woke = std::mem::take(&mut client.woke);
+    woke.dedup();
+    if let (Ok(Out::Text(text)), false) = (&mut outcome, woke.is_empty()) {
+        *text = format!(
+            "(page {} was asleep and woke: it loaded again, its earlier state (scroll, typed input) is lost)\n{text}",
+            woke.join(", ")
+        );
+    }
+    match outcome {
+        Ok(Out::Text(text)) => {
+            json!({ "content": [{ "type": "text", "text": text }], "isError": false })
+        }
+        Ok(Out::Image { data, mime }) => {
+            json!({ "content": [{ "type": "image", "data": data, "mimeType": mime }], "isError": false })
+        }
+        Err(e) => {
+            // A page that isn't the agent's (the error names it), not other refusals (control off, a sign-in).
+            if e.kind() == pw_protocol::ErrorKind::Forbidden && e.data.detail.get("page").is_some()
+            {
+                hint(Hint::Forbidden);
+            }
+            let kind = serde_json::to_value(e.kind()).unwrap_or_default();
+            let kind = kind.as_str().unwrap_or("error");
+            let mut text = format!("{kind}: {}", e.message);
+            if let Some(reason) = e.data.detail.get("reason").and_then(Value::as_str)
+                && !e.message.contains(reason)
+            {
+                text.push_str(&format!(" ({reason})"));
+            }
+            if e.kind() == pw_protocol::ErrorKind::RefNotFound
+                && arguments.get("selector").is_some()
+                && let Some(page_id) = arguments.get("page").and_then(Value::as_str)
+            {
+                text.push_str(&selector_miss(client, name, page_id));
+            }
+            json!({ "content": [{ "type": "text", "text": text }], "isError": true })
+        }
+    }
+}
+
+// ── Rendering: compact text for model context ───────────────────────────────────────────────────────────────────
+
+const READ_PAGES_MAX: usize = 20;
+/// Pages of one site read together repeat its menus, sidebars and footers: from three pages on, a line that every
+/// page has is shown on the first one only (pages of one kind then cost what tells them apart, bench).
+fn shared_lines_once(texts: &mut [Option<Result<String, RpcError>>]) {
+    use std::collections::HashSet;
+    let worth = |l: &str| l.trim().len() >= 4;
+    let pages: Vec<HashSet<&str>> = texts
+        .iter()
+        .filter_map(|t| t.as_ref()?.as_ref().ok())
+        .map(|t| t.lines().filter(|l| worth(l)).collect())
+        .collect();
+    if pages.len() < 3 {
+        return;
+    }
+    let shared: HashSet<String> = pages[0]
+        .iter()
+        .filter(|l| pages[1..].iter().all(|p| p.contains(*l)))
+        .map(|l| l.to_string())
+        .collect();
+    if shared.is_empty() {
+        return;
+    }
+    let mut first = true;
+    for t in texts.iter_mut() {
+        let Some(Ok(text)) = t else { continue };
+        if first {
+            first = false;
+            continue;
+        }
+        let kept: Vec<&str> = text.lines().filter(|l| !shared.contains(*l)).collect();
+        let left_out = text.lines().count() - kept.len();
+        if left_out > 0 {
+            *text = format!(
+                "({left_out} lines the first page shows too are left out)\n{}",
+                kept.join("\n")
+            );
+        }
+    }
+}
+
+/// Pages `read_pages` has open at once.
+const READ_PAGES_AT_ONCE: usize = 8;
+
+/// Opens `url` in a tab of its own, reads it, closes it (a tab that was already open stays). The tab is light: it is
+/// only read, so it loads no images, fonts or media.
+fn read_one(c: &mut Client, url: &str, max: u64, find: &[String]) -> Result<String, RpcError> {
+    let info = c.call::<m::PageOpen>(&m::PageOpenParams {
+        session: None,
+        url: Some(url.to_string()),
+        reuse: true,
+        sleep_after: None,
+        light: true,
+    })?;
+    let mut read = |find: Option<String>| {
+        c.call::<m::TreeRead>(&m::TreeReadParams {
+            now: look_now(),
+            page: info.page.clone(),
+            format: m::ReadFormat::Markdown,
+            max_bytes: Some(max),
+            find,
+        })
+        // The tab is closed by now: a part of the rest comes by opening it again.
+        .map(|r| read_text(&r, None, PART_BY_OPEN))
+    };
+    let text = if find.is_empty() {
+        read(None)
+    } else {
+        let mut parts = Vec::new();
+        for words in find {
+            parts.push(read(Some(words.clone()))?);
+        }
+        Ok(parts.join("\n"))
+    };
+    if !info.reused {
+        let _ = c.call::<m::PageClose>(&m::PageRef {
+            page: info.page.clone(),
+        });
+    }
+    text
+}
+
+/// The files `site_files` looks for, and what each is.
+const SITE_FILES: [(&str, &str); 7] = [
+    ("/llms.txt", "llms"),
+    ("/llms-full.txt", "llms"),
+    ("/sitemap.xml", "sitemap"),
+    ("/sitemap_index.xml", "sitemap"),
+    ("/robots.txt", "robots"),
+    ("/feed", "feed"),
+    ("/rss.xml", "feed"),
+];
+
+/// `https://host[:port]` of a URL.
+fn origin_of(url: &str) -> Option<String> {
+    let (scheme, rest) = url.split_once("://")?;
+    if scheme != "http" && scheme != "https" {
+        return None;
+    }
+    let host = rest
+        .split(['/', '?', '#'])
+        .next()
+        .filter(|h| !h.is_empty())?;
+    Some(format!("{scheme}://{host}"))
+}
+
+/// One machine file, if the site has it: a summary by kind. A page of HTML where a file should be (sites that
+/// answer every path with their app) counts as absent.
+fn site_file(c: &mut Client, url: &str, kind: &str) -> Option<String> {
+    let e = c
+        .call::<m::NetSend>(&m::NetSendParams {
+            method: None,
+            url: url.to_string(),
+            headers: vec![],
+            body: None,
+            timeout_ms: Some(10_000),
+            request_id: None,
+        })
+        .ok()?;
+    if e.summary.status != Some(200) {
+        return None;
+    }
+    let text = body_text(&e.response_body);
+    let head = text.trim_start();
+    if head.is_empty() || head.starts_with("<!") || head.to_ascii_lowercase().starts_with("<html") {
+        return None;
+    }
+    let size = e
+        .response_body
+        .as_ref()
+        .map_or(text.len() as u64, |b| b.size);
+    let lines = |n: usize| head.lines().take(n).collect::<Vec<_>>().join("\n");
+    Some(match kind {
+        "llms" => format!("{url} ({size} bytes):\n{}", lines(12)),
+        "sitemap" => {
+            let locs: Vec<&str> = text
+                .split("<loc>")
+                .skip(1)
+                .filter_map(|p| p.split("</loc>").next())
+                .collect();
+            format!(
+                "{url} ({size} bytes, {} URLs):\n{}",
+                locs.len(),
+                locs.iter().take(10).copied().collect::<Vec<_>>().join("\n")
+            )
+        }
+        "robots" => {
+            let maps: Vec<&str> = text
+                .lines()
+                .filter(|l| l.to_ascii_lowercase().starts_with("sitemap:"))
+                .collect();
+            if maps.is_empty() {
+                return None;
+            }
+            format!("{url} names sitemaps:\n{}", maps.join("\n"))
+        }
+        _ => format!("{url} ({size} bytes): a feed"),
+    })
+}
+
+/// The image this agent last copied (`copy_image`), and what it pasted on each page: shown before a send.
+static LAST_COPY: Mutex<Option<String>> = Mutex::new(None);
+/// Per page: what the agent gave it last (the image it pasted, the files it uploaded), for the send preview.
+static PASTED: std::sync::LazyLock<Mutex<std::collections::HashMap<String, String>>> =
+    std::sync::LazyLock::new(Default::default);
+/// Per page: the images the page showed after the agent's last paste or upload (its own preview of them).
+static ATTACHED: std::sync::LazyLock<Mutex<std::collections::HashMap<String, Vec<String>>>> =
+    std::sync::LazyLock::new(Default::default);
+
+use pw_protocol::sends::goes_out;
+
+/// An action the host may hold as a send (`needs_confirmation`): done, or held with what would go out. With
+/// `confirm` (the model checked this step's preview) the host's key goes with it at once.
+fn held_by_host<R>(
+    confirm: bool,
+    mut call: impl FnMut(Option<String>) -> Result<R, RpcError>,
+) -> Result<Result<R, String>, RpcError> {
+    match call(None) {
+        Err(e) if e.kind() == pw_protocol::error::ErrorKind::NeedsConfirmation => {
+            let field = |k: &str| {
+                e.data
+                    .detail
+                    .get(k)
+                    .and_then(|v| v.as_str())
+                    .map(String::from)
+            };
+            match (confirm, field("confirm")) {
+                (true, Some(key)) => call(Some(key)).map(Ok),
+                _ => Ok(Err(field("preview").unwrap_or_default())),
+            }
+        }
+        r => r.map(Ok),
+    }
+}
+
+/// What a likely thumbnail looks like: a search engine's preview, or a small resized copy.
+fn looks_like_thumbnail(src: &str) -> bool {
+    src.contains("encrypted-tbn")
+        || src.contains("gstatic.com/images")
+        || src.contains("/thumb/")
+        || {
+            let px = src
+                .split('/')
+                .filter_map(|p| p.split_once("px-"))
+                .find_map(|(n, _)| n.parse::<u32>().ok());
+            px.is_some_and(|n| n < 800)
+        }
+}
+
+/// What an action made appear on the page (a Send button after pasting, a menu after a click), from the tree's
+/// delta against the agent's last look, so it needn't look again. Empty when nothing new showed, or when so much
+/// changed (a new page) that `view` is the way to see it.
+fn appeared(c: &mut Client, page_id: &str) -> String {
+    let Some(since) = c.last_view(page_id) else {
+        return String::new();
+    };
+    // Practically the whole tree: a new element anywhere counts, not only within a small budget (what was there
+    // already outside the last look's budget is told apart: `outside_base`). Still a budget, so on a huge page the
+    // view keeps to the elements near the screen instead of naming thousands (and timing out).
+    let Ok(tree) = c.call::<m::TreeView>(&m::TreeViewParams {
+        now: look_now(),
+        page: page(page_id.to_string()),
+        budget_bytes: Some(APPEARED_BUDGET),
+        since: Some(since),
+        peek: true,
+        find: None,
+    }) else {
+        return String::new();
+    };
+    let Some(delta) = &tree.delta else {
+        return String::new();
+    };
+    // What only moved (pushed down by a menu, up by a card dragged away) didn't change.
+    let changed: Vec<&m::Node> = delta
+        .upserted
+        .iter()
+        .filter(|n| !delta.moved.contains(&n.node) && !delta.outside_base.contains(&n.node))
+        .collect();
+    if changed.is_empty() {
+        return String::new();
+    }
+    // Too much to list (a dialog closed onto another view, a list replaced): said, so "done" isn't read as "nothing
+    // happened".
+    if changed.len() > APPEARED_MAX {
+        return format!(
+            "\nthe page changed a lot ({} elements new or changed): look with view (or give `then: view`)",
+            changed.len()
+        );
+    }
+    note_needs(&changed, tree.challenge.as_ref());
+    let mut lines = Vec::new();
+    for n in changed {
+        render_node(n, &Ctx::default(), None, &mut lines);
+    }
+    format!("\nnew or changed on the page:\n{}", lines.join("\n"))
+}
+
+/// More new elements than this after an action: a new page, not a change worth listing.
+const APPEARED_MAX: usize = 12;
+
+/// The view an action's "new or changed" is computed from: more than an ordinary page's elements (their JSON).
+const APPEARED_BUDGET: u64 = 200_000;
+
+/// Every node of a tree, depth first.
+fn flat_nodes(nodes: &[m::Node]) -> Vec<&m::Node> {
+    let mut out = Vec::new();
+    fn walk<'a>(nodes: &'a [m::Node], out: &mut Vec<&'a m::Node>) {
+        for n in nodes {
+            out.push(n);
+            walk(&n.kids, out);
+        }
+    }
+    walk(nodes, &mut out);
+    out
+}
+
+fn whole_tree(c: &mut Client, page_id: &str) -> Result<m::TreeViewResult, RpcError> {
+    c.call::<m::TreeView>(&m::TreeViewParams {
+        now: look_now(),
+        page: page(page_id.to_string()),
+        budget_bytes: Some(0),
+        since: None,
+        peek: true,
+        find: None,
+    })
+}
+
+/// What `button` would send: the fields of its form and what the agent pasted on the page, to check first.
+fn what_goes_out(all: &[&m::Node], button: &m::Node, page_id: &str, how: &str) -> String {
+    let mut lines = Vec::new();
+    for n in all
+        .iter()
+        .filter(|n| n.form.is_some() && n.form == button.form && n.node != button.node)
+    {
+        render_node(n, &Ctx::default(), None, &mut lines);
+    }
+    let mut text = format!(
+        "not done yet: {how} sends, posts, buys or deletes (“{}”), and can't be taken back. What would go out:",
+        button.name
+    );
+    if lines.is_empty() {
+        // No form (a chat's composer): the text box nearest the button is what it sends.
+        // The gap between two boxes (0 when they overlap on an axis).
+        let gap = |a: [f64; 4], b: [f64; 4]| {
+            let dx = (a[0] - (b[0] + b[2])).max(b[0] - (a[0] + a[2])).max(0.0);
+            let dy = (a[1] - (b[1] + b[3])).max(b[1] - (a[1] + a[3])).max(0.0);
+            (dx * dx + dy * dy).sqrt()
+        };
+        if let Some(field) = all
+            .iter()
+            .filter(|n| n.ops.iter().any(|o| o == "fill") && n.state.visible)
+            .map(|n| (gap(n.bounds, button.bounds), n))
+            .filter(|(d, _)| *d < 300.0)
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+            .map(|(_, n)| n)
+        {
+            render_node(field, &Ctx::default(), None, &mut lines);
+        }
+    }
+    if lines.is_empty() {
+        text.push_str("\n(no form fields around it; look at the page with view)");
+    } else {
+        text.push_str(&format!("\n{}", lines.join("\n")));
+    }
+    if let Some(given) = PASTED
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(page_id)
+    {
+        text.push_str(&format!("\nattached by you: {given}"));
+        if looks_like_thumbnail(given) {
+            text.push_str(THUMBNAIL_NOTE);
+        }
+        match ATTACHED
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(page_id)
+        {
+            Some(shown) => text.push_str(&format!("\nthe page showed it as: {}", shown.join(", "))),
+            None => text.push_str("\nthe page showed no image for it: check it's attached"),
+        }
+    }
+    text.push_str(
+        "\nCheck it against the task: the right place or person, the right text, the right image or item. If it's \
+         right, do it again with confirm: true; if not, fix it first (a thumbnail: open the result and copy the \
+         full image).",
+    );
+    text
+}
+
+/// What the agent gave a page (pasted, uploaded) and what the page showed of it, forgotten once it was sent or the
+/// page is another document.
+fn forget_given(page_id: &str) {
+    PASTED
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .remove(page_id);
+    ATTACHED
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .remove(page_id);
+}
+
+/// A selector that matched nothing: the refs that may be what it was after (for the tool that missed), so the
+/// next call uses a ref instead of another guess.
+fn selector_miss(c: &mut Client, tool: &str, page_id: &str) -> String {
+    let Ok(tree) = whole_tree(c, page_id) else {
+        return String::new();
+    };
+    let all = flat_nodes(&tree.nodes);
+    let takes_files = |n: &&&m::Node| n.ops.iter().any(|o| o == "upload");
+    let takes_text = |n: &&&m::Node| n.ops.iter().any(|o| o == "fill");
+    let fit: Vec<&&m::Node> = match tool {
+        "upload" => all.iter().filter(takes_files).collect(),
+        "paste" => all
+            .iter()
+            .filter(|n| takes_files(n) || takes_text(n))
+            .collect(),
+        "type" | "fill_form" => all.iter().filter(takes_text).collect(),
+        _ => Vec::new(),
+    };
+    let mut lines = Vec::new();
+    for n in fit.iter().take(8) {
+        render_node(n, &Ctx::default(), None, &mut lines);
+    }
+    if lines.is_empty() {
+        "\nSelectors look inside shadow roots too. Use a ref from view instead of another selector."
+            .into()
+    } else {
+        format!(
+            "\nSelectors look inside shadow roots too. Use a ref instead; on this page:\n{}",
+            lines.join("\n")
+        )
+    }
+}
+
+/// The journal keeps that a step which can't be taken back was held for a look (`held`) and then done on purpose
+/// (`confirmed`): the browser never sees the hold, which happens here. Best effort.
+fn held(c: &mut Client, page_id: &str, what: &str, preview: &str) {
+    let first = preview.lines().next().unwrap_or_default();
+    let _ = c.call::<m::JournalNote>(&m::JournalNoteParams {
+        label: "held".into(),
+        text: format!("{page_id}: {what} held for a look first. {first}"),
+    });
+}
+
+fn confirmed(c: &mut Client, page_id: &str, what: &str) {
+    let _ = c.call::<m::JournalNote>(&m::JournalNoteParams {
+        label: "confirmed".into(),
+        text: format!("{page_id}: {what} with confirm: true"),
+    });
+}
+
+const THUMBNAIL_NOTE: &str =
+    " — it looks like a thumbnail (a small preview); the full image is usually one click further";
+
+/// After a form was filled (`field`: one of its fields): its button that sends, and what it would send, so the
+/// click can come with `confirm: true` at once. `None`: the form has no such button.
+fn send_preview(c: &mut Client, page_id: &str, field: u32) -> Result<Option<String>, RpcError> {
+    let tree = whole_tree(c, page_id)?;
+    let all = flat_nodes(&tree.nodes);
+    let Some(form) = all
+        .iter()
+        .find(|n| n.node.0 == field)
+        .and_then(|n| n.form.clone())
+    else {
+        return Ok(None);
+    };
+    let Some(button) = all
+        .iter()
+        .find(|b| b.form.as_ref() == Some(&form) && goes_out(&b.role, &b.name))
+    else {
+        return Ok(None);
+    };
+    let mut lines = Vec::new();
+    for n in all
+        .iter()
+        .filter(|n| n.form.as_ref() == Some(&form) && n.node != button.node)
+    {
+        render_node(n, &Ctx::default(), None, &mut lines);
+    }
+    Ok(Some(format!(
+        "[{}] {} “{}” sends it, and that can't be taken back. What it would send:\n{}\nIf that matches the \
+         task, click [{}] with confirm: true; if not, fix it first.",
+        button.node.0,
+        button.role,
+        button.name,
+        lines.join("\n"),
+        button.node.0
+    )))
+}
+
+/// For a click on a button that sends, posts, buys or deletes: what would go out. `None`: an ordinary click.
+fn before_it_goes(c: &mut Client, page_id: &str, node: u32) -> Result<Option<String>, RpcError> {
+    // The one element first: most clicks aren't sends, and the whole tree of a huge page costs (seconds before
+    // a header search per row was fixed: the click timed out before it was sent).
+    let d = c.call::<m::TreeDescribe>(&m::TreeDescribeParams {
+        page: page(page_id.to_string()),
+        target: pw_protocol::types::Target::Ref(pw_protocol::types::NodeRef(node)),
+    })?;
+    if !d.role.is_empty() && !goes_out(&d.role, &d.name) {
+        return Ok(None);
+    }
+    let tree = whole_tree(c, page_id)?;
+    let all = flat_nodes(&tree.nodes);
+    Ok(all
+        .iter()
+        .find(|n| n.node.0 == node)
+        .filter(|b| goes_out(&b.role, &b.name))
+        .map(|b| what_goes_out(&all, b, page_id, "this click")))
+}
+
+/// For Enter in a field (`field`, or the focused one) whose form has a button that sends: what would go out.
+fn before_enter(
+    c: &mut Client,
+    page_id: &str,
+    field: Option<u32>,
+) -> Result<Option<String>, RpcError> {
+    let tree = whole_tree(c, page_id)?;
+    let all = flat_nodes(&tree.nodes);
+    let Some(f) = all
+        .iter()
+        .find(|n| field.map_or(n.state.focused, |r| n.node.0 == r))
+        .filter(|n| n.form.is_some())
+    else {
+        return Ok(None);
+    };
+    Ok(all
+        .iter()
+        .find(|b| b.form == f.form && goes_out(&b.role, &b.name))
+        .map(|b| what_goes_out(&all, b, page_id, "Enter here")))
+}
+
+/// A page's answer to opening or loading it: `head`, then what `then` asks for (default its elements), so the
+/// model needn't call again to see it.
+fn with_page(
+    c: &mut Client,
+    head: String,
+    page_id: &str,
+    then: Option<&str>,
+    find: Option<&str>,
+) -> Result<String, RpcError> {
+    let then = then.unwrap_or(if find.is_some() { "read" } else { "view" });
+    let (then, words) = split_then(then);
+    let find = find.or(words);
+    Ok(match shown(c, page_id, then, find)? {
+        Some(s) => format!("{head}\n\n{s}"),
+        None => head,
+    })
+}
+
+/// An action's answer: `line`, then the page as `then` asks (`read` / `view`); by default what the action made
+/// appear, or when it loaded another page (all of whose elements are new: refs name one element for the tab's
+/// life) that page's elements. Saves the look that would otherwise follow.
+fn after_action(
+    c: &mut Client,
+    line: String,
+    page_id: &str,
+    then: Option<&str>,
+    navigated: bool,
+) -> Result<String, RpcError> {
+    if navigated {
+        forget_given(page_id);
+    }
+    let Some(t) = then.or(navigated.then_some("view")) else {
+        return Ok(format!("{line}{}", appeared(c, page_id)));
+    };
+    let (t, find) = split_then(t);
+    let mut s = match shown(c, page_id, t, find) {
+        Ok(Some(s)) => format!("{line}\n\n{s}"),
+        Ok(None) => line,
+        // The action is done: an error here would read as a failed click, and a send clicked again.
+        Err(e) => format!(
+            "{line}\n(done; the page could not be shown: {}. Look with {t}; don't do it again)",
+            e.message
+        ),
+    };
+    if navigated && t != "view" {
+        s.push_str("\n(another page now: refs from before it are gone; view gives its elements)");
+    }
+    Ok(s)
+}
+
+/// Whether an action left the page on another document, all of whose elements are new: the document its state
+/// is from against the one the agent's last view (its refs) came from; without such a view, whether the address
+/// changed. A route change within the page (`pushState`, a `#`) keeps the document, and its refs still act.
+fn new_document(c: &Client, page_id: &str, r: &m::ActionResult) -> bool {
+    let doc =
+        |s: &pw_protocol::types::StateToken| s.0.split('.').next().unwrap_or_default().to_string();
+    match c.last_view(page_id) {
+        Some(seen) => doc(&seen) != doc(&r.state),
+        None => r.effects.nav.is_some(),
+    }
+}
+
+/// A `then` the model gave, refused before anything is done with it.
+/// Scrolls the page down until two scrolls in a row find the end (a slow list gets a second look), and says how it
+/// went: how many scrolls, how many new items, and whether it stopped short.
+fn scroll_to_end(c: &mut Client, page_id: &str) -> Result<String, RpcError> {
+    let started = std::time::Instant::now();
+    let (mut times, mut items, mut ends) = (0, 0i64, 0);
+    let mut last = String::new();
+    while times < SCROLL_TO_END_TIMES && started.elapsed() < SCROLL_TO_END_FOR {
+        let r = c.call::<m::ActScroll>(&m::ActScrollParams {
+            page: page(page_id.to_string()),
+            target: None,
+            dx: 0.0,
+            dy: 100_000.0,
+            meta: CallMeta::default(),
+        })?;
+        times += 1;
+        last = r.effects.scrolled.unwrap_or_default();
+        items += last
+            .split("; ")
+            .find_map(|w| w.strip_suffix(" new items came")?.parse::<i64>().ok())
+            .unwrap_or(0);
+        if last.contains("at the end of the page") {
+            ends += 1;
+            if ends == 2 {
+                return Ok(format!(
+                    "scrolled to the end: {times} scrolls, {items} new items came"
+                ));
+            }
+        } else if last.contains("scrolls inside a box") {
+            return Ok(format!(
+                "scrolled {times} times, {items} new items came; then: {last}"
+            ));
+        } else {
+            ends = 0;
+        }
+    }
+    Ok(format!(
+        "stopped after {times} scrolls ({} s), {items} new items came; more may come: {last}",
+        started.elapsed().as_secs()
+    ))
+}
+
+fn check_then(then: Option<&str>) -> Result<(), RpcError> {
+    match then.map(split_then) {
+        None | Some(("view" | "read", _) | ("none", None)) => Ok(()),
+        Some(_) => Err(invalid(&format!(
+            "unknown `then`: `{}` (view, read or none; words after read / view keep the parts with them)",
+            then.unwrap_or_default()
+        ))),
+    }
+}
+
+/// `then` as what to show and the words to look for: `read Version` is a read of the parts with “Version”.
+fn split_then(then: &str) -> (&str, Option<&str>) {
+    let then = then.trim();
+    match then.split_once(char::is_whitespace) {
+        Some((mode, words)) if !words.trim().is_empty() => (mode, Some(words.trim())),
+        _ => (then, None),
+    }
+}
+
+/// The page as `then` asks: its elements (`view`), its content (`read`, only the parts with `find`'s words when
+/// given), or nothing (`none`).
+fn shown(
+    c: &mut Client,
+    page_id: &str,
+    then: &str,
+    find: Option<&str>,
+) -> Result<Option<String>, RpcError> {
+    check_then(Some(then))?;
+    Ok(Some(match then {
+        "none" => return Ok(None),
+        "view" => {
+            let tree = c.call::<m::TreeView>(&m::TreeViewParams {
+                now: look_now(),
+                page: page(page_id.to_string()),
+                // What `view` shows: a long list cut shorter here only brought a `view` turn after it.
+                budget_bytes: None,
+                since: None,
+                peek: false,
+                find: find.map(str::to_string),
+            })?;
+            match find {
+                // As the `view` tool says it: only the elements with the words, and no "last view" (it isn't one).
+                Some(words) if tree.nodes.is_empty() => format!(
+                    "no element has “{words}” in its name or heading (read with find looks in the page's text)"
+                ),
+                Some(words) => format!("elements with “{words}”:\n{}", render_tree(&tree)),
+                None => {
+                    c.set_last_view(page_id, tree.state.clone());
+                    render_tree(&tree)
+                }
+            }
+        }
+        "read" => {
+            let r = c.call::<m::TreeRead>(&m::TreeReadParams {
+                now: look_now(),
+                page: page(page_id.to_string()),
+                format: m::ReadFormat::Markdown,
+                max_bytes: Some(OPEN_READ_BUDGET),
+                find: find.map(str::to_string),
+            })?;
+            read_text(&r, find, PART_BY_READ)
+        }
+        _ => unreachable!("checked above"),
+    }))
+}
+
+/// What `then=read` (opening a page, or after an action) shows of its content: less than `read` alone, enough to
+/// decide. On real pages what an answer needed was at the top or came with `find`: 8 KB cost 29% more input with
+/// the same answers.
+const OPEN_READ_BUDGET: u64 = 4000;
+
+/// How to get a part of what a cut left out, for a page still open, and for one `read_pages` closed again.
+const PART_BY_READ: &str =
+    "Not in this part? read with find (words, or a heading) gets the part you need";
+const PART_BY_OPEN: &str =
+    "Not in this part? open_page with find (words, or a heading) gets the part you need";
+
+/// A read's answer: its text, and what it doesn't show — how much a cut left out and where that is, what `find`
+/// didn't find. `part`: how to get a part of the rest.
+fn read_text(r: &m::TreeReadResult, find: Option<&str>, part: &str) -> String {
+    let mut s = read_text_of(r, find, part);
+    if r.still_changing {
+        s.push_str(STILL_CHANGING);
+    }
+    s
+}
+
+/// `PUROWSER_MCP_LOOK_NOW=1`: every view and read (the `then` of actions too) looks at once, without waiting for a
+/// just-loaded page to settle (benchmarks compare the two).
+fn look_now() -> bool {
+    std::env::var("PUROWSER_MCP_LOOK_NOW").is_ok_and(|v| v == "1")
+}
+
+/// Said after a look at a page that was still filling itself in when the wait for it ended.
+const STILL_CHANGING: &str = "\n(the page had just loaded and was still changing: parts may still be coming; look again for them)";
+
+fn read_text_of(r: &m::TreeReadResult, find: Option<&str>, part: &str) -> String {
+    let size = |n: u64| {
+        if n < 1000 {
+            format!("{n} B")
+        } else {
+            format!("{} KB", (n + 500) / 1000)
+        }
+    };
+    let cut = |r: &m::TreeReadResult| {
+        r.blob
+            .as_ref()
+            .map(|b| (size(r.text.len() as u64), size(b.bytes)))
+    };
+    let (Some(found), Some(words)) = (&r.found, find) else {
+        let mut s = r.text.clone();
+        if let Some((shown, all)) = cut(r) {
+            s.push_str(&format!("\n[… cut at {shown} of {all}"));
+            if !r.outline.is_empty() {
+                s.push_str(&format!("; further on: {}", r.outline.join(" · ")));
+            }
+            s.push_str(&format!(". {part}]"));
+        }
+        return s;
+    };
+    if found.parts == 0 {
+        let mut s = format!("nothing on the page has “{words}”");
+        if !r.outline.is_empty() {
+            s.push_str(&format!("; its headings: {}", r.outline.join(" · ")));
+        }
+        s.push_str(" (other words, or a heading, may find it)");
+        return s;
+    }
+    let parts = format!(
+        "{} part{}",
+        found.parts,
+        if found.parts == 1 { "" } else { "s" }
+    );
+    let place = if found.whole_text {
+        " (in the page's menus, footer or sidebar, not its main content)"
+    } else {
+        ""
+    };
+    let mut s = if found.partial {
+        let nowhere = if found.missing.is_empty() {
+            String::new()
+        } else {
+            format!(" (“{}” is nowhere on it)", found.missing.join("”, “"))
+        };
+        format!(
+            "no part has all of “{words}”{nowhere}; the {parts} with the most of them{place}:\n\n"
+        )
+    } else {
+        format!("{parts} with “{words}”{place}:\n\n")
+    };
+    s.push_str(&r.text);
+    if let Some((shown, all)) = cut(r) {
+        s.push_str(&format!(
+            "\n[… cut at {shown} of {all}: more words narrow it]"
+        ));
+    }
+    s
+}
+
+fn page_line(p: &m::PageInfo) -> String {
+    format!(
+        "page {} — {} — {}{}{}",
+        p.page,
+        p.title,
+        p.url,
+        if p.asleep {
+            " (asleep: the next call wakes it)"
+        } else if p.loading {
+            " (loading)"
+        } else {
+            ""
+        },
+        readiness_note(p.readiness.as_ref()) + &refused_note(p)
+    )
+}
+
+/// What the site refused of a page: the page itself, or data requests of its own. What it shows then isn't what was
+/// asked for, and the page rarely says so.
+fn refused_note(p: &m::PageInfo) -> String {
+    let wait = p
+        .retry_after_s
+        .map(|s| format!(", it asks to wait {s} s"))
+        .unwrap_or_default();
+    match (p.status, p.refused) {
+        (Some(s @ (429 | 503)), _) => {
+            format!(" (the site refused this page: {s}{wait}; slow down before asking again)")
+        }
+        (_, Some(n)) => format!(
+            " (the site refused {n} of this page's own data request{}: what it shows may be missing; slow down, \
+             then reload)",
+            if n == 1 { "" } else { "s" }
+        ),
+        _ => String::new(),
+    }
+}
+
+/// " (not ready: still waiting for …)" when a load was handed over before its content showed; and when a page
+/// that came with its text was handed over while its own site's data requests were still in flight.
+fn readiness_note(r: Option<&m::Readiness>) -> String {
+    match r {
+        Some(r) if !r.ready => format!(
+            " (not ready after {} ms: still waiting for {})",
+            r.ms,
+            r.waiting_for.as_deref().unwrap_or("the page")
+        ),
+        Some(m::Readiness {
+            in_flight: Some(n), ..
+        }) => format!(
+            " ({n} data request{} of this site still in flight: more may arrive)",
+            if *n == 1 { "" } else { "s" }
+        ),
+        _ => String::new(),
+    }
+}
+
+fn action_line(verb: &str, r: &m::ActionResult) -> String {
+    let mut s = verb.to_string();
+    if let Some(n) = r.resolved {
+        s.push_str(&format!(" [{}]", n.0));
+    }
+    if !r.trusted {
+        s.push_str(" (script)");
+    }
+    if let Some(url) = &r.effects.nav {
+        s.push_str(&format!("; navigated to {url}"));
+    }
+    for d in &r.effects.dialogs {
+        hint(Hint::Needs("dialogs"));
+        s.push_str(&format!(
+            "; dialog open ({d}) — answer it with the dialog tool"
+        ));
+    }
+    for n in &r.applied_notes {
+        s.push_str(&format!(
+            "; note {} applied (waited {} ms)",
+            n.id, n.waited_ms
+        ));
+    }
+    if !r.effects.pages.is_empty() {
+        let pages: Vec<&str> = r.effects.pages.iter().map(|p| p.0.as_str()).collect();
+        s.push_str(&format!("; opened {}", pages.join(", ")));
+    }
+    for i in &r.effects.images {
+        s.push_str(&format!("; the page shows a new image: {i}"));
+    }
+    for said in &r.effects.said {
+        s.push_str(&format!("; new in {said}"));
+    }
+    if r.effects.file_chooser {
+        hint(Hint::Needs("files"));
+        let on = r
+            .resolved
+            .map(|n| format!(" [{}]", n.0))
+            .unwrap_or_default();
+        s.push_str(&format!(
+            "; it opened a file chooser (cancelled): give the files with upload on the same element{on}"
+        ));
+    }
+    for ui in &r.effects.blocked_ui {
+        if ui.starts_with("a copy to the clipboard") {
+            s.push_str("; the page copied something to the clipboard: kept off the user's clipboard (read it from the page instead)");
+        } else {
+            s.push_str(&format!(
+                "; it opened {ui}, closed since it would show on the user's screen: set the value with select or type"
+            ));
+        }
+    }
+    s
+}
+
+/// After a paste or an upload: whether the page shows what it was given, so the model knows instead of guessing
+/// (a site that took the file shows its preview; one that didn't shows nothing new).
+fn attach_line(verb: &str, r: &m::ActionResult, page_id: &str, what: Option<String>) -> String {
+    let mut line = action_line(verb, r);
+    if !r.effects.files.is_empty() {
+        line.push_str(&format!(
+            "; the file input holds {}",
+            r.effects.files.join(", ")
+        ));
+    }
+    if r.effects.images.is_empty() && !r.effects.files.is_empty() {
+        line.push_str(" (the page shows no image of it: not every site previews files)");
+    } else if r.effects.images.is_empty() {
+        line.push_str(
+            "; no new image came up on the page: it may not have taken it here. Look (view, or screenshot) \
+             before sending; a button that opens a file chooser (`upload here` in view) takes files with upload",
+        );
+    } else {
+        ATTACHED
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(page_id.to_string(), r.effects.images.clone());
+    }
+    if let Some(w) = what {
+        PASTED
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(page_id.to_string(), w);
+    }
+    line
+}
+
+fn quote(s: &str) -> String {
+    serde_json::to_string(s).unwrap_or_default()
+}
+
+/// What a page shows that only an optional group's tools handle, as hints that turn the group on: a password field
+/// or a code to enter (`credentials`), a file field (`files`).
+fn note_needs(nodes: &[&m::Node], challenge: Option<&m::Challenge>) {
+    for n in nodes {
+        if n.ops.iter().any(|o| o == "secret") {
+            hint(Hint::Needs("credentials"));
+        }
+        if n.ops.iter().any(|o| o == "upload") {
+            hint(Hint::Needs("files"));
+        }
+    }
+    // A code to enter, or a check only the user can pass (ask_user_help).
+    if challenge.is_some_and(|c| c.kind == "two_factor" || c.handler.is_none()) {
+        hint(Hint::Needs("credentials"));
+    }
+}
+
+pub fn render_tree(t: &m::TreeViewResult) -> String {
+    let mut shown = flat_nodes(&t.nodes);
+    if let Some(d) = &t.delta {
+        shown.extend(d.upserted.iter());
+    }
+    note_needs(&shown, t.challenge.as_ref());
+    if let Some(d) = &t.delta {
+        return render_delta(t, d);
+    }
+    let mut lines = vec![format!("state {}", t.state)];
+    if t.still_changing {
+        lines.push(STILL_CHANGING.trim().to_string());
+    }
+    if let Some(c) = &t.challenge {
+        let what = match c.provider.as_deref() {
+            Some(p) => format!("a {} check ({p})", c.kind.replace('_', " ")),
+            None => format!("a {} check", c.kind.replace('_', " ")),
+        };
+        lines.push(match &c.handler {
+            Some(h) => format!(
+                "⚠ {what} on this page is with the challenge handler `{h}`: wait until it is done"
+            ),
+            None => format!(
+                "⚠ {what} on this page: don't try to solve it; ask the user (ask_user_help), or stop the task here"
+            ),
+        });
+    }
+    let ctx = Ctx::for_nodes(&t.nodes);
+    if !ctx.legend.is_empty() {
+        let mut keys: Vec<(&String, &String)> = ctx.legend.iter().collect();
+        keys.sort_by(|a, b| a.1.len().cmp(&b.1.len()).then(a.1.cmp(b.1)));
+        let defs: Vec<String> = keys
+            .iter()
+            .map(|(d, k)| format!("{k} = {}", quote(d)))
+            .collect();
+        lines.push(format!("descriptions: {}", defs.join(", ")));
+    }
+    // Grouped by where they are on the page (a line when that changes) when that is shorter than
+    // flagging each node that is off screen.
+    let off = t.nodes.iter().filter(|n| !n.state.in_viewport).count();
+    let changes = 1 + t
+        .nodes
+        .windows(2)
+        .filter(|w| place_of(&w[0]) != place_of(&w[1]))
+        .count();
+    let group = off > 0 && off * " (offscreen)".len() > changes * Place::On.line().len();
+    let mut place = None;
+    let mut heading = None;
+    let gaps: std::collections::HashMap<u32, u32> =
+        t.gaps.iter().map(|g| (g.before.0, g.left_out)).collect();
+    for n in &t.nodes {
+        if group && Some(place_of(n)) != place {
+            place = Some(place_of(n));
+            lines.push(place_of(n).line().into());
+            // The section heading again under the new group.
+            heading = None;
+        }
+        // Group nodes under their section heading: one line per heading change, not per node.
+        if n.heading != heading {
+            heading = n.heading;
+            if let Some(h) = n.heading.and_then(|i| t.headings.get(i as usize)) {
+                lines.push(format!("## {h}"));
+            }
+        }
+        // A hole in what's listed (the budget kept what's on screen): the elements in between aren't gone.
+        if let Some(k) = gaps.get(&n.node.0) {
+            lines.push(format!("… {k} more here"));
+        }
+        render_node(n, &ctx, place, &mut lines);
+    }
+    if !t.notes.is_empty() {
+        lines.push("your notes for this page:".into());
+        lines.extend(t.notes.iter().map(|n| format!("  {}", note_line(n))));
+    }
+    if t.truncated {
+        let under = if t.outline.is_empty() {
+            String::new()
+        } else {
+            format!(" (under: {})", t.outline.join(" · "))
+        };
+        let holes = if t.gaps.is_empty() {
+            ""
+        } else {
+            " (“… N more here” marks where some were left out)"
+        };
+        lines.push(format!(
+            "… more elements past the budget{under}{holes}: view with find (words, or a heading) gives the ones \
+             you need"
+        ));
+    }
+    lines.join("\n")
+}
+
+/// One line per note: `n3 pacing click [button "Buy"] rule {…} (rate_limited) @ origin example.com`.
+fn note_line(n: &pw_protocol::notes::Note) -> String {
+    let enum_text = |v: Value| v.as_str().map(str::to_owned).unwrap_or_default();
+    let mut s = format!(
+        "{} {}",
+        n.id,
+        enum_text(serde_json::to_value(n.spec.kind).unwrap_or_default())
+    );
+    if let Some(a) = n.spec.action {
+        s.push_str(&format!(
+            " {}",
+            enum_text(serde_json::to_value(a).unwrap_or_default())
+        ));
+    }
+    if let Some(t) = &n.spec.target {
+        s.push_str(&format!(
+            " target {}",
+            serde_json::to_string(t).unwrap_or_default()
+        ));
+    }
+    let rule = serde_json::to_string(&n.spec.rule).unwrap_or_default();
+    if rule != "{}" {
+        s.push_str(&format!(" rule {rule}"));
+    }
+    s.push_str(&format!(
+        " ({}) scope {}",
+        enum_text(serde_json::to_value(n.spec.reason).unwrap_or_default()),
+        serde_json::to_string(&n.spec.scope).unwrap_or_default()
+    ));
+    s
+}
+
+fn render_delta(t: &m::TreeViewResult, d: &pw_protocol::delta::TreeDelta) -> String {
+    if d.is_empty() {
+        return format!("state {} — no changes since your last view", t.state);
+    }
+    let mut lines = vec![format!("state {} — changes since your last view", t.state)];
+    if !d.removed.is_empty() {
+        let gone: Vec<String> = d.removed.iter().map(|r| format!("[{}]", r.0)).collect();
+        lines.push(format!("removed: {}", gone.join(" ")));
+    }
+    let (moved, changed): (Vec<&m::Node>, Vec<&m::Node>) =
+        d.upserted.iter().partition(|n| d.moved.contains(&n.node));
+    if !changed.is_empty() {
+        lines.push("new or changed:".into());
+        for n in changed {
+            render_node(n, &Ctx::default(), None, &mut lines);
+        }
+    }
+    if !moved.is_empty() {
+        let refs: Vec<String> = moved.iter().map(|n| format!("[{}]", n.node.0)).collect();
+        lines.push(format!("moved, otherwise the same: {}", refs.join(" ")));
+    }
+    if d.order.is_some() {
+        lines
+            .push("(elements were reordered; call view without changes for the full order)".into());
+    }
+    lines.join("\n")
+}
+
+/// Where a node is: above the screen, on it, or below it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Place {
+    Above,
+    On,
+    Below,
+}
+
+impl Place {
+    fn line(self) -> &'static str {
+        match self {
+            Place::Above => "— above the screen —",
+            Place::On => "— on screen —",
+            Place::Below => "— below the screen —",
+        }
+    }
+}
+
+fn place_of(n: &m::Node) -> Place {
+    if n.state.in_viewport {
+        Place::On
+    } else if n.bounds[1] < 0.0 {
+        Place::Above
+    } else {
+        Place::Below
+    }
+}
+
+/// What a whole view's rendering shares: short keys for descriptions many elements repeat word for word ("External
+/// link (opens in new tab)").
+#[derive(Default)]
+struct Ctx {
+    legend: std::collections::HashMap<String, String>,
+    /// Items (`within` targets) whose name is just the names of what is in them, in order.
+    named_by_kids: std::collections::HashSet<u32>,
+    /// Items that hold one element and say nothing of their own (no name past it, nothing to do on them): their
+    /// line and the element's "in" tell nothing (a list of links, one per item), so both are left out.
+    lone_items: std::collections::HashSet<u32>,
+}
+
+impl Ctx {
+    fn for_nodes(nodes: &[m::Node]) -> Self {
+        fn walk<'a>(ns: &'a [m::Node], counts: &mut std::collections::HashMap<&'a str, usize>) {
+            for n in ns {
+                if let Some(d) = shown_description(n) {
+                    *counts.entry(d).or_default() += 1;
+                }
+                walk(&n.kids, counts);
+            }
+        }
+        let mut counts = std::collections::HashMap::new();
+        walk(nodes, &mut counts);
+        // Worth a key: said at least three times, and longer than its key.
+        let mut repeated: Vec<&str> = counts
+            .into_iter()
+            .filter(|(d, c)| *c >= 3 && d.len() > 8)
+            .map(|(d, _)| d)
+            .collect();
+        repeated.sort();
+        // What each item holds, in order, to tell which items' names only repeat it.
+        fn gather<'a>(ns: &'a [m::Node], all: &mut Vec<&'a m::Node>) {
+            for n in ns {
+                all.push(n);
+                gather(&n.kids, all);
+            }
+        }
+        let mut all = Vec::new();
+        gather(nodes, &mut all);
+        let mut inside: std::collections::HashMap<u32, Vec<&str>> =
+            std::collections::HashMap::new();
+        for n in &all {
+            if let Some(w) = n.within {
+                inside.entry(w).or_default().push(&n.name);
+            }
+        }
+        let words = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
+        let named_by_kids: std::collections::HashSet<u32> = all
+            .iter()
+            .filter(|n| {
+                inside.get(&n.node.0).is_some_and(|names| {
+                    let own = words(&n.name);
+                    !own.is_empty() && own == words(&names.join(" "))
+                })
+            })
+            .map(|n| n.node.0)
+            .collect();
+        let lone_items = all
+            .iter()
+            .filter(|n| {
+                inside.get(&n.node.0).is_some_and(|kids| kids.len() == 1)
+                    && (n.name.trim().is_empty() || named_by_kids.contains(&n.node.0))
+                    && n.ops.is_empty()
+                    && n.notes.is_empty()
+            })
+            .map(|n| n.node.0)
+            .collect();
+        Self {
+            lone_items,
+            legend: repeated
+                .into_iter()
+                .enumerate()
+                .map(|(i, d)| (d.to_owned(), format!("d{}", i + 1)))
+                .collect(),
+            named_by_kids,
+        }
+    }
+}
+
+/// A node's description unless its name already says it.
+fn shown_description(n: &m::Node) -> Option<&str> {
+    let d = n.description.as_deref()?.trim();
+    (!d.is_empty() && !n.name.to_lowercase().contains(&d.to_lowercase())).then_some(d)
+}
+
+/// Text fields: being editable is what they are; only one that isn't says so.
+fn text_field(n: &m::Node) -> bool {
+    matches!(n.role.as_str(), "textbox" | "searchbox")
+}
+
+fn render_node(n: &m::Node, ctx: &Ctx, place: Option<Place>, lines: &mut Vec<String>) {
+    if ctx.lone_items.contains(&n.node.0) {
+        for k in &n.kids {
+            render_node(k, ctx, place, lines);
+        }
+        return;
+    }
+    let editable = n.ops.iter().any(|o| o == "fill");
+    // An unnamed element shows no empty quotes.
+    let mut s = if ctx.named_by_kids.contains(&n.node.0) || n.name.is_empty() {
+        format!("[{}] {}", n.node.0, n.role)
+    } else {
+        format!("[{}] {} {}", n.node.0, n.role, quote(&n.name))
+    };
+    if let Some(v) = &n.value {
+        // An empty field shows no value.
+        if !(v.is_empty() && editable) {
+            s.push_str(&format!(" value={}", quote(v)));
+        }
+    }
+    if let Some(u) = &n.url {
+        s.push_str(&format!(" → {u}"));
+    }
+    if !n.options.is_empty() {
+        let shown: Vec<String> = n.options.iter().map(|o| quote(o)).collect();
+        let more = n
+            .option_count
+            .map(|c| format!(", … ({c} in all)"))
+            .unwrap_or_default();
+        s.push_str(&format!(" options {}{more}", shown.join(", ")));
+    }
+    if let Some(w) = n.within.filter(|w| !ctx.lone_items.contains(w)) {
+        s.push_str(&format!(" · in [{w}]"));
+    }
+    let st = &n.state;
+    let mut flags = Vec::new();
+    if !st.enabled {
+        flags.push("disabled");
+    }
+    if st.focused {
+        flags.push("focused");
+    }
+    if st.checked == Some(true) {
+        flags.push("checked");
+    }
+    if st.obscured == Some(true) {
+        flags.push("obscured");
+    }
+    // Within a group of lines (`place`) only a node elsewhere says where it is.
+    match place {
+        Some(p) if p != place_of(n) && st.in_viewport => flags.push("on screen"),
+        Some(p) if p != place_of(n) => flags.push("offscreen"),
+        None if !st.in_viewport => flags.push("offscreen"),
+        _ => {}
+    }
+    if editable && !text_field(n) {
+        flags.push("editable");
+    }
+    if n.ops.iter().any(|o| o == "upload") {
+        flags.push("upload here");
+    }
+    if !editable && text_field(n) {
+        flags.push("read-only");
+    }
+    if !flags.is_empty() {
+        s.push_str(&format!(" ({})", flags.join(", ")));
+    }
+    if let Some(d) = shown_description(n) {
+        match ctx.legend.get(d) {
+            Some(key) => s.push_str(&format!(" — {key}")),
+            None => s.push_str(&format!(" — {}", quote(d))),
+        }
+    }
+    if let Some(f) = &n.form {
+        s.push_str(&format!(" · form {}", quote(f)));
+    }
+    if let Some(r) = &n.region {
+        s.push_str(&format!(" · {r}"));
+    }
+    if !n.notes.is_empty() {
+        s.push_str(&format!(" · your note {}", n.notes.join(", ")));
+    }
+    lines.push(s);
+    for k in &n.kids {
+        render_node(k, ctx, place, lines);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tool_schemas_are_objects() {
+        for t in tools() {
+            assert_eq!(t["inputSchema"]["type"], "object", "{}", t["name"]);
+            assert!(t["inputSchema"].get("$defs").is_none(), "{}", t["name"]);
+        }
+        let click = tools().into_iter().find(|t| t["name"] == "click").unwrap();
+        assert!(click["inputSchema"]["properties"].get("ref").is_some());
+    }
+
+    #[test]
+    fn tool_definitions_have_no_cdp_vocabulary() {
+        let text = serde_json::to_string(&tools()).unwrap();
+        for w in [
+            "CDP",
+            "DevTools",
+            "devtools",
+            "Inspector",
+            "inspector",
+            "Runtime.",
+            "DOM.",
+            "Target.",
+            "Page.",
+        ] {
+            assert!(!text.contains(w), "`{w}` in the MCP tool definitions");
+        }
+    }
+
+    #[test]
+    fn initialize_negotiates_version() {
+        assert_eq!(
+            initialize(&json!({"protocolVersion": "2024-11-05"}), false)["protocolVersion"],
+            "2024-11-05"
+        );
+        assert_eq!(
+            initialize(&json!({"protocolVersion": "1999-01-01"}), false)["protocolVersion"],
+            MCP_VERSIONS[0]
+        );
+    }
+
+    #[test]
+    fn unreachable_browser_is_a_tool_error_not_a_crash() {
+        let client = Client::new(std::path::PathBuf::from("/nonexistent/pw.sock"), "t");
+        let input = concat!(
+            r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}"#,
+            "\n",
+            r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
+            "\n",
+            r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"list_pages","arguments":{}}}"#,
+            "\n",
+            r#"{"jsonrpc":"2.0","id":3,"method":"nope"}"#,
+            "\n"
+        );
+        let mut out = Vec::new();
+        serve(input.as_bytes(), &mut out, client).unwrap();
+        let replies: Vec<Value> = String::from_utf8(out)
+            .unwrap()
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        assert_eq!(replies.len(), 3, "notifications get no reply");
+        // Tool calls run in parallel: answers come as they end, matched by id.
+        let reply = |id: i64| replies.iter().find(|r| r["id"] == id).unwrap();
+        assert_eq!(reply(2)["result"]["isError"], true);
+        assert!(
+            reply(2)["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("Allow Agent Control")
+        );
+        assert_eq!(reply(3)["error"]["code"], -32601);
+    }
+
+    #[test]
+    fn tree_renders_compactly() {
+        let tree: m::TreeViewResult = serde_json::from_value(json!({
+            "state": "s:1", "truncated": true, "headings": ["Find"],
+            "nodes": [{"ref": 6, "role": "combobox", "name": "Search", "value": "", "box": [0,0,1,1],
+                       "ops": ["click", "fill"], "state": {"enabled": true, "visible": true, "in_viewport": true,
+                       "focused": true, "obscured": false}, "heading": 0, "form": "search", "region": "header"},
+                      {"ref": 7, "role": "button", "name": "Go", "box": [0,0,1,1], "ops": ["click"],
+                       "state": {"enabled": true, "visible": true, "in_viewport": true, "focused": false},
+                       "heading": 0, "description": "Runs the search"}]
+        }))
+        .unwrap();
+        let text = render_tree(&tree);
+        let want =
+            "## Find\n[6] combobox \"Search\" (focused, editable) · form \"search\" · header\n[7]";
+        assert!(text.contains(want), "{text}");
+        assert!(
+            text.contains(r#"[7] button "Go" — "Runs the search""#),
+            "{text}"
+        );
+        assert_eq!(text.matches("## Find").count(), 1);
+        assert!(text.ends_with("view with find (words, or a heading) gives the ones you need"));
+        assert!(!text.contains("screen —"), "all on screen: no groups");
+    }
+
+    /// An item that holds one link and says nothing else (a list of links, one per item) leaves out its line and the
+    /// link's "in"; an item with two elements, or one with its own words, keeps both.
+    #[test]
+    fn lone_items_say_nothing() {
+        let n = |r: u32, role: &str, name: &str, within: Option<u32>| {
+            let mut v = json!({"ref": r, "role": role, "name": name, "box": [0, 0, 1, 1], "ops": [],
+                "state": {"enabled": true, "visible": true, "in_viewport": true, "focused": false}});
+            if role != "listitem" {
+                v["ops"] = json!(["click"]);
+            }
+            if let Some(w) = within {
+                v["within"] = json!(w);
+            }
+            v
+        };
+        let tree: m::TreeViewResult = serde_json::from_value(json!({
+            "state": "s:1", "truncated": false, "headings": [],
+            "nodes": [n(1, "listitem", "", None), n(2, "link", "Alone", Some(1)),
+                      n(3, "listitem", "", None), n(4, "link", "Open", Some(3)), n(5, "button", "Delete", Some(3)),
+                      n(6, "listitem", "Price 4 EUR", None), n(7, "link", "Book", Some(6))]
+        }))
+        .unwrap();
+        let text = render_tree(&tree);
+        assert!(
+            text.contains("s:1\n[2] link \"Alone\"\n[3] listitem\n"),
+            "{text}"
+        );
+        assert!(text.contains("[5] button \"Delete\" · in [3]"), "{text}");
+        assert!(
+            text.contains("[6] listitem \"Price 4 EUR\"\n[7] link \"Book\" · in [6]"),
+            "{text}"
+        );
+    }
+
+    /// A drop-down list shows its choices (and how many when cut), so it is set without being opened.
+    #[test]
+    fn a_list_shows_its_options() {
+        let tree: m::TreeViewResult = serde_json::from_value(json!({
+            "state": "s:1", "truncated": false, "headings": [],
+            "nodes": [{"ref": 4, "role": "combobox", "name": "Version", "value": "2.1", "box": [0, 0, 1, 1],
+                "ops": ["select"], "state": {"enabled": true, "visible": true, "in_viewport": true, "focused": false},
+                "options": ["2.1", "2.0"], "option_count": 12}]
+        }))
+        .unwrap();
+        let text = render_tree(&tree);
+        assert!(
+            text.contains(
+                "[4] combobox \"Version\" value=\"2.1\" options \"2.1\", \"2.0\", … (12 in all)"
+            ),
+            "{text}"
+        );
+    }
+
+    /// `then` takes words after `read` / `view`: what to show and what to look for.
+    #[test]
+    fn then_carries_find_words() {
+        assert_eq!(split_then("read"), ("read", None));
+        assert_eq!(split_then(" read  Version 2 "), ("read", Some("Version 2")));
+        assert_eq!(split_then("view cli"), ("view", Some("cli")));
+        assert!(check_then(Some("read Version")).is_ok());
+        assert!(check_then(Some("none of it")).is_err());
+        assert!(check_then(Some("look")).is_err());
+    }
+
+    /// A workflow's result as asked for: only the named fields of its items, lists cut to `limit` with the rest
+    /// counted; objects without any of the fields (a wrapper) keep their lists.
+    #[test]
+    fn a_workflow_result_keeps_the_asked_fields() {
+        let v = json!({"user": "a", "posts": [
+            {"title": "One", "url": "/1", "body": "long"},
+            {"title": "Two", "url": "/2", "body": "long"},
+            {"title": "Three", "url": "/3", "body": "long"}]});
+        let fields = vec!["title".to_string(), "url".to_string()];
+        let out = select_fields(v, Some(&fields), Some(2));
+        assert_eq!(
+            out,
+            json!({"user": "a", "posts": [{"title": "One", "url": "/1"}, {"title": "Two", "url": "/2"}, "… 1 more"]})
+        );
+    }
+
+    /// A list cut in the middle by the budget (its columns: the next one's top on screen, the first one's lower
+    /// items below) says so where the hole is, not only at the end.
+    #[test]
+    fn a_hole_in_a_view_is_marked_where_it_is() {
+        let link = |r: u32, name: &str| {
+            json!({"ref": r, "role": "link", "name": name, "box": [0, 0, 1, 1], "ops": ["click"],
+                   "state": {"enabled": true, "visible": true, "in_viewport": true, "focused": false}})
+        };
+        let tree: m::TreeViewResult = serde_json::from_value(json!({
+            "state": "s:1", "truncated": true, "headings": [],
+            "nodes": [link(1, "First"), link(2, "Second"), link(9, "Ninth")],
+            "gaps": [{"before": 9, "left_out": 6}]
+        }))
+        .unwrap();
+        let text = render_tree(&tree);
+        assert!(
+            text.contains("[2] link \"Second\"\n… 6 more here\n[9]"),
+            "{text}"
+        );
+    }
+
+    /// A group turned on mid-task adds its tools at the end: what the list was stays its start (only the last
+    /// entry, `more_tools` and its list of what is off, changes), so a provider's cache of it holds.
+    #[test]
+    fn a_group_coming_on_keeps_the_list_start() {
+        let names = |g: &ToolGroups| -> Vec<String> {
+            tools_in(g)
+                .iter()
+                .map(|t| t["name"].as_str().unwrap().to_string())
+                .collect()
+        };
+        let mut g = ToolGroups::default();
+        let before = names(&g);
+        assert_eq!(before.last().map(String::as_str), Some(MORE_TOOLS));
+        assert!(g.add("research") && !g.add("research"));
+        let after = names(&g);
+        assert_eq!(after[..before.len() - 1], before[..before.len() - 1]);
+        assert!(after.contains(&"read_pages".to_string()));
+        assert_eq!(after.last().map(String::as_str), Some(MORE_TOOLS));
+    }
+
+    /// The same details in fewer characters: where elements are as group lines, not a flag per line; a description
+    /// repeated word for word as a key; one the name already says left out; text fields' editability implied.
+    #[test]
+    fn tree_groups_and_shortens() {
+        let node = |r: u32, role: &str, name: &str, y: f64, on: bool, extra: Value| {
+            let mut n = json!({"ref": r, "role": role, "name": name, "box": [0, y, 10, 10], "ops": ["click"],
+                "state": {"enabled": true, "visible": true, "in_viewport": on, "focused": false}});
+            for (k, v) in extra.as_object().unwrap() {
+                n[k] = v.clone();
+            }
+            n
+        };
+        let ext = json!({"description": "External link (opens in new tab)"});
+        let tree: m::TreeViewResult = serde_json::from_value(json!({
+            "state": "s:1", "truncated": false, "headings": [],
+            "nodes": [
+                node(1, "link", "Top", -500.0, false, json!({})),
+                node(2, "textbox", "Name", 10.0, true, json!({"value": "", "ops": ["click", "fill"]})),
+                node(3, "textbox", "Code", 20.0, true, json!({"value": "x1"})),
+                node(4, "link", "A", 900.0, false, ext.clone()),
+                node(5, "link", "B", 950.0, false, ext.clone()),
+                node(6, "link", "C", 990.0, false, ext),
+                node(7, "link", ".github, (Directory)", 999.0, false, json!({"description": ".github"})),
+                node(8, "listitem", "Item\n x", 1000.0, false, json!({"ops": []})),
+                node(9, "link", "Item", 1000.0, false, json!({"within": 8})),
+                node(10, "button", "x", 1000.0, false, json!({"within": 8})),
+                node(11, "listitem", "Other", 1010.0, false, json!({"ops": []})),
+                node(12, "link", "Different", 1010.0, false, json!({"within": 11})),
+            ]
+        }))
+        .unwrap();
+        let text = render_tree(&tree);
+        assert!(
+            text.contains("descriptions: d1 = \"External link (opens in new tab)\""),
+            "{text}"
+        );
+        assert!(
+            text.contains("— above the screen —\n[1] link \"Top\"\n— on screen —"),
+            "{text}"
+        );
+        assert!(
+            text.contains("[2] textbox \"Name\"\n"),
+            "empty and editable: {text}"
+        );
+        assert!(
+            text.contains("[3] textbox \"Code\" value=\"x1\" (read-only)"),
+            "{text}"
+        );
+        assert!(
+            text.contains("— below the screen —\n[4] link \"A\" — d1\n"),
+            "{text}"
+        );
+        assert!(
+            text.contains("[7] link \".github, (Directory)\"\n") || text.ends_with("(Directory)\""),
+            "{text}"
+        );
+        assert!(!text.contains("offscreen"), "{text}");
+        // An item named only by what is in it leaves the name to those lines; any other keeps it.
+        assert!(
+            text.contains("[8] listitem\n[9] link \"Item\" · in [8]"),
+            "{text}"
+        );
+        assert!(text.contains("[11] listitem \"Other\"\n"), "{text}");
+    }
+
+    #[test]
+    fn schemas_carry_no_generator_noise() {
+        #[derive(Deserialize, JsonSchema)]
+        #[allow(dead_code)]
+        struct Probe {
+            /// How to show it.
+            #[serde(default)]
+            format: Option<String>,
+            /// How many.
+            #[serde(default)]
+            count: Option<u32>,
+            #[serde(default)]
+            on: bool,
+            #[serde(default)]
+            names: Vec<String>,
+            #[serde(flatten)]
+            target: TargetArgs,
+        }
+        let s = schema_of::<Probe>();
+        let text = s.to_string();
+        assert!(s.get("description").is_none(), "{text}");
+        assert!(
+            !text.contains("uint32") && !text.contains("\"minimum\""),
+            "{text}"
+        );
+        assert!(!text.contains("\"default\""), "{text}");
+        // A field named like a keyword stays, with its own schema.
+        assert_eq!(
+            s["properties"]["format"]["description"], "How to show it.",
+            "{text}"
+        );
+        // An optional field without its `null`: leaving it out says the same.
+        assert_eq!(s["properties"]["count"]["type"], json!("integer"), "{text}");
+        assert!(!text.contains("\"null\""), "{text}");
+        assert!(s["properties"]["ref"].is_object(), "{text}");
+    }
+
+    #[test]
+    fn speculative_workflows_exist_only_when_the_server_was_started_with_them() {
+        let names = |g: &ToolGroups| -> Vec<String> {
+            tools_in(g)
+                .iter()
+                .map(|t| t["name"].as_str().unwrap().to_string())
+                .collect()
+        };
+        let has = |list: &[String], n: &str| list.iter().any(|x| x == n);
+        // Without: not listed, not named anywhere a model reads, not reachable through groups.
+        let plain = names(&ToolGroups::default());
+        assert!(
+            !has(&plain, "spawn_workflow") && !has(&plain, "background_run"),
+            "{plain:?}"
+        );
+        assert!(has(&plain, "read_pages"), "read_pages is a core tool");
+        // `find` words that differ only in case are one search.
+        let words = OneOrMany::Many(vec![
+            "Born".into(),
+            "born".into(),
+            " ".into(),
+            "Died".into(),
+        ]);
+        assert_eq!(words.words(), ["Born", "Died"]);
+        let page = |unique: &str| {
+            Some(Ok(format!(
+                "Books to Scrape\n\n# {unique}\n| Tax | £0.00 |\nFooter text"
+            )))
+        };
+        let mut texts = vec![
+            page("One"),
+            page("Two"),
+            Some(Err(RpcError::new(pw_protocol::ErrorKind::Timeout, "x"))),
+            page("Three"),
+        ];
+        shared_lines_once(&mut texts);
+        let text = |i: usize| texts[i].as_ref().unwrap().as_ref().unwrap().clone();
+        assert!(
+            text(0).contains("Books to Scrape") && text(0).contains("Footer text"),
+            "the first keeps them"
+        );
+        assert_eq!(
+            text(1),
+            "(3 lines the first page shows too are left out)\n\n# Two"
+        );
+        assert_eq!(
+            text(3),
+            "(3 lines the first page shows too are left out)\n\n# Three"
+        );
+        let all = names(&ToolGroups::parse("all").unwrap());
+        assert!(
+            !has(&all, "spawn_workflow"),
+            "`--tools all` doesn't bring them"
+        );
+        assert!(ToolGroups::parse("core,speculative").is_err());
+        let mut g = ToolGroups::default();
+        let (r, changed) = more_tools(&mut g, &json!({"enable": ["speculative"]}));
+        assert!(!changed && r["isError"] == true, "{r}");
+        for groups in [ToolGroups::default(), ToolGroups::parse("all").unwrap()] {
+            let text = serde_json::to_string(&tools_in(&groups)).unwrap();
+            assert!(
+                !text.contains("spawn_workflow") && !text.contains("background_run"),
+                "{text}"
+            );
+        }
+        let said = |on: bool| {
+            initialize(&json!({}), on)["instructions"]
+                .as_str()
+                .unwrap()
+                .to_string()
+        };
+        assert!(!said(false).contains("spawn_workflow") && said(true).contains("spawn_workflow"));
+        // With: listed from the start, right after the core tools (a list that changes later costs the conversation).
+        let on = names(&ToolGroups::default().with_speculative());
+        let at = |n: &str| on.iter().position(|x| x == n).unwrap();
+        assert!(
+            at("read_pages") < at("spawn_workflow") && at("spawn_workflow") < at("background_run")
+        );
+        assert_eq!(on.last().map(String::as_str), Some(MORE_TOOLS));
+        assert_eq!(on.len(), plain.len() + 2);
+    }
+
+    #[test]
+    fn every_tool_is_in_one_group() {
+        for t in TOOLS {
+            let n = GROUPS
+                .iter()
+                .filter(|(_, _, tools)| tools.contains(&t.name))
+                .count()
+                + usize::from(SPECULATIVE_TOOLS.contains(&t.name));
+            assert_eq!(n, 1, "{} is in {n} groups", t.name);
+        }
+        let listed: usize = GROUPS
+            .iter()
+            .map(|(_, _, tools)| tools.len())
+            .sum::<usize>()
+            + SPECULATIVE_TOOLS.len();
+        assert_eq!(
+            listed,
+            TOOLS.len(),
+            "a group names a tool that doesn't exist"
+        );
+    }
+
+    #[test]
+    fn groups_turn_on_and_say_what_came() {
+        let mut g = ToolGroups::default();
+        let names = |g: &ToolGroups| -> Vec<String> {
+            tools_in(g)
+                .iter()
+                .map(|t| t["name"].as_str().unwrap().to_string())
+                .collect()
+        };
+        let start = names(&g);
+        assert!(start.contains(&"click".to_string()) && start.contains(&MORE_TOOLS.to_string()));
+        assert!(!start.contains(&"run_workflow".to_string()));
+        let (r, changed) = more_tools(&mut g, &json!({"enable": ["workflows"]}));
+        assert!(changed, "{r}");
+        assert!(
+            r["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("run_workflow"),
+            "{r}"
+        );
+        assert!(names(&g).contains(&"run_workflow".to_string()));
+        let (_, again) = more_tools(&mut g, &json!({"enable": ["workflows"]}));
+        assert!(!again);
+        let (r, _) = more_tools(&mut g, &json!({"enable": ["nope"]}));
+        assert_eq!(r["isError"], true);
+        let all = ToolGroups::parse("all").unwrap();
+        assert!(!names(&all).contains(&MORE_TOOLS.to_string()));
+        // Every tool but the two that only come with speculative workflows.
+        assert_eq!(names(&all).len(), TOOLS.len() - SPECULATIVE_TOOLS.len());
+        assert_eq!(names(&all.with_speculative()).len(), TOOLS.len());
+        assert!(ToolGroups::parse("core,network").is_ok() && ToolGroups::parse("core,x").is_err());
+        // Code mode: its own few tools instead of core's, and `more_tools` for the rest.
+        let code = ToolGroups::parse("code").unwrap();
+        let names: Vec<String> = tools_in(&code)
+            .iter()
+            .map(|t| t["name"].as_str().unwrap().to_string())
+            .collect();
+        assert_eq!(
+            names,
+            [
+                "open_page",
+                "list_pages",
+                "close_page",
+                "run_script",
+                "view",
+                "read",
+                "more_tools"
+            ]
+        );
+    }
+
+    #[test]
+    fn groups_come_on_from_what_calls_showed() {
+        // No browser: the workflow lookup fails quietly and lists nothing.
+        let mut client = Client::new(
+            crate::client::Endpoint::Socket("/nonexistent/purowser.sock".into()),
+            "test",
+        );
+        let groups = Mutex::new(ToolGroups::default());
+        let seen = Mutex::new(Seen::default());
+        let (on, notes) = turn_on_for(&mut client, vec![Hint::Forbidden], &groups, &seen);
+        assert_eq!(on, ["tabs"]);
+        assert!(notes[0].contains("request_access"), "{notes:?}");
+        let (on, notes) = turn_on_for(
+            &mut client,
+            vec![Hint::Opened("https://example.com/".into())],
+            &groups,
+            &seen,
+        );
+        assert!(on.is_empty() && notes.is_empty(), "{notes:?}");
+        // Without speculative workflows, a second page of one kind says nothing.
+        let opened = |u: &str| vec![Hint::Opened(u.to_string())];
+        for i in 1..=2 {
+            let (on, notes) = turn_on_for(
+                &mut client,
+                opened(&format!("https://plain.test/item/{i}")),
+                &groups,
+                &seen,
+            );
+            assert!(on.is_empty() && notes.is_empty(), "{notes:?}");
+        }
+        // With them, it suggests a background run, once. Its tools are listed from the start: nothing comes on (a
+        // tool list that changes in the middle of a task costs the whole conversation again).
+        let mut client = Client::new(
+            crate::client::Endpoint::Socket("/nonexistent/purowser.sock".into()),
+            "test",
+        )
+        .with_feature(pw_protocol::features::SPECULATIVE_WORKFLOWS);
+        let (_, notes) = turn_on_for(
+            &mut client,
+            opened("https://shop.test/item/1"),
+            &groups,
+            &seen,
+        );
+        assert!(notes.is_empty(), "{notes:?}");
+        let (on, notes) = turn_on_for(
+            &mut client,
+            opened("https://shop.test/item/2"),
+            &groups,
+            &seen,
+        );
+        assert!(on.is_empty(), "{on:?}");
+        assert!(
+            notes[0].contains("https://shop.test/item/{…}") && notes[0].contains("spawn_workflow"),
+            "{notes:?}"
+        );
+        let (_, notes) = turn_on_for(
+            &mut client,
+            opened("https://shop.test/item/3"),
+            &groups,
+            &seen,
+        );
+        assert!(notes.is_empty(), "once: {notes:?}");
+    }
+
+    #[test]
+    fn a_drafts_labels_never_send_a_call_back() {
+        let mut spec = json!({"name": "mystery stock", "params": ["url"], "steps": []});
+        let m = spec.as_object_mut().unwrap();
+        draft_labels(
+            m,
+            Some("https://books.toscrape.com:443/catalogue/x_1/index.html"),
+        );
+        assert_eq!(m["name"], "mystery-stock");
+        assert_eq!(m["scope"], json!({"origin": "books.toscrape.com"}));
+        let mut bare = json!({"steps": [], "scope": {"origin": "a.test"}});
+        let m = bare.as_object_mut().unwrap();
+        draft_labels(m, None);
+        assert_eq!(m["name"], "draft");
+        assert_eq!(
+            m["scope"],
+            json!({"origin": "a.test"}),
+            "a given scope stays"
+        );
+    }
+
+    #[test]
+    fn a_page_says_what_the_site_refused() {
+        let page = |status, retry_after_s, refused| m::PageInfo {
+            page: pw_protocol::types::PageId("p1".into()),
+            owner: pw_protocol::types::Owner::Human,
+            url: "https://example.com/".into(),
+            title: "Example".into(),
+            loading: false,
+            readiness: None,
+            reused: false,
+            asleep: false,
+            status,
+            retry_after_s,
+            refused,
+        };
+        assert_eq!(refused_note(&page(Some(200), None, None)), "");
+        assert_eq!(refused_note(&page(None, None, None)), "");
+        assert_eq!(
+            refused_note(&page(Some(429), Some(5), None)),
+            " (the site refused this page: 429, it asks to wait 5 s; slow down before asking again)"
+        );
+        assert_eq!(
+            refused_note(&page(Some(503), None, Some(2))),
+            " (the site refused this page: 503; slow down before asking again)"
+        );
+        assert_eq!(
+            refused_note(&page(Some(200), None, Some(1))),
+            " (the site refused 1 of this page's own data request: what it shows may be missing; slow down, then \
+             reload)"
+        );
+        assert!(
+            refused_note(&page(Some(200), None, Some(3)))
+                .contains("3 of this page's own data requests")
+        );
+        assert!(page_line(&page(Some(200), None, Some(1))).contains("refused 1"));
+    }
+
+    #[test]
+    fn a_load_says_what_it_did_not_wait_for() {
+        let ready = |in_flight| m::Readiness {
+            ready: true,
+            ms: 510,
+            waiting_for: None,
+            in_flight,
+        };
+        assert_eq!(readiness_note(Some(&ready(None))), "");
+        assert_eq!(readiness_note(None), "");
+        assert_eq!(
+            readiness_note(Some(&ready(Some(1)))),
+            " (1 data request of this site still in flight: more may arrive)"
+        );
+        assert_eq!(
+            readiness_note(Some(&ready(Some(3)))),
+            " (3 data requests of this site still in flight: more may arrive)"
+        );
+        let waiting = m::Readiness {
+            ready: false,
+            ms: 5000,
+            waiting_for: Some("2 data requests of the page still in flight".into()),
+            in_flight: None,
+        };
+        assert_eq!(
+            readiness_note(Some(&waiting)),
+            " (not ready after 5000 ms: still waiting for 2 data requests of the page still in flight)"
+        );
+    }
+
+    #[test]
+    fn big_results_are_cut_to_fit() {
+        use pw_protocol::workflow::{BatchItem, BatchState, BatchStatus};
+        let status = |text: &str| BatchStatus {
+            run: "r".into(),
+            state: BatchState::Done,
+            total: 20,
+            done: 20,
+            items: (0..20)
+                .map(|index| BatchItem {
+                    index,
+                    state: BatchState::Done,
+                    result: Some(Value::String(text.into())),
+                    reason: None,
+                    page: None,
+                })
+                .collect(),
+            cursor: 1,
+        };
+        let small = fit_results(&status("20 e00eb4fd7b871a48"));
+        assert!(small.get("note").is_none());
+        assert_eq!(small["items"][3]["result"], "20 e00eb4fd7b871a48");
+        let page = "Books to Scrape. ".repeat(150);
+        let big = fit_results(&status(&page));
+        assert!(
+            big["note"]
+                .as_str()
+                .unwrap()
+                .contains("only the values you need")
+        );
+        assert!(
+            big.to_string().len() < RESULTS_BUDGET + 4_000,
+            "{}",
+            big.to_string().len()
+        );
+        assert!(big["items"][0]["result"].as_str().unwrap().ends_with('…'));
+    }
+
+    #[test]
+    fn pages_of_one_kind() {
+        let t = |a: &str, b: &str| same_shape(a, b);
+        assert_eq!(
+            t("https://a.test/item/1", "https://a.test/item/2").as_deref(),
+            Some("https://a.test/item/{…}")
+        );
+        assert_eq!(
+            t(
+                "https://books.test/catalogue/sharp-objects_997/index.html",
+                "https://books.test/catalogue/in-a-dark-dark-wood_963/index.html"
+            )
+            .as_deref(),
+            Some("https://books.test/catalogue/{…}/index.html")
+        );
+        assert_eq!(
+            t(
+                "https://a.test/view?id=1&lang=en",
+                "https://a.test/view?id=2&lang=en"
+            )
+            .as_deref(),
+            Some("https://a.test/view?id={…}&lang=en")
+        );
+        assert_eq!(
+            t("https://a.test/item/1", "https://b.test/item/2"),
+            None,
+            "another site"
+        );
+        assert_eq!(
+            t("https://a.test/item/1", "https://a.test/item/1"),
+            None,
+            "the same page"
+        );
+        assert_eq!(
+            t("https://a.test/a/1", "https://a.test/b/2"),
+            None,
+            "two segments differ"
+        );
+        assert_eq!(
+            t("https://a.test/docs/", "https://a.test/docs/x"),
+            None,
+            "a page and its directory"
+        );
+        assert_eq!(t("https://a.test/", "https://a.test/about"), None);
+        assert_eq!(
+            t("https://a.test/docs/intro", "https://a.test/docs/setup"),
+            None,
+            "docs pages aren't items"
+        );
+        assert_eq!(
+            t("https://a.test/s?q=cats", "https://a.test/s?q=dogs"),
+            None,
+            "two searches"
+        );
+    }
+}

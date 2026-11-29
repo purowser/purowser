@@ -1,0 +1,21 @@
+[package]
+name = "pw-mcp"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "purowser-mcp"
+path = "src/main.rs"
+
+[dependencies]
+pw-protocol = { path = "../pw-protocol" }
+pw-sdk = { path = "../pw-sdk" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+schemars = "1"
+
+[lints]
+workspace = true

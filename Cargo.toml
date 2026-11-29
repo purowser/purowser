@@ -1,0 +1,23 @@
+[workspace]
+resolver = "3"
+members = ["crates/*", "xtask"]
+exclude = ["spikes"]
+
+[workspace.package]
+version = "0.0.1"
+edition = "2024"
+rust-version = "1.95"
+publish = false
+license = "Apache-2.0"
+
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+
+# Release-optimized build that may include test hooks: used for stress runs and timing measurements, never shipped.
+# G1-08 (no hooks in release builds) applies to the `release` profile.
+[profile.profiling]
+inherits = "release"
+debug = "line-tables-only"

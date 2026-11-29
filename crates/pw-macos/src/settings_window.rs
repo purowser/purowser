@@ -1,0 +1,564 @@
+//! The settings window: the theme (appearance, accent, tint) and the tab layout. Purowser →
+//! Settings… (⌘,). Built when it first opens, then kept and reused: macOS keeps a closed window's ~4 MB of surfaces
+//! anyway, and a new window per opening grew the app (35 → 39 MB on the first opening, not returned on close; up to
+//! 43 MB after 20 openings with a new window each time). It is not a browser window (no tabs, not in the session).
+//! Its controls follow the settings through `refresh`, which every change calls, the View menu's too.
+
+use std::cell::RefCell;
+
+use objc2::rc::Retained;
+use objc2::{MainThreadMarker, MainThreadOnly, define_class, msg_send};
+use objc2_app_kit::{
+    NSAccessibilityRadioButtonRole, NSBackingStoreType, NSButton, NSColor, NSFont,
+    NSSegmentSwitchTracking, NSSegmentedControl, NSTextField, NSWindow, NSWindowDelegate,
+    NSWindowStyleMask,
+};
+use objc2_foundation::{NSArray, NSNotification, NSObject, NSObjectProtocol, NSString};
+use pw_core::settings::{Appearance, Swatch, TabLayout};
+
+use crate::ui::{self, Mouse, PwView, Target};
+
+const WIDTH: f64 = 470.0;
+const LABEL_X: f64 = 28.0;
+const CONTROL_X: f64 = 168.0;
+const CONTROL_W: f64 = WIDTH - CONTROL_X - 28.0;
+const SWATCH: f64 = 26.0;
+const SWATCH_STEP: f64 = 48.0;
+
+struct Open {
+    window: Retained<NSWindow>,
+    _delegate: Retained<Delegate>,
+    appearance: Retained<NSSegmentedControl>,
+    tabs: Retained<NSSegmentedControl>,
+    collapse: Retained<NSButton>,
+    share_passwords: Retained<NSButton>,
+    loop_guard: Retained<NSButton>,
+    translucent: Retained<NSButton>,
+    accents: Vec<(Option<Swatch>, Retained<PwView>)>,
+    tints: Vec<(Option<Swatch>, Retained<PwView>)>,
+    _targets: Vec<Retained<Target>>,
+}
+
+thread_local! {
+    static OPEN: RefCell<Option<Open>> = const { RefCell::new(None) };
+}
+
+define_class!(
+    #[unsafe(super(NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "PWSettingsWindowDelegate"]
+    struct Delegate;
+
+    unsafe impl NSObjectProtocol for Delegate {}
+
+    unsafe impl NSWindowDelegate for Delegate {
+        #[unsafe(method(windowWillClose:))]
+        fn will_close(&self, _n: &NSNotification) {
+            // Kept for the next opening (see the module docs).
+        }
+    }
+
+    impl Delegate {
+        /// ⌘W (Close Tab) closes this window.
+        #[unsafe(method(closeTab:))]
+        fn close_tab(&self, _sender: Option<&NSObject>) {
+            close();
+        }
+
+        /// ⌘T and ⌘L act on the frontmost browser window.
+        #[unsafe(method(newTab:))]
+        fn new_tab(&self, _sender: Option<&NSObject>) {
+            crate::app::in_front_window(|w| {
+                w.open_tab(pw_core::tabs::Owner::Human, None, true);
+            });
+        }
+
+        #[unsafe(method(openLocation:))]
+        fn open_location(&self, _sender: Option<&NSObject>) {
+            crate::app::in_front_window(|w| w.focus_address());
+        }
+    }
+);
+
+/// Opens the window (builds it on first use), or brings it front.
+pub fn show(mtm: MainThreadMarker) {
+    if crate::app::headless() {
+        return;
+    }
+    let built = OPEN.with(|o| o.borrow().is_some());
+    if !built {
+        let open = build(mtm);
+        open.window.center();
+        OPEN.with(|o| *o.borrow_mut() = Some(open));
+        refresh();
+    }
+    OPEN.with(|o| {
+        if let Some(open) = o.borrow().as_ref() {
+            open.window.makeKeyAndOrderFront(None);
+        }
+    });
+}
+
+pub fn close() {
+    let window = OPEN.with(|o| o.borrow().as_ref().map(|o| o.window.clone()));
+    if let Some(w) = window {
+        w.close();
+    }
+}
+
+/// The controls follow the settings (the window, the View menu, the test hooks change them).
+pub fn refresh() {
+    let Some(s) = crate::app::try_with_state(|s| s.settings.clone()) else {
+        return;
+    };
+    OPEN.with(|o| {
+        let o = o.borrow();
+        let Some(open) = o.as_ref() else { return };
+        open.appearance.setSelectedSegment(match s.appearance {
+            Appearance::System => 0,
+            Appearance::Light => 1,
+            Appearance::Dark => 2,
+        });
+        open.tabs.setSelectedSegment(match s.tabs {
+            TabLayout::Top => 0,
+            TabLayout::Left => 1,
+            TabLayout::Right => 2,
+        });
+        open.collapse.setState(if s.tabs_collapsed { 1 } else { 0 });
+        open.collapse.setEnabled(s.tabs != TabLayout::Top);
+        open.share_passwords
+            .setState(if s.share_passwords_with_agents { 1 } else { 0 });
+        open.translucent.setState(if s.translucent { 1 } else { 0 });
+        open.loop_guard.setState(if s.loop_guard { 1 } else { 0 });
+        // The rings: each swatch reads the theme in force when it draws.
+        for (_, view) in open.accents.iter().chain(open.tints.iter()) {
+            view.setNeedsDisplay(true);
+        }
+    });
+}
+
+fn label(mtm: MainThreadMarker, text: &str, y: f64) -> Retained<NSTextField> {
+    let l = ui::label(mtm, text, 13.0);
+    l.setFont(Some(&NSFont::systemFontOfSize_weight(13.0, unsafe {
+        objc2_app_kit::NSFontWeightMedium
+    })));
+    l.setFrame(ui::rect(LABEL_X, y, CONTROL_X - LABEL_X - 12.0, 18.0));
+    l
+}
+
+fn segmented(
+    mtm: MainThreadMarker,
+    labels: &[&str],
+    targets: &mut Vec<Retained<Target>>,
+    pick: impl Fn(isize) + 'static,
+) -> Retained<NSSegmentedControl> {
+    let cell: std::rc::Rc<RefCell<Option<Retained<NSSegmentedControl>>>> = Default::default();
+    let read = cell.clone();
+    let target = Target::new(mtm, move || {
+        if let Some(c) = read.borrow().as_ref() {
+            pick(c.selectedSegment());
+        }
+    });
+    let names: Vec<Retained<NSString>> = labels.iter().map(|l| NSString::from_str(l)).collect();
+    let control = unsafe {
+        NSSegmentedControl::segmentedControlWithLabels_trackingMode_target_action(
+            &NSArray::from_retained_slice(&names),
+            NSSegmentSwitchTracking::SelectOne,
+            Some(&target),
+            Some(Target::selector()),
+            mtm,
+        )
+    };
+    *cell.borrow_mut() = Some(control.clone());
+    targets.push(target);
+    control
+}
+
+/// A round swatch with its name under it; a ring marks the chosen one. `None` is "System" (accent) or "None" (tint).
+fn swatch(
+    mtm: MainThreadMarker,
+    parent: &PwView,
+    (x, y): (f64, f64),
+    value: Option<Swatch>,
+    name: &str,
+    tint: bool,
+    pick: impl Fn() + Clone + 'static,
+) -> Retained<PwView> {
+    let view = PwView::new(mtm);
+    view.setFrame(ui::rect(x, y, SWATCH, SWATCH));
+    view.on_layer(move |_, l| {
+        let chosen = {
+            let (_, accent, current_tint) = crate::theme::current();
+            if tint {
+                current_tint == value
+            } else {
+                accent == value
+            }
+        };
+        let fill = match value {
+            Some(s) => crate::theme::color(s),
+            None if tint => NSColor::windowBackgroundColor(),
+            None => NSColor::controlAccentColor(),
+        };
+        let ring = if chosen {
+            (NSColor::labelColor(), 2.5)
+        } else {
+            (ui::colors::border(), 0.5)
+        };
+        ui::style_layer(l, Some(&fill), Some((&ring.0, ring.1)), SWATCH / 2.0);
+    });
+    if value.is_none() && tint {
+        // "None": a slash across the plain circle.
+        let slash = ui::image_view(mtm, ui::symbol("line.diagonal", name).as_deref());
+        slash.setContentTintColor(Some(&NSColor::secondaryLabelColor()));
+        slash.setFrame(ui::rect(5.0, 5.0, SWATCH - 10.0, SWATCH - 10.0));
+        view.addSubview(&slash);
+    }
+    view.set_accessibility(unsafe { NSAccessibilityRadioButtonRole }, name);
+    let p = pick.clone();
+    view.on_mouse(move |_, m| {
+        if let Mouse::Down { .. } = m {
+            p();
+        }
+    });
+    view.on_press(pick);
+    parent.addSubview(&view);
+    let caption = ui::label(mtm, name, 10.5);
+    caption.setTextColor(Some(&NSColor::secondaryLabelColor()));
+    caption.setAlignment(objc2_app_kit::NSTextAlignment::Center);
+    // Wider than the step: a long name ("Graphite") may reach under its neighbors' gaps.
+    caption.setFrame(ui::rect(
+        x + SWATCH / 2.0 - 30.0,
+        y + SWATCH + 3.0,
+        60.0,
+        14.0,
+    ));
+    parent.addSubview(&caption);
+    view
+}
+
+fn build(mtm: MainThreadMarker) -> Open {
+    let height = 590.0;
+    let window = unsafe {
+        NSWindow::initWithContentRect_styleMask_backing_defer(
+            NSWindow::alloc(mtm),
+            ui::rect(0.0, 0.0, WIDTH, height),
+            NSWindowStyleMask::Titled | NSWindowStyleMask::Closable,
+            NSBackingStoreType::Buffered,
+            false,
+        )
+    };
+    unsafe { window.setReleasedWhenClosed(false) };
+    window.setTitle(&NSString::from_str(pw_i18n::SETTINGS_TITLE));
+    let delegate: Retained<Delegate> = unsafe { msg_send![Delegate::alloc(mtm), init] };
+    window.setDelegate(Some(objc2::runtime::ProtocolObject::from_ref(&*delegate)));
+
+    let root = PwView::new(mtm);
+    root.setFrame(ui::rect(0.0, 0.0, WIDTH, height));
+    let mut targets = Vec::new();
+
+    let set_theme = move |appearance: Option<Appearance>,
+                          accent: Option<Option<Swatch>>,
+                          tint: Option<Option<Swatch>>| {
+        crate::app::set_theme(mtm, appearance, accent, tint);
+    };
+
+    // Appearance.
+    let mut y = 26.0;
+    root.addSubview(&label(mtm, pw_i18n::SETTINGS_APPEARANCE, y + 3.0));
+    let appearance = segmented(
+        mtm,
+        &[
+            pw_i18n::SETTINGS_APPEARANCE_SYSTEM,
+            pw_i18n::SETTINGS_APPEARANCE_LIGHT,
+            pw_i18n::SETTINGS_APPEARANCE_DARK,
+        ],
+        &mut targets,
+        move |i| {
+            let a = match i {
+                1 => Appearance::Light,
+                2 => Appearance::Dark,
+                _ => Appearance::System,
+            };
+            crate::app::set_theme(mtm, Some(a), None, None);
+        },
+    );
+    appearance.setFrame(ui::rect(CONTROL_X, y, CONTROL_W, 24.0));
+    root.addSubview(&appearance);
+
+    // Accent and tint swatches.
+    let names = |s: Option<Swatch>, tint: bool| match s {
+        None if tint => pw_i18n::SETTINGS_SWATCH_NONE,
+        None => pw_i18n::SETTINGS_SWATCH_SYSTEM,
+        Some(Swatch::Blue) => pw_i18n::SETTINGS_SWATCH_BLUE,
+        Some(Swatch::Green) => pw_i18n::SETTINGS_SWATCH_GREEN,
+        Some(Swatch::Orange) => pw_i18n::SETTINGS_SWATCH_ORANGE,
+        Some(Swatch::Pink) => pw_i18n::SETTINGS_SWATCH_PINK,
+        Some(Swatch::Graphite) => pw_i18n::SETTINGS_SWATCH_GRAPHITE,
+    };
+    let values: Vec<Option<Swatch>> = std::iter::once(None).chain(Swatch::ALL.map(Some)).collect();
+    let mut rows = Vec::new();
+    for (tint, title) in [
+        (false, pw_i18n::SETTINGS_ACCENT),
+        (true, pw_i18n::SETTINGS_TINT),
+    ] {
+        y += 58.0;
+        root.addSubview(&label(mtm, title, y + 4.0));
+        let mut views = Vec::new();
+        for (i, v) in values.iter().enumerate() {
+            let v = *v;
+            let pick = move || {
+                if tint {
+                    set_theme(None, None, Some(v));
+                } else {
+                    set_theme(None, Some(v), None);
+                }
+            };
+            let view = swatch(
+                mtm,
+                &root,
+                (CONTROL_X + 4.0 + i as f64 * SWATCH_STEP, y),
+                v,
+                names(v, tint),
+                tint,
+                pick,
+            );
+            views.push((v, view));
+        }
+        rows.push(views);
+    }
+    let tints = rows.pop().unwrap_or_default();
+    let accents = rows.pop().unwrap_or_default();
+
+    // Whether the frame shows what is behind the window.
+    y += 50.0;
+    let translucent_target = Target::new(mtm, move || {
+        let on = crate::app::try_with_state(|s| s.settings.translucent).unwrap_or(false);
+        crate::app::set_translucent(mtm, !on);
+    });
+    let translucent = unsafe {
+        NSButton::checkboxWithTitle_target_action(
+            &NSString::from_str(pw_i18n::SETTINGS_TRANSLUCENT),
+            Some(&translucent_target),
+            Some(Target::selector()),
+            mtm,
+        )
+    };
+    translucent.setFrame(ui::rect(CONTROL_X, y, CONTROL_W, 20.0));
+    root.addSubview(&translucent);
+    targets.push(translucent_target);
+
+    // Tabs.
+    y += 44.0;
+    root.addSubview(&label(mtm, pw_i18n::SETTINGS_TABS, y + 3.0));
+    let tabs = segmented(
+        mtm,
+        &[
+            pw_i18n::SETTINGS_TABS_TOP,
+            pw_i18n::SETTINGS_TABS_LEFT,
+            pw_i18n::SETTINGS_TABS_RIGHT,
+        ],
+        &mut targets,
+        |i| {
+            let layout = match i {
+                1 => TabLayout::Left,
+                2 => TabLayout::Right,
+                _ => TabLayout::Top,
+            };
+            crate::app::set_tab_layout(layout, crate::app::tab_layout().1);
+        },
+    );
+    tabs.setFrame(ui::rect(CONTROL_X, y, CONTROL_W, 24.0));
+    root.addSubview(&tabs);
+    y += 34.0;
+    let collapse_target = Target::new(mtm, || {
+        let (layout, rail) = crate::app::tab_layout();
+        crate::app::set_tab_layout(layout, !rail);
+    });
+    let collapse = unsafe {
+        NSButton::checkboxWithTitle_target_action(
+            &NSString::from_str(pw_i18n::SETTINGS_TABS_COLLAPSE),
+            Some(&collapse_target),
+            Some(Target::selector()),
+            mtm,
+        )
+    };
+    collapse.setFrame(ui::rect(CONTROL_X, y, CONTROL_W, 20.0));
+    root.addSubview(&collapse);
+    targets.push(collapse_target);
+
+    // Passwords: the window, and whether agents may sign in with them.
+    y += 48.0;
+    root.addSubview(&label(mtm, pw_i18n::SETTINGS_PASSWORDS, y + 3.0));
+    let open_target = Target::new(mtm, move || crate::passwords_window::show(mtm));
+    let open_passwords = unsafe {
+        NSButton::buttonWithTitle_target_action(
+            &NSString::from_str(pw_i18n::MENU_APP_PASSWORDS),
+            Some(&open_target),
+            Some(Target::selector()),
+            mtm,
+        )
+    };
+    open_passwords.setFrame(ui::rect(CONTROL_X - 6.0, y - 2.0, 130.0, 28.0));
+    root.addSubview(&open_passwords);
+    targets.push(open_target);
+    y += 36.0;
+    let share_target = Target::new(mtm, || {
+        crate::app::set_share_passwords(!crate::passwords::shared_setting());
+    });
+    let share_passwords = unsafe {
+        NSButton::checkboxWithTitle_target_action(
+            &NSString::from_str(pw_i18n::SETTINGS_SHARE_PASSWORDS),
+            Some(&share_target),
+            Some(Target::selector()),
+            mtm,
+        )
+    };
+    share_passwords.setFrame(ui::rect(CONTROL_X, y, CONTROL_W, 20.0));
+    root.addSubview(&share_passwords);
+    targets.push(share_target);
+    let hint = ui::label(mtm, pw_i18n::SETTINGS_SHARE_PASSWORDS_HINT, 11.0);
+    hint.setTextColor(Some(&objc2_app_kit::NSColor::secondaryLabelColor()));
+    hint.setLineBreakMode(objc2_app_kit::NSLineBreakMode::ByWordWrapping);
+    hint.setFrame(ui::rect(CONTROL_X + 20.0, y + 22.0, CONTROL_W - 20.0, 30.0));
+    root.addSubview(&hint);
+
+    // Agents: what Purowser does when an agent asks (D-42).
+    y += 66.0;
+    root.addSubview(&label(mtm, pw_i18n::SETTINGS_AGENTS, y + 3.0));
+    let approvals_target = Target::new(mtm, move || crate::approvals_window::show(mtm));
+    let approvals = unsafe {
+        NSButton::buttonWithTitle_target_action(
+            &NSString::from_str(pw_i18n::SETTINGS_AGENT_APPROVALS),
+            Some(&approvals_target),
+            Some(Target::selector()),
+            mtm,
+        )
+    };
+    approvals.setFrame(ui::rect(CONTROL_X - 6.0, y - 2.0, 170.0, 28.0));
+    root.addSubview(&approvals);
+    targets.push(approvals_target);
+
+    // Experiments: the loop guard.
+    y += 48.0;
+    root.addSubview(&label(mtm, pw_i18n::SETTINGS_EXPERIMENTS, y + 3.0));
+    let loop_guard_target = Target::new(mtm, move || {
+        let on = crate::app::try_with_state(|s| s.settings.loop_guard).unwrap_or(false);
+        crate::app::set_loop_guard(!on);
+    });
+    let loop_guard = unsafe {
+        NSButton::checkboxWithTitle_target_action(
+            &NSString::from_str(pw_i18n::SETTINGS_LOOP_GUARD),
+            Some(&loop_guard_target),
+            Some(Target::selector()),
+            mtm,
+        )
+    };
+    loop_guard.setFrame(ui::rect(CONTROL_X, y, CONTROL_W, 20.0));
+    root.addSubview(&loop_guard);
+    targets.push(loop_guard_target);
+    let loop_hint = ui::label(mtm, pw_i18n::SETTINGS_LOOP_GUARD_HINT, 11.0);
+    loop_hint.setTextColor(Some(&objc2_app_kit::NSColor::secondaryLabelColor()));
+    loop_hint.setLineBreakMode(objc2_app_kit::NSLineBreakMode::ByWordWrapping);
+    loop_hint.setFrame(ui::rect(CONTROL_X + 20.0, y + 22.0, CONTROL_W - 20.0, 30.0));
+    root.addSubview(&loop_hint);
+
+    window.setContentView(Some(&root));
+    Open {
+        window,
+        _delegate: delegate,
+        appearance,
+        tabs,
+        collapse,
+        share_passwords,
+        loop_guard,
+        translucent,
+        accents,
+        tints,
+        _targets: targets,
+    }
+}
+
+/// Test hooks: whether it is open, and what its controls show.
+#[cfg_attr(not(feature = "test-hooks"), allow(dead_code))]
+pub fn hook_state() -> serde_json::Value {
+    OPEN.with(|o| {
+        let o = o.borrow();
+        match o.as_ref() {
+            None => serde_json::json!({ "open": false }),
+            Some(open) => serde_json::json!({
+                "open": open.window.isVisible(),
+                "appearance": open.appearance.selectedSegment(),
+                "tabs": open.tabs.selectedSegment(),
+                "collapse": open.collapse.state() == 1,
+                "collapse_enabled": open.collapse.isEnabled(),
+                "share_passwords": open.share_passwords.state() == 1,
+                "translucent": open.translucent.state() == 1,
+                "loop_guard": open.loop_guard.state() == 1,
+            }),
+        }
+    })
+}
+
+/// Test hooks: picks a swatch as a click would ("accent:green", "tint:none").
+#[cfg_attr(not(feature = "test-hooks"), allow(dead_code))]
+pub fn hook_pick(what: &str) -> bool {
+    let Some((row, name)) = what.split_once(':') else {
+        return false;
+    };
+    if row == "loop_guard" {
+        // As a click on the checkbox would.
+        let button = OPEN.with(|o| o.borrow().as_ref().map(|o| o.loop_guard.clone()));
+        let on = crate::app::try_with_state(|s| s.settings.loop_guard).unwrap_or(false);
+        return match (button, name) {
+            (Some(b), "on" | "off") => {
+                if on != (name == "on") {
+                    unsafe { b.performClick(None) };
+                }
+                true
+            }
+            _ => false,
+        };
+    }
+    if row == "translucent" {
+        // As a click on the checkbox would.
+        let button = OPEN.with(|o| o.borrow().as_ref().map(|o| o.translucent.clone()));
+        let on = crate::app::try_with_state(|s| s.settings.translucent).unwrap_or(false);
+        return match (button, name) {
+            (Some(b), "on" | "off") => {
+                if on != (name == "on") {
+                    unsafe { b.performClick(None) };
+                }
+                true
+            }
+            _ => false,
+        };
+    }
+    let value = if name == "none" || name == "system" {
+        None
+    } else {
+        match pw_core::settings::parse::<Swatch>(name) {
+            Some(s) => Some(s),
+            None => return false,
+        }
+    };
+    let view = OPEN.with(|o| {
+        let o = o.borrow();
+        let open = o.as_ref()?;
+        let list = if row == "tint" {
+            &open.tints
+        } else {
+            &open.accents
+        };
+        list.iter()
+            .find(|(v, _)| *v == value)
+            .map(|(_, view)| view.clone())
+    });
+    match view {
+        Some(v) => {
+            use objc2_app_kit::NSAccessibility;
+            v.accessibilityPerformPress()
+        }
+        None => false,
+    }
+}

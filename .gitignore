@@ -1,0 +1,8 @@
+/target
+/reports/
+.DS_Store
+*.app
+
+# Local secrets
+.env
+__pycache__/

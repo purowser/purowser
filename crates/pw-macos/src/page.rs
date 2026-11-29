@@ -1,0 +1,1744 @@
+//! A page owns one WKWebView. It knows nothing about windows or UI (the Phase 2 engine host uses this module directly).
+//!
+//! WebKit callbacks (navigation/UI delegate, KVO) arrive synchronously and can fire while our own code is mutating
+//! state. Events therefore go to a `sink`; its owner (the shell) queues them and handles them at a safe point.
+//! The one exception is popup creation: WebKit wants the new WKWebView synchronously (the `popup` hook).
+
+use std::cell::RefCell;
+use std::ffi::c_void;
+use std::rc::Rc;
+
+use objc2::rc::Retained;
+use objc2::runtime::{AnyObject, Bool, ProtocolObject};
+use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, Message, define_class, msg_send};
+use objc2_app_kit::NSEventModifierFlags;
+use objc2_foundation::{
+    NSData, NSDictionary, NSError, NSKeyValueChangeKey, NSKeyValueObservingOptions, NSObject,
+    NSObjectNSKeyValueObserverRegistration, NSObjectProtocol, NSProcessInfo, NSString, NSURL,
+    NSURLRequest, NSUUID,
+};
+use objc2_web_kit::{
+    WKDownload, WKFrameInfo, WKMediaCaptureType, WKNavigation, WKNavigationAction,
+    WKNavigationActionPolicy, WKNavigationDelegate, WKNavigationResponse,
+    WKNavigationResponsePolicy, WKNavigationType, WKOpenPanelParameters, WKPermissionDecision,
+    WKScriptMessage, WKScriptMessageHandler, WKSecurityOrigin, WKUIDelegate,
+    WKUserContentController, WKUserScript, WKUserScriptInjectionTime, WKWebView,
+    WKWebViewConfiguration, WKWebsiteDataStore, WKWindowFeatures,
+};
+
+use crate::requests::{DialogRequest, FileRequest};
+use pw_core::profile::Profile;
+
+/// One process pool for every page. A fresh configuration comes with a pool of its own, and WebKit fills a pool's
+/// map of the user's installed fonts when the pool's first page is created, with a synchronous query of every
+/// font face to the font server on the main thread (about 300 ms for macOS 26's ~3,900 faces, more on battery):
+/// every new tab paid it, a main-thread stall each. Sharing the pool, only the first page does. Pages still get
+/// a WebContent process each (same-site pages too), and a closed page's process still exits.
+#[allow(deprecated)] // "no longer has any effect": it still decides which pool's caches a page uses.
+fn process_pool(mtm: MainThreadMarker) -> Retained<objc2_web_kit::WKProcessPool> {
+    thread_local! {
+        static POOL: std::cell::OnceCell<Retained<objc2_web_kit::WKProcessPool>> = const { std::cell::OnceCell::new() };
+    }
+    POOL.with(|p| {
+        p.get_or_init(|| unsafe { objc2_web_kit::WKProcessPool::new(mtm) })
+            .clone()
+    })
+}
+
+/// Values derived from the profile and used in every page's configuration.
+#[derive(Clone)]
+pub struct PageConfig {
+    pub store_id: [u8; 16],
+    pub user_agent_suffix: String,
+}
+
+impl PageConfig {
+    pub fn for_profile(profile: &Profile) -> Self {
+        Self {
+            store_id: profile.store_id(),
+            user_agent_suffix: safari_ua_suffix(),
+        }
+    }
+
+    /// The profile's data store (cookies, storage, caches), with its proxy set. One object for the whole process:
+    /// WebKit drops the object (and settings made on it, like the proxy) once no page uses it, and hands out a fresh
+    /// one for the same identifier after that.
+    pub fn data_store(&self, mtm: MainThreadMarker) -> Retained<WKWebsiteDataStore> {
+        thread_local! {
+            static STORE: RefCell<Option<([u8; 16], Retained<WKWebsiteDataStore>)>> = const { RefCell::new(None) };
+        }
+        if let Some(s) = STORE.with(|s| {
+            s.borrow()
+                .as_ref()
+                .filter(|(id, _)| *id == self.store_id)
+                .map(|(_, s)| s.clone())
+        }) {
+            return s;
+        }
+        // NSUUID::from_bytes trips objc2-foundation 0.3.2's debug encoding check; build it from the string form.
+        let uuid = NSUUID::from_string(&NSString::from_str(&pw_core::profile::format_uuid(
+            &self.store_id,
+        )))
+        .expect("valid UUID");
+        let store = unsafe { WKWebsiteDataStore::dataStoreForIdentifier(&uuid, mtm) };
+        crate::net::configure_store(&store);
+        STORE.with(|s| *s.borrow_mut() = Some((self.store_id, store.clone())));
+        store
+    }
+
+    pub fn make(&self, mtm: MainThreadMarker) -> Retained<WKWebViewConfiguration> {
+        unsafe {
+            let config = WKWebViewConfiguration::new(mtm);
+            #[allow(deprecated)]
+            config.setProcessPool(&process_pool(mtm));
+            config.setWebsiteDataStore(&self.data_store(mtm));
+            config
+                .setApplicationNameForUserAgent(Some(&NSString::from_str(&self.user_agent_suffix)));
+            let prefs = config.preferences();
+            prefs.setElementFullscreenEnabled(true);
+            prefs.setJavaScriptCanOpenWindowsAutomatically(false);
+            if cfg!(debug_assertions) {
+                // Debug builds: "Inspect Element" in the context menu (MX-12). `isInspectable` alone only allows
+                // attaching from Safari's Develop menu; the context-menu entry needs WebKit's developer extras.
+                let yes = objc2_foundation::NSNumber::new_bool(true);
+                let _: () = msg_send![&*prefs, setValue: &*yes, forKey: &*NSString::from_str("developerExtrasEnabled")];
+            }
+            // Test builds: WebKit's mock camera and microphone, so tests of the permission prompt never reach the
+            // real devices or macOS's own prompt (which shows on the tester's screen and waits).
+            if cfg!(feature = "test-hooks") && std::env::var_os("PUROWSER_MOCK_CAPTURE").is_some() {
+                let sel = objc2::sel!(_setMockCaptureDevicesEnabled:);
+                let responds: bool = msg_send![&*prefs, respondsToSelector: sel];
+                if responds {
+                    let _: () = msg_send![&*prefs, _setMockCaptureDevicesEnabled: true];
+                }
+            }
+            config
+        }
+    }
+}
+
+/// WKWebView's default UA lacks "Version/x Safari/y", so some sites (e.g. Google) serve a legacy UI. Use the same
+/// version scheme as the system Safari: macOS 14 → 17, 15 → 18, 26+ → same number.
+fn safari_ua_suffix() -> String {
+    let major = NSProcessInfo::processInfo()
+        .operatingSystemVersion()
+        .majorVersion;
+    let safari = if major >= 26 { major } else { major + 3 };
+    format!("Version/{safari}.0 Safari/605.1.15")
+}
+
+/// Things that happen in a page.
+#[derive(Debug, Clone)]
+pub enum PageEvent {
+    /// URL, title, loading, progress, back/forward, or security state changed; read current values from `Page`.
+    StateChanged,
+    Started,
+    Committed,
+    Finished,
+    Failed {
+        code: isize,
+        message: String,
+        url: Option<String>,
+    },
+    /// The navigation was cancelled (stop, or replaced by another navigation). Not an error.
+    Cancelled,
+    ContentProcessTerminated,
+    /// The page called `window.close()`.
+    CloseRequested,
+    /// ⌘-click / middle-click on a link: open it in a new tab.
+    OpenInNewTab {
+        url: String,
+        background: bool,
+    },
+    /// `alert` / `confirm` / `prompt`; must be answered (see `requests`).
+    Dialog(Rc<DialogRequest>),
+    /// `<input type=file>`; must be answered.
+    FileChooser(Rc<FileRequest>),
+    DownloadStarted {
+        path: String,
+    },
+    DownloadFinished {
+        path: String,
+    },
+    DownloadFailed {
+        message: String,
+    },
+    /// What the user did on the page while it is being recorded: one JSON message from the recorder.
+    Recorded(String),
+    /// What the page did, from observe mode's hooks: one JSON message.
+    Observed(String),
+    /// The user's passwords script: a sign-in form was sent, or a sign-in field pressed. One JSON message; it may
+    /// hold a password, so it is never logged or journaled (its `Debug` shows nothing of it).
+    Password(PasswordMessage),
+    /// The page changed its own icon after it loaded: the new `<link rel=icon>` address (empty: none).
+    IconChanged(String),
+    /// The pointer came over a link (its address), or left it.
+    LinkHovered(Option<String>),
+    /// A link to another app (`mailto:`, `tel:`, app schemes). The shell asks before opening it.
+    ExternalUrl {
+        url: String,
+    },
+}
+
+/// Schemes the web view handles itself; anything else is handed to another app after confirmation.
+const WEB_SCHEMES: &[&str] = &[
+    "http",
+    "https",
+    "file",
+    "about",
+    "data",
+    "blob",
+    "javascript",
+    "view-source",
+];
+
+/// Synchronous popup hook: create a page with the configuration WebKit provides and return its WKWebView.
+/// `None` blocks the popup.
+pub type PopupHook = Box<dyn Fn(Retained<WKWebViewConfiguration>) -> Option<Retained<WKWebView>>>;
+pub type Sink = Rc<dyn Fn(PageEvent)>;
+
+pub struct DelegateIvars {
+    sink: Sink,
+    popup: RefCell<Option<PopupHook>>,
+    /// Where this page's downloads go (an agent's folder); `None`: the downloads directory.
+    downloads: RefCell<Option<std::path::PathBuf>>,
+    /// The main frame's current document is parsed (`DOMContentLoaded`), as WebKit tells it.
+    parsed: std::cell::Cell<bool>,
+    /// This page's web view (its address): a popup shares its opener's content controller, so a script message is
+    /// taken only from the web view it came from.
+    webview: std::cell::Cell<usize>,
+    /// The main frame's last HTTP response: its status and `Retry-After` seconds.
+    response: std::cell::Cell<Option<(u16, Option<u32>)>>,
+    /// The current document's requests that bring content (fetch, XHR, script), as WebKit reports them
+    /// (`track_loads`).
+    loads: RefCell<Loads>,
+    /// The link the pointer is over, as last told (`LinkHovered`).
+    hovered: RefCell<Option<String>>,
+}
+
+/// A page's content-bringing requests since its document committed.
+#[derive(Default)]
+struct Loads {
+    /// WebKit reports this page's loads at all.
+    tracked: bool,
+    /// Those in flight, by WebKit's id for the load.
+    open: std::collections::HashMap<u64, Load>,
+    /// When one last started or ended.
+    last: Option<std::time::Instant>,
+    /// How many the site refused with 429 or 503.
+    refused: u32,
+}
+
+/// One content-bringing request in flight.
+struct Load {
+    started: std::time::Instant,
+    /// WebKit's `_WKResourceLoadInfoResourceType`.
+    kind: isize,
+    host: String,
+    /// Not a GET (a POST may bring content too: a GraphQL query).
+    sends: bool,
+}
+
+/// `Page::data_loads`: the page's content-bringing requests, as of now.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct DataLoads {
+    /// Those in flight, not counting ones in flight for longer than the caller's limit (a long poll, a stream).
+    pub in_flight: usize,
+    /// How long the oldest one in flight has been (ms), whatever its age.
+    pub oldest_ms: u64,
+    /// How long ago one last started or ended (ms); `None`: none since the document committed.
+    pub quiet_ms: Option<u64>,
+    /// Those the site refused (429, 503) since the document committed.
+    pub refused: u32,
+    /// Of those in flight: fetch and XHR requests to the page's own site (not a script, not another site's).
+    pub own_in_flight: usize,
+}
+
+/// WebKit's `_WKResourceLoadInfoResourceType` values for requests that bring a page its content: fetch, script,
+/// XMLHttpRequest. Images, fonts, styles, beacons, pings and sub-frames' documents don't count, as in the page's
+/// own tracker (`activity_start.js`).
+const DATA_LOAD_TYPES: [isize; 3] = [5, 10, 12];
+
+/// WebKit's private "the page plays sound" property; observed where it exists (tab speaker icons).
+const AUDIO_KEY: &str = "_isPlayingAudio";
+
+fn plays_audio_known(webview: &WKWebView) -> bool {
+    unsafe { msg_send![webview, respondsToSelector: objc2::sel!(_isPlayingAudio)] }
+}
+
+const KVO_KEYS: [&str; 8] = [
+    "URL",
+    "title",
+    "loading",
+    "estimatedProgress",
+    "canGoBack",
+    "canGoForward",
+    "hasOnlySecureContent",
+    // Element full screen begins or ends (macOS 13.3+): the window places the page again once WebKit gives it
+    // back.
+    "fullscreenState",
+];
+
+define_class!(
+    #[unsafe(super(NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "PWPageDelegate"]
+    #[ivars = DelegateIvars]
+    struct PageDelegate;
+
+    unsafe impl NSObjectProtocol for PageDelegate {}
+
+    impl PageDelegate {
+        /// WebKit's private `WKNavigationDelegatePrivate` callback for the main frame's `DOMContentLoaded` (not
+        /// in the public protocol, so declared here). It comes from the UI process's own record of the load, so a
+        /// page busy with its scripts can't delay the answer the way a script call to it would
+        /// (`control::wait_loaded`). Without it (a WebKit that dropped it), `parsed` stays false and the load wait
+        /// asks the page instead.
+        #[unsafe(method(_webView:navigationDidFinishDocumentLoad:))]
+        fn did_finish_document(&self, _wv: &WKWebView, _nav: Option<&WKNavigation>) {
+            self.ivars().parsed.set(true);
+        }
+
+        /// WebKit's private `_WKResourceLoadDelegate`: a request of the page went out. It comes from the network
+        /// side, so nothing in the page's world shows it. Only state is kept here.
+        #[unsafe(method(webView:resourceLoad:didSendRequest:))]
+        fn load_started(&self, _wv: &WKWebView, load: &AnyObject, request: &NSURLRequest) {
+            let (id, kind): (u64, isize) =
+                unsafe { (msg_send![load, resourceLoadID], msg_send![load, resourceType]) };
+            if DATA_LOAD_TYPES.contains(&kind) {
+                let started = std::time::Instant::now();
+                let host = request
+                    .URL()
+                    .and_then(|u| u.host())
+                    .map(|h| h.to_string())
+                    .unwrap_or_default();
+                let mut loads = self.ivars().loads.borrow_mut();
+                let sends = request
+                    .HTTPMethod()
+                    .is_some_and(|m| m.to_string() != "GET");
+                loads.open.insert(id, Load { started, kind, host, sends });
+                loads.last = Some(started);
+            }
+        }
+
+        /// The same delegate: a request ended (answered, failed or cancelled).
+        #[unsafe(method(webView:resourceLoad:didCompleteWithError:response:))]
+        fn load_ended(
+            &self,
+            _wv: &WKWebView,
+            load: &AnyObject,
+            _error: Option<&NSError>,
+            response: Option<&objc2_foundation::NSURLResponse>,
+        ) {
+            let id: u64 = unsafe { msg_send![load, resourceLoadID] };
+            let mut loads = self.ivars().loads.borrow_mut();
+            // One of the document before this one, or not a data request: not counted.
+            if loads.open.remove(&id).is_none() {
+                return;
+            }
+            loads.last = Some(std::time::Instant::now());
+            let status = response
+                .and_then(|r| r.downcast_ref::<objc2_foundation::NSHTTPURLResponse>())
+                .map(|r| r.statusCode());
+            if matches!(status, Some(429 | 503)) {
+                loads.refused += 1;
+            }
+        }
+    }
+
+    unsafe impl WKNavigationDelegate for PageDelegate {
+        #[unsafe(method(webView:decidePolicyForNavigationAction:decisionHandler:))]
+        fn decide_policy(
+            &self,
+            wv: &WKWebView,
+            action: &WKNavigationAction,
+            handler: &block2::DynBlock<dyn Fn(WKNavigationActionPolicy)>,
+        ) {
+            unsafe {
+                // The proxy is about to see this navigation's request: tell it which page makes it.
+                if action.targetFrame().is_some_and(|f| f.isMainFrame())
+                    && let Some(url) = action.request().URL().and_then(|u| u.absoluteString())
+                {
+                    let (view, url) = (wv as *const WKWebView as usize, url.to_string());
+                    // A sign-in the assistant started in this tab ends here: the browser takes its redirect
+                    // (nothing is loaded from that address), and the tab goes.
+                    if crate::assistant::sign_in_redirect(view, &url) {
+                        (self.ivars().sink)(PageEvent::CloseRequested);
+                        handler.call((WKNavigationActionPolicy::Cancel,));
+                        return;
+                    }
+                    crate::net::navigation_decided(view, url);
+                }
+                if let Some(url) = action.request().URL() {
+                    let scheme = url.scheme().map(|s| s.to_string().to_ascii_lowercase()).unwrap_or_default();
+                    if !scheme.is_empty() && !WEB_SCHEMES.contains(&scheme.as_str()) {
+                        if let Some(u) = url.absoluteString() {
+                            (self.ivars().sink)(PageEvent::ExternalUrl { url: u.to_string() });
+                        }
+                        handler.call((WKNavigationActionPolicy::Cancel,));
+                        return;
+                    }
+                }
+                let is_link = action.navigationType() == WKNavigationType::LinkActivated;
+                let mods = action.modifierFlags();
+                let middle = action.buttonNumber() == 2;
+                // A page that hasn't loaded anything yet is the new tab itself: a popup WebKit just made for
+                // "Open Link in New Tab" gets the link's navigation with the click that started it. Opening it
+                // elsewhere again left this tab blank and opened a second one.
+                let fresh = wv.URL().is_none() && !wv.canGoBack();
+                if is_link && !fresh && (mods.contains(NSEventModifierFlags::Command) || middle) {
+                    if let Some(url) = action.request().URL().and_then(|u| u.absoluteString()) {
+                        let background = !mods.contains(NSEventModifierFlags::Shift);
+                        (self.ivars().sink)(PageEvent::OpenInNewTab { url: url.to_string(), background });
+                    }
+                    handler.call((WKNavigationActionPolicy::Cancel,));
+                    return;
+                }
+            }
+            handler.call((WKNavigationActionPolicy::Allow,));
+        }
+
+        /// Certificates minted by the session's own CA (network capture, D-14) are trusted here and only here;
+        /// everything else gets WebKit's default handling.
+        #[unsafe(method(webView:didReceiveAuthenticationChallenge:completionHandler:))]
+        fn auth_challenge(
+            &self,
+            _wv: &WKWebView,
+            challenge: &AnyObject,
+            handler: &block2::DynBlock<dyn Fn(isize, *const c_void)>,
+        ) {
+            match crate::net::trust_challenge(challenge) {
+                Some(credential) => handler.call((0, credential)), // UseCredential
+                None => handler.call((1, std::ptr::null())),       // PerformDefaultHandling
+            }
+        }
+
+        /// Responses the view can't display, or attachments, become downloads.
+        #[unsafe(method(webView:decidePolicyForNavigationResponse:decisionHandler:))]
+        fn decide_response_policy(
+            &self,
+            _wv: &WKWebView,
+            response: &WKNavigationResponse,
+            handler: &block2::DynBlock<dyn Fn(WKNavigationResponsePolicy)>,
+        ) {
+            let http = unsafe { response.response() }
+                .downcast::<objc2_foundation::NSHTTPURLResponse>()
+                .ok();
+            if unsafe { response.isForMainFrame() } {
+                // The page's own status (workflow++: error pages, 429, 503), kept with the page.
+                let status = http.as_ref().map(|r| {
+                    let retry = r
+                        .valueForHTTPHeaderField(&NSString::from_str("Retry-After"))
+                        .and_then(|v| v.to_string().trim().parse::<u32>().ok());
+                    (r.statusCode() as u16, retry)
+                });
+                self.ivars().response.set(status);
+            }
+            let attachment = http
+                .and_then(|r| r.valueForHTTPHeaderField(&NSString::from_str("Content-Disposition")))
+                .is_some_and(|v| v.to_string().to_ascii_lowercase().starts_with("attachment"));
+            let policy = if attachment || !unsafe { response.canShowMIMEType() } {
+                WKNavigationResponsePolicy::Download
+            } else {
+                WKNavigationResponsePolicy::Allow
+            };
+            handler.call((policy,));
+        }
+
+        #[unsafe(method(webView:navigationResponse:didBecomeDownload:))]
+        fn response_became_download(&self, _wv: &WKWebView, _r: &WKNavigationResponse, download: &WKDownload) {
+            crate::requests::track_download(
+                self.mtm(),
+                download,
+                self.ivars().sink.clone(),
+                self.ivars().downloads.borrow().clone(),
+            );
+        }
+
+        #[unsafe(method(webView:navigationAction:didBecomeDownload:))]
+        fn action_became_download(&self, _wv: &WKWebView, _a: &WKNavigationAction, download: &WKDownload) {
+            crate::requests::track_download(
+                self.mtm(),
+                download,
+                self.ivars().sink.clone(),
+                self.ivars().downloads.borrow().clone(),
+            );
+        }
+
+        #[unsafe(method(webView:didStartProvisionalNavigation:))]
+        fn did_start(&self, _wv: &WKWebView, _nav: Option<&WKNavigation>) {
+            self.ivars().parsed.set(false);
+            // Its response comes next, if from the network (not from the cache or history).
+            self.ivars().response.set(None);
+            (self.ivars().sink)(PageEvent::Started);
+        }
+
+        #[unsafe(method(webView:didCommitNavigation:))]
+        fn did_commit(&self, _wv: &WKWebView, _nav: Option<&WKNavigation>) {
+            self.ivars().parsed.set(false);
+            // The link the pointer was over went with the old document.
+            if self.ivars().hovered.borrow_mut().take().is_some() {
+                (self.ivars().sink)(PageEvent::LinkHovered(None));
+            }
+            // The new document's requests start from here; the old one's are gone with it.
+            let mut loads = self.ivars().loads.borrow_mut();
+            let tracked = loads.tracked;
+            *loads = Loads { tracked, ..Loads::default() };
+            drop(loads);
+            (self.ivars().sink)(PageEvent::Committed);
+        }
+
+        #[unsafe(method(webView:didFinishNavigation:))]
+        fn did_finish(&self, _wv: &WKWebView, _nav: Option<&WKNavigation>) {
+            (self.ivars().sink)(PageEvent::Finished);
+        }
+
+        #[unsafe(method(webView:didFailProvisionalNavigation:withError:))]
+        fn did_fail_provisional(&self, _wv: &WKWebView, _nav: Option<&WKNavigation>, err: &NSError) {
+            self.report_failure(err);
+        }
+
+        #[unsafe(method(webView:didFailNavigation:withError:))]
+        fn did_fail(&self, _wv: &WKWebView, _nav: Option<&WKNavigation>, err: &NSError) {
+            self.report_failure(err);
+        }
+
+        #[unsafe(method(webViewWebContentProcessDidTerminate:))]
+        fn did_terminate(&self, _wv: &WKWebView) {
+            (self.ivars().sink)(PageEvent::ContentProcessTerminated);
+        }
+    }
+
+    /// The recorder's messages (`pwRecord`, in Purowser's own content world).
+    unsafe impl WKScriptMessageHandler for PageDelegate {
+        #[unsafe(method(userContentController:didReceiveScriptMessage:))]
+        fn did_receive(&self, _ucc: &WKUserContentController, message: &WKScriptMessage) {
+            let body = unsafe { message.body() };
+            let d: Retained<NSString> = unsafe { msg_send![&*body, description] };
+            let channel = unsafe { message.name() }.to_string();
+            let own = || {
+                let frame = unsafe { message.frameInfo() };
+                let from = unsafe { message.webView() }
+                    .map_or(0, |w| Retained::as_ptr(&w) as usize);
+                let main = unsafe { frame.isMainFrame() };
+                main && from == self.ivars().webview.get()
+            };
+            if channel == LOOP_CHANNEL {
+                loop_reported(&d.to_string());
+                return;
+            }
+            if channel == ICON_CHANNEL {
+                if own() {
+                    (self.ivars().sink)(PageEvent::IconChanged(d.to_string()));
+                }
+                return;
+            }
+            (self.ivars().sink)(if channel == OBSERVE_CHANNEL {
+                PageEvent::Observed(d.to_string())
+            } else if channel == PASSWORD_CHANNEL {
+                // Only from this page's own main frame, with the origin WebKit gives (never the script's word).
+                let frame = unsafe { message.frameInfo() };
+                let from = unsafe { message.webView() }
+                    .map_or(0, |w| Retained::as_ptr(&w) as usize);
+                if !unsafe { frame.isMainFrame() } || from != self.ivars().webview.get() {
+                    return;
+                }
+                let origin = unsafe { frame.securityOrigin() };
+                let (scheme, host, port) = unsafe {
+                    (
+                        origin.protocol().to_string(),
+                        origin.host().to_string(),
+                        origin.port(),
+                    )
+                };
+                let origin = if port > 0 {
+                    format!("{scheme}://{host}:{port}/")
+                } else {
+                    format!("{scheme}://{host}/")
+                };
+                PageEvent::Password(PasswordMessage {
+                    origin,
+                    json: d.to_string(),
+                })
+            } else {
+                PageEvent::Recorded(d.to_string())
+            });
+        }
+    }
+
+    unsafe impl WKUIDelegate for PageDelegate {
+        /// `target=_blank` and `window.open`. The returned WKWebView must use the configuration WebKit provides
+        /// (the opener relationship depends on it).
+        #[unsafe(method_id(webView:createWebViewWithConfiguration:forNavigationAction:windowFeatures:))]
+        fn create_web_view(
+            &self,
+            wv: &WKWebView,
+            config: &WKWebViewConfiguration,
+            action: &WKNavigationAction,
+            _features: &WKWindowFeatures,
+        ) -> Option<Retained<WKWebView>> {
+            // "Open Link" on a `target=_blank` link: the link opens in this tab, not a new one.
+            if crate::webview::take_popup_here(wv) {
+                unsafe { wv.loadRequest(&action.request()) };
+                None
+            } else {
+                let config: Retained<WKWebViewConfiguration> = config.retain();
+                let hook = self.ivars().popup.borrow();
+                hook.as_ref().and_then(|h| h(config))
+            }
+        }
+
+        #[unsafe(method(webViewDidClose:))]
+        fn did_close(&self, _wv: &WKWebView) {
+            (self.ivars().sink)(PageEvent::CloseRequested);
+        }
+
+        #[unsafe(method(webView:runJavaScriptAlertPanelWithMessage:initiatedByFrame:completionHandler:))]
+        fn js_alert(&self, _wv: &WKWebView, message: &NSString, _frame: &WKFrameInfo, handler: &block2::DynBlock<dyn Fn()>) {
+            (self.ivars().sink)(PageEvent::Dialog(DialogRequest::alert(message, handler)));
+        }
+
+        #[unsafe(method(webView:runJavaScriptConfirmPanelWithMessage:initiatedByFrame:completionHandler:))]
+        fn js_confirm(
+            &self,
+            _wv: &WKWebView,
+            message: &NSString,
+            _frame: &WKFrameInfo,
+            handler: &block2::DynBlock<dyn Fn(objc2::runtime::Bool)>,
+        ) {
+            (self.ivars().sink)(PageEvent::Dialog(DialogRequest::confirm(message, handler)));
+        }
+
+        #[unsafe(method(webView:runJavaScriptTextInputPanelWithPrompt:defaultText:initiatedByFrame:completionHandler:))]
+        fn js_prompt(
+            &self,
+            _wv: &WKWebView,
+            prompt: &NSString,
+            default: Option<&NSString>,
+            _frame: &WKFrameInfo,
+            handler: &block2::DynBlock<dyn Fn(*mut NSString)>,
+        ) {
+            (self.ivars().sink)(PageEvent::Dialog(DialogRequest::prompt(prompt, default, handler)));
+        }
+
+        #[unsafe(method(webView:runOpenPanelWithParameters:initiatedByFrame:completionHandler:))]
+        fn open_panel(
+            &self,
+            _wv: &WKWebView,
+            params: &WKOpenPanelParameters,
+            _frame: &WKFrameInfo,
+            handler: &block2::DynBlock<dyn Fn(*mut objc2_foundation::NSArray<NSURL>)>,
+        ) {
+            let (multiple, directories) = unsafe { (params.allowsMultipleSelection(), params.allowsDirectories()) };
+            (self.ivars().sink)(PageEvent::FileChooser(FileRequest::new(multiple, directories, handler)));
+        }
+
+        /// Camera / microphone: the window asks the user (or applies what they decided for the site).
+        #[unsafe(method(webView:requestMediaCapturePermissionForOrigin:initiatedByFrame:type:decisionHandler:))]
+        fn media_permission(
+            &self,
+            _wv: &WKWebView,
+            origin: &WKSecurityOrigin,
+            _frame: &WKFrameInfo,
+            kind: WKMediaCaptureType,
+            handler: &block2::DynBlock<dyn Fn(WKPermissionDecision)>,
+        ) {
+            let origin = unsafe {
+                let (scheme, host, port) = (origin.protocol().to_string(), origin.host().to_string(), origin.port());
+                if port == 0 { format!("{scheme}://{host}") } else { format!("{scheme}://{host}:{port}") }
+            };
+            let capture = if kind == WKMediaCaptureType::Camera {
+                crate::permissions::Capture::Camera
+            } else if kind == WKMediaCaptureType::Microphone {
+                crate::permissions::Capture::Microphone
+            } else {
+                crate::permissions::Capture::Both
+            };
+            (self.ivars().sink)(PageEvent::Dialog(DialogRequest::permission(origin, capture, handler)));
+        }
+    }
+
+    impl PageDelegate {
+        /// WebKit's private navigation delegate method: the key it wraps sites' stored `CryptoKey`s
+        /// with. Answered from the profile, a moment later (reading it may wait on macOS's question): WebKit then
+        /// never reads its own Keychain item, a second one macOS asked about after every update. No key (`nil`):
+        /// the page's store or read of a key fails.
+        #[unsafe(method(_webCryptoMasterKeyForWebView:completionHandler:))]
+        fn web_crypto_key(&self, _wv: &WKWebView, done: &block2::DynBlock<dyn Fn(*mut NSData)>) {
+            let done = done.copy();
+            crate::web_keys::key_then(move |key| {
+                let data = key.map(|k| NSData::with_bytes(&k));
+                done.call((data
+                    .as_deref()
+                    .map_or(std::ptr::null_mut(), |d| std::ptr::from_ref(d).cast_mut()),));
+            });
+        }
+
+        /// WebKit's private UI delegate callback: the pointer moved over an element of the page. Its own hit test,
+        /// so a link in a frame counts and nothing is added to the page. Only a change is told.
+        #[unsafe(method(_webView:mouseDidMoveOverElement:withFlags:userInfo:))]
+        fn mouse_over(
+            &self,
+            _wv: &WKWebView,
+            hit: &AnyObject,
+            _flags: usize,
+            _info: Option<&AnyObject>,
+        ) {
+            let known: bool = unsafe { msg_send![hit, respondsToSelector: objc2::sel!(absoluteLinkURL)] };
+            let link = known
+                .then(|| {
+                    let url: Option<Retained<NSURL>> = unsafe { msg_send![hit, absoluteLinkURL] };
+                    url.and_then(|u| u.absoluteString()).map(|s| s.to_string())
+                })
+                .flatten()
+                .filter(|s| !s.is_empty());
+            if *self.ivars().hovered.borrow() != link {
+                *self.ivars().hovered.borrow_mut() = link.clone();
+                (self.ivars().sink)(PageEvent::LinkHovered(link));
+            }
+        }
+
+        /// A site asks to show notifications (WebKit's private UI delegate method): the window asks the user,
+        /// or applies what they decided. Declined where notifications can't be shown.
+        #[unsafe(method(_webView:requestNotificationPermissionForSecurityOrigin:decisionHandler:))]
+        fn notification_permission(
+            &self,
+            _wv: &WKWebView,
+            origin: &WKSecurityOrigin,
+            handler: &block2::DynBlock<dyn Fn(Bool)>,
+        ) {
+            if !crate::notifications::supported() {
+                return handler.call((Bool::NO,));
+            }
+            let origin = unsafe {
+                let (scheme, host, port) = (origin.protocol().to_string(), origin.host().to_string(), origin.port());
+                if port == 0 { format!("{scheme}://{host}") } else { format!("{scheme}://{host}:{port}") }
+            };
+            (self.ivars().sink)(PageEvent::Dialog(DialogRequest::notification_permission(origin, handler)));
+        }
+
+        /// The page menu's "Download Image" and "Download Linked File" (WebKit's private UI delegate method, macOS
+        /// 11.3+). Without it WebKit made the download and nobody took it: nothing happened.
+        #[unsafe(method(_webView:contextMenuDidCreateDownload:))]
+        fn context_menu_download(&self, _wv: &WKWebView, download: &WKDownload) {
+            crate::requests::track_download(
+                self.mtm(),
+                download,
+                self.ivars().sink.clone(),
+                self.ivars().downloads.borrow().clone(),
+            );
+        }
+
+        #[unsafe(method(observeValueForKeyPath:ofObject:change:context:))]
+        fn observe_value(
+            &self,
+            _key: Option<&NSString>,
+            _object: Option<&AnyObject>,
+            _change: Option<&NSDictionary<NSKeyValueChangeKey, AnyObject>>,
+            _context: *mut c_void,
+        ) {
+            (self.ivars().sink)(PageEvent::StateChanged);
+        }
+    }
+);
+
+impl PageDelegate {
+    fn new(mtm: MainThreadMarker, sink: Sink) -> Retained<Self> {
+        let this = Self::alloc(mtm).set_ivars(DelegateIvars {
+            sink,
+            popup: RefCell::new(None),
+            downloads: RefCell::new(None),
+            parsed: std::cell::Cell::new(false),
+            response: std::cell::Cell::new(None),
+            webview: std::cell::Cell::new(0),
+            loads: RefCell::default(),
+            hovered: RefCell::new(None),
+        });
+        unsafe { msg_send![super(this), init] }
+    }
+
+    fn report_failure(&self, err: &NSError) {
+        // Cancellation (a new navigation interrupted this one) and "frame load interrupted" (a load that became a
+        // download) are not errors.
+        let code = err.code();
+        let domain = err.domain().to_string();
+        let benign = (domain == "NSURLErrorDomain" && code == -999)
+            || (domain == "WebKitErrorDomain" && code == 102);
+        if benign {
+            (self.ivars().sink)(PageEvent::Cancelled);
+        } else {
+            let url = err
+                .userInfo()
+                .objectForKey(&NSString::from_str("NSErrorFailingURLStringKey"))
+                .map(|v| {
+                    let s: Retained<NSString> = unsafe { msg_send![&*v, description] };
+                    s.to_string()
+                });
+            (self.ivars().sink)(PageEvent::Failed {
+                code,
+                message: err.localizedDescription().to_string(),
+                url,
+            });
+        }
+    }
+}
+
+pub struct Page {
+    webview: Retained<WKWebView>,
+    delegate: Retained<PageDelegate>,
+    /// The scripts that run on every load of this page, while they are on.
+    scripts: RefCell<Scripts>,
+}
+
+#[derive(Default)]
+struct Scripts {
+    /// The recorder, in Purowser's content world.
+    recorder: Option<String>,
+    /// Observe mode's hooks, in the page's own world, and their bridge, in Purowser's.
+    observer: Option<(String, String)>,
+    /// An agent's tab: page activity tracked from each document's start (`activity_start.js`).
+    activity: bool,
+    /// The user's tab: saving and filling their passwords (`passwords.js`), and following the page's own icon
+    /// (`icon_watch.js`).
+    passwords: bool,
+}
+
+impl Page {
+    /// A new page with the profile's configuration.
+    pub fn new(mtm: MainThreadMarker, config: &PageConfig, sink: Sink) -> Self {
+        Self::with_configuration(mtm, &config.make(mtm), sink)
+    }
+
+    /// A page with the given configuration (popups must use the one WebKit provides).
+    pub fn with_configuration(
+        mtm: MainThreadMarker,
+        config: &WKWebViewConfiguration,
+        sink: Sink,
+    ) -> Self {
+        let webview = crate::webview::new(mtm, config);
+        let delegate = PageDelegate::new(mtm, sink);
+        delegate
+            .ivars()
+            .webview
+            .set(Retained::as_ptr(&webview) as usize);
+        unsafe {
+            webview.setNavigationDelegate(Some(ProtocolObject::from_ref(&*delegate)));
+            webview.setUIDelegate(Some(ProtocolObject::from_ref(&*delegate)));
+            webview.setAllowsBackForwardNavigationGestures(true);
+            webview.setAllowsMagnification(true);
+            if cfg!(debug_assertions) {
+                webview.setInspectable(true);
+            }
+            for k in KVO_KEYS {
+                webview.addObserver_forKeyPath_options_context(
+                    &delegate,
+                    &NSString::from_str(k),
+                    NSKeyValueObservingOptions::empty(),
+                    std::ptr::null_mut(),
+                );
+            }
+            if plays_audio_known(&webview) {
+                webview.addObserver_forKeyPath_options_context(
+                    &delegate,
+                    &NSString::from_str(AUDIO_KEY),
+                    NSKeyValueObservingOptions::empty(),
+                    std::ptr::null_mut(),
+                );
+            }
+        }
+        Self {
+            webview,
+            delegate,
+            scripts: RefCell::default(),
+        }
+    }
+
+    pub fn set_popup_hook(&self, hook: PopupHook) {
+        *self.delegate.ivars().popup.borrow_mut() = Some(hook);
+    }
+
+    /// Shows `html` as the page (a document made here, with no address of its own).
+    pub fn load_html(&self, html: &str) {
+        unsafe {
+            self.webview
+                .loadHTMLString_baseURL(&NSString::from_str(html), None)
+        };
+    }
+
+    /// Whether Safari's Web Inspector may attach (macOS 13.3+, which the baseline covers).
+    pub fn set_inspectable(&self, on: bool) {
+        unsafe { self.webview.setInspectable(on) };
+    }
+
+    #[cfg_attr(not(feature = "test-hooks"), allow(dead_code))]
+    pub fn is_inspectable(&self) -> bool {
+        unsafe { self.webview.isInspectable() }
+    }
+
+    /// Opens the Web Inspector for this page (WebKit's `_inspector`, where it exists).
+    pub fn show_inspector(&self) {
+        let has: bool =
+            unsafe { msg_send![&*self.webview, respondsToSelector: objc2::sel!(_inspector)] };
+        if !has {
+            return;
+        }
+        let inspector: *mut AnyObject = unsafe { msg_send![&*self.webview, _inspector] };
+        if let Some(i) = unsafe { inspector.as_ref() } {
+            let _: () = unsafe { msg_send![i, show] };
+        }
+    }
+
+    pub fn webview(&self) -> &WKWebView {
+        &self.webview
+    }
+
+    pub fn load_url(&self, url: &str) -> bool {
+        let Some(url) = NSURL::URLWithString(&NSString::from_str(url)) else {
+            return false;
+        };
+        unsafe {
+            self.webview
+                .loadRequest(&NSURLRequest::requestWithURL(&url))
+        };
+        true
+    }
+
+    /// Opens a file on this Mac (File → Open File): the page may read the files next to it (a saved page's parts).
+    pub fn load_file(&self, path: &std::path::Path) {
+        let url = NSURL::fileURLWithPath(&NSString::from_str(&path.to_string_lossy()));
+        let dir = NSURL::fileURLWithPath(&NSString::from_str(
+            &path.parent().unwrap_or(path).to_string_lossy(),
+        ));
+        unsafe { self.webview.loadFileURL_allowingReadAccessToURL(&url, &dir) };
+    }
+
+    /// The page as a web archive (the document and its parts in one file), as WebKit makes it.
+    pub fn web_archive(&self, done: impl FnOnce(Option<Vec<u8>>) + 'static) {
+        let done = std::cell::Cell::new(Some(done));
+        let block = block2::RcBlock::new(move |data: *mut NSData, err: *mut NSError| {
+            let Some(done) = done.take() else { return };
+            match unsafe { data.as_ref() } {
+                Some(data) if err.is_null() => done(Some(data.to_vec())),
+                _ => done(None),
+            }
+        });
+        unsafe {
+            self.webview
+                .createWebArchiveDataWithCompletionHandler(&block)
+        };
+    }
+
+    pub fn url(&self) -> Option<String> {
+        unsafe { self.webview.URL() }
+            .and_then(|u| u.absoluteString())
+            .map(|s| s.to_string())
+    }
+
+    /// The page's title, with the HTML character references a site left in `document.title` decoded.
+    pub fn title(&self) -> String {
+        unsafe { self.webview.title() }
+            .map(|s| pw_core::page_text::display_title(&s.to_string()))
+            .unwrap_or_default()
+    }
+
+    pub fn is_loading(&self) -> bool {
+        unsafe { self.webview.isLoading() }
+    }
+
+    /// The current document is parsed (`DOMContentLoaded` has fired), as WebKit reported it; false until then
+    /// and when WebKit doesn't report it.
+    pub fn is_parsed(&self) -> bool {
+        self.delegate.ivars().parsed.get()
+    }
+
+    /// The main frame's last HTTP response: status, and `Retry-After` seconds.
+    pub fn response(&self) -> Option<(u16, Option<u32>)> {
+        self.delegate.ivars().response.get()
+    }
+
+    /// For the test hooks: the pointer is over `link` (or over none), as WebKit's hit test tells it
+    /// (`_webView:mouseDidMoveOverElement:…`), where no real pointer move can reach the page.
+    #[cfg(feature = "test-hooks")]
+    pub fn pointer_over(&self, link: Option<String>) {
+        let ivars = self.delegate.ivars();
+        if *ivars.hovered.borrow() != link {
+            *ivars.hovered.borrow_mut() = link.clone();
+            (ivars.sink)(PageEvent::LinkHovered(link));
+        }
+    }
+
+    /// The current document's content-bringing requests (fetch, XHR, script): how many are in flight and how
+    /// long it has been quiet. Requests in flight for longer than `max_age` aren't counted. `None` where WebKit
+    /// doesn't report loads (not an agent's tab, or a WebKit without the delegate).
+    pub fn data_loads(&self, max_age: std::time::Duration) -> Option<DataLoads> {
+        let loads = self.delegate.ivars().loads.borrow();
+        if !loads.tracked {
+            return None;
+        }
+        let ms = |t: &std::time::Instant| t.elapsed().as_millis() as u64;
+        let here = unsafe { self.webview.URL() }
+            .and_then(|u| u.host())
+            .map(|h| h.to_string())
+            .unwrap_or_default();
+        Some(DataLoads {
+            own_in_flight: loads
+                .open
+                .values()
+                .filter(|l| l.started.elapsed() < max_age && l.kind != 10)
+                .filter(|l| pw_core::site_notes::same_site(&l.host, &here))
+                .count(),
+            in_flight: loads
+                .open
+                .values()
+                .filter(|l| l.started.elapsed() < max_age)
+                .count(),
+            oldest_ms: loads
+                .open
+                .values()
+                .map(|l| ms(&l.started))
+                .max()
+                .unwrap_or(0),
+            quiet_ms: loads.last.as_ref().map(ms),
+            refused: loads.refused,
+        })
+    }
+
+    /// The requests in flight, each as (WebKit's id, its resource type, host, not a GET, ms in flight): for
+    /// recordings.
+    pub fn loads_in_flight(&self) -> Vec<(u64, isize, String, bool, u64)> {
+        let loads = self.delegate.ivars().loads.borrow();
+        let mut all: Vec<_> = loads
+            .open
+            .iter()
+            .map(|(id, l)| {
+                (
+                    *id,
+                    l.kind,
+                    l.host.clone(),
+                    l.sends,
+                    l.started.elapsed().as_millis() as u64,
+                )
+            })
+            .collect();
+        all.sort_by_key(|l| std::cmp::Reverse(l.4));
+        all.truncate(40);
+        all
+    }
+
+    pub fn progress(&self) -> f64 {
+        unsafe { self.webview.estimatedProgress() }
+    }
+
+    pub fn can_go_back(&self) -> bool {
+        unsafe { self.webview.canGoBack() }
+    }
+
+    pub fn can_go_forward(&self) -> bool {
+        unsafe { self.webview.canGoForward() }
+    }
+
+    pub fn is_secure(&self) -> bool {
+        unsafe { self.webview.hasOnlySecureContent() }
+    }
+
+    pub fn reload(&self) {
+        unsafe { self.webview.reload() };
+    }
+
+    pub fn stop(&self) {
+        unsafe { self.webview.stopLoading() };
+    }
+
+    pub fn go_back(&self) {
+        unsafe { self.webview.goBack() };
+    }
+
+    pub fn go_forward(&self) {
+        unsafe { self.webview.goForward() };
+    }
+
+    pub fn zoom_by(&self, factor: f64) {
+        unsafe {
+            let z = (self.webview.pageZoom() * factor).clamp(0.3, 3.0);
+            self.webview.setPageZoom(z);
+        }
+    }
+
+    pub fn reset_zoom(&self) {
+        unsafe { self.webview.setPageZoom(1.0) };
+    }
+
+    #[cfg_attr(not(feature = "test-hooks"), allow(dead_code))] // used by test hooks (and the Phase 2 host)
+    /// Evaluates JS in the page world; `done` gets the result's description or an error.
+    pub fn eval(&self, js: &str, done: impl FnOnce(Result<String, String>) + 'static) {
+        let done = std::cell::Cell::new(Some(done));
+        let block = block2::RcBlock::new(move |res: *mut AnyObject, err: *mut NSError| {
+            let Some(done) = done.take() else { return };
+            if let Some(e) = unsafe { err.as_ref() } {
+                return done(Err(js_error(e)));
+            }
+            let text = unsafe { res.as_ref() }.map(|r| {
+                let d: Retained<NSString> = unsafe { msg_send![r, description] };
+                d.to_string()
+            });
+            done(Ok(text.unwrap_or_default()));
+        });
+        unsafe {
+            self.webview
+                .evaluateJavaScript_completionHandler(&NSString::from_str(js), Some(&block))
+        };
+    }
+
+    /// Runs `body` as an async function in Purowser's own content world: page scripts can't see or change its
+    /// globals, and it can't be detected from the page world. `body` should `return` a string (JSON).
+    /// Starts recording what the user does on this page: `source` (the recorder) runs in Purowser's content world
+    /// now and after every load, and posts to `pwRecord`, which arrives as `PageEvent::Recorded`.
+    /// Saving and filling the user's passwords on this page: their script after every load, in Purowser's world.
+    pub fn enable_passwords(&self) {
+        if !self.scripts.borrow().passwords {
+            self.scripts.borrow_mut().passwords = true;
+            self.install_scripts();
+        }
+    }
+
+    /// Fills the page's sign-in form (the main frame's, the last pressed sign-in field's form first), only while the
+    /// page is still on `host`. `done` gets whether a form was filled.
+    pub fn fill_password(
+        &self,
+        host: &str,
+        username: &str,
+        password: &str,
+        done: impl FnOnce(bool) + 'static,
+    ) {
+        let quote = |s: &str| serde_json::to_string(s).unwrap_or_else(|_| "\"\"".into());
+        let body = format!(
+            "return window.__pwFill ? window.__pwFill({}, {}, {}) : false;",
+            quote(host),
+            quote(username),
+            quote(password)
+        );
+        self.call_isolated(&body, move |r| {
+            done(r.is_ok_and(|v| v == "1" || v == "true"))
+        });
+    }
+
+    pub fn start_recording(&self, source: &str) {
+        self.scripts.borrow_mut().recorder = Some(source.to_string());
+        self.install_scripts();
+        self.call_isolated(source, |_| {});
+    }
+
+    pub fn stop_recording(&self) {
+        self.scripts.borrow_mut().recorder = None;
+        self.install_scripts();
+    }
+
+    /// Content blockers for this page (resource policies, 2.14); `None` removes them.
+    pub fn set_content_rules(&self, list: Option<&objc2_web_kit::WKContentRuleList>) {
+        unsafe {
+            let ucc = self.webview.configuration().userContentController();
+            ucc.removeAllContentRuleLists();
+            if let Some(l) = list {
+                ucc.addContentRuleList(l);
+            }
+        }
+    }
+
+    /// Adds a rule list to what the page already has (a light tab's, over the session's).
+    pub fn add_content_rules(&self, list: &objc2_web_kit::WKContentRuleList) {
+        unsafe {
+            self.webview
+                .configuration()
+                .userContentController()
+                .addContentRuleList(list);
+        }
+    }
+
+    /// Observe mode: `hooks` run in the page's own world at the start of every document from the next load
+    /// on and report as DOM events; `bridge`, in Purowser's world, forwards them to `pwObserve`, which arrives as
+    /// `PageEvent::Observed`.
+    pub fn start_observing(&self, hooks: &str, bridge: &str) {
+        self.scripts.borrow_mut().observer = Some((hooks.to_string(), bridge.to_string()));
+        self.install_scripts();
+    }
+
+    /// An agent's tab: when its documents last changed is known from their start, so a look right after a load
+    /// doesn't wait for quiet that was already there.
+    pub fn track_activity(&self) {
+        self.scripts.borrow_mut().activity = true;
+        self.install_scripts();
+        self.track_loads();
+    }
+
+    /// Has WebKit report this page's requests as they start and end (its private resource-load delegate), where
+    /// it can: readiness then knows a data request is still on its way. Nothing changes in the page.
+    fn track_loads(&self) {
+        let sel = objc2::sel!(_setResourceLoadDelegate:);
+        let known: bool = unsafe { msg_send![&*self.webview, respondsToSelector: sel] };
+        if known {
+            let _: () =
+                unsafe { msg_send![&*self.webview, _setResourceLoadDelegate: &*self.delegate] };
+            self.delegate.ivars().loads.borrow_mut().tracked = true;
+        }
+    }
+
+    pub fn stop_observing(&self) {
+        self.scripts.borrow_mut().observer = None;
+        self.install_scripts();
+    }
+
+    /// The content controller's scripts and message handlers, as `scripts` says.
+    fn install_scripts(&self) {
+        let mtm = self.webview.mtm();
+        // The process is exiting (a page dropped with the app's state): nothing to install or remove.
+        let Some(ours) = purowser_world(mtm) else {
+            return;
+        };
+        let page_world = unsafe { objc2_web_kit::WKContentWorld::pageWorld(mtm) };
+        let scripts = self.scripts.borrow();
+        unsafe {
+            let ucc = self.webview.configuration().userContentController();
+            ucc.removeAllUserScripts();
+            for channel in [
+                RECORD_CHANNEL,
+                OBSERVE_CHANNEL,
+                PASSWORD_CHANNEL,
+                ICON_CHANNEL,
+                LOOP_CHANNEL,
+            ] {
+                ucc.removeScriptMessageHandlerForName_contentWorld(
+                    &NSString::from_str(channel),
+                    &ours,
+                );
+            }
+            let handler = ProtocolObject::from_ref(&*self.delegate);
+            let script = |source: &str,
+                          world: &objc2_web_kit::WKContentWorld,
+                          at: WKUserScriptInjectionTime| {
+                let s = WKUserScript::initWithSource_injectionTime_forMainFrameOnly_inContentWorld(
+                    WKUserScript::alloc(mtm),
+                    &NSString::from_str(source),
+                    at,
+                    true,
+                    world,
+                );
+                ucc.addUserScript(&s);
+            };
+            // The loop guard (Settings): in every frame, the guard in the page's world before its scripts, its
+            // messenger in ours.
+            if LOOP_GUARD.load(std::sync::atomic::Ordering::Relaxed) {
+                ucc.addScriptMessageHandler_contentWorld_name(
+                    handler,
+                    &ours,
+                    &NSString::from_str(LOOP_CHANNEL),
+                );
+                for (source, world) in [
+                    (include_str!("loop_guard.js"), &*page_world),
+                    (include_str!("loop_report.js"), &*ours),
+                ] {
+                    let s =
+                        WKUserScript::initWithSource_injectionTime_forMainFrameOnly_inContentWorld(
+                            WKUserScript::alloc(mtm),
+                            &NSString::from_str(source),
+                            WKUserScriptInjectionTime::AtDocumentStart,
+                            false,
+                            world,
+                        );
+                    ucc.addUserScript(&s);
+                }
+            }
+            if scripts.activity {
+                script(
+                    include_str!("activity_start.js"),
+                    &ours,
+                    WKUserScriptInjectionTime::AtDocumentStart,
+                );
+            }
+            // Message handlers only in Purowser's world: the page's world never sees `window.webkit`.
+            if scripts.passwords {
+                ucc.addScriptMessageHandler_contentWorld_name(
+                    handler,
+                    &ours,
+                    &NSString::from_str(PASSWORD_CHANNEL),
+                );
+                script(
+                    include_str!("passwords.js"),
+                    &ours,
+                    WKUserScriptInjectionTime::AtDocumentEnd,
+                );
+                ucc.addScriptMessageHandler_contentWorld_name(
+                    handler,
+                    &ours,
+                    &NSString::from_str(ICON_CHANNEL),
+                );
+                script(
+                    include_str!("icon_watch.js"),
+                    &ours,
+                    WKUserScriptInjectionTime::AtDocumentEnd,
+                );
+            }
+            if let Some(src) = &scripts.recorder {
+                ucc.addScriptMessageHandler_contentWorld_name(
+                    handler,
+                    &ours,
+                    &NSString::from_str(RECORD_CHANNEL),
+                );
+                script(src, &ours, WKUserScriptInjectionTime::AtDocumentEnd);
+            }
+            if let Some((hooks, bridge)) = &scripts.observer {
+                ucc.addScriptMessageHandler_contentWorld_name(
+                    handler,
+                    &ours,
+                    &NSString::from_str(OBSERVE_CHANNEL),
+                );
+                script(bridge, &ours, WKUserScriptInjectionTime::AtDocumentStart);
+                script(
+                    hooks,
+                    &page_world,
+                    WKUserScriptInjectionTime::AtDocumentStart,
+                );
+            }
+        }
+    }
+
+    pub fn call_isolated(&self, body: &str, done: impl FnOnce(Result<String, String>) + 'static) {
+        let mtm = self.webview.mtm();
+        let Some(world) = purowser_world(mtm) else {
+            return done(Err("the browser is quitting".into()));
+        };
+        let done = std::cell::Cell::new(Some(done));
+        let block = block2::RcBlock::new(move |res: *mut AnyObject, err: *mut NSError| {
+            let Some(done) = done.take() else { return };
+            if let Some(e) = unsafe { err.as_ref() } {
+                return done(Err(js_error(e)));
+            }
+            let text = unsafe { res.as_ref() }.map(|r| {
+                let d: Retained<NSString> = unsafe { msg_send![r, description] };
+                d.to_string()
+            });
+            done(Ok(text.unwrap_or_default()));
+        });
+        unsafe {
+            self.webview
+                .callAsyncJavaScript_arguments_inFrame_inContentWorld_completionHandler(
+                    &NSString::from_str(body),
+                    None,
+                    None,
+                    &world,
+                    Some(&block),
+                )
+        };
+    }
+
+    /// The document's own bytes and MIME type, from WebKit's web archive: works where the site turned scripts off
+    /// (a `sandbox` CSP), which the isolated world can't read.
+    pub fn main_resource(&self, done: impl FnOnce(Option<(String, Vec<u8>)>) + 'static) {
+        let done = std::cell::Cell::new(Some(done));
+        let block = block2::RcBlock::new(move |data: *mut NSData, err: *mut NSError| {
+            let Some(done) = done.take() else { return };
+            match unsafe { data.as_ref() } {
+                Some(data) if err.is_null() => done(archive_main_resource(data)),
+                _ => done(None),
+            }
+        });
+        unsafe {
+            self.webview
+                .createWebArchiveDataWithCompletionHandler(&block)
+        };
+    }
+
+    /// WebKit's own Paste command (Edit → Paste) into the focused element, from the Mac clipboard: a trusted paste.
+    pub fn paste_native(&self) {
+        let _: () = unsafe { msg_send![&*self.webview, paste: std::ptr::null::<AnyObject>()] };
+    }
+
+    /// Sends this page's downloads to `dir` (an agent's folder) instead of the downloads directory.
+    pub fn set_downloads_dir(&self, dir: Option<std::path::PathBuf>) {
+        *self.delegate.ivars().downloads.borrow_mut() = dir;
+    }
+
+    /// Downloads `url` with this page's session (its cookies; no CORS: it isn't the page's request) into
+    /// `save.dir`; `save.done` hears the outcome.
+    pub fn save_url(&self, url: &str, save: crate::requests::SaveTo) {
+        let Some(u) = NSURL::URLWithString(&NSString::from_str(url)) else {
+            return (save.done)(Err(format!("not a URL: {url}")));
+        };
+        let request = NSURLRequest::requestWithURL(&u);
+        let (mtm, sink) = (self.webview.mtm(), self.delegate.ivars().sink.clone());
+        let save = std::cell::Cell::new(Some(save));
+        let block = block2::RcBlock::new(move |download: std::ptr::NonNull<WKDownload>| {
+            if let Some(save) = save.take() {
+                crate::requests::track_save(mtm, unsafe { download.as_ref() }, sink.clone(), save);
+            }
+        });
+        unsafe {
+            self.webview
+                .startDownloadUsingRequest_completionHandler(&request, &block)
+        };
+    }
+
+    /// Renders the visible viewport to an image: JPEG (quality 0.8) or PNG, at most `max_width` pixels wide.
+    /// `done` gets the image, or `None` if WebKit couldn't render.
+    pub fn snapshot(
+        &self,
+        jpeg: bool,
+        max_width: Option<f64>,
+        done: impl FnOnce(Option<Shot>) + 'static,
+    ) {
+        let mtm = self.webview.mtm();
+        let config = unsafe { objc2_web_kit::WKSnapshotConfiguration::new(mtm) };
+        if let Some(w) = max_width {
+            let points = self.webview.bounds().size.width;
+            // The width is in points; a Retina screen doubles the pixels, so ask for half.
+            let scale = self
+                .webview
+                .window()
+                .map(|w| w.backingScaleFactor())
+                .unwrap_or(1.0);
+            let width = (w / scale).min(points);
+            unsafe { config.setSnapshotWidth(Some(&objc2_foundation::NSNumber::new_f64(width))) };
+        }
+        let done = std::cell::Cell::new(Some(done));
+        let block = block2::RcBlock::new(
+            move |image: *mut objc2_app_kit::NSImage, _err: *mut NSError| {
+                let Some(done) = done.take() else { return };
+                let encoded = unsafe { image.as_ref() }.and_then(|image| {
+                    let tiff = image.TIFFRepresentation()?;
+                    let rep = objc2_app_kit::NSBitmapImageRep::imageRepWithData(&tiff)?;
+                    let (kind, props) = if jpeg {
+                        let key: &objc2_foundation::NSString =
+                            unsafe { objc2_app_kit::NSImageCompressionFactor };
+                        let value = objc2_foundation::NSNumber::new_f64(0.8);
+                        let props = objc2_foundation::NSDictionary::from_slices(
+                            &[key],
+                            &[&*value as &AnyObject],
+                        );
+                        (objc2_app_kit::NSBitmapImageFileType::JPEG, props)
+                    } else {
+                        (
+                            objc2_app_kit::NSBitmapImageFileType::PNG,
+                            objc2_foundation::NSDictionary::new(),
+                        )
+                    };
+                    let data = unsafe { rep.representationUsingType_properties(kind, &props) }?;
+                    Some(Shot {
+                        bytes: data.to_vec(),
+                        width: rep.pixelsWide() as usize,
+                        height: rep.pixelsHigh() as usize,
+                        uniform: is_uniform(&rep),
+                    })
+                });
+                done(encoded);
+            },
+        );
+        unsafe {
+            self.webview
+                .takeSnapshotWithConfiguration_completionHandler(Some(&config), &block)
+        };
+    }
+
+    /// The WebContent process id (SPI `_webProcessIdentifier`). Used only by the memory guard and
+    /// test hooks; if the SPI disappears in a future macOS this returns `None` and the guard is simply inactive.
+    pub fn web_process_id(&self) -> Option<i32> {
+        let sel = objc2::sel!(_webProcessIdentifier);
+        let responds: bool = unsafe { msg_send![&*self.webview, respondsToSelector: sel] };
+        if !responds {
+            return None;
+        }
+        let pid: i32 = unsafe { msg_send![&*self.webview, _webProcessIdentifier] };
+        (pid > 0).then_some(pid)
+    }
+
+    /// Keeps the page running at full speed even when its window counts as occluded (agent tabs, headless hosts):
+    /// WebKit otherwise throttles timers to a few per second and stops animation frames.
+    /// `_setWindowOcclusionDetectionEnabled:` (SPI, used by Safari for background tabs it keeps live); without
+    /// it the page simply keeps WebKit's default throttling. Returns whether it applied.
+    pub fn keep_running_when_occluded(&self) -> bool {
+        let sel = objc2::sel!(_setWindowOcclusionDetectionEnabled:);
+        let responds: bool = unsafe { msg_send![&*self.webview, respondsToSelector: sel] };
+        if responds {
+            let _: () =
+                unsafe { msg_send![&*self.webview, _setWindowOcclusionDetectionEnabled: false] };
+        }
+        responds
+    }
+
+    /// Whether the page plays sound now (WebKit's `_isPlayingAudio`, which Safari's tab speaker uses; false where it's
+    /// missing).
+    pub fn is_playing_audio(&self) -> bool {
+        plays_audio_known(&self.webview) && unsafe { msg_send![&*self.webview, _isPlayingAudio] }
+    }
+
+    /// Mutes or unmutes all audio of the page. WebKit's page-level mute (`_setPageMuted:`, used by Safari) when
+    /// available; otherwise mutes media elements via script (doesn't cover Web Audio).
+    pub fn set_muted(&self, muted: bool) {
+        let sel = objc2::sel!(_setPageMuted:);
+        let responds: bool = unsafe { msg_send![&*self.webview, respondsToSelector: sel] };
+        if responds {
+            // _WKMediaMutedState: 1 = audio muted.
+            let state: usize = if muted { 1 } else { 0 };
+            let _: () = unsafe { msg_send![&*self.webview, _setPageMuted: state] };
+        } else {
+            let js = format!(
+                "document.querySelectorAll('audio,video').forEach(m => m.muted = {muted}); ''"
+            );
+            self.eval(&js, |_| {});
+        }
+    }
+
+    /// Whether the page is playing media (async, public API since macOS 12).
+    pub fn query_media_playing(&self, done: impl FnOnce(bool) + 'static) {
+        let done = std::cell::Cell::new(Some(done));
+        let block = block2::RcBlock::new(move |state: objc2_web_kit::WKMediaPlaybackState| {
+            if let Some(done) = done.take() {
+                done(state == objc2_web_kit::WKMediaPlaybackState::Playing);
+            }
+        });
+        unsafe {
+            self.webview
+                .requestMediaPlaybackStateWithCompletionHandler(&block)
+        };
+    }
+
+    /// Whether the page uses the camera, the microphone or the screen right now (muted counts: it holds the device).
+    pub fn is_capturing(&self) -> bool {
+        use objc2_web_kit::WKMediaCaptureState as S;
+        let (camera, mic) = unsafe {
+            (
+                self.webview.cameraCaptureState(),
+                self.webview.microphoneCaptureState(),
+            )
+        };
+        if camera != S::None || mic != S::None {
+            return true;
+        }
+        // Screen sharing has no public state; WebKit's own (`_WKDisplayCaptureState`: 0 = none) where it exists.
+        let sel = objc2::sel!(_displayCaptureState);
+        let responds: bool = unsafe { msg_send![&*self.webview, respondsToSelector: sel] };
+        responds && {
+            let state: isize = unsafe { msg_send![&*self.webview, _displayCaptureState] };
+            state != 0
+        }
+    }
+
+    /// Scripts that live on this page object are installed: the recorder or observe mode. Waking it
+    /// from sleep would lose them.
+    pub fn has_scripts(&self) -> bool {
+        let s = self.scripts.borrow();
+        s.recorder.is_some() || s.observer.is_some()
+    }
+
+    /// History + scroll position (NSData, safe to persist).
+    pub fn interaction_state(&self) -> Option<Vec<u8>> {
+        let state = unsafe { self.webview.interactionState() }?;
+        let is_data: bool = unsafe { msg_send![&*state, isKindOfClass: objc2::class!(NSData)] };
+        is_data.then(|| {
+            let data: &NSData = unsafe { &*(Retained::as_ptr(&state) as *const NSData) };
+            data.to_vec()
+        })
+    }
+
+    /// Restores saved state. Returns false if it was invalid (WebKit silently ignores it).
+    pub fn restore_state(&self, bytes: &[u8]) -> bool {
+        let data = NSData::with_bytes(bytes);
+        unsafe { self.webview.setInteractionState(Some(&data)) };
+        self.url().is_some()
+    }
+}
+
+impl Drop for Page {
+    fn drop(&mut self) {
+        // The content controller keeps the message handler (the delegate) alive otherwise.
+        *self.scripts.borrow_mut() = Scripts::default();
+        self.install_scripts();
+        unsafe {
+            for k in KVO_KEYS {
+                self.webview
+                    .removeObserver_forKeyPath(&self.delegate, &NSString::from_str(k));
+            }
+            if plays_audio_known(&self.webview) {
+                self.webview
+                    .removeObserver_forKeyPath(&self.delegate, &NSString::from_str(AUDIO_KEY));
+            }
+            self.webview.setNavigationDelegate(None);
+            self.webview.setUIDelegate(None);
+            if self.delegate.ivars().loads.borrow().tracked {
+                let none: Option<&AnyObject> = None;
+                let _: () = msg_send![&*self.webview, _setResourceLoadDelegate: none];
+            }
+            self.webview.stopLoading();
+        }
+        self.webview.removeFromSuperview();
+    }
+}
+
+/// One rendered image of a page's viewport (`Page::snapshot`).
+pub struct Shot {
+    /// Encoded JPEG or PNG.
+    pub bytes: Vec<u8>,
+    pub width: usize,
+    pub height: usize,
+    /// Every sampled pixel has the same value: a page that hasn't painted yet, or one that is blank.
+    pub uniform: bool,
+}
+
+/// Whether a grid of pixels spread over the image all have the same value. A grid, not every pixel: cheap,
+/// and a page with content almost never lines up with it.
+fn is_uniform(rep: &objc2_app_kit::NSBitmapImageRep) -> bool {
+    const GRID: isize = 40;
+    let (w, h) = (rep.pixelsWide(), rep.pixelsHigh());
+    if w < 2 || h < 2 {
+        return true;
+    }
+    // Up to five samples per pixel (CMYK with alpha); RGBA uses four.
+    let samples = (rep.samplesPerPixel().clamp(1, 5)) as usize;
+    let pixel = |x: isize, y: isize| {
+        let mut p = [0usize; 5];
+        // SAFETY: `p` has room for every sample of a pixel (at most five).
+        unsafe { rep.getPixel_atX_y(std::ptr::NonNull::from(&mut p).cast(), x, y) };
+        p
+    };
+    let first = pixel(0, 0);
+    (0..GRID).all(|j| {
+        (0..GRID).all(|i| {
+            let p = pixel(i * (w - 1) / (GRID - 1), j * (h - 1) / (GRID - 1));
+            p[..samples] == first[..samples]
+        })
+    })
+}
+
+/// `(MIME type, bytes)` of a web archive's main resource (a binary property list: `WebMainResource` holds
+/// `WebResourceData` and `WebResourceMIMEType`).
+fn archive_main_resource(data: &NSData) -> Option<(String, Vec<u8>)> {
+    let plist: *mut AnyObject = unsafe {
+        msg_send![objc2::class!(NSPropertyListSerialization), propertyListWithData: data, options: 0usize,
+            format: std::ptr::null_mut::<usize>(), error: std::ptr::null_mut::<*mut NSError>()]
+    };
+    let get = |dict: &AnyObject, key: &str| -> Option<&AnyObject> {
+        let v: *mut AnyObject = unsafe { msg_send![dict, objectForKey: &*NSString::from_str(key)] };
+        unsafe { v.as_ref() }
+    };
+    let main = get(unsafe { plist.as_ref() }?, "WebMainResource")?;
+    let bytes: &NSData =
+        unsafe { &*(get(main, "WebResourceData")? as *const AnyObject as *const NSData) };
+    let mime = get(main, "WebResourceMIMEType")
+        .map(|m| {
+            let d: Retained<NSString> = unsafe { msg_send![m, description] };
+            d.to_string()
+        })
+        .unwrap_or_default();
+    Some((mime, bytes.to_vec()))
+}
+
+/// A script error with the exception's message and line when WebKit gives them (`WKJavaScriptExceptionMessage`):
+/// "A JavaScript exception occurred" alone doesn't say what failed.
+fn js_error(e: &NSError) -> String {
+    let info = e.userInfo();
+    let get = |key: &str| -> Option<String> {
+        let v: *mut AnyObject =
+            unsafe { msg_send![&*info, objectForKey: &*NSString::from_str(key)] };
+        let v = unsafe { v.as_ref() }?;
+        let d: Retained<NSString> = unsafe { msg_send![v, description] };
+        Some(d.to_string())
+    };
+    let base = e.localizedDescription().to_string();
+    match (
+        get("WKJavaScriptExceptionMessage"),
+        get("WKJavaScriptExceptionLineNumber"),
+    ) {
+        (Some(m), Some(l)) => format!("{base}: {m} (line {l})"),
+        (Some(m), None) => format!("{base}: {m}"),
+        _ => base,
+    }
+}
+
+/// The recorder's message channel.
+const RECORD_CHANNEL: &str = "pwRecord";
+/// Observe mode's message channel (in Purowser's world; the hooks reach it through DOM events).
+const OBSERVE_CHANNEL: &str = "pwObserve";
+
+/// A message of the passwords script: it may hold a password, so printing it shows nothing of its contents.
+#[derive(Clone)]
+pub struct PasswordMessage {
+    /// The sending frame's origin, from WebKit (`https://host[:port]/`).
+    pub origin: String,
+    pub json: String,
+}
+
+impl std::fmt::Debug for PasswordMessage {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("PasswordMessage(…)")
+    }
+}
+const PASSWORD_CHANNEL: &str = "pwPasswords";
+const ICON_CHANNEL: &str = "pwIcon";
+const LOOP_CHANNEL: &str = "pwLoop";
+
+/// Settings → the loop guard: pages made from now on get `loop_guard.js`.
+static LOOP_GUARD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn set_loop_guard(on: bool) {
+    LOOP_GUARD.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// How many loop reports this run may still keep (a page can't fill the disk with them).
+static LOOP_REPORTS_LEFT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(20);
+
+/// A page's observers looped and the guard made them let go: what looped (the page's own words: kept as data,
+/// never acted on) goes to `<profile>/logs/loops/<time>.json`, and a line to the log.
+fn loop_reported(report: &str) {
+    use std::sync::atomic::Ordering;
+    if LOOP_REPORTS_LEFT
+        .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_sub(1))
+        .is_err()
+    {
+        return;
+    }
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(report) else {
+        return;
+    };
+    let url = value["url"].as_str().unwrap_or_default();
+    let host = url
+        .split_once("://")
+        .map_or("", |(_, rest)| rest)
+        .split(['/', '?', '#'])
+        .next()
+        .unwrap_or_default()
+        .to_string();
+    crate::log::log(format!(
+        "loop guard: a page of {host} looped ({} turns in {} ms); its thread was let go",
+        value["turns"], value["ms"]
+    ));
+    let Some(dir) = crate::log::dir().map(|d| d.join("loops")) else {
+        return;
+    };
+    let name = format!(
+        "{}.json",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis())
+    );
+    let bytes = serde_json::to_vec_pretty(&value).unwrap_or_default();
+    std::thread::spawn(move || {
+        let _ = std::fs::create_dir_all(&dir); // io-ok: on a thread of its own
+        let _ = std::fs::write(dir.join(name), bytes); // io-ok: on a thread of its own
+    });
+}
+
+/// Purowser's own content world: its scripts' globals are hidden from the page and from extensions.
+/// Purowser's own content world; `None` only while the process exits (its thread-locals are going, and pages
+/// dropped then don't need their scripts any more).
+fn purowser_world(mtm: MainThreadMarker) -> Option<Retained<objc2_web_kit::WKContentWorld>> {
+    thread_local! {
+        // A named world keeps its globals only while the instance lives.
+        static WORLD: std::cell::OnceCell<Retained<objc2_web_kit::WKContentWorld>> = const { std::cell::OnceCell::new() };
+    }
+    WORLD
+        .try_with(|w| {
+            w.get_or_init(|| unsafe {
+                objc2_web_kit::WKContentWorld::worldWithName(&NSString::from_str("purowser"), mtm)
+            })
+            .clone()
+        })
+        .ok()
+}

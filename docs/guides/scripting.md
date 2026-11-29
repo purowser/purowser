@@ -1,0 +1,76 @@
+# Scripts
+
+`script.run` runs a JavaScript program as the calling agent, inside the browser.
+- One call replaces a round trip per step: loops, forms, scraping many pages.
+- It runs in a separate worker process, QuickJS-ng, under an OS sandbox. It has no files, network or processes of its own.
+- It reaches the browser only through the agent's own protocol methods, with the agent's permissions.
+
+Clients:
+- MCP `run_script`;
+- `pw script file.js [--args JSON]`;
+- Python `browser.run_script(source, args=…)`.
+
+## Example
+```js
+const page = await browser.open(args.base + '/search');
+const box = await page.find('searchbox', 'Search');
+await page.type(box, args.query);
+await page.press('Enter');
+await page.waitFor('results');
+const rows = (await page.extract('table')).tables[0].rows;
+log(`found ${rows.length}`);
+result(rows.slice(0, 5));
+```
+
+## API
+Top-level `await` works. The script sees only these names besides the JavaScript built-ins.
+
+| | |
+|---|---|
+| `args` | Whatever `script.run` was given as `args` |
+| `browser.open(url?, {reuse?})` | A new page of the agent (background tab) → `Page`; with `reuse: true`, the agent's tab already on that URL instead |
+| `browser.pages()` | The agent's pages |
+| `browser.page(id)` | A `Page` for a known page id |
+| `browser.call(method, params)` | Any protocol method, except connection- and session-bound ones (`hello`, `session.*`, `events.subscribe`, `script.*`), which fail with `forbidden` |
+| `page.find(role, name?)` | The first element with that role whose name equals, then contains, `name` (case-insensitive). Throws `ref_not_found` if there is none. |
+| `page.findAll(role, name?)`, `page.exists(role, name?)` | |
+| `page.click(t)`, `dblclick`, `hover`, `focus` | `t`: a node from `find`, a ref number, or a CSS selector |
+| `page.type(t, text)`, `page.fill(t, value)`, `page.press(key)`, `page.select(t, label)`, `page.check(t, checked?)`, `page.scroll(t?)` | |
+| `page.waitFor(text, {timeout_ms, gone})`, `page.waitForSelector(css, …)` | How to wait for the page: there are no timers (`sleep` only waits) |
+| `page.read(format?)`, `page.view(options?)`, `page.extract(...kinds)` | Text / Markdown, the semantic tree, structured data |
+| `page.navigate(url)`, `back()`, `forward()`, `reload()`, `close()`, `url()`, `title()` | |
+| `page.sleepAfter(secs)`, `page.awake()` | When the tab sleeps without calls (`null`: never), and waking it now (`page.sleep_after`, `page.awake`) |
+| `log(...values)` | Lines returned in `logs` |
+| `assert(condition, message?)` | Throws if the condition is false |
+| `sleep(ms)` | A plain wait, at most 10 s (a site's `Retry-After`); for the page, wait with `waitFor` |
+| `result(value)` | What `script.run` returns (JSON) |
+
+Errors from the browser are `PurowserError` with `kind` (`ref_not_found`, `not_actionable`, `timeout`, …) and `data`.
+
+## Limits
+| Parameter | Default | Exceeded |
+|---|---|---|
+| `timeout_ms` | 60 000 (max 600 000) | `script_failed`: "ran out of time" |
+| `memory_mb` | 64 (max 512) | `script_failed`: "out of memory" |
+| `max_actions` (`act.*`) | 200 | The call fails with `limit_exceeded` |
+| `max_navigations` (open / navigate / back / forward / reload) | 50 (max 500) | The call fails with `limit_exceeded`, naming the parameter |
+
+## Calls side by side
+A script's calls run side by side, as a client's do: `await Promise.all(urls.map((u) => browser.open(u)))` loads the
+pages together. Calls on one page keep their order.
+
+Navigations take turns, so a script can't ask a site for more than a background run may
+([workflows](workflows.md), "Load on the site"): 3 at a time for the agent, 6 to an origin at once and then one every
+300 ms. A script that opens its pages one after another never waits for a turn.
+
+A page the site refused (429 or 503), or whose own data request it refused, is asked for again at most twice, after
+the wait the site named and at half the pace. Still refused, it is handed over as it is: `status` and `refused` in
+its answer say so. (A workflow's runner makes its calls one at a time.)
+
+`script.cancel {script}` stops a run from another connection; long waits stop too.
+
+## Errors and the journal
+- An uncaught error fails the call with `script_failed`. `data` carries:
+  - `line` / `column` in the script, `stack` and `logs`;
+  - `page` and `tree`: the page the script last used, as it was then.
+- Every action of a run is in the agent's journal with `data.script` = the run's id. The run ends with `script.done` or `script.failed`.

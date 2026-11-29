@@ -1,0 +1,48 @@
+# Decisions
+
+One record per decision. Change a decision in its record and in this table; a new one takes the next number. Open: proposed, not decided yet.
+
+| ID | Topic | Status |
+|---|---|---|
+| [D-01](0001-language.md) | Language | Decided |
+| [D-02](0002-macos-engine.md) | macOS engine | Decided |
+| [D-03](0003-linux-engine.md) | Linux engine | Decided |
+| [D-04](0004-process-model.md) | Process model | Decided |
+| [D-05](0005-transport.md) | Transport | Decided |
+| [D-06](0006-wire-format.md) | Wire format | Decided |
+| [D-07](0007-schema-source.md) | Schema source | Decided |
+| [D-08](0008-journal-store.md) | Journal store | Decided |
+| [D-09](0009-event-delivery.md) | Event delivery | Decided |
+| [D-10](0010-causality.md) | Causality | Decided |
+| [D-11](0011-semantic-tree-source.md) | Semantic tree source | Decided |
+| [D-12](0012-input.md) | Input | Decided |
+| [D-13](0013-js-isolation.md) | JS isolation | Decided |
+| [D-14](0014-network-observation.md) | Network observation | Decided |
+| [D-15](0015-session-data-store.md) | Session data store | Decided |
+| [D-16](0016-cold-restore.md) | Cold restore | Decided |
+| [D-17](0017-export-blob-encryption.md) | Export blob encryption | Decided |
+| [D-18](0018-script-engine.md) | Script engine | Decided |
+| [D-19](0019-script-isolation.md) | Script isolation | Decided |
+| [D-20](0020-mcp.md) | MCP | Decided |
+| [D-21](0021-python-sdk.md) | Python SDK | Decided |
+| [D-22](0022-cdp-webdriver-bidi-compatibility-layer.md) | CDP / WebDriver BiDi compatibility layer | Deferred |
+| [D-23](0023-windows.md) | Windows | Deferred |
+| [D-24](0024-macos-headless-strategy.md) | macOS headless strategy | Decided |
+| [D-25](0025-resource-policies.md) | Resource policies | Decided |
+| [D-26](0026-ref-identity.md) | Ref identity | Decided |
+| [D-27](0027-concurrency-safety.md) | Concurrency safety | Decided |
+| [D-28](0028-idempotency.md) | Idempotency | Decided |
+| [D-29](0029-human-agent-tab-separation.md) | Human / agent tab separation | Decided |
+| [D-30](0030-is-the-gui-app-an-engine-host.md) | Is the GUI app an engine host | Decided |
+| [D-31](0031-agent-keyboard-isolation.md) | Agent keyboard isolation | Decided |
+| [D-32](0032-page-notes.md) | Page notes | Decided |
+| [D-33](0033-site-compatibility.md) | Site compatibility (Chromium) | Decided |
+| [D-34](0034-learned-workflow-format.md) | Learned workflow format | Decided |
+| [D-35](0035-data-source-of-a-workflow-step.md) | Data source of a workflow step | Decided |
+| [D-36](0036-who-decides-inside-a-workflow.md) | Who decides inside a workflow | Decided |
+| [D-37](0037-ownership-and-sharing-of-workflows.md) | Ownership and sharing of workflows | Open |
+| [D-38](0038-trust-in-a-learned-workflow.md) | Trust in a learned workflow | Open |
+| [D-39](0039-secrets-in-traffic-an-agent-sees.md) | Secrets in traffic an agent sees | Decided |
+| [D-40](0040-seeing-the-contents-of-hosts-whose-pages-refuse.md) | Seeing the contents of hosts whose pages refuse the session certificate (HSTS preload and dynamic HSTS) | Decided |
+| [D-41](0041-signing-agents-in.md) | Signing agents in | Decided |
+| [D-42](0042-agent-approvals-are-the-users-settings.md) | Agent approvals are the user's settings | Decided |

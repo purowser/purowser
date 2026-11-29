@@ -1,0 +1,19 @@
+[project]
+name = "purowser"
+version = "0.0.1"
+description = "Drive the Purowser browser from Python (control protocol client)"
+license = "Apache-2.0"
+requires-python = ">=3.9"
+dependencies = []
+
+[project.entry-points.pytest11]
+# Named as the module, so `-p purowser.pytest_plugin` (as exported tests are run) finds it loaded instead of
+# registering it a second time under another name.
+"purowser.pytest_plugin" = "purowser.pytest_plugin"
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+packages = ["purowser"]

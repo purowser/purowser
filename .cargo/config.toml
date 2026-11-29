@@ -1,0 +1,6 @@
+[alias]
+xtask = "run --quiet --package xtask --"
+
+[env]
+# Minimum supported macOS: 14 (Sonoma). Newer APIs only behind a runtime version check + fallback.
+MACOSX_DEPLOYMENT_TARGET = "14.0"

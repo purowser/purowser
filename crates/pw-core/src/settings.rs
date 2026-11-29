@@ -1,0 +1,229 @@
+//! The user's browser settings: the tab layout and the theme. `<profile>/settings.json`, read once at launch
+//! and written off the main thread when changed. Each field is read on its own: a missing or unknown value takes
+//! that field's default and leaves the others as they were, so older and newer files both load.
+
+use std::path::Path;
+
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
+
+const FILE: &str = "settings.json";
+
+/// Where the tabs are.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TabLayout {
+    /// A row above the toolbar (the default).
+    #[default]
+    Top,
+    /// A column on the left, the toolbar in the title band beside it.
+    Left,
+    /// A column on the right.
+    Right,
+}
+
+impl TabLayout {
+    pub fn parse(s: &str) -> Option<Self> {
+        serde_json::from_value(serde_json::Value::String(s.to_string())).ok()
+    }
+}
+
+/// Whether the built-in assistant may read the page it sits beside.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AssistantRead {
+    /// Never answered: the assistant says what it can do and asks, the first time it opens.
+    #[default]
+    Undecided,
+    /// It asks each time, tab by tab.
+    Ask,
+    /// It reads without asking (pages with a sign-in or payment form still ask).
+    Always,
+}
+
+/// Light or dark chrome (and the user's pages with it), or whatever the system uses.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Appearance {
+    #[default]
+    System,
+    Light,
+    Dark,
+}
+
+/// A theme color: for the accent and for the frame's tint. No purple or indigo (agents' color) and no red (failures).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Swatch {
+    Blue,
+    Green,
+    Orange,
+    Pink,
+    Graphite,
+}
+
+impl Swatch {
+    pub const ALL: [Swatch; 5] = [
+        Self::Blue,
+        Self::Green,
+        Self::Orange,
+        Self::Pink,
+        Self::Graphite,
+    ];
+}
+
+/// Parses a settings value by its name in the file ("dark", "green", "left").
+pub fn parse<T: DeserializeOwned>(s: &str) -> Option<T> {
+    serde_json::from_value(serde_json::Value::String(s.to_string())).ok()
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct Settings {
+    pub tabs: TabLayout,
+    /// A side column collapsed to icons.
+    pub tabs_collapsed: bool,
+    pub appearance: Appearance,
+    /// `None`: the system's accent color.
+    pub accent: Option<Swatch>,
+    /// The window frame's tint; `None`: no tint.
+    pub tint: Option<Swatch>,
+    /// The window frame shows what is behind the window (the desktop picture, other windows), blurred. Off by
+    /// default: the frame has a color of its own and takes none from behind it.
+    pub translucent: bool,
+    /// The user's pages can be inspected (View → Developer); off by default.
+    pub web_inspector: bool,
+    /// Agents may sign in with the user's saved passwords: typed by the browser on the sites the user allows,
+    /// never seen by the agent. Off by default: agents reach only their own vault.
+    pub share_passwords_with_agents: bool,
+    /// The user's answer to the built-in assistant reading the page beside it.
+    pub assistant_read: AssistantRead,
+    /// The model the assistant talks to, and how hard it thinks (its reasoning effort); `None`: the default.
+    pub assistant_model: Option<String>,
+    pub assistant_thinking: Option<String>,
+    /// Which provider the assistant talks to (`chatgpt`, `openrouter`); `None`: whichever can be reached.
+    pub assistant_provider: Option<String>,
+    /// The assistant acts without asking first, even for what can't be taken back (the user's "YOLO"). Off by
+    /// default: it asks before it sends, posts, buys, deletes or uploads.
+    pub assistant_yolo: bool,
+    /// A page whose observers call each other without end is made to let go of its thread between turns, so its
+    /// memory stays flat, and what looped is kept in the profile's logs. An experiment: off by default.
+    pub loop_guard: bool,
+}
+
+impl Settings {
+    pub fn to_json(&self) -> Vec<u8> {
+        serde_json::to_vec_pretty(self).unwrap_or_default()
+    }
+
+    /// Reads each field on its own (see the module docs); fails only when the file isn't a JSON object.
+    pub fn from_json(bytes: &[u8]) -> Result<Self, String> {
+        let value: serde_json::Value = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
+        let obj = value.as_object().ok_or("settings: not an object")?;
+        fn field<T: DeserializeOwned + Default>(
+            obj: &serde_json::Map<String, serde_json::Value>,
+            key: &str,
+        ) -> T {
+            obj.get(key)
+                .and_then(|v| serde_json::from_value(v.clone()).ok())
+                .unwrap_or_default()
+        }
+        Ok(Settings {
+            tabs: field(obj, "tabs"),
+            tabs_collapsed: field(obj, "tabs_collapsed"),
+            appearance: field(obj, "appearance"),
+            accent: field(obj, "accent"),
+            tint: field(obj, "tint"),
+            translucent: field(obj, "translucent"),
+            web_inspector: field(obj, "web_inspector"),
+            share_passwords_with_agents: field(obj, "share_passwords_with_agents"),
+            assistant_read: field(obj, "assistant_read"),
+            assistant_model: field(obj, "assistant_model"),
+            assistant_thinking: field(obj, "assistant_thinking"),
+            assistant_provider: field(obj, "assistant_provider"),
+            assistant_yolo: field(obj, "assistant_yolo"),
+            loop_guard: field(obj, "loop_guard"),
+        })
+    }
+
+    /// Loads `<dir>/settings.json`; a missing or unreadable file gives the defaults (never fails).
+    pub fn load(dir: &Path) -> Self {
+        std::fs::read(dir.join(FILE))
+            .ok()
+            .and_then(|b| Self::from_json(&b).ok())
+            .unwrap_or_default()
+    }
+
+    /// Atomic write (call off the main thread).
+    pub fn save_bytes(dir: &Path, bytes: &[u8]) -> std::io::Result<()> {
+        crate::session::write_atomic(dir, FILE, bytes)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn defaults_and_round_trip() {
+        let d = Settings::default();
+        assert_eq!(
+            (d.tabs, d.appearance, d.accent, d.tint),
+            (TabLayout::Top, Appearance::System, None, None)
+        );
+        let s = Settings {
+            tabs: TabLayout::Right,
+            tabs_collapsed: true,
+            appearance: Appearance::Dark,
+            accent: Some(Swatch::Green),
+            tint: Some(Swatch::Pink),
+            translucent: true,
+            web_inspector: true,
+            share_passwords_with_agents: true,
+            assistant_read: AssistantRead::Always,
+            assistant_model: Some("gpt-6.2-sol".into()),
+            assistant_thinking: Some("high".into()),
+            assistant_provider: Some("openrouter".into()),
+            assistant_yolo: true,
+            loop_guard: true,
+        };
+        assert_eq!(Settings::from_json(&s.to_json()).unwrap(), s);
+        let text = String::from_utf8(s.to_json()).unwrap();
+        assert!(
+            text.contains("\"right\"") && text.contains("\"dark\"") && text.contains("\"green\""),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn each_field_falls_back_alone() {
+        assert_eq!(Settings::from_json(b"{}").unwrap(), Settings::default());
+        // An unknown value costs only its own field: the others stay.
+        let s = Settings::from_json(
+            br#"{"tabs":"sideways","appearance":"dark","accent":"purple","later":1}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            (s.tabs, s.appearance, s.accent),
+            (TabLayout::Top, Appearance::Dark, None)
+        );
+        let s = Settings::from_json(br#"{"tabs":"left","tint":"orange"}"#).unwrap();
+        assert_eq!((s.tabs, s.tint), (TabLayout::Left, Some(Swatch::Orange)));
+        assert!(Settings::from_json(b"[1]").is_err());
+        assert_eq!(parse::<Swatch>("graphite"), Some(Swatch::Graphite));
+        assert_eq!(parse::<Appearance>("sepia"), None);
+    }
+
+    #[test]
+    fn load_survives_a_missing_or_bad_file() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(Settings::load(dir.path()), Settings::default());
+        std::fs::write(dir.path().join(FILE), b"not json").unwrap();
+        assert_eq!(Settings::load(dir.path()), Settings::default());
+        let s = Settings {
+            tabs: TabLayout::Left,
+            ..Settings::default()
+        };
+        Settings::save_bytes(dir.path(), &s.to_json()).unwrap();
+        assert_eq!(Settings::load(dir.path()), s);
+    }
+}

@@ -1,0 +1,282 @@
+//! Trusted keyboard input for agent tabs: native key events sent straight to the web view,
+//! one at a time, each confirmed processed before the next. Text a plain key event can't produce (non-ASCII,
+//! emoji) goes through `insertText:`, which fires a trusted `input` event without `keydown`.
+
+use objc2::msg_send;
+use objc2_app_kit::{NSEvent, NSEventModifierFlags, NSEventType};
+use objc2_foundation::{NSPoint, NSString};
+use objc2_web_kit::WKWebView;
+
+/// One key press: what `keyDown:` / `keyUp:` need.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Key {
+    pub code: u16,
+    pub chars: String,
+    /// `charactersIgnoringModifiers`.
+    pub base: String,
+    pub flags: NSEventModifierFlags,
+}
+
+/// Either a key event or text for `insertText:`.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Stroke {
+    Key(Key),
+    Insert(String),
+}
+
+// ANSI virtual key codes (Carbon `kVK_*`); unshifted character → code.
+const ANSI: &[(char, u16)] = &[
+    ('a', 0),
+    ('s', 1),
+    ('d', 2),
+    ('f', 3),
+    ('h', 4),
+    ('g', 5),
+    ('z', 6),
+    ('x', 7),
+    ('c', 8),
+    ('v', 9),
+    ('b', 11),
+    ('q', 12),
+    ('w', 13),
+    ('e', 14),
+    ('r', 15),
+    ('y', 16),
+    ('t', 17),
+    ('1', 18),
+    ('2', 19),
+    ('3', 20),
+    ('4', 21),
+    ('6', 22),
+    ('5', 23),
+    ('=', 24),
+    ('9', 25),
+    ('7', 26),
+    ('-', 27),
+    ('8', 28),
+    ('0', 29),
+    (']', 30),
+    ('o', 31),
+    ('u', 32),
+    ('[', 33),
+    ('i', 34),
+    ('p', 35),
+    ('l', 37),
+    ('j', 38),
+    ('\'', 39),
+    ('k', 40),
+    (';', 41),
+    ('\\', 42),
+    (',', 43),
+    ('/', 44),
+    ('n', 45),
+    ('m', 46),
+    ('.', 47),
+    ('`', 50),
+    (' ', 49),
+];
+// US layout: shifted character → unshifted.
+const SHIFTED: &[(char, char)] = &[
+    ('!', '1'),
+    ('@', '2'),
+    ('#', '3'),
+    ('$', '4'),
+    ('%', '5'),
+    ('^', '6'),
+    ('&', '7'),
+    ('*', '8'),
+    ('(', '9'),
+    (')', '0'),
+    ('_', '-'),
+    ('+', '='),
+    ('{', '['),
+    ('}', ']'),
+    ('|', '\\'),
+    (':', ';'),
+    ('"', '\''),
+    ('<', ','),
+    ('>', '.'),
+    ('?', '/'),
+    ('~', '`'),
+];
+
+fn named(name: &str) -> Option<(u16, &'static str)> {
+    Some(match name {
+        "Enter" | "Return" => (36, "\r"),
+        "Tab" => (48, "\t"),
+        "Space" => (49, " "),
+        "Backspace" => (51, "\u{7f}"),
+        "Escape" => (53, "\u{1b}"),
+        "Delete" => (117, "\u{f728}"),
+        "ArrowUp" => (126, "\u{f700}"),
+        "ArrowDown" => (125, "\u{f701}"),
+        "ArrowLeft" => (123, "\u{f702}"),
+        "ArrowRight" => (124, "\u{f703}"),
+        "Home" => (115, "\u{f729}"),
+        "End" => (119, "\u{f72b}"),
+        "PageUp" => (116, "\u{f72c}"),
+        "PageDown" => (121, "\u{f72d}"),
+        _ => return None,
+    })
+}
+
+fn char_key(c: char) -> Option<Key> {
+    let lower = c.to_ascii_lowercase();
+    let (base, shift) = if c.is_ascii_uppercase() {
+        (lower, true)
+    } else if let Some((_, b)) = SHIFTED.iter().find(|(s, _)| *s == c) {
+        (*b, true)
+    } else {
+        (c, false)
+    };
+    let code = ANSI.iter().find(|(ch, _)| *ch == base)?.1;
+    Some(Key {
+        code,
+        chars: c.to_string(),
+        base: base.to_string(),
+        flags: if shift {
+            NSEventModifierFlags::Shift
+        } else {
+            NSEventModifierFlags::empty()
+        },
+    })
+}
+
+/// Strokes for typing `text`: key events for US-layout ASCII, `insertText:` runs for everything else.
+pub fn strokes_for_text(text: &str) -> Vec<Stroke> {
+    let mut out = Vec::new();
+    for c in text.chars() {
+        let key = match c {
+            '\n' => named("Enter").map(|(code, ch)| Key {
+                code,
+                chars: ch.into(),
+                base: ch.into(),
+                flags: NSEventModifierFlags::empty(),
+            }),
+            '\t' => named("Tab").map(|(code, ch)| Key {
+                code,
+                chars: ch.into(),
+                base: ch.into(),
+                flags: NSEventModifierFlags::empty(),
+            }),
+            c => char_key(c),
+        };
+        match (key, out.last_mut()) {
+            (Some(k), _) => out.push(Stroke::Key(k)),
+            (None, Some(Stroke::Insert(s))) => s.push(c),
+            (None, _) => out.push(Stroke::Insert(c.to_string())),
+        }
+    }
+    out
+}
+
+/// Parses `Shift+Tab`, `Meta+a`, `Enter`, `x`.
+pub fn parse_chord(chord: &str) -> Result<Key, String> {
+    let mut parts: Vec<&str> = chord.split('+').collect();
+    // `+` itself, or a chord ending in it (`Shift++`).
+    if chord.ends_with("++") || chord == "+" {
+        parts.truncate(parts.len().saturating_sub(2));
+        parts.push("+");
+    }
+    let name = parts.pop().filter(|n| !n.is_empty()).ok_or("empty key")?;
+    let mut flags = NSEventModifierFlags::empty();
+    for m in parts {
+        flags |= match m {
+            "Shift" => NSEventModifierFlags::Shift,
+            "Control" | "Ctrl" => NSEventModifierFlags::Control,
+            "Alt" | "Option" => NSEventModifierFlags::Option,
+            "Meta" | "Cmd" | "Command" => NSEventModifierFlags::Command,
+            other => return Err(format!("unknown modifier `{other}`")),
+        };
+    }
+    let mut key = if let Some((code, ch)) = named(name) {
+        Key {
+            code,
+            chars: ch.into(),
+            base: ch.into(),
+            flags: NSEventModifierFlags::empty(),
+        }
+    } else {
+        let mut chars = name.chars();
+        let (Some(c), None) = (chars.next(), chars.next()) else {
+            return Err(format!("unknown key `{name}`"));
+        };
+        char_key(c).ok_or_else(|| format!("no key for `{name}` on a US layout"))?
+    };
+    key.flags |= flags;
+    if flags.intersects(NSEventModifierFlags::Command | NSEventModifierFlags::Control) {
+        // With ⌘ / ⌃, AppKit reports the unmodified character.
+        key.chars = key.base.clone();
+    }
+    Ok(key)
+}
+
+/// Sends one stroke to the web view. The caller waits for the page to process it before sending the next.
+pub fn send(wv: &WKWebView, stroke: &Stroke) -> Result<(), String> {
+    crate::native_ui::agent_input();
+    match stroke {
+        Stroke::Insert(text) => {
+            unsafe {
+                let _: () = msg_send![wv, insertText: &*NSString::from_str(text)];
+            }
+            Ok(())
+        }
+        Stroke::Key(k) => {
+            let window = wv.window().ok_or("page is not in a window")?;
+            for ty in [NSEventType::KeyDown, NSEventType::KeyUp] {
+                // Timestamp 0 marks an agent's key: one WebKit sends back unhandled is dropped in `sendEvent:` and
+                // never reaches the user's window (a real event carries the time since boot).
+                let ev = NSEvent::keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode(
+                    ty,
+                    NSPoint::new(0.0, 0.0),
+                    k.flags,
+                    0.0,
+                    window.windowNumber(),
+                    None,
+                    &NSString::from_str(&k.chars),
+                    &NSString::from_str(&k.base),
+                    false,
+                    k.code,
+                )
+                .ok_or("could not create a key event")?;
+                unsafe {
+                    if ty == NSEventType::KeyDown {
+                        let _: () = msg_send![wv, keyDown: &*ev];
+                    } else {
+                        let _: () = msg_send![wv, keyUp: &*ev];
+                    }
+                }
+            }
+            Ok(())
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn text_splits_into_keys_and_insert_runs() {
+        let s = strokes_for_text("Hi é✓!");
+        assert_eq!(s.len(), 5);
+        assert!(
+            matches!(&s[0], Stroke::Key(k) if k.chars == "H" && k.base == "h" && k.flags == NSEventModifierFlags::Shift)
+        );
+        assert!(matches!(&s[2], Stroke::Key(k) if k.code == 49));
+        assert_eq!(s[3], Stroke::Insert("é✓".into()));
+        assert!(matches!(&s[4], Stroke::Key(k) if k.base == "1" && k.code == 18));
+    }
+
+    #[test]
+    fn chords() {
+        let k = parse_chord("Shift+Tab").unwrap();
+        assert_eq!((k.code, k.flags), (48, NSEventModifierFlags::Shift));
+        let k = parse_chord("Meta+a").unwrap();
+        assert_eq!((k.code, k.chars.as_str()), (0, "a"));
+        assert!(k.flags.contains(NSEventModifierFlags::Command));
+        assert_eq!(parse_chord("Enter").unwrap().chars, "\r");
+        assert!(parse_chord("Hyper+x").is_err());
+        assert!(parse_chord("F13").is_err());
+    }
+}

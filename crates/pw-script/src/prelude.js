@@ -1,0 +1,179 @@
+// What a script sees: `browser`, `Page`, `log`, `assert`, `result`, `args`, `sleep` (no timers: wait for
+// the page with `waitFor`). Every call becomes a protocol call the host runs as the script's agent. The worker defines
+// `__pw_call`, `__pw_log` and `__pw_sleep`; they are hidden here so the script only has the documented names.
+(() => {
+  const rawCall = globalThis.__pw_call;
+  const rawLog = globalThis.__pw_log;
+  const rawSleep = globalThis.__pw_sleep;
+  delete globalThis.__pw_call;
+  delete globalThis.__pw_log;
+  delete globalThis.__pw_sleep;
+
+  class PurowserError extends Error {
+    constructor(error) {
+      super(error.message);
+      this.name = 'PurowserError';
+      this.kind = (error.data && error.data.kind) || 'invalid_request';
+      this.data = error.data || {};
+    }
+  }
+
+  async function call(method, params) {
+    const reply = JSON.parse(await rawCall(method, JSON.stringify(params === undefined ? {} : params)));
+    if (reply.error) throw new PurowserError(reply.error);
+    return reply.result;
+  }
+
+  const text = v => (typeof v === 'string' ? v : JSON.stringify(v));
+  const lower = s => String(s || '').toLowerCase();
+
+  // A node by role and name: exact name first, then a name containing it (case-insensitive).
+  function pick(nodes, role, name, all) {
+    const byRole = nodes.filter(n => !role || n.role === role);
+    if (name === undefined) return all ? byRole : byRole[0];
+    const exact = byRole.filter(n => n.name === name);
+    const loose = byRole.filter(n => lower(n.name).includes(lower(name)));
+    if (all) return exact.length ? exact : loose;
+    return exact[0] || loose[0];
+  }
+
+  // `target` as the protocol wants it: a node (or its ref) or a CSS selector.
+  function target(t) {
+    if (t && typeof t.then === 'function') {
+      throw new TypeError('target is a Promise: await it first (`const b = await page.find("button", "Send")`)');
+    }
+    if (typeof t === 'number') return { ref: t };
+    if (typeof t === 'string') {
+      // A ref as the views show it: `114`, `[114]`, `[ref="114"]`.
+      const ref = t.trim().match(/^\[?(?:ref=["']?)?(\d+)["']?\]?$/);
+      if (ref) return { ref: Number(ref[1]) };
+      return { selector: t };
+    }
+    if (t && t.ref !== undefined) return { ref: t.ref };
+    throw new TypeError('target: a node from find(), a ref number, or a CSS selector');
+  }
+
+  class Page {
+    constructor(id) { this.id = id; }
+    info() { return call('page.list', {}).then(r => r.pages.find(p => p.page === this.id)); }
+    async url() { return (await this.info()).url; }
+    async title() { return (await this.info()).title; }
+    view(options) { return call('tree.view', Object.assign({ page: this.id }, options || {})); }
+    // `read()`, `read('markdown')`, or `read({find: 'words', format})`: the parts with those words, as markdown by
+    // default (a table's matching row stays whole; plain text splits it into cells and loses which row a cell is in).
+    async read(opts) {
+      const o = typeof opts === 'string' ? (opts === 'text' || opts === 'markdown' ? { format: opts } : { find: opts }) : (opts || {});
+      const format = o.format || (o.find ? 'markdown' : 'text');
+      return (await call('tree.read', { page: this.id, format, ...(o.find ? { find: o.find } : {}) })).text;
+    }
+    // Kinds as arguments or as one list (`extract('forms')`, `extract(['forms', 'tables'])`).
+    extract(...kinds) {
+      const k = kinds.flat();
+      return call('tree.extract', { page: this.id, kinds: k.length ? k : undefined });
+    }
+    async find(role, name) {
+      const nodes = (await this.view({ budget_bytes: 0 })).nodes;
+      const node = pick(nodes, role, name, false);
+      if (!node) {
+        // What there is of that role: the next try uses one of these names, not another guess.
+        const named = role ? pick(nodes, role, undefined, true).map(n => JSON.stringify(n.name)).slice(0, 8) : [];
+        const there = named.length ? `; ${role} names here: ${named.join(', ')}` : '';
+        throw new PurowserError({ message: `no ${role || 'element'}${name === undefined ? '' : ` named "${name}"`} on the page${there}`, data: { kind: 'ref_not_found' } });
+      }
+      return node;
+    }
+    async findAll(role, name) { return pick((await this.view({ budget_bytes: 0 })).nodes, role, name, true); }
+    async exists(role, name) { return !!pick((await this.view({ budget_bytes: 0 })).nodes, role, name, false); }
+    // A button that sends, posts, buys or deletes is held (`needs_confirmation`): check `e.data.preview`, then click
+    // again with `{confirm: e.data.confirm}`.
+    click(t, opts) { return call('act.click', { page: this.id, target: target(t), ...(opts && opts.confirm ? { confirm: opts.confirm } : {}) }); }
+    dblclick(t, opts) { return call('act.dblclick', { page: this.id, target: target(t), ...(opts && opts.confirm ? { confirm: opts.confirm } : {}) }); }
+    hover(t) { return call('act.hover', { page: this.id, target: target(t) }); }
+    focus(t) { return call('act.focus', { page: this.id, target: target(t) }); }
+    fill(t, value) { return call('act.fill', { page: this.id, target: target(t), value }); }
+    type(t, textValue, options) {
+      return call('act.type', Object.assign({ page: this.id, target: t === null ? undefined : target(t), text: textValue }, options || {}));
+    }
+    press(key, opts) { return call('act.press', { page: this.id, key, ...(opts && opts.confirm ? { confirm: opts.confirm } : {}) }); }
+    select(t, label) { return call('act.select', { page: this.id, target: target(t), label }); }
+    check(t, checked) { return call('act.check', { page: this.id, target: target(t), checked: checked !== false }); }
+    scroll(t) { return call('act.scroll', t === undefined ? { page: this.id, dy: 600 } : { page: this.id, target: target(t) }); }
+    navigate(url) { return call('page.navigate', { page: this.id, url }); }
+    back() { return call('page.back', { page: this.id }); }
+    forward() { return call('page.forward', { page: this.id }); }
+    reload() { return call('page.reload', { page: this.id }); }
+    waitFor(textValue, options) {
+      return call('wait.text', Object.assign({ page: this.id, text: textValue }, options || {}));
+    }
+    waitForSelector(selector, options) {
+      return call('wait.selector', Object.assign({ page: this.id, selector }, options || {}));
+    }
+    close() { return call('page.close', { page: this.id }); }
+    // Seconds without a call before the tab sleeps; null: never on a timer.
+    sleepAfter(secs) { return call('page.sleep_after', { page: this.id, secs: secs === undefined ? null : secs }); }
+    awake() { return call('page.awake', { page: this.id }); }
+  }
+
+  // Errors thrown after an `await` lose the script's frame: each API call notes where the script called it, and an
+  // error coming out of it reports that place.
+  const traced = f => async function (...a) {
+    const site = new Error();
+    try {
+      return await f.apply(this, a);
+    } catch (e) {
+      if (e instanceof Error && !e.__site) {
+        try { e.stack = site.stack; e.__site = true; } catch (_) { /* frozen */ }
+      }
+      throw e;
+    }
+  };
+  // An action on a node from find() whose page changed since (a pick that reloaded it): the same role and name on
+  // the page as it is now, once. A ref number or a selector is taken as given.
+  for (const name of ['click', 'dblclick', 'hover', 'focus', 'fill', 'type', 'select', 'check', 'scroll']) {
+    const act = Page.prototype[name];
+    Page.prototype[name] = async function (t, ...rest) {
+      try {
+        return await act.call(this, t, ...rest);
+      } catch (e) {
+        if (!(e instanceof PurowserError) || e.kind !== 'ref_stale' || !t || typeof t !== 'object' || !t.role) throw e;
+        const fresh = pick((await this.view({ budget_bytes: 0 })).nodes, t.role, t.name, false);
+        if (!fresh) throw e;
+        return act.call(this, fresh, ...rest);
+      }
+    };
+  }
+  for (const name of Object.getOwnPropertyNames(Page.prototype)) {
+    if (name !== 'constructor') Page.prototype[name] = traced(Page.prototype[name]);
+  }
+
+  let resultValue = null;
+  Object.defineProperties(globalThis, {
+    Page: { value: Page },
+    PurowserError: { value: PurowserError },
+    browser: {
+      value: Object.freeze({
+        // `{reuse: true}`: the agent's tab already on that URL comes back instead of a new one.
+        open: traced(async (url, opts) => new Page((await call('page.open', {
+          ...(url === undefined ? {} : { url }),
+          ...(opts && opts.reuse ? { reuse: true } : {}),
+        })).page)),
+        pages: traced(async () => (await call('page.list', {})).pages.map(p => new Page(p.page))),
+        page(id) {
+          if (typeof id !== 'string') throw new TypeError('browser.page(id): a page id string like "p1.2" (from browser.open or browser.pages)');
+          return new Page(id);
+        },
+        call: traced(call),
+      }),
+    },
+    log: { value: (...parts) => rawLog(parts.map(text).join(' ')) },
+    assert: {
+      value: (condition, message) => {
+        if (!condition) throw new Error('assertion failed' + (message ? ': ' + message : ''));
+      },
+    },
+    result: { value: v => { resultValue = v === undefined ? null : v; } },
+    // A plain wait, at most 10 s (a site's `Retry-After`); for the page, wait with `waitFor`.
+    sleep: { value: ms => { rawSleep(Number(ms) || 0); } },
+    __pw_result: { value: () => JSON.stringify(resultValue) },
+  });
+})();

@@ -1,0 +1,285 @@
+# Purowser design language
+
+Source: Purowser's own decisions.
+
+Principles:
+1. **The page comes first.** The chrome recedes; its colors come from the system or the user's theme, and accents only
+   signal state.
+2. **Native to the system, themeable by the user.** macOS semantic colors (light/dark and Increase Contrast automatic),
+   SF Symbols, the system font. The user may force Light or Dark, pick an accent from fixed swatches and tint the
+   frame (Settings); by default everything follows the system. Agents' pages never follow the user's theme. Custom
+   colors otherwise only for the agent marker.
+3. **Humans and agents are clearly distinct.** An agent tab is recognizable at a glance (color + icon + accessibility label).
+4. **macOS 14 baseline.** Only APIs available on 14. macOS 26's glass effect only later, optionally, behind a version check.
+
+## Layout
+
+```
+┌───────────────────────────────────────────────────────────────────────────┐
+│ ● ● ●  [ favicon  Tab title   × ] [ ▌⚙ Agent tab  × ]  +                    │  tab row      38 pt
+│  ‹  ›  ↻   [ 🔒 example.com/path                                   ☆ ]       │  toolbar row  40 pt
+│ ╭───────────────────────────────────────────────────────────────────────╮ │
+│ │━━━━━━━━━━ (progress line, 2 pt)                                       │ │
+│ │                                                                       │ │  content: 8 pt inset,
+│ │                          web page                                     │ │  10 pt corner radius,
+│ │                                                                       │ │  1 px separator border
+│ ╰───────────────────────────────────────────────────────────────────────╯ │
+└───────────────────────────────────────────────────────────────────────────┘
+```
+
+- Window: transparent title bar + full-size content; an empty `NSToolbar` (`unifiedCompact`) makes the title bar 38 pt so the traffic lights center on the tab row.
+- Background: `NSVisualEffectView` (`underWindowBackground`, behind-window blending, follows window active state).
+- The tab row starts after the traffic lights (8 pt from the left in full screen). Dragging empty space moves the window; double-click zooms it.
+
+## Metrics (pt)
+
+| Token | Value |
+|---|---|
+| `tab_row_height` | 38 |
+| `toolbar_height` | 40 |
+| `content_inset` | 8 |
+| `content_radius` | 10 |
+| `traffic_light_space` | 78 |
+| `tab_height` | 28 |
+| `tab_radius` | 7 |
+| `tab_min_width` / `tab_max_width` | 96 / 220 |
+| `tab_gap` | 4 |
+| `icon_button` | 28 × 28, radius 6 |
+| `address_height` | 30, radius 8 |
+| `progress_height` | 2 |
+
+## Colors (all derived from system semantic colors)
+
+| Token | Source | Use |
+|---|---|---|
+| `fill_active` | `labelColor` 10% | selected tab, pressed button |
+| `fill_hover` | `labelColor` 6% | hover |
+| `fill_field` | `labelColor` 6% | address bar |
+| `focus_ring` | `controlAccentColor` 70% | focused address bar border |
+| `border` | `separatorColor` | content border |
+| `text` / `text_secondary` | `labelColor` / `secondaryLabelColor` | |
+| `progress` | `controlAccentColor` | progress line |
+| **`agent`** | `systemPurpleColor` | agent tab: 2 pt bar on the leading edge, icon tint, 14% fill when selected |
+
+With Increase Contrast on, fills go to 16% and the border becomes 1 pt `labelColor` at 40%. With Reduce Motion on, nothing animates.
+
+## Motion
+Only a change the user's own pointer caused moves, and only on layer properties run by Core Animation (nothing
+repeats, nothing per frame on our side). Everything else snaps, agents' changes and page updates included.
+- Tab fill (hover, selection by click): 0.12 s ease-out from the current color. It counts as the pointer's when it
+  comes within 0.15 s of its event.
+- Nothing moves with Reduce Motion or in background mode. Test hooks count the fades started: IT-304 checks that
+  agent tab changes start none.
+
+## Tab titles
+Every tab keeps room for its close button (20 pt), shown or not, so a title never jumps when the button appears on
+hover; a title too long ends in "…".
+
+## Loading ring and site icons
+- A human tab that loads shows a three-quarter arc in `controlAccentColor` (1.75 pt, round caps) in place of its icon,
+  turned by Core Animation (0.9 s a turn) and removed when the load ends. It stays still with Reduce Motion. Agent tabs
+  never show it (they keep `cpu`), and neither do windows in background mode.
+- Bookmarks bar items show the site's icon at 16 pt before the title (`globe` until it is known). An empty bar
+  takes no room: it shows (when turned on) once there is a bookmark.
+- Site icons are fetched for the user's tabs as soon as the page has a title, and saved in the profile
+  (`favicons/<host>`), so the bar, the new tab page and restored tabs have them at once on the next launch. Agents'
+  tabs show no icon and fetch none.
+
+## Tab hover card
+264 pt wide, under the tab and aligned to its leading edge (6 pt gap), on the `panel` surface with a 0.5 pt `border`,
+`content_radius` and the window shadow. 12 pt padding. The title is 13 pt semibold, up to two lines. The site is 11.5
+pt in `secondaryLabelColor`. Then `memorychip` and "<n> MB memory", or `moon.zzz` and "Sleeping" (prefixed with
+"Agent: <name>" for agent tabs). It appears after a 0.45 s rest and follows to the next tab without waiting.
+
+## Watching an agent's tab
+- An agent's tab the user looks at is read-only until Take Over: the agent bar above it ("<agent> is
+  working in this tab — …" with Take Over and Stop) stays, and the page takes no clicks, keys, scrolling, hover or
+  drops. Its cursor stays the arrow.
+- A click or key on the page, or a chrome action that would change it, never pauses the agent. For 2.5 s the bar
+  reads "<agent> is working here. Take Over to use this page." and Take Over flashes twice (its pressed look, 120 ms
+  apart).
+- Take Over gives the page the keyboard; Give Back locks it again.
+- The watched page is drawn by the agent stage, placed exactly over the page area as a child window. Its
+  bottom corners take the content area's radius and its edge the content's 1 pt border, so it looks like any page.
+- An agent that waits for the user's answer (a request in the bar) marks its tabs: a 9 pt `systemOrangeColor` dot,
+  ringed 1.5 pt in the window background, on the icon's top trailing corner. It shows in the top row, the side
+  column and the collapsed rail, and fades in and out twice when it appears (none with reduced motion). The hover
+  card says "<agent> needs you: see the bar" with an orange `exclamationmark.circle.fill`, and VoiceOver reads
+  "needs you" after the tab's name. The Dock icon's badge counts the requests waiting in every window.
+- Every request shows in the agent bar on whatever tab the user is on, with a 3 pt orange stripe on its leading
+  edge that fades in and out twice when one more request comes. It stays until the request is answered and never
+  takes the keyboard. A help request (`page.ask_help`) reads "<agent> needs your help: “<reason>”" with Go to Tab
+  and Decline, and "· N more waiting" when there are others. On the agent's tab it says to Take Over, do it and give
+  the tab back; taken over, it waits for Give Back.
+
+## History window
+- History → Show All History (⌘Y): a 620 × 560 pt resizable window (420 × 320 at least), built when first opened and
+  kept. A search field (every word must appear in the title or address) and Clear History… (an alert first) on top,
+  a hairline, then the list: day headings ("Today", "Yesterday", then the weekday and date) in 12 pt semibold
+  `secondaryLabelColor`, and 40 pt rows with the site's icon, the title in 13 pt, the host in 11 pt secondary and the
+  time on the right. A row fills with `fill_hover` under the pointer; a click opens its page in a new tab of the
+  frontmost browser window. At most 200 pages are listed for a search.
+
+## Notifications
+- A site's question is the tab's permission dialog, as for the camera: "<site> wants to show notifications." with
+  Allow and Don't Allow. The site panel lists the answer under Permissions (`bell.fill`, Allowed or Blocked) and
+  resets it.
+- In Notification Center: the page's title as the title, the site as the subtitle, the page's body; grouped by site;
+  the default sound. Shown as a banner even while Purowser is in front. A click brings Purowser forward on that tab.
+
+## Passwords
+- Saving: after a sign-in on a user's tab, a 34 pt bar along the page's top (the memory saver's look:
+  `fill_field`, a hairline at the bottom): "Save the password for <username> on <site>?" with Save, Never for This
+  Site and Not Now; "Update the saved password…" with Update and Not Now when the username has another one. It never
+  takes the keyboard, and stays until answered, replaced or the tab closes.
+- Filling: a click into a sign-in field of a site with saved passwords opens a menu under the field with the
+  usernames (the last used first), a separator and Passwords….
+- Purowser → Passwords…: a 600 × 500 pt resizable window (460 × 300 at least), built when first opened and kept. A
+  search field on top, a hairline, then 44 pt rows: the site's icon (or `key`), the site in 13 pt medium, the
+  username in 11.5 pt secondary, and Show, Copy and Delete (small buttons) on the right. Show and Copy ask for Touch
+  ID or the login password first; once passed, the window stays unlocked for 2 minutes. A shown password replaces
+  the username line in 12 pt monospaced. A copied one is marked concealed and leaves the clipboard after 90 s unless
+  something else was copied. Delete asks first.
+- Settings → Passwords: a Passwords… button, and "Share saved passwords with agents" with an 11 pt secondary hint.
+
+## Bookmarks editor
+- Bookmarks → Edit Bookmarks (⌥⌘B): a 560 × 520 pt resizable window (380 × 280 at least), built when first opened
+  and kept. 44 pt rows in the bookmarks bar's order: a `line.3.horizontal` grip in `tertiaryLabelColor`, the site's
+  icon, the name in 13 pt and the address in 11 pt secondary. Under the pointer a row fills with `fill_hover` and
+  shows pencil (Edit…) and trash (Delete) circle buttons on the right.
+- A press that moves 4 pt drags the row: it follows the pointer above the others, which slide to make room; the new
+  order is saved on release. A double-click opens the bookmark in a new tab.
+- Edit Bookmark is an alert sheet with Name and Address fields (labels right-aligned, 64 pt) and Save / Cancel; the
+  name is focused. An address is resolved as in the address field; words keep the old address.
+- A right click on a bookmark in the bookmarks bar: Open in New Tab (in the background), Edit…, Delete, then Edit
+  Bookmarks…. The same Edit… and Delete are in a row's menu in the editor.
+
+## Dragging tabs
+- A press on a tab selects it; moving it 4 pt makes it a drag. The tab follows the pointer along the row (or the
+  column), within the strip, above its neighbours; the others take their places around the slot nearest its centre.
+  Dropped, it stays there. Pinned tabs move among the pinned, the others after them. No animation.
+- The press is followed with AppKit's tracking loop, so the moves and the release reach the strip wherever the pointer
+  goes.
+
+## Find bar
+- Edit → Find: Find… ⌘F, Find Next ⌘G, Find Previous ⇧⌘G, Use Selection for Find ⌘E.
+- A 340 × 38 pt card at the page's top right, 12 pt from the edge and 10 pt below the content's top (under the agent
+  and memory bars when they show), on the `panel` surface with a 0.5 pt `border` and 10 pt corners. A borderless
+  13 pt field, the count in 11.5 pt `secondaryLabelColor` ("3 of 143", "1000+" past 1000, "No results"), then
+  `chevron.up`, `chevron.down` and `xmark` circle buttons.
+- Return and ⇧Return move to the next and previous match, Escape closes it and gives the page the keyboard back.
+  Another tab closes it and clears its highlights. WebKit draws the matches (all highlighted, the current one
+  marked, the page dimmed around them). Built the first time it opens.
+
+## Theme and settings window
+- Purowser → Settings… (⌘,): Appearance (System / Light / Dark), Accent color, Window tint, and Tabs (the View menu's
+  layout and Collapse). A 470 pt window, labels at 28 pt, controls at 168 pt; swatches are 26 pt circles 48 pt
+  apart with their name under them, a 2.5 pt `labelColor` ring on the chosen one. Built on first opening and kept:
+  a closed window's ~4 MB stays with macOS either way, and a new window per opening grew the app.
+- Swatches: Blue, Green, Orange, Pink, Graphite (`systemBlue`… `systemGray`). No purple or indigo (agents' color), no
+  red (failures). The accent's "System" uses `controlAccentColor`; the tint's "None" adds no layer.
+- A forced appearance is the app's (`NSApp.appearance`): chrome, menus, panels and the user's pages follow; agents' web
+  views are pinned to the system's appearance.
+- The tint is a plain layer under the chrome at 10 % (the page covers it: only the frame shows it).
+- Everything the chrome draws in the accent goes through `theme::accent()`: focus rings, the loading ring, page
+  progress, download progress and the finished disc, link buttons, selections, the notes button. AppKit's own
+  accents don't follow (text selection, standard controls such as segmented controls and checkboxes, the menu
+  highlight); they keep the system's.
+
+## Side tabs
+- View → Tabs on Top / on the Left / on the Right (`settings.json`, every window at once). A change snaps: no
+  animation, no hover-expand, no drag-resize.
+- The column is the widest top tab plus the content inset on each side: `TAB_MAX + 2 × CONTENT_INSET` = 236 pt.
+  A row is a top tab's height (`TAB_HEIGHT`) with the same gap, and "+" follows the last row.
+- The toolbar moves into the title band (`TAB_ROW` tall) beside the column. With the column on the right it starts
+  after the traffic lights (`TRAFFIC_LIGHTS`). The page starts right under the band, so a column saves the tab row's
+  height and costs its width.
+- The column scrolls with the wheel when it doesn't fit; a newly active tab is scrolled into view. ↑/↓ switch tabs
+  when the column has focus. The hover card opens beside the tab, on the page's side.
+- View → Collapse Tab Column: a pinned top tab's width plus the inset each side (`TAB_PINNED + 2 × CONTENT_INSET` =
+  56 pt), icons alone, "+" centred; the hover card gives the title. On the left the toolbar still starts after the
+  traffic lights, which are wider than the collapsed column.
+- A pinned tab in a full column keeps its title (it has the room), without a close button.
+
+## Address suggestions
+A child window under the field (`windowBackgroundColor`, 1 pt `border`, `address_radius`). History rows (40 pt) show
+the site's icon (`globe` until known), the title and the URL. Search suggestions follow in 30 pt rows with
+`magnifyingglass` and the text. The highlighted row is filled with `selectedContentBackgroundColor`.
+
+## Downloads button
+- While the user's downloads run, a 2 pt ring in the accent color around the arrow fills with their combined
+  progress, over a faint track; an arc turns (one turn a second) while a size is unknown, and stays still under
+  Reduce Motion. The arrow drops in from 7 pt above once when a download starts (0.35 s, ease out).
+- When the last one ends well, the ring closes and fades (0.7 s) and the button shows a white arrow on an accent disc
+  (red when it failed) until the panel is opened. The color is in the image: the toolbar bezel ignores a tint.
+- A 4 Hz refresh runs only while something downloads; motion only for the user's downloads, never in background mode.
+
+## Downloads panel
+360 pt wide, on the `panel` surface. The header is "Downloads" (14 pt semibold) with an "Open Folder" text button.
+The rows sit in a `card`, 58 pt each, at most 8, newest first:
+- A symbol for the file's kind (`doc.zipper`, `photo`, `film`, `music.note`, `doc.text`, `doc.richtext`,
+  `shippingbox`, else `doc.fill`) in `tertiaryLabelColor`. macOS's file icons cost about 9 MB more.
+- A finished image (PNG, JPEG, GIF, HEIC, WebP, TIFF, BMP) shows its thumbnail there instead, 32 pt with 5 pt
+  corners. ImageIO makes it at 72 px on a background thread while the panel shows (the image is decoded at that
+  size, never whole), kept for the session. Measured: no footprint difference against a non-image row.
+- The name, 13 pt medium. Then the status, 11.5 pt: "12 MB of 98 MB · 4 MB/s · 20s left", the size when done,
+  "Cancelled" or "Failed: …".
+- A running row has a 3 pt bar (`fill_field` track, `controlAccentColor` fill) and `xmark.circle.fill` (Cancel). A
+  finished row has `magnifyingglass` (Show in Finder), and a click on it opens the file.
+
+## Panels
+Popovers (site panel, notes) draw their own opaque surface instead of the system material: over a light page the
+material left white text on light glass.
+
+| Token | Value |
+|---|---|
+| `panel` | the panel's surface: `windowBackgroundColor`, blended 4.5% toward black in light so white cards stand out |
+| `panel_width` | 340 (site panel) |
+| `panel_padding` | 16 (2 × `content_inset`) |
+| `card` | rows grouped on a `content_radius` shape: `controlBackgroundColor` with a 0.5 pt `border` in light, `fill_field` in dark |
+| `card_row` | 30, 12 pt inner padding, 0.5 pt `border` hairlines between rows, inset by the padding |
+| `section_heading` | system 12 pt semibold, `secondaryLabelColor`, above its card |
+| `badge` | 32 × 32, radius 8, the state color at 16% (26% with Increase Contrast) behind its symbol |
+| `chip` | 18 tall capsule, system 11 pt medium in the state color, on that color at 16% |
+| state colors | `systemGreenColor` secure / allowed, `systemOrangeColor` not secure, `systemRedColor` blocked / delete |
+| text buttons | borderless, system 12.5 pt medium, `controlAccentColor` (`systemRedColor` when destructive) |
+
+## Typography
+- Tab title: system 12.5 pt regular; medium on the selected tab.
+- Address bar: system 13 pt; when not editing, the host is primary and the path secondary.
+- New tab greeting: system 28 pt semibold.
+
+## Icons (SF Symbols)
+`chevron.left`, `chevron.right`, `arrow.clockwise`, `xmark`, `plus`, `lock.fill`, `magnifyingglass`, `star` / `star.fill`, `globe` (no favicon), `exclamationmark.triangle` (errors), **`cpu`** (agent tab); in the site panel `lock.fill` / `exclamationmark.triangle.fill` (connection), `video.fill`, `mic.fill`, `hand.raised` (permissions).
+
+## New tab page (native)
+Built the first time a window shows it (`newtab.rs`); engine hosts never build it. From the top:
+- The paw: the app icon's own shape (`icon.svg`) as one shape layer, 44 pt, in `labelColor`, on no plate.
+- Today's date, 13 pt medium, `secondaryLabelColor`, in the locale's weekday-day-month form.
+- The greeting, 40 pt bold.
+- The search field, the page's only raised surface: a plate in `card` with a 0.5 pt `border`, radius 14, a shadow
+  along its own path (opacity 0.10 in light, 0.45 in dark, radius 14, 4 pt down). It is 52 pt tall and up to 680 pt
+  wide. The field draws only its focus ring.
+- The tiles: "Frequently visited" (hosts visited at least twice, ranked by recency-weighted visits), else
+  "Bookmarks". Up to 8, left-aligned to the search field under a 12 pt semibold label; the columns follow the width.
+  - Each tile is a 56 pt plate (radius 14) holding the site's icon (never scaled up past its size) or a monogram,
+    and its short name under it ("ycombinator"). The page title is in the tooltip.
+- No fill of its own (a flat background; an accent glow was tried and not kept); layer properties and a few labels.
+
+## App icon
+A plain black paw (`#111111`) on a white rounded square, nothing else. Source: `crates/pw-macos/resources/icon.svg`
+(1024 canvas, 824 body, radius 186). `Purowser.icns` next to it is generated, and the bundle step copies it:
+
+```
+mkdir Purowser.iconset
+for s in 16 32 128 256 512; do
+  rsvg-convert -w $s -h $s icon.svg -o Purowser.iconset/icon_${s}x${s}.png
+  rsvg-convert -w $((s*2)) -h $((s*2)) icon.svg -o Purowser.iconset/icon_${s}x${s}@2x.png
+done
+iconutil -c icns Purowser.iconset -o Purowser.icns
+```
+
+## Accessibility
+- Tab: role `radio button` (within a tab group), label = title; agent tabs are labelled "Agent tab: <title>".
+- Every icon button has an accessibility label and tooltip (from the language pack).
+- Keyboard: Tab cycles focus; arrow keys move within the tab strip.

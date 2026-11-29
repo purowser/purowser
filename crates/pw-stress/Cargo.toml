@@ -1,0 +1,33 @@
+[package]
+name = "pw-stress"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "pw-stress"
+path = "src/main.rs"
+
+[dependencies]
+pw-core = { path = "../pw-core" }
+pw-hooks = { path = "../pw-hooks" }
+pw-protocol = { path = "../pw-protocol" }
+pw-mcp = { path = "../pw-mcp" }
+serde_json = "1"
+libc = "0.2"
+tempfile = "3"
+sha1_smol = "1.0.1"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
+rcgen = "0.14.10"
+# The made-up sign-in provider checks a proof key as a real one does (IT-357).
+ring = "0.17"
+base64 = "0.22"
+
+[dev-dependencies]
+pw-sdk = { path = "../pw-sdk", features = ["async"] }
+tokio = { version = "1", features = ["rt", "macros"] }
+
+[lints]
+workspace = true
