@@ -14269,6 +14269,28 @@ fn it239_workflows() {
     );
     assert_eq!(r["status"], "diverged", "{r}");
     a.ok("workflow.delete", json!({"name": "feed-items"}));
+
+    // A data request that answers one object, not a list (an oEmbed answer): it is the one item. (It diverged with
+    // "no item list at " and nothing after it.)
+    let one = json!({
+        "name": "item-meta",
+        "scope": {"origin": "fixture.test"},
+        "params": ["id"],
+        "steps": [
+            {"kind": "open", "url": format!("{base}/net/wf/item/{{id}}")},
+            {"kind": "data", "into": "meta", "url": format!("{base}/net/wf/meta/{{id}}"),
+             "fields": {"title": "title", "author": "author_name"}},
+            {"kind": "result", "value": "{meta}"}
+        ]
+    });
+    a.ok("workflow.save", one);
+    let r = a.ok(
+        "workflow.run",
+        json!({"name": "item-meta", "params": {"id": "77"}}),
+    );
+    assert_eq!(r["status"], "done", "{r}");
+    assert!(r["result"].to_string().contains("Item 77"), "{r}");
+    a.ok("workflow.delete", json!({"name": "item-meta"}));
     a.ok("page.close", json!({"page": p}));
 
     let spec = json!({

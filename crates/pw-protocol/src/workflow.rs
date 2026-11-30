@@ -170,7 +170,9 @@ pub struct DataStep {
     /// The agent's word that a non-GET request only reads.
     #[serde(default)]
     pub read: bool,
-    /// Dotted path of the item list in the JSON response (`data.user.timeline.items`).
+    /// Dotted path of the item list in the JSON response (`data.user.timeline.items`). Empty: the response itself, a
+    /// list, or one object as the one item (an oEmbed answer).
+    #[serde(default)]
     pub list: String,
     /// Field name → dotted path inside an item. Only these are kept. Items without them are skipped (other kinds of
     /// entries: cursors, ads); none having them is a divergence.
@@ -780,7 +782,11 @@ pub fn describe_step(step: &Step) -> String {
                 "fetch {} {} (items at {}: {})",
                 d.method.as_deref().unwrap_or("GET"),
                 d.url,
-                d.list,
+                if d.list.is_empty() {
+                    "the top"
+                } else {
+                    &d.list
+                },
                 d.fields.keys().cloned().collect::<Vec<_>>().join(", ")
             );
             if d.cursor.is_some() {

@@ -5090,7 +5090,8 @@
               "type": "string"
             },
             "list": {
-              "description": "Dotted path of the item list in the JSON response (`data.user.timeline.items`).",
+              "default": "",
+              "description": "Dotted path of the item list in the JSON response (`data.user.timeline.items`). Empty: the response itself, a\nlist, or one object as the one item (an oEmbed answer).",
               "type": "string"
             },
             "max_pages": {
@@ -5133,7 +5134,6 @@
             "kind",
             "into",
             "url",
-            "list",
             "fields"
           ],
           "type": "object"

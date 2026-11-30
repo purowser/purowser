@@ -2616,6 +2616,20 @@ const WF_TOKEN: &str = "PW_CANARY_WF_7777";
 fn wf_route(path: &str, query: &str, auth: Option<&str>) -> Vec<u8> {
     let parts: Vec<&str> = path.trim_start_matches("/net/wf/").split('/').collect();
     match parts.as_slice() {
+        // An item's page, and its details as an object, not a list (as an oEmbed answer is).
+        ["item", id] => plain(
+            200,
+            "text/html; charset=utf-8",
+            format!("<!doctype html><title>Item {id}</title><h1>Item {id}</h1><p>by Fixture</p>")
+                .as_bytes(),
+        ),
+        ["meta", id] => plain(
+            200,
+            "application/json",
+            serde_json::json!({ "title": format!("Item {id}"), "author_name": "Fixture" })
+                .to_string()
+                .as_bytes(),
+        ),
         ["api", user] => {
             if auth != Some(&format!("Bearer {WF_TOKEN}")) {
                 return plain(401, "application/json", br#"{"error":"not signed in"}"#);

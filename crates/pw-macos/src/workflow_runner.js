@@ -230,8 +230,14 @@ async function data(d) {
     } catch (_) {
       throw new Diverged('the data request no longer answers JSON');
     }
-    const list = get(json, d.list);
-    if (!Array.isArray(list)) throw new Diverged(`no item list at ${d.list}`);
+    // No `list`: the answer itself is the item list, or the one item when it is an object (an oEmbed answer).
+    const at = d.list ? get(json, d.list) : json;
+    const list = Array.isArray(at) ? at : !d.list && at && typeof at === 'object' ? [at] : null;
+    if (!list) {
+      const where = d.list ? `at \`${d.list}\`` : 'at the top of the answer';
+      const keys = at && typeof at === 'object' ? ` (an object with ${Object.keys(at).slice(0, 8).join(', ')})` : '';
+      throw new Diverged(`no item list ${where}${keys}`);
+    }
     // Lists mix kinds of entries (posts, cursors, ads): those without the fields are skipped; none having them
     // means the site changed.
     let kept = 0;
