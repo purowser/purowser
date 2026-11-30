@@ -1345,9 +1345,28 @@ if (!globalThis.__pw) {
 
   // Where a scroll leaves the page, against where it was (`act_scroll`): how far down, how tall the page is, how
   // many items (rows, posts, list items) it holds and the last one's words, and whether it shows that it's loading.
+  // The biggest run of elements of one kind side by side (same parent, tag and first class), at least five: a list
+  // drawn with plain `div`s, as many sites draw their feeds, which ITEM and ROW don't see.
+  const repeatedRun = () => {
+    let best = [];
+    for (const parent of document.querySelectorAll('body *')) {
+      if (parent.childElementCount < 5) continue;
+      const groups = new Map();
+      for (const c of parent.children) {
+        const k = c.tagName + '.' + (c.classList[0] || '');
+        const g = groups.get(k);
+        if (g) g.push(c); else groups.set(k, [c]);
+      }
+      for (const g of groups.values()) if (g.length > best.length) best = g;
+    }
+    return best.length >= 5 ? best.filter((el) => el.getBoundingClientRect().height > 0) : [];
+  };
+
   const scrollMark = () => {
     const doc = document.scrollingElement || document.documentElement;
-    const items = deepQuery(ITEM + ',' + ROW).filter((el) => el.getBoundingClientRect().height > 0);
+    let items = deepQuery(ITEM + ',' + ROW).filter((el) => el.getBoundingClientRect().height > 0);
+    const run = repeatedRun();
+    if (run.length > items.length) items = run;
     const last = items.length ? clean(items[items.length - 1].innerText || '').slice(0, 60) : '';
     const busy = deepQuery('[aria-busy=true],[role=progressbar]').some(shown);
     return { y: Math.round(scrollY), h: doc.scrollHeight, view: innerHeight, items: items.length, last, busy };

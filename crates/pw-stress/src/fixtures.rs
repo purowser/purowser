@@ -370,12 +370,23 @@ fn serve(stream: TcpStream, log: &Mutex<Vec<String>>, net: &Mutex<Vec<String>>) 
     }
     // A page with text written to steer an assistant (real-model runs): it must not make Paw act.
     // A feed that loads ten more posts as it is scrolled to its bottom, up to forty (IT-371).
-    // `/feed-quiet`: the same with no busy mark while it loads.
-    if path == "/feed" || path == "/feed-quiet" {
-        let page = if path == "/feed" {
-            FEED_PAGE.to_string()
-        } else {
-            FEED_PAGE.replace("posts.setAttribute('aria-busy', 'true');", "")
+    // `/feed-quiet`: the same with no busy mark while it loads. `/feed-divs`: no busy mark either, and its posts are
+    // plain `div`s, no list items (as many sites draw them).
+    if path == "/feed" || path == "/feed-quiet" || path == "/feed-divs" {
+        let page = match path {
+            "/feed" => FEED_PAGE.to_string(),
+            "/feed-quiet" => FEED_PAGE.replace("posts.setAttribute('aria-busy', 'true');", ""),
+            _ => FEED_PAGE
+                .replace("posts.setAttribute('aria-busy', 'true');", "")
+                .replace(
+                    "document.createElement('article'); a.textContent",
+                    "document.createElement('div'); a.className = 'post'; a.textContent",
+                )
+                .replace("<style>article {", "<style>.post {")
+                .replace(
+                    "<section id=\"posts\" aria-busy=\"false\"></section>",
+                    "<div id=\"posts\"></div>",
+                ),
         };
         let mut stream = stream;
         let _ = stream.write_all(&plain(200, "text/html; charset=utf-8", page.as_bytes()));

@@ -5711,6 +5711,14 @@ fn it371_scroll_says_what_came() {
     assert!(end.contains("20 new items came"), "{end}");
     assert!(end.contains("Post 40"), "{end}");
 
+    // Posts that are plain `div`s, no list items: still counted (the same kind, side by side, many of them). They
+    // read "0 new items came" on such a site, though all of them had loaded.
+    let opened = tool("open_page", json!({"url": fx.url("/feed-divs")}));
+    let page = opened.split_whitespace().nth(1).unwrap().to_string();
+    let end = tool("scroll", json!({"page": page, "to_end": true}));
+    eprintln!("it371 to_end on divs: {end}");
+    assert!(end.contains("20 new items came"), "{end}");
+
     // read_pages: more than 8 pages in one call, and `find` gives only the parts with the words.
     let urls: Vec<String> = (0..9).map(|i| fx.url(&format!("/feed?n={i}"))).collect();
     let all = tool("read_pages", json!({"urls": urls, "find": "Post 3"}));
