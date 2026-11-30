@@ -166,6 +166,16 @@ async fn run(
                 }))?,
             )?;
             g.set("__pw_log", Function::new(ctx.clone(), |line: String| send(&FromWorker::Log { line }))?)?;
+            // A workflow's `transform` step: its code in a runtime of its own, with nothing but the language.
+            g.set(
+                "__pw_transform",
+                Function::new(ctx.clone(), |code: String, inputs: String| {
+                    match pw_script::transform(&code, &inputs) {
+                        Ok(json) => serde_json::json!({ "ok": json }).to_string(),
+                        Err(why) => serde_json::json!({ "error": why }).to_string(),
+                    }
+                })?,
+            )?;
             // A plain wait (a site's `Retry-After`), at most 10 s: the worker does nothing else meanwhile.
             g.set(
                 "__pw_sleep",

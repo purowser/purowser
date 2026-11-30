@@ -5072,7 +5072,7 @@
               "additionalProperties": {
                 "type": "string"
               },
-              "description": "Field name → dotted path inside an item. Only these are kept. Items without them are skipped (other kinds of\nentries: cursors, ads); none having them is a divergence.",
+              "description": "Field name → dotted path inside an item. Only these are kept. Items without them are skipped (other kinds of\nentries: cursors, ads); none having them is a divergence. None given: each item is kept whole.",
               "type": "object"
             },
             "headers": {
@@ -5133,8 +5133,7 @@
           "required": [
             "kind",
             "into",
-            "url",
-            "fields"
+            "url"
           ],
           "type": "object"
         },
@@ -5225,6 +5224,62 @@
             "into",
             "from",
             "pattern"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Stores in `into` what the workflow's page holds as data, as the extract tool gives it: `kinds` among\n`tables`, `lists`, `forms`, `jsonld`, `meta`, `images` (default: all but images), each its own field\n(`{into.jsonld}`, `{into.meta}`).",
+          "properties": {
+            "into": {
+              "type": "string"
+            },
+            "kind": {
+              "const": "extract",
+              "type": "string"
+            },
+            "kinds": {
+              "items": {
+                "$ref": "#/$defs/ExtractKind"
+              },
+              "type": "array"
+            },
+            "max_items": {
+              "description": "At most this many items per kind (default 50, max 500).",
+              "format": "uint32",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "kind",
+            "into"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Computes `into` with JavaScript kept in the step: `code` is the body of a function of `inputs` (an object whose\ntexts are filled first: `{\"data\": \"{page_data}\"}`) that returns a JSON value (merging records, turning\n\"1:02:03\" into seconds, a count text into a number, a missing field into null). It runs alone: no page, no\nnetwork, nothing of the browser's, synchronous, at most a second and 32 MB. A throw diverges the run.",
+          "properties": {
+            "code": {
+              "type": "string"
+            },
+            "inputs": true,
+            "into": {
+              "type": "string"
+            },
+            "kind": {
+              "const": "transform",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "into",
+            "code"
           ],
           "type": "object"
         },

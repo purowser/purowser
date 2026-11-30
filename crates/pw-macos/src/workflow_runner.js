@@ -243,6 +243,8 @@ async function data(d) {
     let kept = 0;
     const seen = new Set();
     const pick = (obj) => {
+      // No fields named: the item as it is.
+      if (!d.fields || !Object.keys(d.fields).length) return obj && typeof obj === 'object' ? obj : null;
       const out = {};
       for (const [name, path] of Object.entries(d.fields)) {
         const v = get(obj, path);
@@ -452,6 +454,24 @@ async function step(s) {
         throw new Diverged(`nothing in {${s.from}} matches ${s.pattern}${hint}`);
       }
       vars[s.into] = m.length > 1 && m[1] !== undefined ? m[1] : m[0];
+      return;
+    }
+    case 'extract': {
+      const params = { page: needPage().id };
+      if (s.kinds && s.kinds.length) params.kinds = s.kinds;
+      if (s.max_items) params.max_items = s.max_items;
+      const got = await browser.call('tree.extract', params);
+      const out = {};
+      for (const [k, v] of Object.entries(got || {})) if (k !== 'state') out[k] = v;
+      vars[s.into] = out;
+      return;
+    }
+    case 'transform': {
+      // Its code runs alone (`__pw_transform`): no page, network or browser; only what `inputs` gives it.
+      const inputs = s.inputs === undefined || s.inputs === null ? {} : fillDeep(s.inputs);
+      const answer = JSON.parse(__pw_transform(String(s.code), JSON.stringify(inputs)));
+      if (answer.error !== undefined) throw new Diverged(`the transform failed: ${answer.error}`);
+      vars[s.into] = JSON.parse(answer.ok);
       return;
     }
     default:

@@ -14296,8 +14296,7 @@ fn it239_workflows() {
         "params": ["id"],
         "steps": [
             {"kind": "open", "url": format!("{base}/net/wf/item/{{id}}")},
-            {"kind": "data", "into": "meta", "url": format!("{base}/net/wf/meta/{{id}}"),
-             "fields": {"title": "title", "author": "author_name"}},
+            {"kind": "data", "into": "meta", "url": format!("{base}/net/wf/meta/{{id}}")},
             {"kind": "result", "value": "{meta}"}
         ]
     });
@@ -14307,8 +14306,63 @@ fn it239_workflows() {
         json!({"name": "item-meta", "params": {"id": "77"}}),
     );
     assert_eq!(r["status"], "done", "{r}");
-    assert!(r["result"].to_string().contains("Item 77"), "{r}");
+    // No fields named: the item whole.
+    let whole = r["result"].to_string();
+    assert!(
+        whole.contains("Item 77") && whole.contains("author_name"),
+        "{r}"
+    );
     a.ok("workflow.delete", json!({"name": "item-meta"}));
+
+    // A page's data (`extract`) made into what the task needs (`transform`, code kept in the step that runs with
+    // nothing of the browser's): open → extract → transform → result, nothing asked of the agent on the way.
+    let rich = json!({
+        "name": "item-rich",
+        "scope": {"origin": "fixture.test"},
+        "params": ["id"],
+        "steps": [
+            {"kind": "open", "url": format!("{base}/net/wf/item/{{id}}")},
+            {"kind": "extract", "kinds": ["jsonld", "meta"], "into": "page_data"},
+            {"kind": "transform", "inputs": {"data": "{page_data}"}, "into": "metadata", "code":
+                "const v = inputs.data.jsonld.find((x) => x['@type'] === 'VideoObject'); \
+                 const [, h, m, s] = /PT(\\d+)H(\\d+)M(\\d+)S/.exec(v.duration).map(Number); \
+                 return { title: v.name, seconds: h * 3600 + m * 60 + s, \
+                   views: Number(v.interactionStatistic.userInteractionCount), browser: typeof __pw_call };"},
+            {"kind": "result", "value": "{metadata}"}
+        ]
+    });
+    a.ok("workflow.save", rich.clone());
+    let r = a.ok(
+        "workflow.run",
+        json!({"name": "item-rich", "params": {"id": "77"}}),
+    );
+    assert_eq!(r["status"], "done", "{r}");
+    let got = match &r["result"] {
+        Value::String(t) => serde_json::from_str::<Value>(t).unwrap(),
+        v => v.clone(),
+    };
+    assert_eq!(
+        got,
+        json!({"title": "Item 77", "seconds": 3723, "views": 12345, "browser": "undefined"}),
+        "{r}"
+    );
+    // A transform that throws: the run diverges and says why.
+    let mut broken = rich;
+    broken["steps"][2]["code"] = json!("throw new Error('no video on this page');");
+    a.ok("workflow.save", broken);
+    let r = a.ok(
+        "workflow.run",
+        json!({"name": "item-rich", "params": {"id": "77"}}),
+    );
+    assert_eq!(r["status"], "diverged", "{r}");
+    assert!(
+        r["reason"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("no video on this page"),
+        "{r}"
+    );
+    a.ok("workflow.delete", json!({"name": "item-rich"}));
     a.ok("page.close", json!({"page": p}));
 
     let spec = json!({

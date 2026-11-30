@@ -77,6 +77,48 @@ pub fn position(stack: &str, offset: u32) -> Option<(u32, u32)> {
     })
 }
 
+/// How long a workflow's `transform` step may run, and how much memory it may use.
+pub const TRANSFORM_MS: u64 = 1_000;
+pub const TRANSFORM_MB: usize = 32;
+
+/// Runs a workflow's `transform` step: `code`, the body of a function of `inputs` (JSON), in a QuickJS runtime of its
+/// own made for this call alone. It has the language and nothing else (no browser, no protocol calls, no host
+/// functions), at most `TRANSFORM_MS` and `TRANSFORM_MB`. Returns what the function returned, as JSON (`null` for
+/// nothing), or why it failed.
+pub fn transform(code: &str, inputs: &str) -> Result<String, String> {
+    use rquickjs::{CatchResultExt, CaughtError, Context, Runtime};
+    let rt = Runtime::new().map_err(|e| e.to_string())?;
+    rt.set_memory_limit(TRANSFORM_MB * 1024 * 1024);
+    rt.set_max_stack_size(512 * 1024);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(TRANSFORM_MS);
+    rt.set_interrupt_handler(Some(Box::new(move || std::time::Instant::now() > deadline)));
+    let ctx = Context::full(&rt).map_err(|e| e.to_string())?;
+    ctx.with(|ctx| {
+        ctx.globals()
+            .set("__inputs", inputs)
+            .map_err(|e| e.to_string())?;
+        let program = format!(
+            "(() => {{ const inputs = JSON.parse(__inputs); delete globalThis.__inputs; \
+             const out = (function (inputs) {{ 'use strict';\n{code}\n}})(inputs); \
+             if (out && typeof out.then === 'function') throw new Error('transform code must not be async'); \
+             const json = JSON.stringify(out); return json === undefined ? 'null' : json; }})()"
+        );
+        let out: rquickjs::Result<String> = ctx.eval(program);
+        out.catch(&ctx).map_err(|e| {
+            let late = std::time::Instant::now() > deadline;
+            match e {
+                _ if late => format!("it ran out of time ({TRANSFORM_MS} ms)"),
+                CaughtError::Exception(x) => x.message().unwrap_or_else(|| "an error".into()),
+                CaughtError::Value(v) => v
+                    .as_string()
+                    .and_then(|s| s.to_string().ok())
+                    .unwrap_or_else(|| "a value was thrown".into()),
+                CaughtError::Error(e) => e.to_string(),
+            }
+        })
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -99,5 +141,46 @@ mod tests {
             "    at PurowserError (eval_script:12:7)\n    at <anonymous> (eval_script:104:9)\n";
         assert_eq!(position(stack, 100), Some((4, 9)), "prelude frames skipped");
         assert_eq!(position("no frames", 100), None);
+    }
+
+    #[test]
+    fn a_transform_computes_from_its_inputs_alone() {
+        let out = super::transform(
+            "const [h, m, s] = inputs.d.split(':').map(Number); return { secs: h * 3600 + m * 60 + s, views: Number(inputs.v.replace(/\\D/g, '')), none: inputs.x ?? null };",
+            r#"{"d": "1:02:03", "v": "12,345 views"}"#,
+        );
+        assert_eq!(out.unwrap(), r#"{"secs":3723,"views":12345,"none":null}"#);
+        assert_eq!(super::transform("", "{}").unwrap(), "null");
+        // Nothing of the browser's is there.
+        let reach = super::transform(
+            "return [typeof __pw_call, typeof browser, typeof fetch, typeof require, typeof __inputs];",
+            "{}",
+        );
+        assert_eq!(
+            reach.unwrap(),
+            r#"["undefined","undefined","undefined","undefined","undefined"]"#
+        );
+        assert!(
+            super::transform("throw new Error('no title')", "{}")
+                .unwrap_err()
+                .contains("no title")
+        );
+        assert!(
+            super::transform("while (true) {}", "{}")
+                .unwrap_err()
+                .contains("ran out of time")
+        );
+        assert!(
+            super::transform(
+                "const a = []; for (;;) a.push(new Array(1e6).fill(1));",
+                "{}"
+            )
+            .is_err()
+        );
+        assert!(
+            super::transform("return (async () => 1)()", "{}")
+                .unwrap_err()
+                .contains("async")
+        );
     }
 }

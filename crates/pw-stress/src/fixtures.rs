@@ -2620,8 +2620,13 @@ fn wf_route(path: &str, query: &str, auth: Option<&str>) -> Vec<u8> {
         ["item", id] => plain(
             200,
             "text/html; charset=utf-8",
-            format!("<!doctype html><title>Item {id}</title><h1>Item {id}</h1><p>by Fixture</p>")
-                .as_bytes(),
+            format!(
+                "<!doctype html><title>Item {id}</title><meta name=\"description\" content=\"About item {id}\">\
+                 <script type=\"application/ld+json\">{{\"@type\": \"VideoObject\", \"name\": \"Item {id}\", \
+                 \"duration\": \"PT1H2M3S\", \"interactionStatistic\": {{\"userInteractionCount\": \"12345\"}}}}</script>\
+                 <h1>Item {id}</h1><p>by Fixture</p>"
+            )
+            .as_bytes(),
         ),
         ["meta", id] => plain(
             200,

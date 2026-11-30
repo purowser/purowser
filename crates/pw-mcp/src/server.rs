@@ -2245,8 +2245,10 @@ const TOOLS: &[Tool] = &[
             steps (open, wait, find by role / name / link URL, act, read (with url: another page, in a tab of its own, \
             e.g. a mailbox), data = the page's own JSON request \
             via the network list, pick = the first item whose field contains a text, match = a regular \
-            expression's match in a text such as a code in an email, run = another of your workflows (its \
-            result into a variable), input = ask the caller, result), with \
+            expression's match in a text such as a code in an email, extract = the page's JSON-LD, meta, tables, \
+            lists or forms into a variable, transform = JavaScript kept in the step (the body of a function of \
+            `inputs`, returning JSON; no page, network or browser in it) to merge, convert and clean data, \
+            run = another of your workflows (its result into a variable), input = ask the caller, result), with \
             `{param}` / `{var.field}` templates. After a click that submits, add a wait for what the next page \
             shows, so a refused form stops the run there; the reply lists what isn't checked. Mark clicks that \
             post, buy or send as `side_effect`. Credentials only as the placeholders `network` showed. Saving \

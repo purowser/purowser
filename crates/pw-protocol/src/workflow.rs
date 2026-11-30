@@ -18,6 +18,8 @@ use crate::notes::NoteScope;
 pub const MAX_STEPS: usize = 100;
 /// Longest text field (GraphQL request URLs carry their variables: X's are > 2 000 characters).
 pub const MAX_TEXT: usize = 8_000;
+/// The longest code a `transform` step may hold, in characters.
+pub const MAX_CODE: usize = 30_000;
 /// The longest `expect` source.
 pub const MAX_EXPECT: usize = 4_000;
 
@@ -131,6 +133,27 @@ pub enum Step {
         from: String,
         pattern: String,
     },
+    /// Stores in `into` what the workflow's page holds as data, as the extract tool gives it: `kinds` among
+    /// `tables`, `lists`, `forms`, `jsonld`, `meta`, `images` (default: all but images), each its own field
+    /// (`{into.jsonld}`, `{into.meta}`).
+    Extract {
+        into: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        kinds: Vec<crate::methods::ExtractKind>,
+        /// At most this many items per kind (default 50, max 500).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        max_items: Option<u32>,
+    },
+    /// Computes `into` with JavaScript kept in the step: `code` is the body of a function of `inputs` (an object whose
+    /// texts are filled first: `{"data": "{page_data}"}`) that returns a JSON value (merging records, turning
+    /// "1:02:03" into seconds, a count text into a number, a missing field into null). It runs alone: no page, no
+    /// network, nothing of the browser's, synchronous, at most a second and 32 MB. A throw diverges the run.
+    Transform {
+        into: String,
+        #[serde(default, skip_serializing_if = "Value::is_null")]
+        inputs: Value,
+        code: String,
+    },
     /// Runs another of the agent's workflows (one that neither asks nor has side effects) with `params`, and
     /// stores its result in `into`: a shortcut reused inside another (`x-find-post` gives the link a quote opens).
     Run {
@@ -175,7 +198,8 @@ pub struct DataStep {
     #[serde(default)]
     pub list: String,
     /// Field name → dotted path inside an item. Only these are kept. Items without them are skipped (other kinds of
-    /// entries: cursors, ads); none having them is a divergence.
+    /// entries: cursors, ads); none having them is a divergence. None given: each item is kept whole.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub fields: BTreeMap<String, String>,
     /// Fields are relative to an object nested anywhere in a list entry, and every such object counts as an item
     /// (a feed's entry may hold one post, a thread of them, or a quoted one). Identical items are kept once.
@@ -374,7 +398,15 @@ pub fn validate(spec: &WorkflowSpec) -> Option<String> {
     if let Some(p) = spec.params.iter().find(|p| !ident(p)) {
         return Some(format!("parameter `{p}`: letters, digits, `-` or `_`"));
     }
-    let texts = serde_json::to_value(spec).ok()?;
+    let mut texts = serde_json::to_value(spec).ok()?;
+    // A transform's code has its own limit (`MAX_CODE`).
+    if let Some(steps) = texts.get_mut("steps").and_then(Value::as_array_mut) {
+        for s in steps {
+            if let Some(o) = s.as_object_mut() {
+                o.remove("code");
+            }
+        }
+    }
     if long_text(&texts) {
         return Some(format!("a text field is longer than {MAX_TEXT} characters"));
     }
@@ -406,6 +438,8 @@ pub fn validate(spec: &WorkflowSpec) -> Option<String> {
             | Step::Input { into, .. }
             | Step::Pick { into, .. }
             | Step::Match { into, .. }
+            | Step::Extract { into, .. }
+            | Step::Transform { into, .. }
             | Step::Run { into, .. }
                 if !ident(into) =>
             {
@@ -437,7 +471,15 @@ pub fn validate(spec: &WorkflowSpec) -> Option<String> {
             Step::Data(d) if !(d.url.starts_with("https://") || d.url.starts_with("http://")) => {
                 Some("data `url`: http(s) only")
             }
-            Step::Data(d) if d.fields.is_empty() => Some("data `fields`: at least one"),
+            Step::Transform { code, .. } if code.trim().is_empty() => {
+                Some("`transform` needs `code`")
+            }
+            Step::Transform { code, .. } if code.chars().count() > MAX_CODE => {
+                Some("`transform` `code`: at most 30 000 characters")
+            }
+            Step::Extract {
+                max_items: Some(n), ..
+            } if *n == 0 || *n > 500 => Some("`extract` `max_items`: 1–500"),
             Step::Act {
                 action: ActKind::Type,
                 text: None,
@@ -466,6 +508,8 @@ pub fn validate(spec: &WorkflowSpec) -> Option<String> {
             | Step::Input { into, .. }
             | Step::Pick { into, .. }
             | Step::Match { into, .. }
+            | Step::Extract { into, .. }
+            | Step::Transform { into, .. }
             | Step::Run { into, .. } => Some(into),
             Step::Data(d) => Some(&d.into),
             _ => None,
@@ -482,6 +526,8 @@ pub fn validate(spec: &WorkflowSpec) -> Option<String> {
             | Step::Input { into, .. }
             | Step::Pick { into, .. }
             | Step::Match { into, .. }
+            | Step::Extract { into, .. }
+            | Step::Transform { into, .. }
             | Step::Run { into, .. } => known.push(into),
             Step::Data(d) => known.push(&d.into),
             _ => {}
@@ -514,8 +560,10 @@ fn unknown_reference(step: &Step, known: &[&str]) -> Option<String> {
         o.remove("list");
         o.remove("fields");
         o.remove("cursor");
-        // A regular expression's `{n}` / `{n,m}` aren't references either.
+        // A regular expression's `{n}` / `{n,m}` aren't references either, nor a transform's code (it reads
+        // `inputs`).
         o.remove("pattern");
+        o.remove("code");
     }
     strings(&v, &mut texts);
     let looks_like = |r: &str| {
@@ -818,6 +866,28 @@ pub fn describe_step(step: &Step) -> String {
             pattern,
         } => format!("match {} in {from} → {into}", q(pattern)),
         Step::Run { workflow, into, .. } => format!("run workflow {workflow} → {into}"),
+        Step::Extract { into, kinds, .. } => {
+            let kinds = serde_json::to_value(kinds).unwrap_or_default();
+            match kinds.as_array().filter(|k| !k.is_empty()) {
+                Some(k) => format!(
+                    "extract {} → {into}",
+                    k.iter()
+                        .filter_map(Value::as_str)
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ),
+                None => format!("extract the page's data → {into}"),
+            }
+        }
+        Step::Transform { into, inputs, code } => format!(
+            "transform {} with {} characters of code → {into}",
+            if inputs.is_null() {
+                "nothing".to_string()
+            } else {
+                inputs.to_string()
+            },
+            code.chars().count()
+        ),
         // A text as it is written, anything else as JSON.
         Step::Result { value } => match value {
             Value::String(text) => format!("result {text}"),
