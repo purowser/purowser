@@ -6537,10 +6537,12 @@ fn capture_through_engine(agent: &AgentId, page: &PageId) -> Rpc<usize> {
     }
     let ready = "typeof WI === 'object' && !!WI.mainTarget && !!WI.networkManager && !!WI.networkManager.mainFrame";
     let result = (|| {
-        inspector_poll(agent, page, ready, Duration::from_secs(10))?.ok_or_else(|| {
+        // A heavy page (a video site, the machine short of memory) can take more than 10 s to show it.
+        inspector_poll(agent, page, ready, Duration::from_secs(20))?.ok_or_else(|| {
             RpcError::new(
                 ErrorKind::Timeout,
-                "the engine's network view didn't come up",
+                "the engine's network view didn't come up in 20 s (a heavy page): try once more, or send the \
+                 request you need yourself (send_request) if you know its address",
             )
         })?;
         inspector_eval(
