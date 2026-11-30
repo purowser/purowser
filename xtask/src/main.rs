@@ -23,7 +23,8 @@ fn main() -> ExitCode {
         Some("stress") => stress(&args[1..]),
         Some("clean-stores") => clean_stores(args.iter().any(|a| a == "--delete")),
         Some("assistant-pi") => assistant_pi(),
-        _ => Err("usage: cargo xtask <check | assistant-pi | bundle [--release] [--hooks] | run [--release] [--hooks] [-- args] | it [-- test filter] | schema | clean-stores [--delete]>".into()),
+        Some("dist") => dist(args.iter().any(|a| a == "--local")),
+        _ => Err("usage: cargo xtask <check | assistant-pi | bundle [--release] [--hooks] | run [--release] [--hooks] [-- args] | it [-- test filter] | schema | clean-stores [--delete] | dist [--local]>".into()),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -220,6 +221,187 @@ fn bundle_profile(release: bool, hooks: bool, optimized: bool) -> Result<PathBuf
         return Err("codesign failed".into());
     }
     Ok(app)
+}
+
+/// What the distributed app may do under the hardened runtime: the camera and the microphone, for the sites the user
+/// lets use them. Nothing else: WebKit's processes are the system's, and the script runner interprets (no JIT).
+const DIST_ENTITLEMENTS: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>com.apple.security.device.camera</key><true/>
+<key>com.apple.security.device.audio-input</key><true/>
+</dict></plist>
+"#;
+
+/// The notarization credentials' name in the keychain (`xcrun notarytool store-credentials purowser-notary`).
+const NOTARY_PROFILE: &str = "purowser-notary";
+
+/// The Developer ID Application identity's name (`PUROWSER_DIST_IDENTITY` names another).
+fn developer_id_identity() -> Option<String> {
+    if let Ok(name) = std::env::var("PUROWSER_DIST_IDENTITY") {
+        return Some(name);
+    }
+    let out = Command::new("security")
+        .args(["find-identity", "-v", "-p", "codesigning"])
+        .output()
+        .ok()?;
+    String::from_utf8_lossy(&out.stdout).lines().find_map(|l| {
+        let name = l.split('"').nth(1)?;
+        name.starts_with("Developer ID Application:")
+            .then(|| name.to_string())
+    })
+}
+
+/// Runs a tool, its output shown; an error names it.
+fn tool(program: &str, args: &[&str]) -> Result<String, String> {
+    let out = Command::new(program)
+        .args(args)
+        .output()
+        .map_err(|e| format!("{program}: {e}"))?;
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    if out.status.success() {
+        Ok(text)
+    } else {
+        Err(format!("{program} {} failed:\n{text}", args.join(" ")))
+    }
+}
+
+/// The app as it is given to people: the release bundle signed with the Developer ID (inside out, hardened runtime,
+/// a secure timestamp), in a signed DMG with a link to Applications, notarized by Apple and stapled, then checked as
+/// Gatekeeper would. `--local`: signed with this Mac's own identity and not notarized (to try the packaging).
+fn dist(local: bool) -> Result<(), String> {
+    let identity = if local {
+        local_signing_identity().ok_or("no local signing identity on this Mac")?
+    } else {
+        developer_id_identity().ok_or(
+            "no Developer ID Application identity in the keychain: make one in Xcode → Settings → Accounts → \
+             Manage Certificates (or name one with PUROWSER_DIST_IDENTITY)",
+        )?
+    };
+    let app = bundle(true, false)?;
+    let release = app.parent().ok_or("no release folder")?.to_path_buf();
+    let ent = release.join("purowser-dist.entitlements");
+    std::fs::write(&ent, DIST_ENTITLEMENTS).map_err(|e| e.to_string())?;
+    let ent = ent.to_string_lossy().into_owned();
+    let sign = |path: &Path, entitlements: Option<&str>| -> Result<(), String> {
+        let path = path.to_string_lossy();
+        let mut args = vec![
+            "--force",
+            "--options",
+            "runtime",
+            "--sign",
+            identity.as_str(),
+        ];
+        // A secure timestamp comes from Apple, for a Developer ID only.
+        if !local {
+            args.push("--timestamp");
+        }
+        if let Some(e) = entitlements {
+            args.extend(["--entitlements", e]);
+        }
+        args.push(&path);
+        tool("codesign", &args).map(|_| ())
+    };
+    // Inside out: the helpers, then the app (its main executable with it).
+    for helper in ["purowserd", "pw", "purowser-mcp", "purowser-script"] {
+        sign(&app.join("Contents/MacOS").join(helper), None)?;
+    }
+    sign(&app, Some(&ent))?;
+    tool(
+        "codesign",
+        &["--verify", "--deep", "--strict", &app.to_string_lossy()],
+    )?;
+    println!("signed {} with {identity}", app.display());
+
+    // The DMG: the app and a link to Applications.
+    let version = env!("CARGO_PKG_VERSION");
+    let staging = release.join("dmg");
+    let _ = std::fs::remove_dir_all(&staging);
+    std::fs::create_dir_all(&staging).map_err(|e| e.to_string())?;
+    tool(
+        "ditto",
+        &[
+            &app.to_string_lossy(),
+            &staging.join("Purowser.app").to_string_lossy(),
+        ],
+    )?;
+    std::os::unix::fs::symlink("/Applications", staging.join("Applications"))
+        .map_err(|e| e.to_string())?;
+    let dmg = release.join(format!("Purowser-{version}.dmg"));
+    let _ = std::fs::remove_file(&dmg);
+    tool(
+        "hdiutil",
+        &[
+            "create",
+            "-volname",
+            "Purowser",
+            "-srcfolder",
+            &staging.to_string_lossy(),
+            "-format",
+            "UDZO",
+            &dmg.to_string_lossy(),
+        ],
+    )?;
+    let _ = std::fs::remove_dir_all(&staging);
+    let dmg_s = dmg.to_string_lossy().into_owned();
+    let mut args = vec!["--force", "--sign", identity.as_str()];
+    if !local {
+        args.push("--timestamp");
+    }
+    args.push(&dmg_s);
+    tool("codesign", &args)?;
+    if local {
+        println!("{dmg_s} (signed locally, not notarized)");
+        return Ok(());
+    }
+
+    // Notarized: Apple checks it, the ticket is stapled to the DMG, Gatekeeper is asked.
+    println!("notarizing (this waits for Apple)…");
+    let out = tool(
+        "xcrun",
+        &[
+            "notarytool",
+            "submit",
+            &dmg_s,
+            "--keychain-profile",
+            NOTARY_PROFILE,
+            "--wait",
+        ],
+    )
+    .map_err(|e| {
+        format!(
+            "{e}\n(the credentials: xcrun notarytool store-credentials {NOTARY_PROFILE} --apple-id … --team-id …)"
+        )
+    })?;
+    if !out.contains("status: Accepted") {
+        let id = out
+            .lines()
+            .find_map(|l| l.trim().strip_prefix("id: "))
+            .unwrap_or("<id>");
+        return Err(format!(
+            "notarization didn't pass:\n{out}\nwhy: xcrun notarytool log {id} --keychain-profile {NOTARY_PROFILE}"
+        ));
+    }
+    tool("xcrun", &["stapler", "staple", &dmg_s])?;
+    tool("xcrun", &["stapler", "validate", &dmg_s])?;
+    let gate = tool(
+        "spctl",
+        &[
+            "--assess",
+            "--type",
+            "open",
+            "--context",
+            "context:primary-signature",
+            "--verbose=2",
+            &dmg_s,
+        ],
+    )?;
+    println!("{gate}{dmg_s} (notarized and stapled)");
+    Ok(())
 }
 
 /// The local code-signing identity's name, when this Mac has a valid one (self-signed, made for this Mac only;

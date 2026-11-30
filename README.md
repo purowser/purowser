@@ -15,7 +15,11 @@ cargo xtask run                 # debug bundle, opens a window
 cargo xtask run --release       # optimized bundle
 cargo xtask run -- https://example.com --profile /tmp/pw-profile
 cargo xtask bundle --release    # target/release/Purowser.app
+cargo xtask dist                # signed with the Developer ID, notarized DMG in target/release
+cargo xtask dist --local        # the same packaging, signed with this Mac's identity, not notarized
 ```
+`dist` needs a Developer ID Application certificate in the keychain and notarization credentials stored as
+`purowser-notary` (`xcrun notarytool store-credentials purowser-notary --apple-id … --team-id …`).
 The default profile lives in `~/Library/Application Support/Purowser/default` (session, bookmarks, logs). One app instance per profile.
 
 Interface language is chosen at build time: `PUROWSER_LOCALE=<code> cargo xtask bundle` (packs in `locales/`, English only for now).
