@@ -1211,6 +1211,8 @@ fn strings() -> serde_json::Value {
         ("approvals_yolo", l::ASSISTANT_APPROVALS_YOLO),
         ("took", l::ASSISTANT_TOOK),
         ("chats", l::ASSISTANT_CHATS),
+        ("chat_delete", l::ASSISTANT_CHAT_DELETE),
+        ("chat_delete_sure", l::ASSISTANT_CHAT_DELETE_SURE),
         ("attach", l::ASSISTANT_ATTACH),
         ("attach_pasted", l::ASSISTANT_ATTACH_PASTED),
         ("attach_remove", l::ASSISTANT_ATTACH_REMOVE),

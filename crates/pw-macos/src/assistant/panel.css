@@ -160,6 +160,12 @@ body {
 /* The conversations kept: on an empty conversation the latest few, and the whole list in the conversation's place. */
 .recent h3 { margin: 18px 0 4px; color: var(--ink-soft); font: 600 11px/1.3 var(--ui); }
 .chat { display: flex; align-items: baseline; gap: 10px; width: 100%; appearance: none; border: 0; background: none; text-align: left; padding: 7px 8px; margin: 0 -8px; border-radius: 7px; color: var(--ink); font: 400 13px/1.35 var(--ui); cursor: default; }
+.chat-row { position: relative; display: flex; align-items: center; margin: 0 -8px; }
+.chat-row .chat { margin: 0; padding-right: 34px; }
+.chat-row .delete { position: absolute; right: 4px; appearance: none; border: 0; background: none; color: var(--ink-soft); padding: 3px 5px; border-radius: 5px; font: 500 11px/1 var(--ui); opacity: 0; }
+.chat-row:hover .delete, .chat-row .delete:focus-visible, .chat-row .delete.sure { opacity: 1; }
+.chat-row .delete:hover { background: var(--press); color: var(--ink); }
+.chat-row .delete.sure { color: #fff; background: #c4352b; }
 .chat:hover { background: var(--press); }
 .chat .title { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .chat .when { flex: none; color: var(--ink-soft); font-size: 11px; font-variant-numeric: tabular-nums; }

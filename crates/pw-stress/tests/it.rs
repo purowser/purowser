@@ -5138,6 +5138,41 @@ fn it365_assistant_conversations_are_kept() {
         "the conversation went on from where it was"
     );
     assert_eq!(kept(app.profile()), 2, "the same conversation, kept again");
+
+    // Deleted from the list: its button asks once in place, a second press deletes it for good. Deleting the one
+    // open starts a new conversation.
+    ask(
+        &mut app,
+        "document.querySelector('.icon.list').click(); for (let i = 0; i < 40 && document.querySelector('.chats').hidden; i++) await new Promise((r) => setTimeout(r, 25)); await new Promise((r) => setTimeout(r, 200)); return 'list';",
+    );
+    let delete = |app: &mut App, words: &str, presses: usize| -> String {
+        ask(
+            app,
+            &format!(
+                "const row = [...document.querySelectorAll('.chats .chat-row')].find((r) => r.textContent.includes('{words}')); \
+                 const del = row.querySelector('.delete'); const was = del.textContent.trim(); \
+                 for (let i = 0; i < {presses}; i++) {{ del.click(); await new Promise((r) => setTimeout(r, 20)); }} \
+                 for (let i = 0; i < 40; i++) await new Promise((r) => setTimeout(r, 25)); \
+                 return JSON.stringify({{ was, now: del.isConnected ? del.textContent.trim() : null, \
+                   rows: [...document.querySelectorAll('.chats .chat-row .title')].map((t) => t.textContent) }});"
+            ),
+        )
+    };
+    let asked: Value = serde_json::from_str(&delete(&mut app, "teapots", 1)).unwrap();
+    assert_eq!(asked["now"], "Delete", "it asks first: {asked}");
+    assert_eq!(kept(app.profile()), 2, "nothing deleted on the first press");
+    let gone: Value = serde_json::from_str(&delete(&mut app, "teapots", 2)).unwrap();
+    assert_eq!(gone["rows"], json!(["What are kettles for?"]), "{gone}");
+    assert_eq!(kept(app.profile()), 1, "deleted from the profile");
+    // The open one: a new, empty conversation after it.
+    let gone: Value = serde_json::from_str(&delete(&mut app, "kettles", 2)).unwrap();
+    assert_eq!(gone["rows"], json!([]), "{gone}");
+    assert_eq!(kept(app.profile()), 0);
+    let fresh = ask(
+        &mut app,
+        "return String(document.querySelectorAll('.talk .asked').length);",
+    );
+    assert_eq!(fresh, "0", "a new conversation");
     app.quit();
 }
 

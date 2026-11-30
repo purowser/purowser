@@ -1190,13 +1190,49 @@
       ? d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
       : d.toLocaleDateString([], { month: 'short', day: 'numeric' });
   };
+  // A kept conversation in a list: opens with a click; its delete button (shown on hover) asks once in place
+  // ("Delete"), then deletes it for good. The one open now deleted: a new conversation.
   const chatItem = (c, onOpen) => {
+    const row = el('div', 'chat-row');
+    row.dataset.id = c.id;
     const b = el('button', 'chat');
     b.type = 'button';
-    b.dataset.id = c.id;
     b.append(el('span', 'title', c.title || '\u2026'), el('span', 'when', when(c.updated || 0)));
     b.addEventListener('click', () => onOpen(c.id));
-    return b;
+    const del = el('button', 'delete');
+    del.type = 'button';
+    del.title = s.chat_delete;
+    del.setAttribute('aria-label', s.chat_delete + ': ' + (c.title || ''));
+    del.innerHTML = '<svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true"><path d="M3 4.5h10M6.5 4.5V3h3v1.5M4.5 4.5l.6 8.5h5.8l.6-8.5" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+    const disarm = () => {
+      if (!del.classList.contains('sure')) return;
+      del.classList.remove('sure');
+      del.title = s.chat_delete;
+      del.innerHTML = del.dataset.icon;
+    };
+    del.dataset.icon = del.innerHTML;
+    del.addEventListener('click', async (e) => {
+      e.stopPropagation();
+      if (running) return;
+      if (!del.classList.contains('sure')) {
+        del.classList.add('sure');
+        del.textContent = s.chat_delete_sure;
+        del.title = s.chat_delete_sure;
+        return;
+      }
+      try {
+        await fetch('sessions/' + c.id, { method: 'DELETE' });
+      } catch (_) {
+        return;
+      }
+      for (const r of document.querySelectorAll('.chat-row')) if (r.dataset.id === c.id) r.remove();
+      if (c.id === chatId) newChat();
+      else if (!chatsView.hidden && !chatsView.querySelector('.chat-row')) showChats();
+    });
+    row.addEventListener('mouseleave', disarm);
+    del.addEventListener('blur', disarm);
+    row.append(b, del);
+    return row;
   };
   // A kept conversation drawn again: what the user asked, the answers, and a line for each tool it used.
   const drawTranscript = (messages) => {
