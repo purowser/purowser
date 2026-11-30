@@ -25,18 +25,6 @@ thread_local! {
     /// Test hooks: the item to choose in the next page context menu, and the titles that menu had.
     static PICK: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
     static SEEN: std::cell::RefCell<Option<Vec<String>>> = const { std::cell::RefCell::new(None) };
-    /// Per web view: its pinch (see `Pinch`).
-    static PINCH: std::cell::RefCell<std::collections::HashMap<usize, Pinch>> =
-        std::cell::RefCell::new(std::collections::HashMap::new());
-}
-
-/// A web view's pinch: whether one is under way and how magnified it has made the page so far, and which one ended
-/// last (only that one's look-after may set the size).
-#[derive(Clone, Copy, Default)]
-struct Pinch {
-    on: bool,
-    live: f64,
-    ended: u64,
 }
 
 #[cfg(feature = "test-hooks")]
@@ -108,113 +96,8 @@ define_class!(
                 choose(menu, &title);
             }
         }
-
-        /// A pinch magnifies the page, never below its normal size. WebKit lets a pinch pull a page in to
-        /// three quarters and springs it back: the page caved in from the window's edges, and on a site with a
-        /// sticky header the header stayed while the rest moved. Here a step that would take the page under its
-        /// normal size isn't passed on, so at normal size pinching out does nothing. The gesture's beginning and end
-        /// always are: WebKit ends the gesture (and brings a page under its size back to it) only on its end, and a
-        /// swallowed end left the page magnified, with nothing to bring it back (2026-11-28).
-        #[unsafe(method(magnifyWithEvent:))]
-        fn magnify(&self, event: &NSEvent) {
-            use objc2_app_kit::NSEventPhase;
-            let key = self as *const PwWebView as usize;
-            let phase = event.phase();
-            let delta = event.magnification();
-            // How magnified the page is now. A hard pinch out from well over normal took the page far under it on a
-            // trackpad (2026-11-29), which the web view's reading alone should have stopped: it may lag behind a fast
-            // pinch. So the pinch's size is also followed here, as WebKit grows it: each step multiplies it.
-            let now = PINCH.with(|p| {
-                let mut p = p.borrow_mut();
-                let e = p.entry(key).or_default();
-                if phase.contains(NSEventPhase::Began) || !e.on {
-                    *e = Pinch {
-                        on: true,
-                        live: unsafe { self.magnification() },
-                        ..*e
-                    };
-                }
-                // Whichever is smaller: the web view's reading when it follows the pinch, the pinch's own when not.
-                e.live.min(unsafe { self.magnification() })
-            });
-            let edge = phase
-                .intersects(NSEventPhase::Began | NSEventPhase::Ended | NSEventPhase::Cancelled);
-            if !edge && pinch_would_shrink(now, delta) {
-                return;
-            }
-            PINCH.with(|p| {
-                if let Some(e) = p.borrow_mut().get_mut(&key) {
-                    e.live = now * (1.0 + delta);
-                }
-            });
-            let _: () = unsafe { msg_send![super(self), magnifyWithEvent: event] };
-            // The steps not passed on can leave the page a little over its size when the fingers lift: back to it,
-            // once WebKit has settled the gesture. It settles in its own time (its committed size reads in between),
-            // so it is looked at for a while. Only after the last pinch, and never while another is under way: a
-            // size set in the middle of WebKit's own (a pinch draws the page scaled until it ends) left the page
-            // drawn in pieces at different sizes, some black, and wider than the window (2026-11-29).
-            if phase.intersects(NSEventPhase::Ended | NSEventPhase::Cancelled) {
-                let pinch = PINCH.with(|p| {
-                    let mut p = p.borrow_mut();
-                    let e = p.entry(key).or_default();
-                    e.on = false;
-                    e.ended += 1;
-                    e.ended
-                });
-                let me = Weak::from_retained(&self.retain());
-                let looks = std::cell::Cell::new(0u32);
-                let last = std::cell::Cell::new(None::<f64>);
-                let snap = block2::RcBlock::new(move |timer: std::ptr::NonNull<objc2_foundation::NSTimer>| {
-                    looks.set(looks.get() + 1);
-                    let latest = PINCH.with(|p| {
-                        p.borrow()
-                            .get(&key)
-                            .is_some_and(|e| !e.on && e.ended == pinch)
-                    });
-                    let done = match me.load() {
-                        _ if !latest => true,
-                        Some(me) => {
-                            let m = unsafe { me.magnification() };
-                            // Settled: the same reading twice. A page under its normal size goes back too, whatever
-                            // left it there.
-                            let settled = last.replace(Some(m)) == Some(m);
-                            if settled && (m < 1.0 || (m > 1.0 && m < PINCH_SNAP)) {
-                                unsafe {
-                                    me.setMagnification_centeredAtPoint(
-                                        1.0,
-                                        objc2_foundation::NSPoint::new(0.0, 0.0),
-                                    );
-                                }
-                                true
-                            } else {
-                                looks.get() >= PINCH_SETTLE_LOOKS
-                            }
-                        }
-                        None => true,
-                    };
-                    if done {
-                        unsafe { timer.as_ref().invalidate() };
-                    }
-                });
-                unsafe {
-                    objc2_foundation::NSTimer::scheduledTimerWithTimeInterval_repeats_block(0.1, true, &snap);
-                }
-            }
-        }
     }
 );
-
-/// A page left magnified by less than this after a pinch goes back to its normal size: what the steps not passed on
-/// (each would have taken it under) can leave over it.
-const PINCH_SNAP: f64 = 1.16;
-/// How many times (0.1 s apart) the page is looked at after a pinch, for WebKit to settle it.
-const PINCH_SETTLE_LOOKS: u32 = 15;
-
-/// Whether a pinch step of `delta` (an event's magnification: what it adds as a share of the current one) would take
-/// a page magnified `now` times under its normal size.
-fn pinch_would_shrink(now: f64, delta: f64) -> bool {
-    delta < 0.0 && now * (1.0 + delta) < 1.0
-}
 
 /// Chooses `title` in an opening menu, as a person would: once it is tracking, close it and run the item.
 fn choose(menu: &NSMenu, title: &str) {
@@ -347,23 +230,5 @@ fn adjust_menu(mtm: MainThreadMarker, menu: &NSMenu, webview: usize) {
         if at > 0 {
             menu.insertItem_atIndex(&NSMenuItem::separatorItem(mtm), at);
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::pinch_would_shrink;
-
-    #[test]
-    fn a_pinch_never_goes_under_the_normal_size() {
-        // At normal size, pinching out does nothing; pinching in magnifies.
-        assert!(pinch_would_shrink(1.0, -0.01));
-        assert!(!pinch_would_shrink(1.0, 0.05));
-        assert!(!pinch_would_shrink(1.0, 0.0));
-        // Magnified, a pinch out comes back toward normal, and stops there (what is left over is snapped back when
-        // the gesture ends).
-        assert!(!pinch_would_shrink(2.0, -0.1));
-        assert!(!pinch_would_shrink(1.2, -0.1));
-        assert!(pinch_would_shrink(1.05, -0.1));
     }
 }

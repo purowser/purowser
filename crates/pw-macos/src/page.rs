@@ -825,7 +825,10 @@ impl Page {
             webview.setNavigationDelegate(Some(ProtocolObject::from_ref(&*delegate)));
             webview.setUIDelegate(Some(ProtocolObject::from_ref(&*delegate)));
             webview.setAllowsBackForwardNavigationGestures(true);
-            webview.setAllowsMagnification(true);
+            // No pinch to magnify: WebKit's own left pages drawn broken after hard pinches (small, in pieces, wider
+            // than the window) while reading normal, and nothing set from outside held on a trackpad. Zoom In and
+            // Zoom Out size a page.
+            webview.setAllowsMagnification(false);
             if cfg!(debug_assertions) {
                 webview.setInspectable(true);
             }

@@ -4573,14 +4573,12 @@ fn it362_assistant_shows_what_it_does() {
     app.quit();
 }
 
-/// IT-363: a pinch brings a magnified page back to its normal size, and never takes it under (with Paw
-/// open too). The check that keeps a pinch from shrinking a page swallowed the gesture's end when
-/// that end pinched out: WebKit never ended the gesture, and the page stayed magnified a little, with a sideways
-/// scroll, and nothing brought it back. Pinches are sent as the trackpad sends them (magnify events, began →
-/// changed → ended).
+/// IT-363: a trackpad pinch doesn't magnify a page: in, out, hard or ending on a big step, the page keeps its size
+/// and never scrolls sideways (with Paw open too). Zoom In and Zoom Out size a page. Pinches are sent as the trackpad
+/// sends them (magnify events, began → changed → ended).
 #[test]
 #[ignore]
-fn it363_pinch_comes_back_to_normal() {
+fn it363_pinch_does_not_magnify() {
     let fx = Fixtures::start();
     let mut app = App::launch(&[&fx.url("/tall")]);
     app.wait(None, "finished", 0);
@@ -4596,7 +4594,7 @@ fn it363_pinch_comes_back_to_normal() {
         });
         serde_json::from_str(v.as_str().unwrap()).unwrap()
     };
-    // Sends a pinch and samples the magnification while it runs; the lowest seen, and where it settles.
+    // Sends a pinch and samples the magnification while it runs and after: every reading seen.
     let pinch = |app: &mut App, steps: Vec<f64>| -> (f64, f64) {
         let n = steps.len();
         let read = app.call(Command::Pinch { steps });
@@ -4604,63 +4602,52 @@ fn it363_pinch_comes_back_to_normal() {
             read.as_array().unwrap().iter().all(|e| e["type"] == 30),
             "magnify events: {read}"
         );
-        let mut lowest = f64::MAX;
+        let (mut lowest, mut highest) = (f64::MAX, f64::MIN);
         let end = Instant::now() + Duration::from_millis(30 * n as u64 + 900);
         while Instant::now() < end {
             let m = magnification(app);
             lowest = lowest.min(m);
+            highest = highest.max(m);
             std::thread::sleep(Duration::from_millis(15));
         }
-        (lowest, magnification(app))
+        (lowest, highest)
     };
-    let out = |n: usize, last: f64| {
-        let mut steps = vec![0.0];
-        steps.extend(std::iter::repeat_n(-0.15, n));
-        steps.push(last);
-        steps
+    let unmoved = |app: &mut App, what: &str| {
+        let p = page(app);
+        assert_eq!(
+            (p["x"].clone(), p["scale"].clone(), p["wider"].clone()),
+            (
+                serde_json::json!(0),
+                serde_json::json!(1),
+                serde_json::json!(false)
+            ),
+            "{what}: {p}"
+        );
     };
-
-    // At its normal size, pinching out does nothing: it never goes under.
-    let (lowest, settled) = pinch(&mut app, out(6, 0.0));
-    assert_eq!((lowest, settled), (1.0, 1.0));
-
-    // Magnified, then Paw opens (the page area narrows), then a pinch out that goes on past normal and ends while
-    // still pinching out: back to exactly normal, no sideways scroll.
-    let mut steps = vec![0.0];
-    steps.extend(std::iter::repeat_n(0.12, 6));
-    steps.push(0.0);
-    let (_, magnified) = pinch(&mut app, steps);
-    assert!(magnified > 1.5, "{magnified}");
+    let cases: [(&str, Vec<f64>); 4] = [
+        ("in", vec![0.0, 0.12, 0.12, 0.12, 0.12, 0.0]),
+        ("out", vec![0.0, -0.15, -0.15, -0.15, 0.0]),
+        (
+            "in, then out hard, ending on a big step",
+            vec![0.0, 0.15, 0.15, 0.15, -0.3, -0.45],
+        ),
+        ("out, then in", vec![-0.001, -0.05, 0.15, 0.15, 0.15, 0.0]),
+    ];
+    for (what, steps) in cases.clone() {
+        assert_eq!(pinch(&mut app, steps), (1.0, 1.0), "{what}");
+        unmoved(&mut app, what);
+    }
+    // With Paw open (the page area narrower) too.
     app.call(Command::Click {
         control: "assistant".into(),
     });
     app.until("the panel's page is ready", |s| {
         s["windows"][0]["assistant"]["ready"] == true
     });
-    let (lowest, settled) = pinch(&mut app, out(8, -0.05));
-    assert_eq!(settled, 1.0, "back to normal");
-    // (Only the end's own step can dip it, for the moment before WebKit brings it back.)
-    assert!(lowest > 0.94, "never caved in: {lowest}");
-    let p = page(&mut app);
-    assert_eq!(
-        (p["x"].clone(), p["scale"].clone(), p["wider"].clone()),
-        (
-            serde_json::json!(0),
-            serde_json::json!(1),
-            serde_json::json!(false)
-        ),
-        "{p}"
-    );
-
-    // A pinch let go a hair over normal goes back to it.
-    let (_, settled) = pinch(&mut app, vec![0.0, 0.01, 0.01, 0.0]);
-    let _ = settled;
-    std::thread::sleep(Duration::from_millis(400));
-    assert_eq!(
-        magnification(&mut app),
-        1.0,
-        "a hair over normal snaps back"
-    );
+    for (what, steps) in cases {
+        assert_eq!(pinch(&mut app, steps), (1.0, 1.0), "with Paw open, {what}");
+        unmoved(&mut app, what);
+    }
     app.quit();
 }
 
