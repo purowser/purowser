@@ -1205,7 +1205,7 @@
       "type": "object"
     },
     "CredentialVault": {
-      "description": "Where a saved sign-in is (D-41, as amended by).",
+      "description": "Where a saved sign-in is (D-41, as amended).",
       "oneOf": [
         {
           "const": "own",

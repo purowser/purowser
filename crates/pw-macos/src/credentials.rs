@@ -1,4 +1,4 @@
-//! Credential vault (D-41, as amended by): sign-ins the browser types into pages for agents.
+//! Credential vault (D-41, as amended): sign-ins the browser types into pages for agents.
 //!
 //! - **An agent's own vault:** what it saves. Only that agent lists, fills or removes it, and using it needs no grant.
 //! - **The agents' shared vault:** records with no owner. Every agent lists them; using one needs the user's leave

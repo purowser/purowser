@@ -903,7 +903,7 @@ pub struct CredentialInfo {
     pub vault: CredentialVault,
 }
 
-/// Where a saved sign-in is (D-41, as amended by).
+/// Where a saved sign-in is (D-41, as amended).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum CredentialVault {

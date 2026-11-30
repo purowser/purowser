@@ -15037,9 +15037,13 @@ fn it241_challenges() {
     assert!(code["data"].get("handler").is_none(), "{code}");
     let tree = owner.ok("tree.view", json!({"page": q}));
     let otp = node(&tree, "textbox", "Verification code")["ref"].clone();
-    owner.ok(
-        "act.type",
-        json!({"page": q, "target": {"ref": otp}, "text": "123456"}),
+    // A one-time code is the user's to type (`card-and-code-fields`, refused by default): the agent can't.
+    assert_eq!(
+        owner.call(
+            "act.type",
+            json!({"page": q, "target": {"ref": otp}, "text": "123456"}),
+        ),
+        Err("forbidden".into())
     );
     assert_eq!(
         owner.ok("challenge.list", json!({}))["challenges"]
@@ -15056,7 +15060,7 @@ fn it241_challenges() {
     app.quit();
 }
 
-/// IT-242: the credential vault (D-41, as amended by). A sign-in in the agents' shared vault (its password sealed
+/// IT-242: the credential vault (D-41, as amended). A sign-in in the agents' shared vault (its password sealed
 /// with the profile's key) is typed by the browser for an agent the user allows, on a page of that site only. The first
 /// use asks the user and is remembered. The password never shows in what the agent gets: results, the tree, the
 /// journal. An agent's own vault: only it sees, fills or removes its sign-ins, with no grant; a record whose owner is
