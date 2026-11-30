@@ -1836,6 +1836,16 @@ audio.play().then(() => document.title = 'Sound playing', e => document.title = 
                  window.keep.push(new Float64Array(2 * 1024 * 1024).fill(Math.random())), 100)</script>",
             ),
         ),
+        // A page that grows by about 100 MB a second and never lets go of its thread (IT-376).
+        "/memhang" => (
+            200,
+            page(
+                "MemHang",
+                "<h1>Stuck</h1><script>setTimeout(() => { const keep = []; for (;;) { \
+                 keep.push(new Float64Array(1310720).fill(Math.random())); const t = performance.now(); \
+                 while (performance.now() - t < 100) {} } }, 300)</script>",
+            ),
+        ),
         "/cpuhog" => (
             200,
             page(

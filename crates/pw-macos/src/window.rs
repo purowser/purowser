@@ -181,6 +181,8 @@ struct TabEntry {
     recording: Option<Recording>,
     /// The memory guard killed this tab's process; don't reload automatically.
     killed_for_memory: bool,
+    /// Since when its page hasn't answered being asked (`ping`), if it hasn't.
+    stuck_since: Option<Instant>,
 }
 
 struct Suspended {
@@ -226,6 +228,7 @@ impl TabEntry {
             media_progress: false,
             muted: false,
             killed_for_memory: false,
+            stuck_since: None,
             taken_over: false,
             drop_types: None,
             last_action: None,
@@ -1954,6 +1957,9 @@ impl BrowserWindow {
                 if dialog_up && let Some(e) = w.tabs.get_mut(&tab) {
                     e.ping = None;
                 }
+                if stuck && let Some(e) = w.tabs.get_mut(&tab) {
+                    e.stuck_since.get_or_insert_with(Instant::now);
+                }
                 if stuck && w.hung != Some(tab) {
                     crate::log::log(format!("tab {}: the page isn't responding", tab.0));
                     w.hung = Some(tab);
@@ -1978,10 +1984,11 @@ impl BrowserWindow {
     }
 
     fn pong(&mut self, tab: TabId, n: u64) {
-        if let Some(e) = self.tabs.get_mut(&tab)
-            && e.ping == Some(n)
-        {
-            e.ping = None;
+        if let Some(e) = self.tabs.get_mut(&tab) {
+            e.stuck_since = None;
+            if e.ping == Some(n) {
+                e.ping = None;
+            }
         }
         if self.hung == Some(tab) {
             self.hung = None;
@@ -2356,6 +2363,7 @@ impl BrowserWindow {
             e.own_icon_href = None;
             e.committed_at = Some(Instant::now());
             e.icon_changed = false;
+            e.stuck_since = None;
         }
 
         self.net_sync(tab);
@@ -2897,6 +2905,8 @@ impl BrowserWindow {
             .collect();
         let window = self.id;
         let mut killed = 0;
+        // The user's tabs growing fast: asked whether they still answer (never while all is well).
+        let mut to_ping = Vec::new();
         for (id, entry) in self.tabs.iter_mut() {
             let Some(pid) = entry.page.as_ref().and_then(|p| p.web_process_id()) else {
                 continue;
@@ -2918,7 +2928,21 @@ impl BrowserWindow {
             // The tab the user looks at, past 70% of where it would be stopped and still growing: said once per
             // document, before it happens.
             let growing = footprint > entry.memory_seen;
+            let grew = footprint.saturating_sub(entry.memory_seen);
             entry.memory_seen = footprint;
+            // A page of the user's that doesn't answer while it grows fast is a runaway: stopped long before the
+            // limit (a chat site's tab went from 0.8 to 2.4 GB not answering for two minutes, and held the
+            // machine until the limit). A heavy page that grows as fast but answers is left alone.
+            let user_tab = !agents.contains(id);
+            if user_tab && grew >= EARLY_GROWTH {
+                to_ping.push(*id);
+            }
+            let runaway = user_tab
+                && grew >= EARLY_GROWTH
+                && footprint > limit / 4
+                && entry
+                    .stuck_since
+                    .is_some_and(|t| t.elapsed().as_secs_f64() >= EARLY_STUCK_SECS);
             if !agents.contains(id)
                 && Some(*id) == active
                 && !entry.memory_warned
@@ -2937,9 +2961,9 @@ impl BrowserWindow {
                     ],
                 ));
             }
-            if footprint > stop_at {
+            if footprint > stop_at || runaway {
                 crate::log::log(format!(
-                    "memory guard: tab {} ({}{}) at {} MB, stopping it",
+                    "memory guard: tab {} ({}{}) at {} MB{}, stopping it",
                     id.0,
                     sites.get(id).map_or("?", String::as_str),
                     if agents.contains(id) {
@@ -2947,7 +2971,12 @@ impl BrowserWindow {
                     } else {
                         ""
                     },
-                    footprint >> 20
+                    footprint >> 20,
+                    if footprint > stop_at {
+                        ""
+                    } else {
+                        ", not answering and growing"
+                    }
                 ));
                 entry.killed_for_memory = true;
                 // An agent acting on it is told why, not handed a broken page's error.
@@ -2958,6 +2987,9 @@ impl BrowserWindow {
                 unsafe { libc::kill(pid, libc::SIGKILL) };
                 killed += 1;
             }
+        }
+        for tab in to_ping {
+            self.ping(tab);
         }
         (killed, warning)
     }
@@ -7150,6 +7182,10 @@ fn build_memory_bar(mtm: MainThreadMarker) -> MemoryBar {
 
 /// How long a page may take to answer a ping before it counts as not responding.
 const HANG_SECS: f64 = 5.0;
+/// Growth in one second (the guard's tick) that has a tab of the user's asked whether it still answers.
+const EARLY_GROWTH: u64 = 50 << 20;
+/// How long such a tab may go on not answering, growing, past a quarter of its limit, before it is stopped.
+const EARLY_STUCK_SECS: f64 = 3.0;
 
 thread_local! {
     static NEXT_PING: Cell<u64> = const { Cell::new(0) };

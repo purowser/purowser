@@ -19090,6 +19090,27 @@ fn it334_memory_warning_before_the_stop() {
     app.quit();
 }
 
+/// IT-376: a page of the user's that doesn't answer while it grows fast is stopped long before the memory limit, and
+/// the tab offers a reload. (A page that grows as fast but answers is left alone: IT-334.) Here it grows by about
+/// 100 MB a second against a 3 GB limit, so the limit alone would take some 30 s.
+#[test]
+#[ignore]
+fn it376_runaway_stopped_early() {
+    let fx = Fixtures::start();
+    let mut app = App::launch_env(&[&fx.url("/memhang")], &[("PUROWSER_GUARD_MB", "3000")]);
+    let started = Instant::now();
+    let stopped = app.until("stopped for memory", |s| {
+        s["windows"][0]["tabs"][0]["overlay"] == "memory_limit"
+    });
+    let took = started.elapsed();
+    assert!(
+        took < Duration::from_secs(20),
+        "stopped early, not at the limit: {took:?}"
+    );
+    let _ = stopped;
+    app.quit();
+}
+
 /// IT-335: a page that stops answering (its process paused, as macOS does to a suspended app) is noticed when the
 /// user acts on it: the bar says it isn't responding, and goes by itself when the page answers again. Restart
 /// Page ends its process and loads it again. Nothing pings while all is well.
