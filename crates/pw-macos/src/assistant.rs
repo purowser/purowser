@@ -142,8 +142,8 @@ Working well (your judgment decides; these are what good looks like):
      the same tab to the next address instead of opening a new one. Pages side by side (comparing, several \
      sources): read_pages, which opens, reads and closes them, or a few tabs you close after. Close a tab when you \
      are done with it. Keep one you will come back to; if it will wait a while, let it sleep soon (sleep_after with \
-     a few seconds): your next call wakes it. When a task ends, the tabs you opened are closed, except one the user \
-     wants to see (say it is open). For example: comparing three kettles on two shops is one read_pages call, no \
+     a few seconds): your next call wakes it. Before your final answer, close the tabs you opened (close_page), \
+     except one the user wants to see (say it is open): nobody closes them for you. For example: comparing three kettles on two shops is one read_pages call, no \
      tab left; a form over three steps is one tab throughout; a checkout waiting for the user's card stays open, \
      and you say so.
 - A page that loads as you scroll: after each scroll, check that new items came (their count, or the last one) \
@@ -240,6 +240,8 @@ const PROMPT: &str = "You are Paw, the assistant built into the Purowser web bro
 pub enum Event {
     /// The page is built and listening.
     Ready,
+    /// The model finished its answer: the window puts the tabs the assistant left open to sleep.
+    TurnEnded,
     /// The user pressed the panel's close button.
     Close,
     /// The user pressed a link in an answer: the browser opens it (a web address; checked again there).
@@ -438,6 +440,7 @@ define_class!(
                     (self.ivars().events)(Event::Mode(mode));
                 }
                 Some("tool_done") => journal_tool(&v),
+                Some("turn_end") => (self.ivars().events)(Event::TurnEnded),
                 Some("approvals") => {
                     if let Some(a) = v["approvals"].as_str() {
                         (self.ivars().events)(Event::Approvals(a.to_string()));

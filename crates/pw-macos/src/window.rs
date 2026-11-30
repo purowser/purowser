@@ -4554,6 +4554,25 @@ impl BrowserWindow {
             crate::assistant::Event::Close => {
                 self.close_assistant();
             }
+            // Tabs the assistant left open when it answered sleep: they keep their page for its next turn (a call
+            // wakes one), and give the memory back meanwhile.
+            crate::assistant::Event::TurnEnded => {
+                let left: Vec<TabId> = self
+                    .model
+                    .tabs()
+                    .iter()
+                    .filter(|t| t.owner == Owner::Agent(crate::control::ASSISTANT_AGENT.into()))
+                    .map(|t| t.id)
+                    .collect();
+                let n = left
+                    .into_iter()
+                    .filter(|id| self.sleep_tab(*id, "assistant_turn_ended"))
+                    .count();
+                if n > 0 {
+                    crate::log::log(format!("assistant: {n} tab(s) left open put to sleep"));
+                    self.refresh_all();
+                }
+            }
             // A link in an answer, pressed by the user: a new tab of theirs, for a web address only (the model
             // wrote the address: nothing else is ever opened from it).
             crate::assistant::Event::Open(url) => {

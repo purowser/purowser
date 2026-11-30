@@ -875,6 +875,7 @@
       }
     } else if (event.type === 'agent_end') {
       setRunning(false);
+      send({ kind: 'turn_end' });
     }
   }
 

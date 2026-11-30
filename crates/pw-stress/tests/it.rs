@@ -4795,6 +4795,24 @@ fn it362_assistant_shows_what_it_does() {
         "{first}"
     );
     assert_eq!(first["answers"], json!(["It is open."]));
+    // The tab Paw left open sleeps once it has answered (its next call wakes it).
+    let paws = |app: &mut App| -> Vec<Value> {
+        app.state()["windows"][0]["tabs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|t| t["owner"] == "agent:paw")
+            .cloned()
+            .collect()
+    };
+    app.until("Paw's tab asleep", |s| {
+        s["windows"][0]["tabs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["owner"] == "agent:paw" && t["live"] == false)
+    });
+    assert_eq!(paws(&mut app).len(), 1, "kept, asleep");
 
     // A step that waits for the user, while Paw is at work: the modes are off, the question is in the chat.
     ask(&mut app, &say("Post an empty comment."));

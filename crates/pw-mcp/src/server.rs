@@ -390,6 +390,9 @@ goes). Calls on different tabs run in parallel: make independent calls in one tu
 several pages). open_page answers when the page is ready, with its elements ([ref] numbers) or its content \
 (then=read); act on refs with click / type / select / check / press. open_page gives back a tab you already \
 have for that URL: never reopen pages, keep a tab per site and navigate it.
+Tabs cost the user memory: one tab for one line of work (navigate it to the next address); close a tab when you are \
+done with it (close_page), let one you'll come back to sleep (sleep_after), and before your final answer close the \
+tabs you opened, except one the user should see (say so).
 Pages you only need to read: read_pages (a few, in one call).
 What it can do beyond pages and actions: research (site_files: a site's llms.txt / sitemap.xml, read these before \
 crawling docs; extract: tables, lists, forms, JSON-LD, images), \
