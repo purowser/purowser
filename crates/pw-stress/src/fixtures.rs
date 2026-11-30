@@ -1180,6 +1180,20 @@ fn serve(stream: TcpStream, log: &Mutex<Vec<String>>, net: &Mutex<Vec<String>>) 
                    <form id=challenge-form><button type=button onclick="location.href='/page?title=Passed'">Verify</button></form>"#,
             ),
         ),
+        // IT-373: a checkout with card fields and a one-time code beside an ordinary one.
+        "/checkout" => (
+            200,
+            page(
+                "Checkout",
+                r#"<h1>Checkout</h1>
+                   <label>Name on card <input id=name autocomplete=name></label>
+                   <label>Card number <input id=num autocomplete=cc-number inputmode=numeric></label>
+                   <label>Expiry <input id=exp autocomplete=cc-exp></label>
+                   <label>Security code <input id=csc autocomplete=cc-csc></label>
+                   <label>Code from your bank <input id=otp autocomplete=one-time-code></label>
+                   <label>Delivery note <input id=note></label>"#,
+            ),
+        ),
         "/challenge/code" => (
             200,
             page(

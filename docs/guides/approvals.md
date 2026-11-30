@@ -18,6 +18,7 @@ Agents never change these settings: no protocol method writes them.
 | `shared-sign-ins` | to save or remove sign-ins in the agents' shared vault | ask |
 | `export-data` | your site data (all cookies) as a blob (`session.export`) | ask |
 | `import-data` | to bring site data into the browser (`session.import`) | ask |
+| `card-and-code-fields` | to type into a payment card field (number, expiry, security code) or a one-time code field; `ask` refuses too and points the agent to `ask_user_to_fill` | refuse |
 
 ## Setting them
 - **In the browser:** Settings → Agents → **Agent Approvals…**: a popup per kind (Ask Me, Allow, Refuse).

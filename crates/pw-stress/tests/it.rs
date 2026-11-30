@@ -5746,6 +5746,70 @@ fn loop_guard_profile() -> tempfile::TempDir {
     profile
 }
 
+/// IT-373: agents don't type into payment card or one-time code fields unless the user's setting allows it
+/// (`card-and-code-fields`, refused by default): `forbidden`, pointing to `ask_user_to_fill`. An ordinary field beside
+/// them, and a password field on a sign-in form, are typed into as before. `pw approval` lets them in.
+#[test]
+#[ignore]
+fn it373_card_and_code_fields() {
+    use serde_json::json;
+    let fx = Fixtures::start();
+    let mut app = App::launch(&["--control", &fx.url("/page?title=Human")]);
+    app.wait(None, "finished", 0);
+    let profile = app.profile().to_path_buf();
+    let mut a = Agent::connect(&profile);
+    a.ok("hello", json!({"protocol": "0.1", "token": "shopper"}));
+    let p = a.ok("page.open", json!({"url": fx.url("/checkout")}))["page"].clone();
+    let fill = |a: &mut Agent, sel: &str| {
+        a.call(
+            "act.fill",
+            json!({"page": p, "target": {"selector": sel}, "value": "4111111111111111"}),
+        )
+    };
+    assert!(fill(&mut a, "#name").is_ok(), "an ordinary field");
+    assert!(fill(&mut a, "#note").is_ok(), "an ordinary field");
+    for sel in ["#num", "#exp", "#csc", "#otp"] {
+        assert_eq!(fill(&mut a, sel), Err("forbidden".into()), "{sel}");
+        let msg = a.last_error["message"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string();
+        assert!(
+            msg.contains("card-and-code-fields") && msg.contains("ask_user_to_fill"),
+            "{sel}: {msg}"
+        );
+    }
+    let typed = a.call(
+        "act.type",
+        json!({"page": p, "target": {"selector": "#csc"}, "text": "123"}),
+    );
+    assert_eq!(typed, Err("forbidden".into()), "typing as well as filling");
+
+    // A password on a sign-in form is still the agent's task.
+    let login = a.ok("page.open", json!({"url": fx.url("/login")}))["page"].clone();
+    let pw = a.call(
+        "act.fill",
+        json!({"page": login, "target": {"selector": "input[type=password]"}, "value": "secret"}),
+    );
+    assert!(pw.is_ok(), "a password field: {pw:?}");
+
+    // The user lets them in.
+    let bundle = pw_stress::app::bundle_path().expect("PUROWSER_APP");
+    let out = std::process::Command::new(bundle.join("Contents/MacOS/pw"))
+        .arg("--profile")
+        .arg(&profile)
+        .args(["approval", "card-and-code-fields", "allow"])
+        .output()
+        .expect("pw runs");
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(fill(&mut a, "#num").is_ok(), "allowed by the user");
+    app.quit();
+}
+
 /// IT-372: the loop guard. A page whose observer never lets go (`/spin`) keeps answering and its web
 /// process stays small with the guard on, and what looped is kept in the profile's logs; a scheduler that queues
 /// its jobs through an observer keeps their order; the setting is off by default and Settings turns it on.

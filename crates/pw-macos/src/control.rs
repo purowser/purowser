@@ -199,13 +199,12 @@ struct StepFacts {
     site: String,
 }
 
-/// The assistant never types into a password, card or one-time-code field (the user fills those in, or
-/// the browser does with a saved sign-in): checked where typing happens, so a script of its gets the same. Other
-/// agents: nothing here.
-fn assistant_field_guard(agent: &AgentId, page: &PageId, target: Option<&Target>) -> Rpc<()> {
-    if agent.0 != ASSISTANT_AGENT {
-        return Ok(());
-    }
+/// Fields an agent doesn't type into, checked where typing happens (so a script of its gets the same):
+/// - the assistant: a password, payment card or one-time code field, ever (the user fills those in, or the browser
+///   does with a saved sign-in);
+/// - other agents: a payment card or one-time code field, unless the user's setting allows it (`card-and-code-fields`,
+///   refused by default). A password an agent was given for a sign-in form is its task's.
+fn field_guard(agent: &AgentId, page: &PageId, target: Option<&Target>) -> Rpc<()> {
     let facts: StepFacts = helper(
         agent,
         page,
@@ -213,20 +212,40 @@ fn assistant_field_guard(agent: &AgentId, page: &PageId, target: Option<&Target>
         json!({ "target": target.map(target_json) }),
     )
     .unwrap_or_default();
-    if facts.field.is_empty() {
+    let what = match facts.field.as_str() {
+        "" => return Ok(()),
+        "password" => "password",
+        "card" => "payment card",
+        _ => "one-time code",
+    };
+    if agent.0 == ASSISTANT_AGENT {
+        return Err(RpcError::new(
+            ErrorKind::Forbidden,
+            format!(
+                "Paw never types into a {what} field: the user fills it in themselves (or sign_in_field, with a saved sign-in)"
+            ),
+        ));
+    }
+    if facts.field == "password" {
         return Ok(());
     }
-    Err(RpcError::new(
-        ErrorKind::Forbidden,
-        format!(
-            "Paw never types into a {} field: the user fills it in themselves (or sign_in_field, with a saved sign-in)",
-            match facts.field.as_str() {
-                "password" => "password",
-                "card" => "payment card",
-                _ => "one-time code",
-            }
-        ),
-    ))
+    use pw_core::approvals::{Answer, Approval};
+    match crate::approvals::answer(Approval::CardAndCodeFields) {
+        Answer::Allow => Ok(()),
+        Answer::Ask => Err(RpcError::new(
+            ErrorKind::Forbidden,
+            format!(
+                "a {what} field is the user's to fill: ask them with ask_user_to_fill (don't retry another way)"
+            ),
+        )),
+        Answer::Refuse => Err(RpcError::new(
+            ErrorKind::Forbidden,
+            format!(
+                "the user's settings keep agents out of {what} fields (`card-and-code-fields`: refuse); ask them with \
+                 ask_user_to_fill. Don't retry another way"
+            ),
+        )),
+    }
 }
 
 /// One control-plane call of the assistant's tools: checked, asked of the user when it can't be taken back (unless
@@ -5939,7 +5958,7 @@ fn paste_native(
 }
 
 fn act_paste(agent: &AgentId, p: m::ActPasteParams) -> Rpc<m::ActionResult> {
-    assistant_field_guard(agent, &p.page, p.target.as_ref())?;
+    field_guard(agent, &p.page, p.target.as_ref())?;
     let (path, mime) = CLIPBOARDS
         .lock()
         .unwrap_or_else(|e| e.into_inner())
@@ -8285,7 +8304,7 @@ fn act_hover(agent: &AgentId, p: m::ActTargetParams) -> Rpc<m::ActionResult> {
 }
 
 fn act_fill(agent: &AgentId, p: m::ActFillParams) -> Rpc<m::ActionResult> {
-    assistant_field_guard(agent, &p.page, Some(&p.target))?;
+    field_guard(agent, &p.page, Some(&p.target))?;
     // The value is set from script; `act.type` is the trusted path.
     action(
         agent,
@@ -8779,7 +8798,7 @@ const FIELD_WAIT: Duration = Duration::from_secs(2);
 fn act_fill_form(agent: &AgentId, p: m::ActFillFormParams) -> Rpc<m::ActionResult> {
     for field in &p.fields {
         if field.text.is_some() || field.value.is_some() {
-            assistant_field_guard(agent, &p.page, Some(&field.target))?;
+            field_guard(agent, &p.page, Some(&field.target))?;
         }
     }
     enum Fill<'a> {
@@ -8902,7 +8921,7 @@ fn act_fill_form(agent: &AgentId, p: m::ActFillFormParams) -> Rpc<m::ActionResul
 // ── Keyboard ────────────────────────────────────────────────────────────────────────────────────────────────────
 
 fn act_type(agent: &AgentId, p: m::ActTypeParams) -> Rpc<m::ActionResult> {
-    assistant_field_guard(agent, &p.page, p.target.as_ref())?;
+    field_guard(agent, &p.page, p.target.as_ref())?;
     let strokes = crate::keys::strokes_for_text(&p.text);
     keyboard(
         agent,
@@ -8917,7 +8936,7 @@ fn act_type(agent: &AgentId, p: m::ActTypeParams) -> Rpc<m::ActionResult> {
 
 fn act_press(agent: &AgentId, p: m::ActPressParams) -> Rpc<m::ActionResult> {
     if p.key.chars().count() == 1 {
-        assistant_field_guard(agent, &p.page, p.target.as_ref())?;
+        field_guard(agent, &p.page, p.target.as_ref())?;
     }
     if p.key.eq_ignore_ascii_case("enter") {
         hold_send(

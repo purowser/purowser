@@ -24,6 +24,7 @@ be a fixed default. An agent changing its own saved sign-ins shouldn't need the 
   | `shared-sign-ins` | to add or remove sign-ins in the agents' shared vault | ask |
   | `export-data` | the browser's site data (all cookies) as a blob | ask |
   | `import-data` | to bring site data into the browser | ask |
+  | `card-and-code-fields` | to type into a payment card or one-time code field (`ask` refuses too, pointing to `ask_user_to_fill`) | refuse |
 
 - **`ask` with no one to ask** (headless, or started without dialogs) does what it did before. Headless, the
   sign-in changes and the site data aren't asked (a headless session's are its agents'), decryption and network

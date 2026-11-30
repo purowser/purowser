@@ -40,6 +40,7 @@ fn title(a: Approval) -> &'static str {
         Approval::SharedSignIns => pw_i18n::APPROVALS_SHARED_SIGN_INS,
         Approval::ExportData => pw_i18n::APPROVALS_EXPORT_DATA,
         Approval::ImportData => pw_i18n::APPROVALS_IMPORT_DATA,
+        Approval::CardAndCodeFields => pw_i18n::APPROVALS_CARD_AND_CODE_FIELDS,
     }
 }
 

@@ -61,10 +61,13 @@ pub enum Approval {
     ExportData,
     /// To bring site data into the browser (`session.import`).
     ImportData,
+    /// To type into a payment card field (number, security code, expiry) or a one-time code field. Not a question
+    /// put to the user: `ask` and `refuse` both refuse it, `ask` telling the agent to have the user fill it in.
+    CardAndCodeFields,
 }
 
 impl Approval {
-    pub const ALL: [Approval; 9] = [
+    pub const ALL: [Approval; 10] = [
         Approval::TabCopy,
         Approval::TabAccess,
         Approval::Decrypt,
@@ -74,6 +77,7 @@ impl Approval {
         Approval::SharedSignIns,
         Approval::ExportData,
         Approval::ImportData,
+        Approval::CardAndCodeFields,
     ];
 
     /// Its name in the file, `pw approval` and `--approval`.
@@ -88,6 +92,7 @@ impl Approval {
             Approval::SharedSignIns => "shared-sign-ins",
             Approval::ExportData => "export-data",
             Approval::ImportData => "import-data",
+            Approval::CardAndCodeFields => "card-and-code-fields",
         }
     }
 
@@ -95,10 +100,12 @@ impl Approval {
         Self::ALL.into_iter().find(|a| a.name() == s)
     }
 
-    /// The answer when the user set none: an agent's own sign-ins are its own; the rest are asked.
+    /// The answer when the user set none: an agent's own sign-ins are its own; card and one-time code fields are the
+    /// user's to fill; the rest are asked.
     pub fn default_answer(self) -> Answer {
         match self {
             Approval::OwnSignIns => Answer::Allow,
+            Approval::CardAndCodeFields => Answer::Refuse,
             _ => Answer::Ask,
         }
     }
@@ -188,13 +195,13 @@ mod tests {
     }
 
     #[test]
-    fn only_own_sign_ins_are_allowed_by_default() {
+    fn only_own_sign_ins_are_allowed_and_card_fields_refused_by_default() {
         let none = Approvals::default();
         for a in Approval::ALL {
-            let want = if a == Approval::OwnSignIns {
-                Answer::Allow
-            } else {
-                Answer::Ask
+            let want = match a {
+                Approval::OwnSignIns => Answer::Allow,
+                Approval::CardAndCodeFields => Answer::Refuse,
+                _ => Answer::Ask,
             };
             assert_eq!(none.get(a), want, "{}", a.name());
         }

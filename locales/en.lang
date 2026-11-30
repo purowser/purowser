@@ -517,3 +517,4 @@ approvals.own_sign_ins = Saving or removing its own sign-ins
 approvals.shared_sign_ins = Saving or removing sign-ins every agent sees
 approvals.export_data = Your site data (all cookies), to use elsewhere
 approvals.import_data = Bringing site data into this browser
+approvals.card_and_code_fields = Typing into payment card or one-time code fields
