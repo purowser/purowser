@@ -9,11 +9,11 @@ use objc2::{
     AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel,
 };
 use objc2_app_kit::{
-    NSAccessibility, NSAccessibilityRole, NSBezelStyle, NSBezierPath, NSButton, NSColor, NSEvent,
-    NSFont, NSImage, NSImageView, NSLineBreakMode, NSTextField, NSTrackingArea,
-    NSTrackingAreaOptions, NSView, NSWorkspace,
+    NSAccessibility, NSAccessibilityRole, NSBezelStyle, NSBezierPath, NSButton, NSColor,
+    NSDraggingSource, NSEvent, NSFont, NSImage, NSImageView, NSLineBreakMode, NSTextField,
+    NSTrackingArea, NSTrackingAreaOptions, NSView, NSWorkspace,
 };
-use objc2_foundation::{NSObject, NSPoint, NSRect, NSSize, NSString};
+use objc2_foundation::{NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString};
 
 /// Metrics (docs/design.md).
 pub mod metrics {
@@ -531,6 +531,8 @@ type KeyHandler = Box<dyn Fn(&NSView, u16) -> bool>;
 type ScrollHandler = Box<dyn Fn(&NSView, f64) -> bool>;
 /// A link or text dropped on the view (its address or the text) → taken.
 type DropHandler = Box<dyn Fn(&NSView, String) -> bool>;
+/// The file a drag from the view carries, if it carries one now.
+type DragFile = Box<dyn Fn() -> Option<std::path::PathBuf>>;
 
 #[derive(Default)]
 pub struct PwViewIvars {
@@ -544,6 +546,10 @@ pub struct PwViewIvars {
     keys: RefCell<Option<KeyHandler>>,
     scroll: RefCell<Option<ScrollHandler>>,
     drop: RefCell<Option<DropHandler>>,
+    /// Dragged, the view hands over a file (as a file dragged from Finder): `on_drag_file`.
+    drag_file: RefCell<Option<DragFile>>,
+    /// Where the mouse went down (window coordinates) while no drag has begun from that press.
+    drag_from: std::cell::Cell<Option<(f64, f64)>>,
     /// Pass mouse events through to the view below (e.g. an overlay that only draws a border).
     passthrough: std::cell::Cell<bool>,
     /// Dragging empty space moves the window (tab row background).
@@ -630,6 +636,8 @@ define_class!(
 
         #[unsafe(method(mouseDown:))]
         fn mouse_down(&self, e: &NSEvent) {
+            let at = e.locationInWindow();
+            self.ivars().drag_from.set(Some((at.x, at.y)));
             if !self.emit(Mouse::Down { clicks: e.clickCount() }) {
                 unsafe { msg_send![super(self), mouseDown: e] }
             }
@@ -652,6 +660,25 @@ define_class!(
             };
             let taken = self.ivars().drop.borrow().as_ref().is_some_and(|f| f(self, text));
             Bool::new(taken)
+        }
+
+        /// A view with a file to give (`on_drag_file`): a press moved a few points starts dragging the file. The drag
+        /// takes the mouse up with it, so the press's own action (on `Mouse::Up`) doesn't happen.
+        #[unsafe(method(mouseDragged:))]
+        fn mouse_dragged(&self, e: &NSEvent) {
+            if self.ivars().drag_file.borrow().is_none() {
+                return unsafe { msg_send![super(self), mouseDragged: e] };
+            }
+            let Some((x, y)) = self.ivars().drag_from.get() else { return };
+            let at = e.locationInWindow();
+            if (at.x - x).hypot(at.y - y) < DRAG_START {
+                return;
+            }
+            self.ivars().drag_from.set(None);
+            let path = self.ivars().drag_file.borrow().as_ref().and_then(|f| f());
+            if let Some(path) = path {
+                begin_file_drag(self, e, &path);
+            }
         }
 
         #[unsafe(method(mouseUp:))]
@@ -759,7 +786,46 @@ define_class!(
             }
         }
     }
+
+    unsafe impl NSObjectProtocol for PwView {}
+
+    unsafe impl NSDraggingSource for PwView {
+        /// A file dragged from the view is copied where it goes (a page takes it as a file the user chose).
+        #[unsafe(method(draggingSession:sourceOperationMaskForDraggingContext:))]
+        fn source_operations(
+            &self,
+            _session: &objc2_app_kit::NSDraggingSession,
+            _context: objc2_app_kit::NSDraggingContext,
+        ) -> objc2_app_kit::NSDragOperation {
+            objc2_app_kit::NSDragOperation::Copy
+        }
+    }
 );
+
+/// How far a press must move before it drags (points).
+const DRAG_START: f64 = 4.0;
+
+/// Starts dragging the file at `path` from `view`: what a drag from Finder carries (its address), its icon under the
+/// pointer.
+fn begin_file_drag(view: &PwView, e: &NSEvent, path: &std::path::Path) {
+    let url =
+        objc2_foundation::NSURL::fileURLWithPath(&NSString::from_str(&path.to_string_lossy()));
+    let writer =
+        objc2::runtime::ProtocolObject::<dyn objc2_app_kit::NSPasteboardWriting>::from_ref(&*url);
+    let item = objc2_app_kit::NSDraggingItem::initWithPasteboardWriter(
+        objc2_app_kit::NSDraggingItem::alloc(),
+        writer,
+    );
+    let icon =
+        NSWorkspace::sharedWorkspace().iconForFile(&NSString::from_str(&path.to_string_lossy()));
+    let at = view.convertPoint_fromView(e.locationInWindow(), None);
+    unsafe {
+        item.setDraggingFrame_contents(rect(at.x - 16.0, at.y - 16.0, 32.0, 32.0), Some(&icon))
+    };
+    let items = objc2_foundation::NSArray::from_retained_slice(&[item]);
+    let source = objc2::runtime::ProtocolObject::<dyn NSDraggingSource>::from_ref(view);
+    view.beginDraggingSessionWithItems_event_source(&items, e, source);
+}
 
 impl PwView {
     pub fn new(mtm: MainThreadMarker) -> Retained<Self> {
@@ -796,6 +862,13 @@ impl PwView {
 
     pub fn on_keys(&self, f: impl Fn(&NSView, u16) -> bool + 'static) -> &Self {
         *self.ivars().keys.borrow_mut() = Some(Box::new(f));
+        self
+    }
+
+    /// Dragged, the view gives the file `f` names (if it names one then), as a file dragged from Finder: a page or an
+    /// app it is dropped on takes it. The press's own action belongs on `Mouse::Up`, which a drag doesn't get.
+    pub fn on_drag_file(&self, f: impl Fn() -> Option<std::path::PathBuf> + 'static) -> &Self {
+        *self.ivars().drag_file.borrow_mut() = Some(Box::new(f));
         self
     }
 

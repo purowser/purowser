@@ -1,6 +1,6 @@
 //! The downloads panel, from the toolbar's downloads button: this session's downloads from the user's tabs,
 //! newest first. A running one shows its progress, speed and time left, and Cancel; a finished one, Show in Finder (a
-//! click on its row opens the file). Its own surface and cards (docs/design.md, "Panels"), in a reused popover.
+//! click on its row opens the file; dragged, the file goes where it is dropped). Its own surface and cards (docs/design.md, "Panels"), in a reused popover.
 //!
 //! While it shows and something downloads, one timer refreshes the rows four times a second. The timer stops when the
 //! panel closes or nothing runs; nothing updates while the panel is closed.
@@ -472,14 +472,18 @@ fn build(mtm: MainThreadMarker, rows: &[Row]) -> Built {
             row.addSubview(&button);
             targets.push(target);
         }
+        // A finished one: a click opens the file; dragged, the file goes where it is dropped (a page that takes
+        // files, the assistant's chat, Finder), as from Finder. Opened on the click's release, which a drag doesn't
+        // get.
         if r.state == State::Done {
             row.on_mouse(move |_, m| {
-                if let Mouse::Down { .. } = m
+                if let Mouse::Up = m
                     && let Some(path) = downloads::path_of(id)
                 {
                     NSWorkspace::sharedWorkspace().openURL(&file_url(&path));
                 }
             });
+            row.on_drag_file(move || downloads::path_of(id).filter(|p| p.exists()));
         }
         views.push(RowViews {
             id,
