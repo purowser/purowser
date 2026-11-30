@@ -19240,6 +19240,152 @@ fn it376_runaway_stopped_early() {
     app.quit();
 }
 
+/// IT-377: the workflows window. Every agent's saved workflows are listed; the user chooses one, fills its
+/// parameters and runs it: it runs as its agent, in that agent's tab, which is closed once the result shows. A run
+/// that asks is asked in the window, and goes on with the user's answer.
+#[test]
+#[ignore]
+fn it377_workflows_window() {
+    use serde_json::json;
+    let fx = Fixtures::start();
+    let mut app = App::launch(&["--control", &fx.url("/page?title=Human")]);
+    app.wait(None, "finished", 0);
+    let mut a = Agent::connect(app.profile());
+    a.ok("hello", json!({"protocol": "0.1", "token": "maker"}));
+    let page = fx.url("/page?title={word}");
+    a.ok(
+        "workflow.save",
+        json!({"name": "shout", "description": "Says a word loudly.", "scope": {"origin": "127.0.0.1"},
+            "params": ["word"], "steps": [
+                {"kind": "open", "url": page},
+                {"kind": "transform", "inputs": {"w": "{word}"}, "code": "return inputs.w.toUpperCase() + '!';", "into": "loud"},
+                {"kind": "result", "value": "{loud}"}]}),
+    );
+    a.ok(
+        "workflow.save",
+        json!({"name": "ask-color", "scope": {"origin": "127.0.0.1"}, "steps": [
+            {"kind": "open", "url": fx.url("/page?title=Colors")},
+            {"kind": "input", "into": "color", "question": "Which color?"},
+            {"kind": "result", "value": "{color}"}]}),
+    );
+    let ww = |app: &mut App, action: &str| {
+        app.call(Command::WorkflowsWindow {
+            action: action.into(),
+        })
+    };
+    let agent_tabs = |s: &Value| {
+        s["windows"][0]["tabs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|t| t["owner"] == "agent:maker")
+            .count()
+    };
+    ww(&mut app, "open");
+    let state = ww(&mut app, "state");
+    assert_eq!(
+        state["rows"],
+        json!([
+            {"name": "ask-color", "agent": "maker", "site": "127.0.0.1"},
+            {"name": "shout", "agent": "maker", "site": "127.0.0.1"}
+        ]),
+        "{state}"
+    );
+    ww(&mut app, "choose:1");
+    assert_eq!(ww(&mut app, "state")["fields"], json!(["word"]));
+    ww(&mut app, "set:word=hello");
+    ww(&mut app, "run");
+    let mut done = Value::Null;
+    for _ in 0..200 {
+        done = ww(&mut app, "state");
+        if done["run"]["status"] != "running" {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert_eq!(
+        done["run"],
+        json!({"status": "done", "result": "HELLO!"}),
+        "{done}"
+    );
+    app.until("its tab closed", |s| agent_tabs(s) == 0);
+
+    // One that asks: asked here, and on with the answer.
+    ww(&mut app, "choose:0");
+    ww(&mut app, "run");
+    let mut asked = Value::Null;
+    for _ in 0..200 {
+        asked = ww(&mut app, "state");
+        if asked["run"]["status"] != "running" {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert_eq!(asked["run"]["status"], "asking", "{asked}");
+    assert_eq!(asked["run"]["question"], "Which color?", "{asked}");
+    ww(&mut app, "answer:teal");
+    let mut answered = Value::Null;
+    for _ in 0..200 {
+        answered = ww(&mut app, "state");
+        if answered["run"]["status"] != "running" {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert_eq!(
+        answered["run"],
+        json!({"status": "done", "result": "teal"}),
+        "{answered}"
+    );
+
+    // A step that changes something outside the page waits for Allow; Cancel stops the run there.
+    a.ok(
+        "workflow.save",
+        json!({"name": "verify", "scope": {"origin": "127.0.0.1"}, "steps": [
+            {"kind": "open", "url": fx.url("/challenge/code")},
+            {"kind": "find", "into": "b", "role": "button", "name": "Continue", "exact": true},
+            {"kind": "act", "action": "click", "target": "b", "side_effect": true},
+            {"kind": "result", "value": "clicked"}]}),
+    );
+    ww(&mut app, "search:verify");
+    ww(&mut app, "choose:0");
+    let until_settled = |app: &mut App| -> Value {
+        let mut s = Value::Null;
+        for _ in 0..200 {
+            s = app.call(Command::WorkflowsWindow {
+                action: "state".into(),
+            });
+            if s["run"]["status"] != "running" {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        s
+    };
+    ww(&mut app, "run");
+    let held = until_settled(&mut app);
+    assert_eq!(held["run"]["side_effect"], true, "{held}");
+    assert!(
+        held["run"]["question"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("changes something outside the page"),
+        "{held}"
+    );
+    ww(&mut app, "cancel");
+    assert_eq!(ww(&mut app, "state")["run"]["status"], "stopped");
+    ww(&mut app, "run");
+    until_settled(&mut app);
+    ww(&mut app, "allow");
+    let allowed = until_settled(&mut app);
+    assert_eq!(
+        allowed["run"],
+        json!({"status": "done", "result": "clicked"}),
+        "{allowed}"
+    );
+    app.quit();
+}
+
 /// IT-335: a page that stops answering (its process paused, as macOS does to a suspended app) is noticed when the
 /// user acts on it: the bar says it isn't responding, and goes by itself when the page answers again. Restart
 /// Page ends its process and loads it again. Nothing pings while all is well.

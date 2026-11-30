@@ -6068,6 +6068,31 @@ fn download(
     })
 }
 
+/// The workflows window's run: `workflow.run` with `params` as the workflow's agent (its tabs are the agent's), off
+/// the main thread, in this process (agent control may be off); `done` gets the outcome on the main thread.
+pub fn run_workflow_for_user(
+    agent: String,
+    params: Value,
+    done: impl FnOnce(Rpc<Value>) + 'static,
+) {
+    crate::passwords::off_main(
+        false,
+        move || Exec.run(&AgentId(agent), m::WorkflowRun::NAME, params),
+        done,
+    );
+}
+
+/// Closes a page a workflow run left open for the user's run (the window has shown its result).
+pub fn close_page_for_user(agent: String, page: String) {
+    crate::passwords::off_main(
+        false,
+        move || {
+            let _ = Exec.run(&AgentId(agent), m::PageClose::NAME, json!({ "page": page }));
+        },
+        |_| {},
+    );
+}
+
 /// Each agent's own clipboard (`act.copy_image` / `act.paste`): the file last copied and its type. Never the
 /// user's pasteboard, which an agent writing to would overwrite under them.
 static CLIPBOARDS: std::sync::LazyLock<

@@ -857,6 +857,19 @@ fn handle(command: Command) -> Reply {
             other if crate::history_window::hook_action(mtm, other) => Ok(Value::Null),
             other => Err(format!("unknown history window action: {other}")),
         }),
+        Command::WorkflowsWindow { action } => on_main(move |mtm| match action.as_str() {
+            "open" => {
+                crate::workflows_window::show(mtm);
+                Ok(Value::Null)
+            }
+            "close" => {
+                crate::workflows_window::close();
+                Ok(Value::Null)
+            }
+            "state" => Ok(crate::workflows_window::hook_state()),
+            other if crate::workflows_window::hook_action(mtm, other) => Ok(Value::Null),
+            other => Err(format!("unknown workflows window action: {other}")),
+        }),
         Command::SignalPage { tab, stop } => {
             with_window(move |w| Ok(json!(w.signal_page(pw_core::tabs::TabId(tab), stop))))
         }

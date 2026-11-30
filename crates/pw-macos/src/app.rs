@@ -407,6 +407,11 @@ define_class!(
             crate::history_window::show(self.mtm());
         }
 
+        #[unsafe(method(showWorkflows:))]
+        fn show_workflows(&self, _sender: Option<&AnyObject>) {
+            crate::workflows_window::show(self.mtm());
+        }
+
         #[unsafe(method(showSettings:))]
         fn show_settings(&self, _sender: Option<&AnyObject>) {
             crate::settings_window::show(self.mtm());

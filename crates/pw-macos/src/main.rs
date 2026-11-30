@@ -114,6 +114,8 @@ mod webview;
 mod window;
 #[cfg(target_os = "macos")]
 mod workflows;
+#[cfg(target_os = "macos")]
+mod workflows_window;
 
 #[cfg(target_os = "macos")]
 fn main() -> std::process::ExitCode {

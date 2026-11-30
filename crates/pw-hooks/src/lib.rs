@@ -277,6 +277,11 @@ pub enum Command {
     HistoryWindow {
         action: String,
     },
+    /// The workflows window: "open", "close", "state", "search:<text>", "choose:<n>", "set:<param>=<value>", "run",
+    /// "answer:<text or n>", "allow", "cancel".
+    WorkflowsWindow {
+        action: String,
+    },
     /// Stops (`stop: true`, SIGSTOP) or resumes (SIGCONT) a tab's web process, as macOS pausing the app does.
     SignalPage {
         tab: u64,

@@ -165,6 +165,8 @@ pub fn install(mtm: MainThreadMarker, app: &NSApplication) {
             Some((l::MENU_WINDOW_MINIMIZE, sel!(performMiniaturize:), "m", CMD)),
             Some((l::MENU_WINDOW_ZOOM, sel!(performZoom:), "", CMD)),
             None,
+            Some((l::MENU_WINDOW_WORKFLOWS, sel!(showWorkflows:), "", CMD)),
+            None,
             Some((l::MENU_WINDOW_NEXT_TAB, sel!(selectNextTab:), "}", CMD)),
             Some((
                 l::MENU_WINDOW_PREVIOUS_TAB,

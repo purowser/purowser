@@ -1041,7 +1041,7 @@ impl BrowserWindow {
 
     // ── Bookmarks ─────────────────────────────────────────────────────────────────────────────────────────
 
-    fn active_url_title(&self) -> Option<(String, String)> {
+    pub fn active_url_title(&self) -> Option<(String, String)> {
         let id = self.model.active()?;
         let url = self.active_page().and_then(|p| p.url())?;
         let title = self

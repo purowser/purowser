@@ -232,6 +232,25 @@ pub fn for_site(url: &str) -> Vec<(String, Workflow)> {
     .unwrap_or_default()
 }
 
+/// Every agent's workflows, the newest version of each: `(agent, it)` (the workflows window).
+pub fn all() -> Vec<(String, Workflow)> {
+    with(|s| {
+        let mut out: Vec<(String, Workflow)> = vec![];
+        for (a, w) in &s.data.workflows {
+            match out
+                .iter_mut()
+                .find(|(oa, o)| oa == a && o.spec.name == w.spec.name)
+            {
+                Some((_, o)) if o.version < w.version => *o = w.clone(),
+                Some(_) => {}
+                None => out.push((a.clone(), w.clone())),
+            }
+        }
+        out
+    })
+    .unwrap_or_default()
+}
+
 pub fn list(agent: &str, url: Option<&str>) -> Vec<Workflow> {
     with(|s| {
         let mut out: Vec<Workflow> = vec![];
