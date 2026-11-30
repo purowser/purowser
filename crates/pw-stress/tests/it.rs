@@ -18745,15 +18745,34 @@ fn it333_page_icon_changes() {
     app.until("and back, without a navigation", |s| {
         from(s) == plain.as_str()
     });
-    // Another document: back to the site's. The fixture has no favicon, but the first page's first icon change came
-    // as it started (as a site swaps in its dark-mode icon): that is the site's icon now, kept for the next launch.
-    // Its later changes (the badge) stayed on its tab.
+    // Another document: the page's own icons went with it, and none of them became the site's. They were the
+    // moment's (an unread badge came as the page started, as X's does, and stayed as the site's icon after it was
+    // read, on every page and after a reload).
     let since = app.seq();
     app.call(Command::Navigate {
         text: fx.url("/page?title=Next"),
     });
     app.wait(None, "finished", since);
-    app.until("the site's icon, from the first change", |s| {
+    std::thread::sleep(Duration::from_millis(1200));
+    let now = icon(&app.state());
+    assert!(
+        now != "own" && now != "site",
+        "a badge isn't the site's icon: {now}"
+    );
+
+    // An icon swapped in for dark mode as the page starts (its address says so) is the site's icon from then on,
+    // kept for the next launch: seen on the next document too.
+    app.eval(&format!(
+        "const l = document.createElement('link'); l.rel = 'icon'; l.href = '{}'; document.head.appendChild(l); 1",
+        fx.url("/swatch.png?favicon-dark")
+    ));
+    app.until("the page's own icon", |s| icon(s) == "own");
+    let since = app.seq();
+    app.call(Command::Navigate {
+        text: fx.url("/page?title=After"),
+    });
+    app.wait(None, "finished", since);
+    app.until("the site's icon, from the dark-mode swap", |s| {
         icon(s) == "site"
     });
 

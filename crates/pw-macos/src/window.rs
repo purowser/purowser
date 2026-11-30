@@ -103,8 +103,8 @@ const EVENT_HISTORY: usize = 64;
 
 /// Crash-loop protection window for automatic reloads.
 const CRASH_RETRY: std::time::Duration = std::time::Duration::from_secs(30);
-/// How soon after a document comes its first icon change still counts as the site's icon (a dark-mode swap runs
-/// as the page starts); later ones are the moment's (a badge) and stay on the tab.
+/// How soon after a document comes its first icon change can still be the site's icon (a dark-mode swap runs as the
+/// page starts); later ones are the moment's (a badge) and stay on the tab.
 const SITE_ICON_SWAP: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// What the content area shows for a tab besides (or instead of) its page.
@@ -2321,9 +2321,12 @@ impl BrowserWindow {
             let Some(entry) = self.tabs.get_mut(&tab) else {
                 return;
             };
-            // The document's first icon change, soon after it came: the site's icon from now on, saved (a site that
-            // swaps its icon for dark mode showed the light one or the dark one by which was asked for first).
+            // The document's first icon change, soon after it came, to an icon for a color scheme: the site's icon
+            // from now on, saved (a site that swaps its icon for dark mode showed the light one or the dark one by
+            // which was asked for first). Any other change is the moment's and stays on the tab: an unread badge
+            // that came as the page started was kept as the site's icon after it was read.
             let site = (!entry.icon_changed
+                && pw_core::page_text::icon_for_color_scheme(href)
                 && entry
                     .committed_at
                     .is_some_and(|t| t.elapsed() < SITE_ICON_SWAP))

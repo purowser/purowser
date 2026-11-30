@@ -516,6 +516,22 @@ pub fn window_title(title: &str) -> String {
 }
 
 /// A page title with the HTML character references a site left in it decoded, once: `&gt;` in
+/// Whether an icon address says it is the one for a color scheme (`favicon-dark.svg`, `icon.png?theme=light`): the
+/// word `dark` or `light` on its own in the path or query. An icon a page swaps in for dark mode is its site's icon;
+/// one it swaps in for the state of the moment (an unread badge) isn't, and nothing else tells the two apart.
+pub fn icon_for_color_scheme(href: &str) -> bool {
+    let Some(rest) = href
+        .strip_prefix("https://")
+        .or_else(|| href.strip_prefix("http://"))
+    else {
+        return false;
+    };
+    let after_host = rest.split_once('/').map(|(_, p)| p).unwrap_or_default();
+    after_host
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .any(|w| w.eq_ignore_ascii_case("dark") || w.eq_ignore_ascii_case("light"))
+}
+
 /// What a tab shows while its page has no title (still loading, or a page without one): its address, short
 /// (`https://www.github.com/a/b/` is `github.com/a/b`), as a person reads it; `None` with no address to show.
 pub fn untitled_label(url: &str) -> Option<String> {
@@ -843,5 +859,27 @@ mod tests {
         let o = outline(&long, 0);
         assert_eq!(o.last().map(String::as_str), Some("…"));
         assert!(o.join(" · ").len() < OUTLINE_BYTES + 100, "{o:?}");
+    }
+
+    #[test]
+    fn icons_for_a_color_scheme() {
+        for yes in [
+            "https://example.com/favicons/favicon-dark.svg",
+            "https://example.com/icon.png?theme=light",
+            "http://example.com/Dark/icon.ico",
+            "https://example.com/favicon_dark_32.png",
+        ] {
+            assert!(icon_for_color_scheme(yes), "{yes}");
+        }
+        for no in [
+            "https://example.com/favicon.ico",
+            "https://example.com/icon-pip.3.ico",
+            "https://example.com/highlight/darkroom.png",
+            "https://dark.example.com/favicon.ico",
+            "data:image/png;base64,darkAAAA",
+            "",
+        ] {
+            assert!(!icon_for_color_scheme(no), "{no}");
+        }
     }
 }

@@ -19,8 +19,8 @@ thread_local! {
     static REQUESTED: RefCell<HashSet<String>> = RefCell::new(HashSet::new());
     /// Hosts whose page was asked for its icon link and hasn't answered yet.
     static ASKED: RefCell<HashSet<String>> = RefCell::new(HashSet::new());
-    /// Hosts whose page chose its icon this run (`fetch_page_icon` with a site): a fetch of the icon its link first
-    /// named, still on its way, doesn't replace it.
+    /// Hosts whose page chose its icon (`fetch_page_icon` with a site), this run or, by the mark beside the saved
+    /// icon, an earlier one: the icon its link first names isn't fetched in its place.
     static PAGE_CHOSE: RefCell<HashSet<String>> = RefCell::new(HashSet::new());
     /// Hosts whose saved icon was looked for this run.
     static LOOKED_UP: RefCell<HashSet<String>> = RefCell::new(HashSet::new());
@@ -80,7 +80,8 @@ pub fn generation() -> u64 {
 /// Marks the page's host as asked for (true when it wasn't): the fetch follows with `request`, or `release` frees it.
 pub fn begin(page_url: &str) -> bool {
     key(page_url).is_some_and(|host| {
-        !CACHE.with(|c| c.borrow().contains_key(&host))
+        !REQUESTED.with(|r| r.borrow().contains(&host))
+            && !PAGE_CHOSE.with(|p| p.borrow().contains(&host))
             && ASKED.with(|a| a.borrow_mut().insert(host))
     })
 }
@@ -92,13 +93,22 @@ pub fn release(page_url: &str) {
     }
 }
 
-/// Whether the page's icon is still to be fetched this run (not in memory, not asked for yet).
+/// Whether the page's icon is still to be fetched this run: once per host, a saved one or not (a saved icon was
+/// never fetched again, so a site's new icon, or a wrong one saved once, stayed for good). Not for a host whose page
+/// chose its icon.
 pub fn wanted(page_url: &str) -> bool {
     key(page_url).is_some_and(|host| {
-        !CACHE.with(|c| c.borrow().contains_key(&host))
+        !PAGE_CHOSE.with(|p| p.borrow().contains(&host))
             && !REQUESTED.with(|r| r.borrow().contains(&host))
             && !ASKED.with(|a| a.borrow().contains(&host))
     })
+}
+
+/// Beside a saved icon: an empty file that says the page chose it (its dark-mode icon).
+fn chosen_mark(icon: &Path) -> PathBuf {
+    let mut name = icon.file_name().unwrap_or_default().to_os_string();
+    name.push(".chosen");
+    icon.with_file_name(name)
 }
 
 fn load_saved(host: &str) {
@@ -112,8 +122,14 @@ fn load_saved(host: &str) {
         let Ok(bytes) = std::fs::read(&path) else {
             return;
         };
+        let chosen = chosen_mark(&path).exists();
         if !bytes.is_empty() {
-            dispatch2::DispatchQueue::main().exec_async(move || decode(host, bytes, None));
+            dispatch2::DispatchQueue::main().exec_async(move || {
+                if chosen {
+                    PAGE_CHOSE.with(|p| p.borrow_mut().insert(host.clone()));
+                }
+                decode(host, bytes, None)
+            });
         }
     });
 }
@@ -158,6 +174,14 @@ pub fn fetch_page_icon(key: String, icon_url: &str, site: Option<String>) {
     let both = move |key: String, bytes: Vec<u8>| {
         if let Some(host) = site.clone() {
             let path = file(&host);
+            if let Some(mark) = path.as_deref().map(chosen_mark) {
+                std::thread::spawn(move || {
+                    if let Some(dir) = mark.parent() {
+                        let _ = std::fs::create_dir_all(dir); // io-ok: a background thread
+                    }
+                    let _ = std::fs::write(&mark, b""); // io-ok: a background thread
+                });
+            }
             decode(host, bytes.clone(), path);
         }
         decode(key, bytes, None);
