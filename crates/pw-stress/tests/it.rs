@@ -19223,6 +19223,25 @@ fn it335_page_not_responding() {
     app.wait(Some(tab), "finished", since);
     assert!(hang(&app.state()).is_null());
     assert_eq!(app.eval("document.title"), "Stuck", "it answers again");
+
+    // Paused again, then reloaded (the toolbar's button, as ⌘R) while the bar shows: a stuck process can't take a reload, so it is restarted.
+    // (A reload left it stuck: only a new tab brought the site back.)
+    let tab = tab_id(&app.active_tab());
+    app.call(Command::SignalPage { tab, stop: true });
+    std::thread::sleep(Duration::from_millis(1100));
+    app.call(Command::AppClick { x: 100.0, y: 100.0 });
+    app.until("the bar once more", |s| !hang(s).is_null());
+    let since = app.seq();
+    app.call(Command::Click {
+        control: "reload".into(),
+    });
+    app.wait(Some(tab), "finished", since);
+    assert!(hang(&app.state()).is_null());
+    assert_eq!(
+        app.eval("document.title"),
+        "Stuck",
+        "it answers after the reload"
+    );
     app.quit();
 }
 

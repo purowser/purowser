@@ -1901,6 +1901,23 @@ impl BrowserWindow {
             return;
         }
         self.leave_address();
+        // A page known not to answer can't take a reload (its process is stuck): its process is restarted instead.
+        if let Some(active) = self.model.active()
+            && (self.hung == Some(active)
+                || self
+                    .tabs
+                    .get(&active)
+                    .is_some_and(|e| e.stuck_since.is_some()))
+        {
+            crate::log::log(format!(
+                "tab {}: reloaded while not responding, restarting the page",
+                active.0
+            ));
+            self.hung = None;
+            self.restart_page(active, true);
+            self.refresh_hang_bar();
+            return;
+        }
         self.reload_page();
         // A page whose process is stuck never reloads: asked whether it still answers.
         self.ping_active();
@@ -1962,8 +1979,13 @@ impl BrowserWindow {
                 }
                 if stuck && w.hung != Some(tab) {
                     crate::log::log(format!("tab {}: the page isn't responding", tab.0));
-                    w.hung = Some(tab);
-                    w.refresh_hang_bar();
+                    // The bar is about the tab the user looks at: a background tab asked because it grows fast
+                    // (`enforce_memory_limit`) doesn't take it over (that left the shown tab's Restart Page doing
+                    // nothing).
+                    if w.model.active() == Some(tab) {
+                        w.hung = Some(tab);
+                        w.refresh_hang_bar();
+                    }
                 }
                 if stuck {
                     // Asked again (a fresh ping) until it answers or the bar goes.
@@ -2021,9 +2043,13 @@ impl BrowserWindow {
         }
     }
 
-    /// Wait: the bar goes (a later click asks again). Restart Page: its process is ended and it loads again.
+    /// Wait: the bar goes (a later click asks again). Restart Page: its process is ended and it loads again. The bar
+    /// shows only for the tab the user looks at: that one is restarted, even if it answered a moment ago.
     pub fn answer_hang(&mut self, restart: bool) {
-        let Some(tab) = self.hung.take() else {
+        let shown = (!self.hang_bar.view.isHidden())
+            .then(|| self.model.active())
+            .flatten();
+        let Some(tab) = self.hung.take().or(shown) else {
             return;
         };
         if restart {
