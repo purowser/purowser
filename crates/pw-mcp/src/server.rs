@@ -2773,7 +2773,12 @@ const TOOLS: &[Tool] = &[
                 // 0: all of it, as with `view`.
                 max_bytes: match a.max_bytes {
                     Some(0) => None,
-                    n => Some(n.unwrap_or(20_000)),
+                    // With `find`, a short answer: the parts with the words, not every one of them.
+                    n => Some(n.unwrap_or(if a.find.is_some() {
+                        FIND_BUDGET
+                    } else {
+                        20_000
+                    })),
                 },
                 find: a.find.clone(),
             })?;
@@ -4099,6 +4104,8 @@ fn shown(
 /// decide. On real pages what an answer needed was at the top or came with `find`: 8 KB cost 29% more input with
 /// the same answers.
 const OPEN_READ_BUDGET: u64 = 4000;
+/// `read` with `find` and no `max_bytes`: the parts with the words up to this much (more words narrow it).
+const FIND_BUDGET: u64 = 6000;
 
 /// How to get a part of what a cut left out, for a page still open, and for one `read_pages` closed again.
 const PART_BY_READ: &str =
