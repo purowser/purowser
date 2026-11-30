@@ -5807,6 +5807,21 @@ fn it373_card_and_code_fields() {
         String::from_utf8_lossy(&out.stderr)
     );
     assert!(fill(&mut a, "#num").is_ok(), "allowed by the user");
+    // What was typed there is never read back; an ordinary field's value is.
+    let tree = a.ok("tree.view", json!({"page": p}));
+    fn find<'a>(nodes: &'a Value, name: &str) -> Option<&'a Value> {
+        nodes.as_array()?.iter().find_map(|n| {
+            if n["name"] == name {
+                Some(n)
+            } else {
+                find(&n["kids"], name)
+            }
+        })
+    }
+    let card = find(&tree["nodes"], "Card number").expect("the card number field");
+    assert!(card.get("value").is_none_or(|v| v == ""), "{card}");
+    let note = find(&tree["nodes"], "Delivery note").expect("the note field");
+    assert_eq!(note["value"], "4111111111111111", "{note}");
     app.quit();
 }
 

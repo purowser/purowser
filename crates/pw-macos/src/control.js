@@ -4,7 +4,11 @@ if (!globalThis.__pw) {
   // Fields the browser typed a saved password into (act.fill_credential): their value is never read back, even if
   // the site turns the field into a text box (a "show password" button). In this world only: the page can't see it.
   const secretFields = new WeakSet();
-  const isSecret = (el) => el.type === 'password' || secretFields.has(el);
+  // A field whose value is never read back: a password, a payment card's number, expiry or security code, a one-time
+  // code, or one the browser filled with a saved password.
+  const SECRET_AUTOCOMPLETE = /(^|\s)(cc-number|cc-csc|cc-exp(-month|-year)?|one-time-code|current-password|new-password)(\s|$)/i;
+  const isSecret = (el) => el.type === 'password' || secretFields.has(el) ||
+    SECRET_AUTOCOMPLETE.test((el.getAttribute && el.getAttribute('autocomplete')) || '');
   const refs = new WeakMap(); // element -> ref
   const els = new Map(); // ref -> WeakRef(element)
   // Refs name one element for the life of the tab: every call raises `next` to the tab's floor (the highest ref
