@@ -1177,6 +1177,14 @@ fn handle(command: Command) -> Reply {
             crate::assistant::set_script((!script.is_null()).then_some(script));
             Ok(Value::Null)
         }),
+        Command::TestClipboardImage { png } => on_main(move |_| {
+            use base64::Engine as _;
+            let bytes = base64::engine::general_purpose::STANDARD
+                .decode(png)
+                .map_err(|e| e.to_string())?;
+            crate::clipboard::put_test_image(&bytes);
+            Ok(Value::Null)
+        }),
         Command::AssistantCall { js } => on_main_async(Duration::from_secs(15), move |mtm, tx| {
             let done = {
                 let tx = tx.clone();

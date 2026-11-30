@@ -42,6 +42,58 @@ pub fn holds_concealed() -> bool {
         .any(|t| t.to_string() == "org.nspasteboard.ConcealedType")
 }
 
+/// The clipboard the user's paste into the assistant's chat reads: the Mac's; in a test build, a clipboard of its own
+/// (`TEST_PASTEBOARD`), so that no test touches the user's.
+fn paste_board() -> Retained<NSPasteboard> {
+    #[cfg(feature = "test-hooks")]
+    return NSPasteboard::pasteboardWithName(&NSString::from_str(TEST_PASTEBOARD));
+    #[cfg(not(feature = "test-hooks"))]
+    NSPasteboard::generalPasteboard()
+}
+
+#[cfg(feature = "test-hooks")]
+const TEST_PASTEBOARD: &str = "dev.purowser.test-clipboard";
+
+/// Test builds: puts a PNG on their own clipboard (`paste_board`).
+#[cfg(feature = "test-hooks")]
+pub fn put_test_image(png: &[u8]) {
+    let board = paste_board();
+    board.clearContents();
+    board.setData_forType(
+        Some(&objc2_foundation::NSData::with_bytes(png)),
+        &NSString::from_str("public.png"),
+    );
+}
+
+/// The image on the Mac clipboard, for the user's own paste into the assistant's chat (a screenshot, an image copied
+/// from a page or a file copied in Finder: the page there only sees files, not image data): its bytes as they are
+/// there. Never what was copied as concealed.
+pub fn image_for_paste() -> Option<Vec<u8>> {
+    let board = paste_board();
+    let concealed = board.types().is_some_and(|t| {
+        t.iter()
+            .any(|t| t.to_string() == "org.nspasteboard.ConcealedType")
+    });
+    if concealed {
+        return None;
+    }
+    for ty in ["public.png", "public.jpeg", "public.heic", "public.tiff"] {
+        if let Some(data) = board.dataForType(&NSString::from_str(ty)) {
+            return Some(data.to_vec());
+        }
+    }
+    // A file copied in Finder: its address, read if it is an image.
+    let url = board.stringForType(&NSString::from_str("public.file-url"))?;
+    let url = objc2_foundation::NSURL::URLWithString(&url)?;
+    let path = url.path()?.to_string();
+    // io-ok: once, for the user's own paste, of a file they copied (an image: its size looked at first)
+    let size = std::fs::metadata(&path).ok()?.len();
+    if size > 30 << 20 {
+        return None;
+    }
+    std::fs::read(&path).ok() // io-ok: the same paste
+}
+
 pub fn allowed() -> bool {
     ALLOWED.load(Ordering::SeqCst)
 }

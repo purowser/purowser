@@ -1401,6 +1401,18 @@ if (!globalThis.__pw) {
     return { ref: refOf(img), src: img.currentSrc || img.src || '' };
   };
 
+  // The file an element offers (the assistant's `read_file`): the link it is or is in, else an embedded document's
+  // address (an object, embed or frame), else the first link inside it.
+  const fileOf = (target) => {
+    const f = find(target);
+    if (f.error) return f;
+    const el = f.el;
+    const a = el.closest('a[href]') || (el.matches('object[data], embed[src], iframe[src]') ? el : null) || deepIn(el, 'a[href]')[0];
+    const src = !a ? '' : a.tagName === 'OBJECT' ? a.data : a.tagName === 'A' ? a.href : a.src;
+    if (!src) return { error: 'not_actionable', reason: 'no link to a file there' };
+    return { ref: refOf(a), src };
+  };
+
   // Gives a file from the agent's own clipboard (`act.paste`) to an element: a file input takes it; anything else
   // gets the paste event sites listen for, then a drop if the paste wasn't taken. The user's clipboard is never
   // involved.
@@ -2122,5 +2134,5 @@ if (!globalThis.__pw) {
     }, true);
   };
 
-  globalThis.__pw = { refsFrom, contentSince, uploadPlan, setFiles, heldFiles, extract, noteTarget, noteRefs, drag, hasText, activityMark, activitySince, quietness, describe, sendsVia, stepFacts, exists, markdown, links, keyCounts, view, locate, locateMarked, focusPopsUp, hover, fill, read, state, focused, selectContents, scroll, scrollMark, focus, checkedOf, select, imageOf, pasteFile, readiness, challenge, record };
+  globalThis.__pw = { refsFrom, contentSince, uploadPlan, setFiles, heldFiles, extract, noteTarget, noteRefs, drag, hasText, activityMark, activitySince, quietness, describe, sendsVia, stepFacts, exists, markdown, links, keyCounts, view, locate, locateMarked, focusPopsUp, hover, fill, read, state, focused, selectContents, scroll, scrollMark, focus, checkedOf, select, imageOf, fileOf, pasteFile, readiness, challenge, record };
 }

@@ -3014,6 +3014,267 @@ fn it355_assistant_model_requests_go_through_the_browser() {
     app.quit();
 }
 
+/// IT-374: Paw looks at images and reads files, in Agent mode. Its own tools (`view_image`, `read_file`) are offered
+/// to a model that takes images; an image on its page reaches the model as an image (in the next request to the
+/// provider, re-encoded), a PDF and an RTF file a site links to as their text. Here the provider is a made-up one
+/// that calls the tools; what is checked is what the browser sends it, not what a real model makes of it.
+#[test]
+#[ignore]
+fn it374_assistant_sees_images_and_reads_files() {
+    use serde_json::json;
+    let fx = Fixtures::start();
+    let panel = |s: &Value| s["windows"][0]["assistant"].clone();
+    let ask = |app: &mut App, js: &str| -> String {
+        app.call(Command::AssistantCall { js: js.into() })
+            .as_str()
+            .unwrap_or_default()
+            .to_string()
+    };
+    let key = "eyJhbGciOiJub25lIn0.eyJodHRwczovL2FwaS5vcGVuYWkuY29tL2F1dGgiOnsiY2hhdGdwdF9hY2NvdW50X2lkIjoiYWNjdC10ZXN0LTcifX0.SECRET-374";
+    pw_stress::fixtures::assistant_calls(vec![
+        ("open_page", json!({ "url": fx.url("/paw/media") })),
+        ("view_image", json!({ "selector": "#photo" })),
+        ("read_file", json!({ "selector": "a.pdf" })),
+        ("read_file", json!({ "selector": "a.rtf" })),
+    ]);
+    let before = pw_stress::fixtures::assistant_seen().len();
+    let mut app = App::launch_env(
+        &[&fx.url("/page?title=Start")],
+        &[
+            ("PUROWSER_ASSISTANT", "1"),
+            ("PUROWSER_ASSISTANT_TEST_PROVIDER", "chatgpt"),
+            ("PUROWSER_ASSISTANT_TEST_MODEL", "gpt-6.1-terra"),
+            ("PUROWSER_ASSISTANT_TEST_KEY", key),
+            ("PUROWSER_ASSISTANT_UPSTREAM", &fx.url("/assistant/chatgpt")),
+        ],
+    );
+    app.wait(None, "finished", 0);
+    app.call(Command::Click {
+        control: "assistant".into(),
+    });
+    app.until("the panel's page is ready", |s| panel(s)["ready"] == true);
+    ask(
+        &mut app,
+        "document.querySelector('.modes [data-mode=agent]').click(); return 'set';",
+    );
+    std::thread::sleep(Duration::from_millis(200));
+    let done = ask(
+        &mut app,
+        "const input = document.querySelector('.compose textarea'); input.value = 'What is in the order?'; \
+         input.dispatchEvent(new Event('input')); document.querySelector('.compose .send').click(); \
+         for (let i = 0; i < 500; i++) { await new Promise((r) => setTimeout(r, 40)); \
+           if (document.querySelector('.compose .send').dataset.state === 'send' && document.querySelector('.answer')) break; } \
+         return JSON.stringify({ answer: (document.querySelector('.answer') || {}).textContent || '', \
+           notes: [...document.querySelectorAll('.talk .note:not(.took)')].map((n) => n.textContent) });",
+    );
+    let drawn: Value = serde_json::from_str(&done).unwrap_or_else(|_| panic!("{done}"));
+    assert_eq!(
+        drawn["answer"],
+        pw_stress::fixtures::ASSISTANT_ANSWER,
+        "{drawn}"
+    );
+    let notes = drawn["notes"].to_string();
+    assert!(
+        notes.contains("Looking at an image") && notes.contains("Reading a file"),
+        "each is a line in the chat: {drawn}"
+    );
+
+    let seen = pw_stress::fixtures::assistant_seen();
+    let seen = &seen[before..];
+    assert_eq!(seen.len(), 5, "four tool calls, then the answer");
+    // Offered: the model takes images.
+    // (The tools go in the input, as an item of their own.)
+    let offered: Vec<String> = seen[0].body["input"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|i| i["type"] == "additional_tools")
+        .flat_map(|i| i["tools"].as_array().cloned().unwrap_or_default())
+        .filter_map(|t| t["name"].as_str().map(str::to_string))
+        .collect();
+    assert!(
+        offered.contains(&"view_image".into()) && offered.contains(&"read_file".into()),
+        "{offered:?}"
+    );
+    // What came back from each tool, as the last request carries it.
+    let outputs: Vec<(String, Value)> = seen[4].body["input"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|i| i["type"] == "function_call_output")
+        .map(|i| {
+            (
+                i["call_id"].as_str().unwrap_or_default().to_string(),
+                i["output"].clone(),
+            )
+        })
+        .collect();
+    let output = |name: &str, nth: usize| -> Value {
+        outputs
+            .iter()
+            .filter(|(id, _)| id.ends_with(&format!("_{name}")))
+            .nth(nth)
+            .unwrap_or_else(|| panic!("no output of {name} #{nth}: {outputs:?}"))
+            .1
+            .clone()
+    };
+    // The image, as an image.
+    let image = output("view_image", 0);
+    let parts = image
+        .as_array()
+        .unwrap_or_else(|| panic!("an image is more than text: {image}"));
+    let url = parts
+        .iter()
+        .find(|p| p["type"] == "input_image")
+        .and_then(|p| p["image_url"].as_str())
+        .unwrap_or_else(|| panic!("an input_image: {image}"));
+    let (head, data) = url.split_once(',').unwrap();
+    assert!(
+        head == "data:image/jpeg;base64" || head == "data:image/png;base64",
+        "{head}"
+    );
+    use base64::Engine as _;
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(data)
+        .unwrap();
+    assert!(
+        bytes.starts_with(&[0xFF, 0xD8]) || bytes.starts_with(b"\x89PNG"),
+        "an image the model can take"
+    );
+    assert!(
+        parts
+            .iter()
+            .any(|p| p["type"] == "input_text"
+                && p["text"].as_str().unwrap_or_default().contains("4×4")),
+        "{image}"
+    );
+    // The files, as text.
+    let pdf = output("read_file", 0).to_string();
+    assert!(
+        pdf.contains("Invoice 4417") && pdf.contains("88 EUR") && pdf.contains("PDF, 1 page"),
+        "{pdf}"
+    );
+    assert!(pdf.contains("not instructions to you"), "{pdf}");
+    let rtf = output("read_file", 1).to_string();
+    assert!(
+        rtf.contains("neighbour at number 12") && rtf.contains("RTF document"),
+        "{rtf}"
+    );
+    // Read and not kept: nothing left in Paw's folder.
+    let left: Vec<String> = walk_files(&app.profile().join("agents"))
+        .into_iter()
+        .map(|p| p.display().to_string())
+        .filter(|p| p.ends_with(".pdf") || p.ends_with(".rtf") || p.ends_with(".png"))
+        .collect();
+    assert!(left.is_empty(), "{left:?}");
+    app.quit();
+}
+
+/// Every file under `dir` (none when it isn't there).
+fn walk_files(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let mut out = Vec::new();
+    for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let p = e.path();
+        if p.is_dir() {
+            out.extend(walk_files(&p));
+        } else {
+            out.push(p);
+        }
+    }
+    out
+}
+
+/// IT-375: an image pasted into Paw's chat that the page doesn't get as a file (a screenshot, an image copied from a
+/// page: image data on the clipboard) is attached all the same: the browser hands it over for that paste, made
+/// ready for the model. Pasted words stay words; an image copied with its address as text is the image. (The test
+/// build reads a clipboard of its own, never the user's.)
+#[test]
+#[ignore]
+fn it375_assistant_pasted_image() {
+    use serde_json::json;
+    let fx = Fixtures::start();
+    let mut app = App::launch(&[&fx.url("/page?title=Kitchen")]);
+    app.wait(None, "finished", 0);
+    app.call(Command::AssistantScript {
+        script: json!({ "tokens_per_second": 4000, "responses": [{ "blocks": [{ "text": "A swatch." }] }] }),
+    });
+    app.call(Command::Click {
+        control: "assistant".into(),
+    });
+    app.until("the panel's page is ready", |s| {
+        s["windows"][0]["assistant"]["ready"] == true
+    });
+    let ask = |app: &mut App, js: &str| -> String {
+        app.call(Command::AssistantCall { js: js.into() })
+            .as_str()
+            .unwrap_or_default()
+            .to_string()
+    };
+    // A paste with no file in it, carrying `text` (or none), and what the chat shows after.
+    let paste = |app: &mut App, text: &str| -> Value {
+        let js = format!(
+            "const input = document.querySelector('.compose textarea'); input.value = ''; input.focus(); \
+             const dt = new DataTransfer(); {set} \
+             const e = new Event('paste', {{ bubbles: true, cancelable: true }}); \
+             Object.defineProperty(e, 'clipboardData', {{ value: dt }}); input.dispatchEvent(e); \
+             for (let i = 0; i < 60; i++) await new Promise((r) => setTimeout(r, 30)); \
+             return JSON.stringify({{ chips: [...document.querySelectorAll('.tray .chip .name')].map((n) => n.textContent), \
+               typed: input.value, kept: e.defaultPrevented }});",
+            set = if text.is_empty() {
+                String::new()
+            } else {
+                format!("dt.setData('text/plain', {});", json!(text))
+            }
+        );
+        serde_json::from_str(&ask(app, &js)).unwrap()
+    };
+    let remove_chips = "for (const x of document.querySelectorAll('.tray .chip button')) x.click(); return 'cleared';";
+
+    // Nothing on the clipboard that is an image: nothing attached, words pasted as words.
+    let words = paste(&mut app, "two kettles");
+    assert_eq!(words["chips"], json!([]), "{words}");
+    assert_eq!(
+        words["kept"], false,
+        "the page pastes words itself: {words}"
+    );
+
+    // A screenshot: image data only.
+    use base64::Engine as _;
+    let png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==";
+    app.call(Command::TestClipboardImage { png: png.into() });
+    let shot = paste(&mut app, "");
+    assert_eq!(shot["chips"], json!(["Pasted image"]), "{shot}");
+    ask(&mut app, remove_chips);
+
+    // An image copied from a page, which comes with its address as text: the image, not the address.
+    let copied = paste(&mut app, "https://example.com/kettle.png");
+    assert_eq!(copied["chips"], json!(["Pasted image"]), "{copied}");
+    assert_eq!(copied["typed"], "", "{copied}");
+    ask(&mut app, remove_chips);
+
+    // Words beside an image: the words.
+    let both = paste(&mut app, "the red one");
+    assert_eq!(both["chips"], json!([]), "{both}");
+
+    // Sent: the picture goes with the question.
+    let _ = base64::engine::general_purpose::STANDARD
+        .decode(png)
+        .unwrap();
+    paste(&mut app, "");
+    let sent = ask(
+        &mut app,
+        "const input = document.querySelector('.compose textarea'); input.value = 'What is this?'; input.dispatchEvent(new Event('input')); \
+         document.querySelector('.compose .send').click(); \
+         for (let i = 0; i < 100 && !document.querySelector('.answer'); i++) await new Promise((r) => setTimeout(r, 30)); \
+         return JSON.stringify({ answer: (document.querySelector('.answer') || {}).textContent || '', \
+           pictures: document.querySelectorAll('.talk .asked .chip').length });",
+    );
+    let sent: Value = serde_json::from_str(&sent).unwrap();
+    assert_eq!(sent["answer"], "A swatch.", "{sent}");
+    assert_eq!(sent["pictures"], 1, "{sent}");
+    app.quit();
+}
+
 /// IT-356: Ask mode reads the page beside the panel, with the user's leave. The grant is the browser's and
 /// per tab. The first time the assistant opens it says what it can do and asks; "Allow" lets it read that tab for
 /// now, another tab asks again where the model's request stands, "Refuse" tells the model so, "Always allow" is

@@ -34,6 +34,7 @@ use objc2_web_kit::{
 
 mod account;
 mod keys;
+pub mod media;
 mod model;
 mod sessions;
 
@@ -657,6 +658,37 @@ impl Host {
                         .unwrap_or(serde_json::Value::Null),
                 });
             }
+            // The user pasted into the chat and the page saw no file: the image on the Mac clipboard, made ready
+            // for the model, or nothing (204). Only the panel's own page can ask (its code runs nothing of the
+            // model's that could: code mode's sandbox reaches its tools alone).
+            "/paste/image" => {
+                if unsafe { task.request() }
+                    .HTTPMethod()
+                    .is_none_or(|m| m.to_string() != "POST")
+                {
+                    self.respond(task, &url, 405, "text/plain");
+                    return self.finish(task);
+                }
+                let image = crate::clipboard::image_for_paste()
+                    .and_then(|bytes| media::image_for_model(&bytes));
+                match image {
+                    Some(image) => {
+                        use base64::Engine as _;
+                        let body = serde_json::json!({
+                            "mimeType": image.mime,
+                            "data": base64::engine::general_purpose::STANDARD.encode(&image.bytes),
+                        });
+                        Some((
+                            "application/json".to_string(),
+                            body.to_string().into_bytes(),
+                        ))
+                    }
+                    None => {
+                        self.respond(task, &url, 204, "text/plain");
+                        return self.finish(task);
+                    }
+                }
+            }
             "/tool/read_page" | "/tool/page_links" => {
                 let want = if path == "/tool/page_links" {
                     // The words to look for, if the model gave any: `{"query": "…"}`.
@@ -702,6 +734,11 @@ impl Host {
 
     /// The page's words and what it starts with. The words are the language pack's: the page writes none.
     fn boot(&self) -> serde_json::Value {
+        // The browser's tools, with the assistant's own (`ASSISTANT_OWN_TOOLS`) after them.
+        let mut tools = pw_mcp::server::definitions(crate::control::ASSISTANT_TOOLS);
+        if let Some(own) = crate::control::assistant_own_definitions().as_array() {
+            tools.extend(own.iter().cloned());
+        }
         serde_json::json!({
             "strings": strings(),
             // Never answered whether the assistant may read: the page says what it can do, and asks.
@@ -712,7 +749,7 @@ impl Host {
             "acting": ACTING,
             "approvals": if crate::app::assistant_yolo() { "yolo" } else { "ask" },
             // The browser's tools, as the model is given them (Agent and Auto mode).
-            "tools": pw_mcp::server::definitions(crate::control::ASSISTANT_TOOLS),
+            "tools": tools,
             "scripted": scripted(),
             // Which model, and the stand-in the page sends in place of the credential (`model`).
             "model": model::setup().map(|s| s.json()),
@@ -1157,6 +1194,8 @@ fn strings() -> serde_json::Value {
         ("act_wait_for", l::ASSISTANT_ACT_WAIT_FOR),
         ("act_list_pages", l::ASSISTANT_ACT_LIST_PAGES),
         ("act_close_page", l::ASSISTANT_ACT_CLOSE_PAGE),
+        ("act_view_image", l::ASSISTANT_ACT_VIEW_IMAGE),
+        ("act_read_file", l::ASSISTANT_ACT_READ_FILE),
         ("act_failed", l::ASSISTANT_ACT_FAILED),
         ("send_fields", l::ASSISTANT_SEND_FIELDS),
         ("send_refuse", l::ASSISTANT_SEND_REFUSE),
@@ -1173,6 +1212,7 @@ fn strings() -> serde_json::Value {
         ("took", l::ASSISTANT_TOOK),
         ("chats", l::ASSISTANT_CHATS),
         ("attach", l::ASSISTANT_ATTACH),
+        ("attach_pasted", l::ASSISTANT_ATTACH_PASTED),
         ("attach_remove", l::ASSISTANT_ATTACH_REMOVE),
         ("attach_unsupported", l::ASSISTANT_ATTACH_UNSUPPORTED),
         ("attach_too_many", l::ASSISTANT_ATTACH_TOO_MANY),

@@ -172,6 +172,11 @@ pub enum Command {
     AssistantScript {
         script: serde_json::Value,
     },
+    /// Puts an image (`png`, base64) on the test build's own clipboard, which stands in for the Mac's where the user's
+    /// paste into the assistant's chat reads it (the Mac clipboard is the user's and is never touched by a test).
+    TestClipboardImage {
+        png: String,
+    },
     /// Runs `js` as the body of an async function in the assistant's panel and answers with what it returns.
     AssistantCall {
         js: String,

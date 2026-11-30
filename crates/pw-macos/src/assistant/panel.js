@@ -462,6 +462,7 @@
       ...(standIn ? { getApiKey: async () => standIn } : {}),
     });
     pageTools = [readPage, pageLinks];
+    seesImages = (model.input || []).includes('image');
     made.state.tools = toolsFor(mode);
     made.state.systemPrompt = promptFor(mode);
     made.subscribe(onEvent);
@@ -471,6 +472,8 @@
   // The browser's tools (Agent and Auto mode), as the browser describes them. Each call goes to the browser, which
   // decides whether it may happen now (the mode, the user's yes) and runs it in a tab of the assistant's own.
   let pageTools = [];
+  // Whether the model takes images: view_image isn't offered to one that doesn't (it would be told nothing).
+  let seesImages = true;
   const browserTools = (boot.tools || []).map((t) => ({
     name: t.name,
     label: t.name,
@@ -750,7 +753,12 @@
     },
   };
 
-  const toolsFor = (m) => [...pageTools, chartTool, codeTool, ...(m === 'ask' ? [] : browserTools)];
+  const toolsFor = (m) => [
+    ...pageTools,
+    chartTool,
+    codeTool,
+    ...(m === 'ask' ? [] : browserTools.filter((t) => seesImages || t.name !== 'view_image')),
+  ];
   const promptFor = (m) => (m === 'ask' ? boot.prompt : boot.prompt + '\n\n' + boot.acting);
   // A tool call of the browser's, in the user's words.
   const actLine = (name, args) => {
@@ -1110,11 +1118,41 @@
     e.preventDefault();
     if (agent && !running) addFiles([...e.dataTransfer.files]);
   });
+  // A pasted image: the page gets a file only when one was copied as a file. A screenshot or an image copied from a
+  // page is image data on the clipboard, which the browser hands over when asked (for this paste only). Text is
+  // pasted as text; an image copied from a page comes with its address as text, and the image wins over that.
   input.addEventListener('paste', (e) => {
     const list = e.clipboardData ? [...e.clipboardData.files] : [];
-    if (!list.length) return;
+    if (list.length) {
+      e.preventDefault();
+      addFiles(list);
+      return;
+    }
+    if (!agent || running) return;
+    const text = e.clipboardData ? e.clipboardData.getData('text/plain') : '';
+    const justAddress = /^\s*(https?:\/\/|file:\/\/)\S*\s*$/.test(text);
+    if (text && !justAddress) return;
     e.preventDefault();
-    addFiles(list);
+    (async () => {
+      let image = null;
+      try {
+        const answer = await fetch('paste/image', { method: 'POST' });
+        if (answer.status === 200) image = await answer.json();
+      } catch (_) {}
+      if (image && image.data) {
+        if (attached.length >= MAX_FILES) {
+          note(s.attach_too_many.replace('{n}', String(MAX_FILES)));
+        } else {
+          const url = 'data:' + image.mimeType + ';base64,' + image.data;
+          attached.push({ kind: 'image', name: s.attach_pasted, mimeType: image.mimeType, data: image.data, url });
+          drawTray();
+          refresh();
+        }
+      } else if (text) {
+        input.setRangeText(text, input.selectionStart, input.selectionEnd, 'end');
+        input.dispatchEvent(new Event('input'));
+      }
+    })();
   });
 
   // ---- Conversations ------------------------------------------------------------------------------------------

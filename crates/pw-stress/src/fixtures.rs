@@ -98,6 +98,30 @@ fn serve(stream: TcpStream, log: &Mutex<Vec<String>>, net: &Mutex<Vec<String>>) 
         let _ = stream.write_all(&plain(200, ty, body));
         return;
     }
+    // What Paw looks at and reads (IT-374): a page with an image and links to files, and the files.
+    let paw: Option<(&str, Vec<u8>)> = match path {
+        "/paw/media" => Some((
+            "text/html; charset=utf-8",
+            b"<!doctype html><title>Order 4417</title><main><h1>Order 4417</h1>              <img id=photo src=\"/swatch.png\" alt=\"The kettle\" width=200 height=200>\
+              <p><a class=pdf href=\"/paw/invoice.pdf\">Invoice (PDF)</a> \
+              <a class=rtf href=\"/paw/notes.rtf\">Delivery notes</a></p></main>"
+                .to_vec(),
+        )),
+        "/paw/invoice.pdf" => Some((
+            "application/pdf",
+            tiny_pdf(&["Invoice 4417", "Kettle, steel: 88 EUR"]),
+        )),
+        "/paw/notes.rtf" => Some((
+            "application/rtf",
+            br"{\rtf1\ansi Leave the parcel with the {\b neighbour at number 12}.}".to_vec(),
+        )),
+        _ => None,
+    };
+    if let Some((ty, body)) = paw {
+        let mut stream = stream;
+        let _ = stream.write_all(&plain(200, ty, &body));
+        return;
+    }
     // A made-up model provider for the assistant (IT-355): takes a request as ChatGPT's backend does, notes the
     // credential it came with, and answers as that backend streams (the event shapes were taken from it once).
     if path == "/assistant/chatgpt/codex/responses" {
@@ -114,6 +138,7 @@ fn serve(stream: TcpStream, log: &Mutex<Vec<String>>, net: &Mutex<Vec<String>>) 
         let _ = reader.read_exact(&mut body);
         let asked: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
         ASSISTANT_SEEN.lock().unwrap().push(AssistantRequest {
+            body: asked.clone(),
             authorization: header("authorization"),
             account: header("chatgpt-account-id"),
             body_bytes: length,
@@ -138,7 +163,13 @@ fn serve(stream: TcpStream, log: &Mutex<Vec<String>>, net: &Mutex<Vec<String>>) 
             b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n",
         );
         let _ = stream.flush();
-        for (event, gap) in assistant_events(ASSISTANT_ANSWER) {
+        // A tool call the test queued, in place of the answer (IT-374).
+        let queued = ASSISTANT_CALLS.lock().unwrap().pop_front();
+        let events = match queued {
+            Some((name, args)) => assistant_call_events(&name, &args),
+            None => assistant_events(ASSISTANT_ANSWER),
+        };
+        for (event, gap) in events {
             if stream.write_all(event.as_bytes()).is_err() {
                 return;
             }
@@ -163,6 +194,7 @@ fn serve(stream: TcpStream, log: &Mutex<Vec<String>>, net: &Mutex<Vec<String>>) 
         let _ = reader.read_exact(&mut body);
         let asked: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
         ASSISTANT_SEEN.lock().unwrap().push(AssistantRequest {
+            body: asked.clone(),
             authorization: header("authorization"),
             account: String::new(),
             body_bytes: length,
@@ -2338,6 +2370,8 @@ pub const ASSISTANT_ANSWER: &str = "The page sells a kettle, model K-417, for 37
 /// A request the made-up model provider got.
 #[derive(Debug, Clone)]
 pub struct AssistantRequest {
+    /// The request as it was sent.
+    pub body: serde_json::Value,
     pub authorization: String,
     pub account: String,
     pub body_bytes: usize,
@@ -2351,6 +2385,104 @@ static ASSISTANT_SEEN: Mutex<Vec<AssistantRequest>> = Mutex::new(Vec::new());
 /// The requests the made-up model provider got so far.
 pub fn assistant_seen() -> Vec<AssistantRequest> {
     ASSISTANT_SEEN.lock().unwrap().clone()
+}
+
+/// Tool calls the made-up ChatGPT backend makes, one a request, before it answers (IT-374): a tool's name and its
+/// arguments.
+static ASSISTANT_CALLS: Mutex<std::collections::VecDeque<(String, serde_json::Value)>> =
+    Mutex::new(std::collections::VecDeque::new());
+
+pub fn assistant_calls(calls: Vec<(&str, serde_json::Value)>) {
+    let mut q = ASSISTANT_CALLS.lock().unwrap();
+    q.clear();
+    q.extend(calls.into_iter().map(|(n, a)| (n.to_string(), a)));
+}
+
+/// A tool call as ChatGPT's backend streams one: a function-call item, its arguments, done.
+fn assistant_call_events(name: &str, args: &serde_json::Value) -> Vec<(String, u64)> {
+    use serde_json::json;
+    static CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let n_call = CALLS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    let arguments = args.to_string();
+    let item = |status: &str, arguments: &str| {
+        json!({ "type": "function_call", "id": format!("fc_fixture_{n_call}"), "call_id": format!("call_{n_call}_{name}"), "name": name,
+            "arguments": arguments, "status": status })
+    };
+    let response = |status: &str, done: bool| {
+        json!({ "id": "resp_fixture_call", "object": "response", "status": status, "model": "gpt-6.1-terra",
+            "output": if done { vec![item("completed", &arguments)] } else { vec![] },
+            "usage": if done { json!({ "input_tokens": 30, "input_tokens_details": { "cached_tokens": 0 },
+                "output_tokens": 8, "output_tokens_details": { "reasoning_tokens": 0 }, "total_tokens": 38 }) } else { json!(null) } })
+    };
+    let mut n = 0;
+    let mut event = |kind: &str, mut data: serde_json::Value| {
+        data["type"] = json!(kind);
+        data["sequence_number"] = json!(n);
+        n += 1;
+        (format!("event: {kind}\ndata: {data}\n\n"), 10)
+    };
+    vec![
+        event(
+            "response.created",
+            json!({ "response": response("in_progress", false) }),
+        ),
+        event(
+            "response.output_item.added",
+            json!({ "output_index": 0, "item": item("in_progress", "") }),
+        ),
+        event(
+            "response.function_call_arguments.delta",
+            json!({ "item_id": format!("fc_fixture_{n_call}"), "output_index": 0, "delta": arguments }),
+        ),
+        event(
+            "response.function_call_arguments.done",
+            json!({ "item_id": format!("fc_fixture_{n_call}"), "output_index": 0, "arguments": arguments }),
+        ),
+        event(
+            "response.output_item.done",
+            json!({ "output_index": 0, "item": item("completed", &arguments) }),
+        ),
+        event(
+            "response.completed",
+            json!({ "response": response("completed", true) }),
+        ),
+    ]
+}
+
+/// A one-page PDF with `lines` of text, laid out by hand (the offsets counted for its cross-reference table).
+pub fn tiny_pdf(lines: &[&str]) -> Vec<u8> {
+    let text: String = lines
+        .iter()
+        .enumerate()
+        .map(|(i, l)| format!("BT /F1 14 Tf 72 {} Td ({l}) Tj ET\n", 720 - 20 * i))
+        .collect();
+    let objects = [
+        "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_string(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>"
+            .to_string(),
+        format!("<< /Length {} >>\nstream\n{text}endstream", text.len()),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_string(),
+    ];
+    let mut out = b"%PDF-1.4\n".to_vec();
+    let mut offsets = Vec::new();
+    for (i, o) in objects.iter().enumerate() {
+        offsets.push(out.len());
+        out.extend(format!("{} 0 obj\n{o}\nendobj\n", i + 1).bytes());
+    }
+    let xref = out.len();
+    out.extend(format!("xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1).bytes());
+    for o in offsets {
+        out.extend(format!("{o:010} 00000 n \n").bytes());
+    }
+    out.extend(
+        format!(
+            "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n",
+            objects.len() + 1
+        )
+        .bytes(),
+    );
+    out
 }
 
 /// A text answer as ChatGPT's backend streams one: the events, each with the pause after it (ms). The answer comes
