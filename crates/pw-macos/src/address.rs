@@ -33,9 +33,6 @@ pub struct FieldDelegateIvars {
     /// Text shown when not editing; restored on Escape.
     shown: Rc<RefCell<String>>,
     suggestions: Rc<crate::suggest::SuggestPopup>,
-    /// A private window's field: no suggestions at all (nothing typed goes to the search provider, no history is
-    /// shown).
-    quiet: Rc<Cell<bool>>,
 }
 
 define_class!(
@@ -99,9 +96,6 @@ define_class!(
             let Some(field) = n.object().and_then(|o| o.downcast::<NSTextField>().ok()) else {
                 return;
             };
-            if self.ivars().quiet.get() {
-                return;
-            }
             update_suggestions(self.mtm(), &field, &self.ivars().suggestions);
         }
 
@@ -146,11 +140,8 @@ define_class!(
         fn become_first_responder(&self) -> bool {
             let ok: bool = unsafe { msg_send![super(self), becomeFirstResponder] };
             if ok {
-                // The search suggestion connection opens now, before the first keystroke needs it (not from a
-                // private window, which asks for none).
-                if !self.window().is_some_and(|w| crate::app::is_private_window(&w)) {
-                    crate::search_suggest::warm();
-                }
+                // The search suggestion connection opens now, before the first keystroke needs it.
+                crate::search_suggest::warm();
                 let this: Retained<Self> = self.retain();
                 let by_click = objc2_app_kit::NSApplication::sharedApplication(self.mtm())
                     .currentEvent()
@@ -208,7 +199,6 @@ pub struct AddressBar {
     editing: Rc<Cell<bool>>,
     shown: Rc<RefCell<String>>,
     secure: Cell<Option<bool>>,
-    quiet: Rc<Cell<bool>>,
 }
 
 impl AddressBar {
@@ -241,13 +231,11 @@ impl AddressBar {
         let suggestions =
             crate::suggest::SuggestPopup::new(mtm, move |url| pick(AddressEvent::Submit(url)));
         let h = handler.clone();
-        let quiet = Rc::new(Cell::new(false));
         let delegate = FieldDelegate::alloc(mtm).set_ivars(FieldDelegateIvars {
             handler: Box::new(move |e| h(e)),
             editing: editing.clone(),
             shown: shown.clone(),
             suggestions: suggestions.clone(),
-            quiet: quiet.clone(),
         });
         let delegate: Retained<FieldDelegate> = unsafe { msg_send![super(delegate), init] };
         unsafe { field.setDelegate(Some(ProtocolObject::from_ref(&*delegate))) };
@@ -354,7 +342,6 @@ impl AddressBar {
             icon,
             _info_target: info_target,
             _delegate: delegate,
-            quiet,
             editing,
             shown,
             secure: Cell::new(None),
@@ -362,16 +349,6 @@ impl AddressBar {
     }
 
     /// Shows the page's URL (unless the user is editing) and the security icon.
-    /// A private window's field: no suggestions.
-    pub fn set_quiet(&self) {
-        self.quiet.set(true);
-    }
-
-    pub fn set_placeholder(&self, text: &str) {
-        self.field
-            .setPlaceholderString(Some(&NSString::from_str(text)));
-    }
-
     pub fn show(&self, url: &str, secure: Option<bool>) {
         let changed = *self.shown.borrow() != url;
         *self.shown.borrow_mut() = url.to_string();
@@ -696,9 +673,16 @@ fn show_suggestions(
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0);
-    let mut items =
+    // A private window's field completes searches but shows nothing of the history (the profile's, not its own).
+    let private = field
+        .window()
+        .is_some_and(|w| crate::app::is_private_window(&w));
+    let mut items = if private {
+        Vec::new()
+    } else {
         crate::app::with_state(|s| s.history.suggest(text, crate::suggest::MAX_ROWS, now))
-            .unwrap_or_default();
+            .unwrap_or_default()
+    };
     if !searches.is_empty() {
         items.truncate(crate::suggest::HISTORY_WITH_SEARCHES);
     }

@@ -19543,15 +19543,11 @@ fn it379_private_window_leaves_nothing() {
     // No notes, bookmarks or assistant there; its mark instead.
     assert_eq!(
         st["windows"][1]["chrome"],
-        json!({"star": false, "notes": false, "assistant": false, "bookmarks_bar": false, "private_badge": "Private"}),
+        json!({"star": false, "notes": false, "assistant": false, "bookmarks_bar": false, "private_badge": true}),
         "{st}"
     );
     assert_eq!(st["windows"][0]["chrome"]["star"], true, "{st}");
-    assert_eq!(
-        st["windows"][0]["chrome"]["private_badge"],
-        Value::Null,
-        "{st}"
-    );
+    assert_eq!(st["windows"][0]["chrome"]["private_badge"], false, "{st}");
     // Saved passwords don't fill there by default.
     assert_eq!(pw(&mut app, "passwords".into()), json!(false));
     // Its page follows the user's (light) theme, not the window's dark chrome.

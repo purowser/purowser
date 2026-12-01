@@ -11,8 +11,8 @@ and send what they read elsewhere.
 ## Decision
 - **File → New Private Window** (⇧⌘N) opens a window that looks private and always the same: dark chrome on one
   fixed frame color whatever the theme, tint or translucency chosen (its pages keep the user's light or dark), a
-  "Private" mark in the toolbar, an address field reading "Private: …", a title ending in "(Private)" (the Window
-  menu, the Dock, Mission Control), and a new tab that says what is and isn't kept instead of the greeting page and
+  private window's mark (an icon) in the toolbar, a title ending in "(Private)" (the Window menu, the Dock, Mission
+  Control), and a new tab that says what is and isn't kept instead of the greeting page and
   its sites from the history.
 - **Only the browsing**: no notes, bookmarks or assistant there. Their buttons and the bookmarks bar aren't shown,
   and their menu commands and shortcuts do nothing in it. Its tabs, and
@@ -22,8 +22,8 @@ and send what they read elsewhere.
 - **One data store, in memory**, for all private windows of a launch: cookies, storage and caches live in it and are
   gone when the last private window closes (a new private window after that starts empty). Nothing comes in from the
   profile's store.
-- **No suggestions while typing**: its address field shows neither the history nor search suggestions, so nothing
-  typed there goes to the search provider.
+- **Suggestions while typing**: its address field completes searches as a normal window's does (what is typed goes
+  to the search provider, as a search would), but shows nothing from the history.
 - **Nothing written for its pages**: no history, no session restore, no origins list, no site icons on disk (none fetched through the app's shared
   URL session either), no remembered site permissions (each is asked; the answer holds for the window's life only,
   and the profile's decisions don't apply; notifications are refused, since they outlive the window), no closed-tab

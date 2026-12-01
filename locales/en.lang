@@ -125,7 +125,6 @@ toolbar.reload = Reload
 toolbar.stop = Stop Loading
 toolbar.new_tab = New Tab
 address.placeholder = Search or enter address
-address.placeholder_private = Private: search or enter address
 address.paste_and_go = Paste and Go
 address.paste_and_search = Paste and Search
 address.secure = Secure connection

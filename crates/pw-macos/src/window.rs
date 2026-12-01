@@ -390,7 +390,7 @@ impl BrowserWindow {
             "notes": !self.notes_button.isHidden(),
             "assistant": !self.assistant_button.isHidden(),
             "bookmarks_bar": !self.bookmarks_bar.isHidden(),
-            "private_badge": (!self.private_badge.isHidden()).then(|| self.private_badge.title().to_string()),
+            "private_badge": !self.private_badge.isHidden(),
         })
     }
 
@@ -446,14 +446,10 @@ impl BrowserWindow {
             // What a private window is, always in view: a mark where those buttons would be.
             let private_badge = NSButton::new(mtm);
             private_badge.setBordered(false);
-            private_badge.setTitle(&NSString::from_str(pw_i18n::PRIVATE_WINDOW_BADGE));
+            private_badge.setTitle(&NSString::from_str(""));
             private_badge
                 .setImage(ui::symbol("eyeglasses", pw_i18n::PRIVATE_WINDOW_BADGE).as_deref());
-            private_badge.setImagePosition(objc2_app_kit::NSCellImagePosition::ImageLeft);
-            private_badge.setFont(Some(&objc2_app_kit::NSFont::systemFontOfSize_weight(
-                12.0,
-                unsafe { objc2_app_kit::NSFontWeightMedium },
-            )));
+            private_badge.setImagePosition(objc2_app_kit::NSCellImagePosition::ImageOnly);
             private_badge.setToolTip(Some(&NSString::from_str(pw_i18n::PRIVATE_WINDOW_ABOUT)));
             private_badge.setHidden(!config.private);
             let downloads = nav_button("arrow.down.circle", pw_i18n::DOWNLOADS_DONE, |w| {
@@ -5905,14 +5901,11 @@ impl BrowserWindow {
     /// Puts the theme in force in this window: the frame's tint, agents' pins, and every color drawn (an accent or tint
     /// change triggers no redraw on its own).
     pub fn apply_theme(&mut self) {
-        // A private window: dark chrome on one fixed color whatever the theme, its address field quiet (D-43).
+        // A private window: dark chrome on one fixed color whatever the theme (D-43).
         if self.config.private {
             let dark = unsafe { objc2_app_kit::NSAppearanceNameDarkAqua };
             self.window
                 .setAppearance(objc2_app_kit::NSAppearance::appearanceNamed(dark).as_deref());
-            self.address
-                .set_placeholder(pw_i18n::ADDRESS_PLACEHOLDER_PRIVATE);
-            self.address.set_quiet();
             self.window.setRestorable(false);
             self.set_backdrop(true);
             self.set_tint(Some(crate::theme::private_frame()));
@@ -6350,10 +6343,8 @@ impl BrowserWindow {
         // The assistant's button, left of the notes button, while the assistant is on. A private window: its mark
         // instead of the three.
         let first_x = if self.config.private {
-            let bw = self.private_badge.fittingSize().width + 12.0;
-            let bx = star_x + bh - bw;
-            self.private_badge.setFrame(ui::rect(bx, by, bw, bh));
-            bx
+            self.private_badge.setFrame(ui::rect(star_x, by, bh, bh));
+            star_x
         } else if self.assistant_button.isHidden() {
             notes_x
         } else {
@@ -6533,9 +6524,7 @@ impl BrowserWindow {
             rx -= bh + 2.0;
         }
         if self.config.private {
-            let bw = self.private_badge.fittingSize().width + 12.0;
-            rx = rx + bh - bw;
-            self.private_badge.setFrame(ui::rect(rx, by, bw, bh));
+            self.private_badge.setFrame(ui::rect(rx, by, bh, bh));
         } else {
             self.star.setFrame(ui::rect(rx, by, bh, bh));
             rx -= bh + 2.0;
