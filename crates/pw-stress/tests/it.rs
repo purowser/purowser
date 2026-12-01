@@ -19713,6 +19713,52 @@ fn it379_private_window_leaves_nothing() {
     );
 }
 
+/// IT-380: a right click on the page itself (no link, image or selection) offers the page's commands: Save Page As…,
+/// Print…, View Page Source, and the Web Inspector's Inspect Element (developer extras are on in every build).
+/// View Page Source opens the source next to the page.
+#[test]
+#[ignore]
+fn it380_page_context_menu() {
+    let fx = Fixtures::start();
+    let mut app = launch_with_page(&fx, "Start");
+    let tabs = |app: &mut App| app.state()["windows"][0]["tabs"].as_array().unwrap().len();
+    let before = tabs(&mut app);
+    app.call(Command::PageMenu {
+        x: 400.0,
+        y: 400.0,
+        title: "View Page Source".into(),
+    });
+    let start = Instant::now();
+    let seen = loop {
+        let seen = app.call(Command::PageMenuTitles);
+        if !seen.is_null() {
+            break seen;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(5),
+            "no context menu opened"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    let titles: Vec<String> = serde_json::from_value(seen.clone()).unwrap();
+    for wanted in [
+        "Reload",
+        "Save Page As…",
+        "Print…",
+        "View Page Source",
+        "Inspect Element",
+    ] {
+        assert!(
+            titles.iter().any(|t| t == wanted),
+            "{wanted} missing from {titles:?}"
+        );
+    }
+    app.until("the source opened", |s| {
+        s["windows"][0]["tabs"].as_array().unwrap().len() == before + 1
+    });
+    app.quit();
+}
+
 /// IT-335: a page that stops answering (its process paused, as macOS does to a suspended app) is noticed when the
 /// user acts on it: the bar says it isn't responding, and goes by itself when the page answers again. Restart
 /// Page ends its process and loads it again. Nothing pings while all is well.

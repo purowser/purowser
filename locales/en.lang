@@ -549,3 +549,4 @@ private_window.about = A private window: no history, no saved site data, no note
 settings.private_passwords = Fill saved passwords in private windows
 private_window.new_tab_title = You're in a private window
 private_window.new_tab_message = Pages you open here aren't kept in your history, and their cookies and site data are gone when the last private window closes. No notes, bookmarks, assistant or agents here; saved passwords fill only if you turn that on in Settings.
+page_menu.view_source = View Page Source

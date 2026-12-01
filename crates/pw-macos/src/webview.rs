@@ -68,6 +68,8 @@ pub fn take_background_popup(opener: &WKWebView) -> bool {
 const OPEN_LINK: &str = "WKMenuItemIdentifierOpenLink";
 const OPEN_LINK_NEW_WINDOW: &str = "WKMenuItemIdentifierOpenLinkInNewWindow";
 const SEARCH_WEB: &str = "WKMenuItemIdentifierSearchWeb";
+const RELOAD: &str = "WKMenuItemIdentifierReload";
+const INSPECT: &str = "WKMenuItemIdentifierInspectElement";
 /// Items WebKit adds when the context menu is about text (a selection or an editable field).
 const TEXT_CONTEXT: &[&str] = &[
     "WKMenuItemIdentifierLookUp",
@@ -92,12 +94,53 @@ define_class!(
             }
             adjust_menu(self.mtm(), menu, self as *const PwWebView as usize);
             search_here(self, menu);
+            page_items(self, menu);
             if let Some(title) = PICK.with(|p| p.borrow_mut().take()) {
                 choose(menu, &title);
             }
         }
     }
 );
+
+/// The page's own menu (a right click on the page, not on a link, image or selection: WebKit's has Reload then): Save
+/// Page As…, Print… and View Source after it, through the same commands as the menus. "Inspect Element" is WebKit's
+/// (developer extras are on); last, after a separator.
+fn page_items(webview: &PwWebView, menu: &NSMenu) {
+    let mtm = webview.mtm();
+    let items: Vec<Retained<NSMenuItem>> = menu.itemArray().iter().collect();
+    let Some(reload) = items.iter().position(|i| identifier(i) == RELOAD) else {
+        return;
+    };
+    // To this page's window (its controller), whichever window is key.
+    let weak = Weak::from_retained(&webview.retain());
+    let send = |sel: objc2::runtime::Sel| {
+        let weak = weak.clone();
+        move || {
+            if let Some(window) = weak.load().and_then(|w| w.window()) {
+                let _ = unsafe { window.tryToPerform_with(sel, None) };
+            }
+        }
+    };
+    let mut at = reload as isize + 1;
+    menu.insertItem_atIndex(&NSMenuItem::separatorItem(mtm), at);
+    at += 1;
+    for (title, sel) in [
+        (pw_i18n::MENU_FILE_SAVE_PAGE, sel!(savePage:)),
+        (pw_i18n::MENU_FILE_PRINT, sel!(printPage:)),
+        (pw_i18n::PAGE_MENU_VIEW_SOURCE, sel!(viewSource:)),
+    ] {
+        menu.insertItem_atIndex(&crate::ui::menu_item(mtm, title, send(sel)), at);
+        at += 1;
+    }
+    // Inspect Element last, on its own.
+    let items: Vec<Retained<NSMenuItem>> = menu.itemArray().iter().collect();
+    if let Some(inspect) = items.iter().find(|i| identifier(i) == INSPECT) {
+        let i = menu.indexOfItem(inspect);
+        if i > 0 && !menu.itemAtIndex(i - 1).is_some_and(|p| p.isSeparatorItem()) {
+            menu.insertItem_atIndex(&NSMenuItem::separatorItem(mtm), i);
+        }
+    }
+}
 
 /// Chooses `title` in an opening menu, as a person would: once it is tracking, close it and run the item.
 fn choose(menu: &NSMenu, title: &str) {

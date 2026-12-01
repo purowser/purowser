@@ -132,12 +132,11 @@ impl PageConfig {
             let prefs = config.preferences();
             prefs.setElementFullscreenEnabled(true);
             prefs.setJavaScriptCanOpenWindowsAutomatically(false);
-            if cfg!(debug_assertions) {
-                // Debug builds: "Inspect Element" in the context menu (MX-12). `isInspectable` alone only allows
-                // attaching from Safari's Develop menu; the context-menu entry needs WebKit's developer extras.
-                let yes = objc2_foundation::NSNumber::new_bool(true);
-                let _: () = msg_send![&*prefs, setValue: &*yes, forKey: &*NSString::from_str("developerExtrasEnabled")];
-            }
+            // WebKit's developer extras: "Inspect Element" in the page's context menu, and the Web Inspector opening
+            // at all (View → Developer → Show Web Inspector, F12). `isInspectable` alone only allows attaching from
+            // another app's developer tools.
+            let yes = objc2_foundation::NSNumber::new_bool(true);
+            let _: () = msg_send![&*prefs, setValue: &*yes, forKey: &*NSString::from_str("developerExtrasEnabled")];
             // Test builds: WebKit's mock camera and microphone, so tests of the permission prompt never reach the
             // real devices or macOS's own prompt (which shows on the tester's screen and waits).
             if cfg!(feature = "test-hooks") && std::env::var_os("PUROWSER_MOCK_CAPTURE").is_some() {

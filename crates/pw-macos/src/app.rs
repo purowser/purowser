@@ -75,7 +75,7 @@ define_class!(
                 // (not even ⌘1–9, handled next).
                 return;
             }
-            if handle_tab_number_shortcut(self.mtm(), event) {
+            if handle_tab_number_shortcut(self.mtm(), event) || handle_inspector_key(self.mtm(), event) {
                 return;
             }
             note_user_input(event);
@@ -1148,6 +1148,26 @@ pub fn key_window(mtm: MainThreadMarker) -> Option<Shared> {
 
 /// App-wide tab shortcuts handled before AppKit routes the key: ⌘1–⌘9 (tab by position), ⌘⇧[ / ⌘⇧], and ⌃Tab / ⌃⇧Tab
 /// (AppKit would otherwise use ⌃Tab for key-view navigation). Returns true when the event was consumed.
+/// F12 (no other modifier): the Web Inspector, as View → Developer → Show Web Inspector (⌥⌘I).
+fn handle_inspector_key(mtm: MainThreadMarker, event: &NSEvent) -> bool {
+    use objc2_app_kit::NSEventModifierFlags as M;
+    const F12: u16 = 111;
+    if event.r#type() != objc2_app_kit::NSEventType::KeyDown || event.keyCode() != F12 {
+        return false;
+    }
+    let mods = event.modifierFlags() & (M::Command | M::Option | M::Control | M::Shift);
+    if !mods.is_empty() {
+        return false;
+    }
+    unsafe {
+        NSApplication::sharedApplication(mtm).sendAction_to_from(
+            objc2::sel!(showWebInspector:),
+            None,
+            None,
+        )
+    }
+}
+
 fn handle_tab_number_shortcut(mtm: MainThreadMarker, event: &NSEvent) -> bool {
     use objc2_app_kit::NSEventModifierFlags as M;
     if event.r#type() != objc2_app_kit::NSEventType::KeyDown {
