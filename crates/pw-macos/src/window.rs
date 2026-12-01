@@ -4556,21 +4556,44 @@ impl BrowserWindow {
             }
             // Tabs the assistant left open when it answered sleep: they keep their page for its next turn (a call
             // wakes one), and give the memory back meanwhile.
+            // Never one the sleep policy keeps awake (loading, media, a dialog, a check, the user's help asked), one
+            // whose sleep would lose a video's place, or one Paw typed into (a checkout left for the user's card).
             crate::assistant::Event::TurnEnded => {
+                let facts = self.sleep_facts();
                 let left: Vec<TabId> = self
                     .model
                     .tabs()
                     .iter()
                     .filter(|t| t.owner == Owner::Agent(crate::control::ASSISTANT_AGENT.into()))
+                    .filter(|t| {
+                        facts
+                            .iter()
+                            .find(|f| f.id == t.id)
+                            .is_some_and(|f| f.live && !f.busy && !f.loses_state)
+                    })
                     .map(|t| t.id)
                     .collect();
-                let n = left
-                    .into_iter()
-                    .filter(|id| self.sleep_tab(*id, "assistant_turn_ended"))
-                    .count();
-                if n > 0 {
-                    crate::log::log(format!("assistant: {n} tab(s) left open put to sleep"));
-                    self.refresh_all();
+                // Asked now, not from the last periodic look: what Paw typed a moment ago counts.
+                for id in left {
+                    let Some(page) = self.tabs.get(&id).and_then(|e| e.page.clone()) else {
+                        continue;
+                    };
+                    let weak = self.me.clone();
+                    page.call_isolated(PAGE_STATE_JS, move |r| {
+                        let bits = r
+                            .ok()
+                            .and_then(|s| s.trim().parse::<u8>().ok())
+                            .unwrap_or(1);
+                        if bits != 0 {
+                            return;
+                        }
+                        with(&weak, move |w| {
+                            if w.sleep_tab(id, "assistant_turn_ended") {
+                                crate::log::log("assistant: a tab it left open put to sleep");
+                                w.refresh_all();
+                            }
+                        });
+                    });
                 }
             }
             // A link in an answer, pressed by the user: a new tab of theirs, for a web address only (the model
