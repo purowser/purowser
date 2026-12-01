@@ -45,11 +45,34 @@ fn process_pool(mtm: MainThreadMarker) -> Retained<objc2_web_kit::WKProcessPool>
     })
 }
 
+thread_local! {
+    /// The private windows' data store (D-43): one object while any private window lives, in memory only.
+    static PRIVATE_STORE: RefCell<Option<Retained<WKWebsiteDataStore>>> = const { RefCell::new(None) };
+}
+
+/// The private windows' data store, made with the first one. Not given the network proxy: private traffic is neither
+/// recorded nor decrypted.
+fn private_store(mtm: MainThreadMarker) -> Retained<WKWebsiteDataStore> {
+    PRIVATE_STORE.with(|s| {
+        s.borrow_mut()
+            .get_or_insert_with(|| unsafe { WKWebsiteDataStore::nonPersistentDataStore(mtm) })
+            .clone()
+    })
+}
+
+/// The last private window closed: its store goes (with its pages, WebKit drops what it held); the next private
+/// window starts empty.
+pub fn forget_private_store() {
+    PRIVATE_STORE.with(|s| *s.borrow_mut() = None);
+}
+
 /// Values derived from the profile and used in every page's configuration.
 #[derive(Clone)]
 pub struct PageConfig {
     pub store_id: [u8; 16],
     pub user_agent_suffix: String,
+    /// A private window's (D-43): the launch's in-memory data store, off the network proxy.
+    pub private: bool,
 }
 
 impl PageConfig {
@@ -57,6 +80,15 @@ impl PageConfig {
         Self {
             store_id: profile.store_id(),
             user_agent_suffix: safari_ua_suffix(),
+            private: false,
+        }
+    }
+
+    /// The same for a private window.
+    pub fn private(&self) -> Self {
+        Self {
+            private: true,
+            ..self.clone()
         }
     }
 
@@ -64,6 +96,9 @@ impl PageConfig {
     /// WebKit drops the object (and settings made on it, like the proxy) once no page uses it, and hands out a fresh
     /// one for the same identifier after that.
     pub fn data_store(&self, mtm: MainThreadMarker) -> Retained<WKWebsiteDataStore> {
+        if self.private {
+            return private_store(mtm);
+        }
         thread_local! {
             static STORE: RefCell<Option<([u8; 16], Retained<WKWebsiteDataStore>)>> = const { RefCell::new(None) };
         }
@@ -524,7 +559,13 @@ define_class!(
                 main && from == self.ivars().webview.get()
             };
             if channel == LOOP_CHANNEL {
-                loop_reported(&d.to_string());
+                // A private window's page leaves no report on disk (D-43): its store is the in-memory one.
+                let private = unsafe { message.webView() }.is_some_and(|w| unsafe {
+                    !w.configuration().websiteDataStore().isPersistent()
+                });
+                if !private {
+                    loop_reported(&d.to_string());
+                }
                 return;
             }
             if channel == ICON_CHANNEL {

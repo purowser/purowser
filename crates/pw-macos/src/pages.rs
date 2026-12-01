@@ -36,24 +36,39 @@ fn parse(id: &PageId) -> Option<(usize, TabId)> {
     Some((w.parse().ok()?, TabId(t.parse().ok()?)))
 }
 
+/// Agents never reach a private window (D-43): its tabs aren't found, listed, copied or lent, and no page or
+/// question of theirs goes into it. A window being borrowed counts as not private (it is checked again on use).
+fn agents_may_use(w: &Shared) -> bool {
+    w.try_borrow().map_or(true, |w| !w.is_private())
+}
+
 fn window_by_id(id: usize) -> Option<Shared> {
     crate::app::with_state(|s| {
         s.windows
             .iter()
-            .find(|w| w.try_borrow().is_ok_and(|w| w.id() == id))
+            .find(|w| {
+                w.try_borrow()
+                    .is_ok_and(|w| w.id() == id && !w.is_private())
+            })
             .cloned()
     })
     .flatten()
 }
 
-/// The window an agent's new page or a question to the user goes to: the key window, else the first.
+/// The window an agent's new page or a question to the user goes to: the key window, else the first; never a
+/// private one.
 fn front_window(mtm: objc2::MainThreadMarker) -> Option<Shared> {
     crate::app::key_window(mtm)
-        .or_else(|| crate::app::with_state(|s| s.windows.first().cloned()).flatten())
+        .filter(agents_may_use)
+        .or_else(|| windows().into_iter().next())
 }
 
 fn windows() -> Vec<Shared> {
-    crate::app::with_state(|s| s.windows.clone()).unwrap_or_default()
+    crate::app::with_state(|s| s.windows.clone())
+        .unwrap_or_default()
+        .into_iter()
+        .filter(agents_may_use)
+        .collect()
 }
 
 /// Ends a stuck page's web process for a caller that loads it again itself (`page.reload`): the window

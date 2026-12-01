@@ -19492,6 +19492,178 @@ fn it378_address_follows_the_page() {
     app.quit();
 }
 
+/// IT-379: a private window (D-43) leaves nothing behind. A unique word in a private page's address, title, cookie
+/// and storage is nowhere in the profile or Purowser's WebKit folders after quitting, while the same steps in a
+/// normal window leave it in the history (so the search can find it). Private cookies stay out of normal windows and
+/// are gone once the last private window closes. Agents don't see private tabs and their pages don't go there; the
+/// assistant doesn't open there; the window says it is private.
+#[test]
+#[ignore]
+fn it379_private_window_leaves_nothing() {
+    use serde_json::json;
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis();
+    let (secret, normal) = (format!("PwCanaryP{stamp}"), format!("PwCanaryN{stamp}"));
+    let started = std::time::SystemTime::now();
+    let fx = Fixtures::start();
+    let mut app = App::launch(&["--control", &fx.url(&format!("/page?title={normal}"))]);
+    app.wait(None, "finished", 0);
+    let profile = app.profile().to_path_buf();
+    let mut a = Agent::connect(app.profile());
+    a.ok("hello", json!({"protocol": "0.1", "token": "spy"}));
+    app.call(Command::Eval {
+        tab: None,
+        js: format!("document.cookie = 'n={normal}; max-age=99999'; localStorage.setItem('n', '{normal}'); 1"),
+    });
+
+    app.call(Command::MenuAction {
+        selector: "newPrivateWindow:".into(),
+    });
+    app.until("a private window", |s| {
+        s["windows"].as_array().is_some_and(|w| w.len() == 2) && s["windows"][1]["private"] == true
+    });
+    let pw = |app: &mut App, action: String| app.call(Command::PrivateWindow { action });
+    pw(
+        &mut app,
+        format!("navigate:{}", fx.url(&format!("/page?title={secret}"))),
+    );
+    app.until("the private page", |s| {
+        s["windows"][1]["tabs"][0]["title"].as_str() == Some(secret.as_str())
+    });
+    let st = app.state();
+    assert_eq!(st["windows"][0]["private"], false, "{st}");
+    assert!(
+        st["windows"][1]["title"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("(Private)"),
+        "{st}"
+    );
+    let set = pw(
+        &mut app,
+        format!(
+            "eval:document.cookie = 's={secret}; max-age=99999'; localStorage.setItem('s', '{secret}'); document.cookie"
+        ),
+    );
+    assert!(set.as_str().unwrap_or_default().contains(&secret), "{set}");
+    // Not from the profile's store, nor into it.
+    assert!(!set.as_str().unwrap_or_default().contains(&normal), "{set}");
+    let normal_cookies = app.call(Command::Eval {
+        tab: None,
+        js: "document.cookie".into(),
+    });
+    assert!(
+        !normal_cookies.to_string().contains(&secret),
+        "{normal_cookies}"
+    );
+
+    // Agents: no private tab listed, their pages go to the normal window.
+    let listed = a.ok("page.list", json!({}));
+    assert!(!listed.to_string().contains(&secret), "{listed}");
+    a.ok("page.open", json!({"url": fx.url("/page?title=Agent")}));
+    app.until("the agent's page in the normal window", |s| {
+        s["windows"][0]["tabs"]
+            .as_array()
+            .is_some_and(|t| t.iter().any(|t| t["owner"] == "agent:spy"))
+    });
+    let st = app.state();
+    assert!(
+        !st["windows"][1]["tabs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["owner"] != "human"),
+        "{st}"
+    );
+    // The assistant doesn't open in it.
+    pw(&mut app, "assistant".into());
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(app.state()["windows"][1]["assistant"].is_null());
+
+    // The last private window closed: a new one starts empty.
+    pw(&mut app, "close".into());
+    app.until("the private window closed", |s| {
+        s["windows"].as_array().is_some_and(|w| w.len() == 1)
+    });
+    std::thread::sleep(Duration::from_millis(300));
+    app.call(Command::MenuAction {
+        selector: "newPrivateWindow:".into(),
+    });
+    app.until("a new private window", |s| {
+        s["windows"][1]["private"] == true
+    });
+    pw(
+        &mut app,
+        format!("navigate:{}", fx.url("/page?title=Again")),
+    );
+    app.until("its page", |s| {
+        s["windows"][1]["tabs"][0]["title"] == "Again"
+    });
+    let again = pw(
+        &mut app,
+        "eval:document.cookie + '|' + (localStorage.getItem('s') || '')".into(),
+    );
+    assert_eq!(again, json!("|"), "a new private window starts empty");
+    pw(&mut app, "close".into());
+    let kept = app.quit_keep_profile();
+    assert_eq!(kept.path(), profile.as_path());
+
+    // The sweep: the whole profile, and in Purowser's folders WebKit and the URL system keep (shared with other
+    // profiles, so large) every file written during the test.
+    let home = std::path::PathBuf::from(std::env::var("HOME").unwrap());
+    let mut roots = vec![profile.clone()];
+    for sub in [
+        "Library/WebKit",
+        "Library/Caches",
+        "Library/HTTPStorages",
+        "Library/Saved Application State",
+    ] {
+        let dir = home.join(sub);
+        if let Ok(entries) = std::fs::read_dir(&dir) {
+            for e in entries.flatten() {
+                if e.file_name()
+                    .to_string_lossy()
+                    .starts_with("dev.purowser.Purowser")
+                {
+                    roots.push(e.path());
+                }
+            }
+        }
+    }
+    let holds = |word: &str| -> Vec<String> {
+        let mut found = vec![];
+        for root in &roots {
+            for path in walk_files(root) {
+                let fresh = root == &profile
+                    || std::fs::metadata(&path)
+                        .and_then(|m| m.modified())
+                        .is_ok_and(|t| t >= started);
+                if !fresh {
+                    continue;
+                }
+                if let Ok(bytes) = std::fs::read(&path)
+                    && bytes.windows(word.len()).any(|w| w == word.as_bytes())
+                {
+                    found.push(path.display().to_string());
+                }
+            }
+        }
+        found
+    };
+    let normal_found = holds(&normal);
+    assert!(
+        normal_found.iter().any(|p| p.ends_with("history.json")),
+        "the normal window's visit is found (the sweep works): {normal_found:?}"
+    );
+    let leaked = holds(&secret);
+    assert!(
+        leaked.is_empty(),
+        "the private window left its word in {leaked:?}"
+    );
+}
+
 /// IT-335: a page that stops answering (its process paused, as macOS does to a suspended app) is noticed when the
 /// user acts on it: the bar says it isn't responding, and goes by itself when the page answers again. Restart
 /// Page ends its process and loads it again. Nothing pings while all is well.

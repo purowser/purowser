@@ -1125,6 +1125,60 @@ fn handle(command: Command) -> Reply {
                 crate::control::recording_to_test(&r.entries, r.heading.as_deref(), format, &name);
             Ok(json!({ "code": code, "entries": r.entries, "heading": r.heading }))
         }),
+        Command::PrivateWindow { action } => {
+            let window = on_main(|_| {
+                crate::app::with_state(|s| {
+                    s.windows
+                        .iter()
+                        .rev()
+                        .find(|w| w.try_borrow().is_ok_and(|w| w.is_private()))
+                        .cloned()
+                })
+                .flatten()
+                .map(|w| json!(w.borrow().id()))
+                .ok_or_else(|| "no private window".to_string())
+            })?
+            .as_u64()
+            .unwrap_or_default() as usize;
+            let find = move || {
+                crate::app::with_state(|s| {
+                    s.windows
+                        .iter()
+                        .find(|w| w.try_borrow().is_ok_and(|w| w.id() == window))
+                        .cloned()
+                })
+                .flatten()
+                .ok_or_else(|| "the private window is gone".to_string())
+            };
+            if let Some(js) = action.strip_prefix("eval:") {
+                let js = js.to_string();
+                let (tx, rx) = std::sync::mpsc::channel();
+                on_main(move |_| {
+                    let w = find()?;
+                    let page = w.borrow().active_page().ok_or("no page")?;
+                    page.eval(&js, move |r| {
+                        let _ = tx.send(r);
+                    });
+                    Ok(Value::Null)
+                })?;
+                let r = rx
+                    .recv_timeout(Duration::from_secs(10))
+                    .map_err(|_| "no answer".to_string())?;
+                return r.map(Value::String).map_err(|e| e.to_string());
+            }
+            on_main(move |_| {
+                let w = find()?;
+                match action.as_str() {
+                    "assistant" => w.borrow_mut().toggle_assistant_for_test(),
+                    "close" => w.borrow().ns_window().performClose(None),
+                    other => match other.strip_prefix("navigate:") {
+                        Some(text) => w.borrow_mut().navigate(text),
+                        None => return Err(format!("unknown private window action: {other}")),
+                    },
+                }
+                Ok(Value::Null)
+            })
+        }
         Command::MenuAction { selector } => on_main(move |mtm| {
             let sel = objc2::runtime::Sel::register(
                 &std::ffi::CString::new(selector).map_err(|e| e.to_string())?,
@@ -1453,7 +1507,7 @@ fn state(mtm: MainThreadMarker) -> Value {
                 let layout = json!({ "tabs": name, "collapsed": collapsed, "strip": strip, "address": address, "content": content });
                 let (find_open, find_text, find_count) = w.find_state();
                 let find = json!({ "open": find_open, "text": find_text, "count": find_count });
-                Some(json!({ "address": w.address_bar().text(), "address_editing": w.address_bar().is_editing(), "address_selection": w.address_bar().selection(), "frame": { "w": w.ns_window().frame().size.width, "h": w.ns_window().frame().size.height }, "suggestions": w.address_bar().suggestion_urls(), "downloads_indicator": w.downloads_indicator_visible(), "tinted": w.tinted(), "solid": w.solid(), "find": find, "downloads_badge": w.download_badge_state().map(|(ring, fraction, tint)| json!({ "ring": ring, "fraction": fraction, "tint": tint })), "strip_layouts": w.strip_layouts(), "layout": layout, "sheet": w.sheet_tab().map(|t| t.0), "responder_tab": w.responder_tab().map(|t| t.0), "notes_open": w.notes_panel().is_some(), "site": w.active_site(), "agent_bar": w.agent_bar_text(), "link_shown": w.link_shown(), "page_view": w.shown_view(), "assistant": w.assistant().map(|a| json!({ "ready": a.ready(), "process": a.process(), "width": a.view().frame().size.width })), "watch": w.watch_state(), "memory_bar": w.memory_bar_text(), "hang_bar": w.hang_text(), "id": w.id(), "key": is_key, "occluded": !w.ns_window().occlusionState().contains(objc2_app_kit::NSWindowOcclusionState::Visible), "title": w.ns_window().title().to_string(), "tabs": tabs }))
+                Some(json!({ "address": w.address_bar().text(), "address_editing": w.address_bar().is_editing(), "address_selection": w.address_bar().selection(), "frame": { "w": w.ns_window().frame().size.width, "h": w.ns_window().frame().size.height }, "suggestions": w.address_bar().suggestion_urls(), "downloads_indicator": w.downloads_indicator_visible(), "tinted": w.tinted(), "solid": w.solid(), "find": find, "downloads_badge": w.download_badge_state().map(|(ring, fraction, tint)| json!({ "ring": ring, "fraction": fraction, "tint": tint })), "strip_layouts": w.strip_layouts(), "layout": layout, "sheet": w.sheet_tab().map(|t| t.0), "responder_tab": w.responder_tab().map(|t| t.0), "notes_open": w.notes_panel().is_some(), "site": w.active_site(), "agent_bar": w.agent_bar_text(), "link_shown": w.link_shown(), "page_view": w.shown_view(), "assistant": w.assistant().map(|a| json!({ "ready": a.ready(), "process": a.process(), "width": a.view().frame().size.width })), "watch": w.watch_state(), "memory_bar": w.memory_bar_text(), "hang_bar": w.hang_text(), "id": w.id(), "key": is_key, "occluded": !w.ns_window().occlusionState().contains(objc2_app_kit::NSWindowOcclusionState::Visible), "title": w.ns_window().title().to_string(), "private": w.is_private(), "tabs": tabs }))
             })
             .collect()
     })

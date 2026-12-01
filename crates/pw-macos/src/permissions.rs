@@ -27,7 +27,7 @@ pub fn shown_site(origin: &str) -> String {
 }
 
 /// What a page asks for.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Capture {
     Camera,
     Microphone,

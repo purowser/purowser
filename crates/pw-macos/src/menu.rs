@@ -97,6 +97,7 @@ pub fn install(mtm: MainThreadMarker, app: &NSApplication) {
     let file_menu = submenu(mtm, l::MENU_FILE, &[
         Some((l::MENU_FILE_NEW_TAB, sel!(newTab:), "t", CMD)),
         Some((l::MENU_FILE_NEW_WINDOW, sel!(newWindow:), "n", CMD)),
+        Some((l::MENU_FILE_NEW_PRIVATE_WINDOW, sel!(newPrivateWindow:), "N", CMD)),
         Some((l::MENU_FILE_OPEN_FILE, sel!(openFile:), "o", CMD)),
         Some((l::MENU_FILE_OPEN_LOCATION, sel!(openLocation:), "l", CMD)),
         None,

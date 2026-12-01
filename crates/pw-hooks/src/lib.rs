@@ -370,6 +370,11 @@ pub enum Command {
     NotesAction {
         action: String,
     },
+    /// The newest private window: "navigate:<text>" as typed in its address field, "eval:<js>" in its shown tab
+    /// (the result as text), "assistant" (as the toolbar button), "close".
+    PrivateWindow {
+        action: String,
+    },
     /// Sends a menu action (`toggleAgentControl:`, …) through the responder chain, as choosing the menu item does.
     MenuAction {
         selector: String,

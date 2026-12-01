@@ -353,6 +353,11 @@ define_class!(
             open_window(self.mtm(), None);
         }
 
+        #[unsafe(method(newPrivateWindow:))]
+        fn new_private_window(&self, _sender: Option<&AnyObject>) {
+            open_private_window(self.mtm());
+        }
+
         #[unsafe(method(toggleAgentControl:))]
         fn toggle_agent_control(&self, _sender: Option<&AnyObject>) {
             let Some(profile) = with_state(|s| s.profile.dir().to_path_buf()) else {
@@ -474,9 +479,21 @@ pub fn launched() -> bool {
 }
 
 pub fn open_window(mtm: MainThreadMarker, url: Option<&str>) {
-    let Some(config) = with_state(|s| crate::page::PageConfig::for_profile(&s.profile)) else {
+    open_window_of_kind(mtm, url, false);
+}
+
+/// File → New Private Window (D-43).
+pub fn open_private_window(mtm: MainThreadMarker) {
+    open_window_of_kind(mtm, None, true);
+}
+
+fn open_window_of_kind(mtm: MainThreadMarker, url: Option<&str>, private: bool) {
+    let Some(mut config) = with_state(|s| crate::page::PageConfig::for_profile(&s.profile)) else {
         return;
     };
+    if private {
+        config = config.private();
+    }
     let window = BrowserWindow::new(mtm, config);
     {
         let mut w = window.borrow_mut();
@@ -493,8 +510,13 @@ pub fn open_window(mtm: MainThreadMarker, url: Option<&str>) {
 }
 
 /// A new window whose tab continues another window's (Move Tab to New Window).
-pub fn open_window_with_tab(mtm: MainThreadMarker, state: Option<Vec<u8>>, url: Option<String>) {
-    open_window_with_tab_at(mtm, state, url, None);
+pub fn open_window_with_tab(
+    mtm: MainThreadMarker,
+    state: Option<Vec<u8>>,
+    url: Option<String>,
+    private: bool,
+) {
+    open_window_with_tab_at(mtm, state, url, None, private);
 }
 
 /// The same, its top left near `at` (a screen point: where a torn-off tab was dropped).
@@ -503,10 +525,14 @@ pub fn open_window_with_tab_at(
     state: Option<Vec<u8>>,
     url: Option<String>,
     at: Option<objc2_foundation::NSPoint>,
+    private: bool,
 ) {
-    let Some(config) = with_state(|s| crate::page::PageConfig::for_profile(&s.profile)) else {
+    let Some(mut config) = with_state(|s| crate::page::PageConfig::for_profile(&s.profile)) else {
         return;
     };
+    if private {
+        config = config.private();
+    }
     let window = BrowserWindow::new(mtm, config);
     {
         let mut w = window.borrow_mut();
@@ -1154,7 +1180,19 @@ pub fn forget_window(id: usize) {
     })
     .flatten();
     if let Some(window) = removed {
-        window::defer(move || drop(window));
+        window::defer(move || {
+            drop(window);
+            // The last private window gone: its store goes too, and with it what its pages kept (D-43).
+            let private_left = with_state(|s| {
+                s.windows
+                    .iter()
+                    .any(|w| w.try_borrow().is_ok_and(|w| w.is_private()))
+            })
+            .unwrap_or(false);
+            if !private_left {
+                crate::page::forget_private_store();
+            }
+        });
     }
 }
 

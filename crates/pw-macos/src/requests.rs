@@ -117,6 +117,11 @@ impl DialogRequest {
         self.permission_answered(false, false);
     }
 
+    /// Answers a permission question without remembering it for the site (a private window's, D-43).
+    pub fn answer_once(&self, allowed: bool) {
+        self.permission_answered(allowed, false);
+    }
+
     fn permission_answered(&self, allowed: bool, remember: bool) {
         let reply = self.reply.borrow_mut().take();
         if !matches!(

@@ -349,6 +349,11 @@ impl AddressBar {
     }
 
     /// Shows the page's URL (unless the user is editing) and the security icon.
+    pub fn set_placeholder(&self, text: &str) {
+        self.field
+            .setPlaceholderString(Some(&NSString::from_str(text)));
+    }
+
     pub fn show(&self, url: &str, secure: Option<bool>) {
         let changed = *self.shown.borrow() != url;
         *self.shown.borrow_mut() = url.to_string();

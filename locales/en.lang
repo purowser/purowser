@@ -39,6 +39,7 @@ menu.app.quit = Quit Purowser
 
 menu.file = File
 menu.file.new_window = New Window
+menu.file.new_private_window = New Private Window
 menu.file.close_window = Close Window
 
 menu.edit = Edit
@@ -124,6 +125,7 @@ toolbar.reload = Reload
 toolbar.stop = Stop Loading
 toolbar.new_tab = New Tab
 address.placeholder = Search or enter address
+address.placeholder_private = Private: search or enter address
 address.paste_and_go = Paste and Go
 address.paste_and_search = Paste and Search
 address.secure = Secure connection
@@ -541,3 +543,4 @@ workflows_window.cancelled = Stopped: the steps after it didn't run.
 workflows_window.diverged = It stopped at step {step}: {reason}
 workflows_window.unknown = Step {step} may or may not have happened. Check before running it again.
 workflows_window.failed = It couldn't run: {reason}
+private_window.title = {title} (Private)

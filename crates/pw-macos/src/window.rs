@@ -344,6 +344,8 @@ pub struct BrowserWindow {
     /// "This page isn't responding": the bar, and the tab it is about.
     hang_bar: HangBar,
     hung: Option<TabId>,
+    /// A private window's answers to sites' permission questions, for its life only (D-43).
+    private_permissions: HashMap<(String, crate::permissions::Capture), bool>,
     password_offer: Option<PasswordOffer>,
     /// A notice in the password bar on a tab: a saved password that wasn't filled, and why.
     password_notice: Option<(TabId, String)>,
@@ -378,6 +380,11 @@ fn with(weak: &Weak<RefCell<BrowserWindow>>, f: impl FnOnce(&mut BrowserWindow) 
 }
 
 impl BrowserWindow {
+    /// A private window (D-43): its pages leave nothing behind.
+    pub fn is_private(&self) -> bool {
+        self.config.private
+    }
+
     pub fn new(mtm: MainThreadMarker, config: PageConfig) -> Shared {
         let id = NEXT_WINDOW_ID.with(|n| {
             let id = n.get();
@@ -621,6 +628,7 @@ impl BrowserWindow {
                 password_bar,
                 hang_bar,
                 hung: None,
+                private_permissions: HashMap::new(),
                 password_offer: None,
                 password_notice: None,
                 fill_offer: None,
@@ -778,7 +786,8 @@ impl BrowserWindow {
         self.model.forget_last_closed();
         let mtm = self.mtm;
         // After this window's update: the new one opens on the next turn.
-        defer(move || crate::app::open_window_with_tab(mtm, state, url));
+        let private = self.is_private();
+        defer(move || crate::app::open_window_with_tab(mtm, state, url, private));
     }
 
     /// A tab dragged out of the strip and dropped at a screen point: onto another browser window's strip it
@@ -789,12 +798,18 @@ impl BrowserWindow {
             return;
         }
         let me = self.id;
+        let private = self.is_private();
+        // Only into a window of its kind: a private tab never joins a normal window, nor the other way.
         let target = crate::app::with_state(|s| s.windows.clone())
             .unwrap_or_default()
             .into_iter()
             .find(|w| {
-                w.try_borrow()
-                    .is_ok_and(|w| w.id() != me && !crate::app::headless() && w.strip_contains(at))
+                w.try_borrow().is_ok_and(|w| {
+                    w.id() != me
+                        && !crate::app::headless()
+                        && w.is_private() == private
+                        && w.strip_contains(at)
+                })
             });
         if target.is_none() && self.model.tabs().len() < 2 {
             return;
@@ -812,7 +827,7 @@ impl BrowserWindow {
                     w.ns_window().makeKeyAndOrderFront(None);
                 }
             }
-            None => crate::app::open_window_with_tab_at(mtm, state, url, Some(at)),
+            None => crate::app::open_window_with_tab_at(mtm, state, url, Some(at), private),
         });
     }
 
@@ -1428,7 +1443,14 @@ impl BrowserWindow {
             && matches!(entry.pending.front(), Some(Pending::Dialog(_)))
             && let Some(Pending::Dialog(d)) = entry.pending.pop_front()
         {
-            d.answer(accepted, Some(&text));
+            match &d.permission {
+                Some((origin, capture)) if self.config.private => {
+                    self.private_permissions
+                        .insert((origin.clone(), *capture), accepted);
+                    d.answer_once(accepted);
+                }
+                _ => d.answer(accepted, Some(&text)),
+            }
         }
         self.dialog_shown = None;
         self.refresh_all();
@@ -1676,7 +1698,7 @@ impl BrowserWindow {
         }
     }
 
-    fn active_page(&self) -> Option<Rc<Page>> {
+    pub fn active_page(&self) -> Option<Rc<Page>> {
         self.tabs.get(&self.model.active()?)?.page.clone()
     }
 
@@ -2340,8 +2362,9 @@ impl BrowserWindow {
             return;
         }
         if let PageEvent::IconChanged(href) = &event {
-            // The user's tabs only (agents' tabs show no icon). Empty: back to the site's.
-            if self.is_agent_tab(tab) || crate::app::headless() {
+            // The user's tabs only (agents' tabs show no icon), and not a private window's: its icons aren't
+            // fetched (the shared URL session would cache them) nor kept. Empty: back to the site's.
+            if self.is_agent_tab(tab) || crate::app::headless() || self.config.private {
                 return;
             }
             let key = format!("tab:{}:{}", self.id, tab.0);
@@ -2440,6 +2463,7 @@ impl BrowserWindow {
                 // The icon as soon as the head is in (a title means it is), not at the end of the load. The user's
                 // tabs only: agents' tabs never show one.
                 if let Some(page) = entry.page.clone()
+                    && !self.config.private
                     && self.model.get(tab).is_some_and(|t| t.owner == Owner::Human)
                     && page.url().is_some_and(|u| crate::favicon::wanted(&u))
                     && !page.title().is_empty()
@@ -2451,7 +2475,14 @@ impl BrowserWindow {
                 entry.loading = true;
             }
             PageEvent::Committed => {
-                if let Some(url) = entry.page.as_ref().and_then(|p| p.url()) {
+                // A private window's pages are in no list of the profile's: not its origins, not its history
+                // (D-43).
+                if let Some(url) = entry
+                    .page
+                    .as_ref()
+                    .and_then(|p| p.url())
+                    .filter(|_| !self.config.private)
+                {
                     crate::app::with_state(|s| {
                         if s.origins.record(&url) {
                             s.origins_dirty = true;
@@ -2479,6 +2510,7 @@ impl BrowserWindow {
                 entry.loading = false;
                 // The title known when the page finished (the visit was recorded at its commit).
                 if self.model.get(tab).is_some_and(|t| t.owner == Owner::Human)
+                    && !self.config.private
                     && let Some(page) = entry.page.as_ref()
                     && let Some(url) = page.url()
                 {
@@ -2567,6 +2599,22 @@ impl BrowserWindow {
                         request.decline_quietly();
                         return;
                     }
+                    // A private window: the profile's decisions don't apply and nothing is remembered; its own
+                    // answers hold while it is open. No notifications from it (they outlive the window).
+                    if self.config.private {
+                        if *capture == crate::permissions::Capture::Notifications {
+                            request.decline_quietly();
+                            return;
+                        }
+                        if let Some(allowed) =
+                            self.private_permissions.get(&(origin.clone(), *capture))
+                        {
+                            request.answer_once(*allowed);
+                            return;
+                        }
+                        self.enqueue(tab, Pending::Dialog(request));
+                        return;
+                    }
                     if let Some(allowed) = crate::permissions::decision(origin, *capture) {
                         request.answer(allowed, None);
                         return;
@@ -2618,7 +2666,11 @@ impl BrowserWindow {
                 // A title that comes after the load finished (the visit was recorded without it) reaches the
                 // history too; the user's tabs only.
                 let title = page.title();
-                if t.title != title && !title.is_empty() && t.owner == Owner::Human {
+                if t.title != title
+                    && !title.is_empty()
+                    && t.owner == Owner::Human
+                    && !self.config.private
+                {
                     crate::app::history_title(&t.url, &title);
                 }
                 t.title = title;
@@ -2701,6 +2753,10 @@ impl BrowserWindow {
 
     /// Human tabs (and in a headless session agent tabs, with their owner); `None` when there are none.
     pub fn snapshot(&self) -> Option<pw_core::session::WindowState> {
+        // A private window isn't restored (D-43).
+        if self.config.private {
+            return None;
+        }
         let active = self.model.active();
         let mut tabs = Vec::new();
         let mut active_index = 0;
@@ -2915,10 +2971,12 @@ impl BrowserWindow {
             .map(|t| (t.id, t.title.clone()))
             .collect();
         // Which site each tab is on, for the log: which sites grow this large is what tells a site's leak from ours.
+        // Not a private window's sites: they go to the log (D-43).
         let sites: HashMap<TabId, String> = self
             .model
             .tabs()
             .iter()
+            .filter(|_| !self.config.private)
             .filter_map(|t| Some((t.id, self.site_of_tab(t.id)?)))
             .collect();
         let mut warning = None;
@@ -3268,12 +3326,18 @@ impl BrowserWindow {
             .unwrap_or_default();
         // A short form of it: the Dock's and the Window menu's entries are as wide as the window's title.
         let title = pw_core::page_text::window_title(&title);
-        self.window
-            .setTitle(&NSString::from_str(if title.is_empty() {
-                pw_i18n::APP_NAME
-            } else {
-                &title
-            }));
+        let title = if title.is_empty() {
+            pw_i18n::APP_NAME.to_string()
+        } else {
+            title
+        };
+        // A private window says so where its title shows (the Window menu, the Dock, Mission Control).
+        let title = if self.config.private {
+            pw_i18n::fill(pw_i18n::PRIVATE_WINDOW_TITLE, &[("title", &title)])
+        } else {
+            title
+        };
+        self.window.setTitle(&NSString::from_str(&title));
     }
 
     fn refresh_overlay(&mut self) {
@@ -4472,11 +4536,17 @@ impl BrowserWindow {
     /// The notes button: opens (or closes) the user's note for the shown site.
     /// Opens the assistant's panel beside the page area, or closes it. Closed, nothing of it remains: its
     /// page and the page's process go with it.
+    #[cfg_attr(not(feature = "test-hooks"), allow(dead_code))]
+    pub fn toggle_assistant_for_test(&mut self) {
+        self.toggle_assistant();
+    }
+
     fn toggle_assistant(&mut self) {
         if self.close_assistant() {
             return;
         }
-        if !crate::app::assistant_enabled() {
+        // Not in a private window: what the assistant reads goes to a model provider (D-43).
+        if !crate::app::assistant_enabled() || self.config.private {
             return;
         }
         let Some(root) = (unsafe { self.content.superview() }) else {
@@ -5044,7 +5114,8 @@ impl BrowserWindow {
             Some("sent") => {
                 let username = v["username"].as_str().unwrap_or_default().to_string();
                 let password = v["password"].as_str().unwrap_or_default().to_string();
-                if password.is_empty() || crate::passwords::never(&site) {
+                // A private window offers no saving (D-43); saved sign-ins still fill there.
+                if password.is_empty() || crate::passwords::never(&site) || self.config.private {
                     return;
                 }
                 // Never shown to an agent in network data (a user tab's requests can be shared with one).
@@ -5783,6 +5854,15 @@ impl BrowserWindow {
     /// Puts the theme in force in this window: the frame's tint, agents' pins, and every color drawn (an accent or tint
     /// change triggers no redraw on its own).
     pub fn apply_theme(&mut self) {
+        // A private window: dark whatever the system's look, and its address field says it is private (D-43).
+        if self.config.private {
+            let dark = unsafe { objc2_app_kit::NSAppearanceNameDarkAqua };
+            self.window
+                .setAppearance(objc2_app_kit::NSAppearance::appearanceNamed(dark).as_deref());
+            self.address
+                .set_placeholder(pw_i18n::ADDRESS_PLACEHOLDER_PRIVATE);
+            self.window.setRestorable(false);
+        }
         self.set_backdrop(!crate::theme::translucent());
         self.set_tint(crate::theme::tint());
         self.pin_agent_pages();
