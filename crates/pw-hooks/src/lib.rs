@@ -371,7 +371,8 @@ pub enum Command {
         action: String,
     },
     /// The newest private window: "navigate:<text>" as typed in its address field, "eval:<js>" in its shown tab
-    /// (the result as text), "assistant" (as the toolbar button), "close".
+    /// (the result as text), "assistant" (as the toolbar button), "screenshot:<path>", "passwords" (whether saved
+    /// passwords fill on its shown page), "close".
     PrivateWindow {
         action: String,
     },

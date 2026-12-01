@@ -19513,6 +19513,12 @@ fn it379_private_window_leaves_nothing() {
     let profile = app.profile().to_path_buf();
     let mut a = Agent::connect(app.profile());
     a.ok("hello", json!({"protocol": "0.1", "token": "spy"}));
+    // A light theme with a tint: the private window keeps its own look, and its pages the user's theme.
+    app.call(Command::Theme {
+        appearance: Some("light".into()),
+        accent: None,
+        tint: Some("pink".into()),
+    });
     app.call(Command::Eval {
         tab: None,
         js: format!("document.cookie = 'n={normal}; max-age=99999'; localStorage.setItem('n', '{normal}'); 1"),
@@ -19534,6 +19540,33 @@ fn it379_private_window_leaves_nothing() {
     });
     let st = app.state();
     assert_eq!(st["windows"][0]["private"], false, "{st}");
+    // No notes, bookmarks or assistant there; its mark instead.
+    assert_eq!(
+        st["windows"][1]["chrome"],
+        json!({"star": false, "notes": false, "assistant": false, "bookmarks_bar": false, "private_badge": "Private"}),
+        "{st}"
+    );
+    assert_eq!(st["windows"][0]["chrome"]["star"], true, "{st}");
+    assert_eq!(
+        st["windows"][0]["chrome"]["private_badge"],
+        Value::Null,
+        "{st}"
+    );
+    // Saved passwords don't fill there by default.
+    assert_eq!(pw(&mut app, "passwords".into()), json!(false));
+    // Its page follows the user's (light) theme, not the window's dark chrome.
+    let scheme = "eval:String(matchMedia('(prefers-color-scheme: dark)').matches)";
+    assert_eq!(pw(&mut app, scheme.into()), json!("false"));
+    if let Some(dir) = std::env::var_os("PW_SHOTS") {
+        let dir = std::path::PathBuf::from(dir);
+        pw(
+            &mut app,
+            format!("screenshot:{}", dir.join("private-page.png").display()),
+        );
+        app.call(Command::Screenshot {
+            path: dir.join("normal.png").display().to_string(),
+        });
+    }
     assert!(
         st["windows"][1]["title"]
             .as_str()
@@ -19588,12 +19621,27 @@ fn it379_private_window_leaves_nothing() {
         s["windows"].as_array().is_some_and(|w| w.len() == 1)
     });
     std::thread::sleep(Duration::from_millis(300));
+    // With the setting on, saved passwords fill in the next private window's pages.
+    for action in ["open", "pick:private_passwords:on", "close"] {
+        app.call(Command::SettingsWindow {
+            action: action.into(),
+        });
+    }
     app.call(Command::MenuAction {
         selector: "newPrivateWindow:".into(),
     });
     app.until("a new private window", |s| {
         s["windows"][1]["private"] == true
     });
+    if let Some(dir) = std::env::var_os("PW_SHOTS") {
+        std::thread::sleep(Duration::from_millis(500));
+        let dir = std::path::PathBuf::from(dir);
+        pw(
+            &mut app,
+            format!("screenshot:{}", dir.join("private-new-tab.png").display()),
+        );
+    }
+
     pw(
         &mut app,
         format!("navigate:{}", fx.url("/page?title=Again")),
@@ -19601,6 +19649,7 @@ fn it379_private_window_leaves_nothing() {
     app.until("its page", |s| {
         s["windows"][1]["tabs"][0]["title"] == "Again"
     });
+    assert_eq!(pw(&mut app, "passwords".into()), json!(true));
     let again = pw(
         &mut app,
         "eval:document.cookie + '|' + (localStorage.getItem('s') || '')".into(),

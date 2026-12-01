@@ -114,6 +114,21 @@ pub fn agent_appearance() -> Option<Retained<NSAppearance>> {
     }
 }
 
+/// The appearance the user's pages render with: the one chosen in Settings, the system's for System. A private
+/// window's chrome is always dark; its pages keep this.
+pub fn page_appearance() -> Option<Retained<NSAppearance>> {
+    named(match CURRENT.with(|c| c.get()).0 {
+        Appearance::System => system_dark(),
+        Appearance::Light => false,
+        Appearance::Dark => true,
+    })
+}
+
+/// The fixed frame color of a private window, whatever the theme.
+pub fn private_frame() -> Retained<NSColor> {
+    NSColor::colorWithSRGBRed_green_blue_alpha(0.16, 0.13, 0.22, 1.0)
+}
+
 /// Puts the settings' theme in force: the app's appearance, agents' pins, every window's tint and colors.
 pub fn apply(mtm: MainThreadMarker, s: &Settings) {
     if crate::app::headless() {
@@ -145,7 +160,7 @@ pub fn apply(mtm: MainThreadMarker, s: &Settings) {
 }
 
 /// Follows a switch of the system's appearance: agents' pins move with it.
-fn watch_system() {
+pub fn watch_system() {
     WATCH.with(|w| {
         if w.borrow().is_some() {
             return;

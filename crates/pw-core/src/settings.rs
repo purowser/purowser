@@ -95,6 +95,8 @@ pub struct Settings {
     /// Agents may sign in with the user's saved passwords: typed by the browser on the sites the user allows,
     /// never seen by the agent. Off by default: agents reach only their own vault.
     pub share_passwords_with_agents: bool,
+    /// Saved passwords fill in private windows. Off by default: a private window brings nothing of the profile's.
+    pub private_passwords: bool,
     /// The user's answer to the built-in assistant reading the page beside it.
     pub assistant_read: AssistantRead,
     /// The model the assistant talks to, and how hard it thinks (its reasoning effort); `None`: the default.
@@ -136,6 +138,7 @@ impl Settings {
             translucent: field(obj, "translucent"),
             web_inspector: field(obj, "web_inspector"),
             share_passwords_with_agents: field(obj, "share_passwords_with_agents"),
+            private_passwords: field(obj, "private_passwords"),
             assistant_read: field(obj, "assistant_read"),
             assistant_model: field(obj, "assistant_model"),
             assistant_thinking: field(obj, "assistant_thinking"),
@@ -179,6 +182,7 @@ mod tests {
             translucent: true,
             web_inspector: true,
             share_passwords_with_agents: true,
+            private_passwords: true,
             assistant_read: AssistantRead::Always,
             assistant_model: Some("gpt-6.2-sol".into()),
             assistant_thinking: Some("high".into()),

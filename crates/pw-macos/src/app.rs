@@ -482,6 +482,17 @@ pub fn open_window(mtm: MainThreadMarker, url: Option<&str>) {
     open_window_of_kind(mtm, url, false);
 }
 
+/// Whether an NSWindow is a private browser window.
+pub fn is_private_window(window: &objc2_app_kit::NSWindow) -> bool {
+    with_state(|s| {
+        s.windows.iter().any(|w| {
+            w.try_borrow()
+                .is_ok_and(|w| w.is_private() && std::ptr::eq(w.ns_window(), window))
+        })
+    })
+    .unwrap_or(false)
+}
+
 /// File → New Private Window (D-43).
 pub fn open_private_window(mtm: MainThreadMarker) {
     open_window_of_kind(mtm, None, true);
@@ -493,6 +504,8 @@ fn open_window_of_kind(mtm: MainThreadMarker, url: Option<&str>, private: bool) 
     };
     if private {
         config = config.private();
+        // Its pages follow the system's look even while the app's is set (its chrome is always dark).
+        crate::theme::watch_system();
     }
     let window = BrowserWindow::new(mtm, config);
     {
@@ -532,6 +545,8 @@ pub fn open_window_with_tab_at(
     };
     if private {
         config = config.private();
+        // Its pages follow the system's look even while the app's is set (its chrome is always dark).
+        crate::theme::watch_system();
     }
     let window = BrowserWindow::new(mtm, config);
     {
@@ -1053,6 +1068,22 @@ pub fn set_share_passwords(on: bool) {
     crate::settings_window::refresh();
 }
 
+/// Settings → Passwords: saved passwords fill in private windows (pages opened after the change).
+pub fn set_private_passwords(on: bool) {
+    with_state(|s| {
+        if s.settings.private_passwords != on {
+            s.settings.private_passwords = on;
+            s.settings_dirty = true;
+        }
+    });
+    crate::settings_window::refresh();
+}
+
+/// Whether saved passwords fill in private windows.
+pub fn private_passwords() -> bool {
+    try_with_state(|s| s.settings.private_passwords).unwrap_or(false)
+}
+
 /// Clear History: forgets every visit (saved off the main thread with the next store write).
 pub fn clear_history() {
     with_state(|s| {
@@ -1191,6 +1222,7 @@ pub fn forget_window(id: usize) {
             .unwrap_or(false);
             if !private_left {
                 crate::page::forget_private_store();
+                crate::downloads::forget_private();
             }
         });
     }

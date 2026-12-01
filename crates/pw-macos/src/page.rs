@@ -1138,6 +1138,12 @@ impl Page {
     /// Starts recording what the user does on this page: `source` (the recorder) runs in Purowser's content world
     /// now and after every load, and posts to `pwRecord`, which arrives as `PageEvent::Recorded`.
     /// Saving and filling the user's passwords on this page: their script after every load, in Purowser's world.
+    /// Whether saved passwords fill on it (test hooks).
+    #[cfg_attr(not(feature = "test-hooks"), allow(dead_code))]
+    pub fn passwords_enabled(&self) -> bool {
+        self.scripts.borrow().passwords
+    }
+
     pub fn enable_passwords(&self) {
         if !self.scripts.borrow().passwords {
             self.scripts.borrow_mut().passwords = true;

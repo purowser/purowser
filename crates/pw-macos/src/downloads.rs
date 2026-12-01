@@ -35,6 +35,8 @@ struct Entry {
     /// The last speed sample (when, bytes) and the smoothed speed in bytes per second.
     sample: Option<(Instant, i64)>,
     speed: f64,
+    /// From a private window: leaves the list when the last private window closes (D-43).
+    private: bool,
 }
 
 /// What the panel shows for one download.
@@ -161,6 +163,8 @@ pub fn started(download: &WKDownload, path: &Path, partial: &Path) -> u64 {
             total: -1,
             sample: None,
             speed: 0.0,
+            private: unsafe { download.webView() }
+                .is_some_and(|w| unsafe { !w.configuration().websiteDataStore().isPersistent() }),
         })
     });
     ensure_ticker();
@@ -243,6 +247,16 @@ pub fn cancel(id: u64) {
             let _ = std::fs::remove_file(&path); // io-ok: a background thread
         });
     }
+}
+
+/// The last private window closed: its downloads leave the list (the files stay where they were saved). One still
+/// running stays until it ends.
+pub fn forget_private() {
+    LIST.with(|l| {
+        l.borrow_mut()
+            .retain(|e| !e.private || matches!(e.state, State::Running))
+    });
+    changed();
 }
 
 pub fn active() -> usize {

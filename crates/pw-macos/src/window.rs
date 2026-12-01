@@ -296,6 +296,8 @@ pub struct BrowserWindow {
     notes_panel: Option<crate::notes_panel::NotesPanel>,
     /// Opens the built-in assistant; hidden while the assistant is off (`app::assistant_enabled`).
     assistant_button: Retained<NSButton>,
+    /// A private window's mark in the toolbar.
+    private_badge: Retained<NSButton>,
     /// The assistant's panel beside the page area, while it is open: its page exists only for that long.
     assistant: Option<crate::assistant::AssistantPanel>,
     /// Tabs the user let the assistant read for now (the tab, on the site it showed then), while the panel is open.
@@ -380,6 +382,18 @@ fn with(weak: &Weak<RefCell<BrowserWindow>>, f: impl FnOnce(&mut BrowserWindow) 
 }
 
 impl BrowserWindow {
+    /// Which of the toolbar's own controls show (test hooks).
+    #[cfg_attr(not(feature = "test-hooks"), allow(dead_code))]
+    pub fn chrome_shown(&self) -> serde_json::Value {
+        serde_json::json!({
+            "star": !self.star.isHidden(),
+            "notes": !self.notes_button.isHidden(),
+            "assistant": !self.assistant_button.isHidden(),
+            "bookmarks_bar": !self.bookmarks_bar.isHidden(),
+            "private_badge": (!self.private_badge.isHidden()).then(|| self.private_badge.title().to_string()),
+        })
+    }
+
     /// A private window (D-43): its pages leave nothing behind.
     pub fn is_private(&self) -> bool {
         self.config.private
@@ -425,7 +439,23 @@ impl BrowserWindow {
             let assistant_button = nav_button("pawprint", pw_i18n::ASSISTANT_BUTTON, |w| {
                 w.toggle_assistant()
             });
-            assistant_button.setHidden(!crate::app::assistant_enabled());
+            assistant_button.setHidden(!crate::app::assistant_enabled() || config.private);
+            // A private window has no notes, bookmarks or assistant: the buttons aren't there (D-43).
+            star.setHidden(config.private);
+            notes_button.setHidden(config.private);
+            // What a private window is, always in view: a mark where those buttons would be.
+            let private_badge = NSButton::new(mtm);
+            private_badge.setBordered(false);
+            private_badge.setTitle(&NSString::from_str(pw_i18n::PRIVATE_WINDOW_BADGE));
+            private_badge
+                .setImage(ui::symbol("eyeglasses", pw_i18n::PRIVATE_WINDOW_BADGE).as_deref());
+            private_badge.setImagePosition(objc2_app_kit::NSCellImagePosition::ImageLeft);
+            private_badge.setFont(Some(&objc2_app_kit::NSFont::systemFontOfSize_weight(
+                12.0,
+                unsafe { objc2_app_kit::NSFontWeightMedium },
+            )));
+            private_badge.setToolTip(Some(&NSString::from_str(pw_i18n::PRIVATE_WINDOW_ABOUT)));
+            private_badge.setHidden(!config.private);
             let downloads = nav_button("arrow.down.circle", pw_i18n::DOWNLOADS_DONE, |w| {
                 w.toggle_downloads()
             });
@@ -540,6 +570,7 @@ impl BrowserWindow {
                 &star,
                 &notes_button,
                 &assistant_button,
+                &private_badge,
                 &downloads,
                 &*bookmarks_bar,
                 &content,
@@ -592,6 +623,7 @@ impl BrowserWindow {
                 notes_button,
                 notes_panel: None,
                 assistant_button,
+                private_badge,
                 assistant: None,
                 assistant_allowed: HashMap::new(),
                 assistant_waiting: Vec::new(),
@@ -1113,6 +1145,9 @@ impl BrowserWindow {
     }
 
     pub fn toggle_bookmark(&mut self) {
+        if self.config.private {
+            return;
+        }
         if let Some((url, title)) = self.active_url_title() {
             crate::app::toggle_bookmark(&url, &title);
         }
@@ -1168,6 +1203,7 @@ impl BrowserWindow {
         ui::set_button_symbol(&self.star, symbol, label);
         self.refresh_download_badge();
         self.star.setEnabled(current.is_some());
+        let bar = bar && !self.config.private;
         if self.bookmarks_bar.isHidden() == bar {
             self.bookmarks_bar.setHidden(!bar);
             self.layout();
@@ -1719,7 +1755,11 @@ impl BrowserWindow {
             page.set_inspectable(true);
         }
         // The user's passwords are saved and filled on their tabs only; an agent's never runs the script.
-        if !self.is_agent_tab(tab) && !crate::app::headless() {
+        // Not in a private window unless the user asked for it in Settings (D-43).
+        if !self.is_agent_tab(tab)
+            && !crate::app::headless()
+            && (!self.config.private || crate::app::private_passwords())
+        {
             page.enable_passwords();
         }
         // Web notifications: the provider goes on the page's web context, once per context.
@@ -3348,6 +3388,13 @@ impl BrowserWindow {
             .map(|t| t.overlay.clone());
         let (visible, title, message, button) = match overlay.clone().unwrap_or(Overlay::None) {
             Overlay::None => (false, String::new(), String::new(), None),
+            // A private window's new tab says what it keeps and what it doesn't.
+            Overlay::NewTab if self.config.private => (
+                true,
+                pw_i18n::PRIVATE_WINDOW_NEW_TAB_TITLE.to_string(),
+                pw_i18n::PRIVATE_WINDOW_NEW_TAB_MESSAGE.to_string(),
+                None,
+            ),
             Overlay::NewTab => (true, greeting().to_string(), String::new(), None),
             Overlay::Error { message } => (
                 true,
@@ -3369,7 +3416,8 @@ impl BrowserWindow {
             ),
         };
         self.overlay_view.setHidden(!visible);
-        let new_tab = overlay.as_ref() == Some(&Overlay::NewTab);
+        // A private window's new tab is only its explanation: no greeting page, no sites from the history.
+        let new_tab = overlay.as_ref() == Some(&Overlay::NewTab) && !self.config.private;
         // An engine host's windows are never looked at: they never build the page.
         if new_tab && !crate::app::headless() {
             self.ensure_newtab();
@@ -4922,6 +4970,9 @@ impl BrowserWindow {
     }
 
     fn toggle_notes(&mut self) {
+        if self.config.private {
+            return;
+        }
         if let Some(panel) = self.notes_panel.take()
             && panel.is_shown()
         {
@@ -5854,17 +5905,21 @@ impl BrowserWindow {
     /// Puts the theme in force in this window: the frame's tint, agents' pins, and every color drawn (an accent or tint
     /// change triggers no redraw on its own).
     pub fn apply_theme(&mut self) {
-        // A private window: dark whatever the system's look, and its address field says it is private (D-43).
+        // A private window: dark chrome on one fixed color whatever the theme, its address field quiet (D-43).
         if self.config.private {
             let dark = unsafe { objc2_app_kit::NSAppearanceNameDarkAqua };
             self.window
                 .setAppearance(objc2_app_kit::NSAppearance::appearanceNamed(dark).as_deref());
             self.address
                 .set_placeholder(pw_i18n::ADDRESS_PLACEHOLDER_PRIVATE);
+            self.address.set_quiet();
             self.window.setRestorable(false);
+            self.set_backdrop(true);
+            self.set_tint(Some(crate::theme::private_frame()));
+        } else {
+            self.set_backdrop(!crate::theme::translucent());
+            self.set_tint(crate::theme::tint());
         }
-        self.set_backdrop(!crate::theme::translucent());
-        self.set_tint(crate::theme::tint());
         self.pin_agent_pages();
         fn redraw(v: &NSView) {
             v.setNeedsDisplay(true);
@@ -5983,6 +6038,11 @@ impl BrowserWindow {
 
     /// Agents' web views keep the system's appearance while the app's is overridden.
     pub fn pin_agent_pages(&self) {
+        // A private window's pages: the user's theme, not its dark chrome.
+        if self.config.private {
+            self.content
+                .setAppearance(crate::theme::page_appearance().as_deref());
+        }
         let appearance = crate::theme::agent_appearance();
         for (id, e) in &self.tabs {
             if self.is_agent_tab(*id)
@@ -6287,8 +6347,14 @@ impl BrowserWindow {
             star_x - bh - 2.0
         };
         let notes_x = star_x - bh - 2.0;
-        // The assistant's button, left of the notes button, while the assistant is on.
-        let first_x = if self.assistant_button.isHidden() {
+        // The assistant's button, left of the notes button, while the assistant is on. A private window: its mark
+        // instead of the three.
+        let first_x = if self.config.private {
+            let bw = self.private_badge.fittingSize().width + 12.0;
+            let bx = star_x + bh - bw;
+            self.private_badge.setFrame(ui::rect(bx, by, bw, bh));
+            bx
+        } else if self.assistant_button.isHidden() {
             notes_x
         } else {
             let assistant_x = notes_x - bh - 2.0;
@@ -6466,12 +6532,18 @@ impl BrowserWindow {
             self.downloads.setFrame(ui::rect(rx, by, bh, bh));
             rx -= bh + 2.0;
         }
-        self.star.setFrame(ui::rect(rx, by, bh, bh));
-        rx -= bh + 2.0;
-        self.notes_button.setFrame(ui::rect(rx, by, bh, bh));
-        if !self.assistant_button.isHidden() {
+        if self.config.private {
+            let bw = self.private_badge.fittingSize().width + 12.0;
+            rx = rx + bh - bw;
+            self.private_badge.setFrame(ui::rect(rx, by, bw, bh));
+        } else {
+            self.star.setFrame(ui::rect(rx, by, bh, bh));
             rx -= bh + 2.0;
-            self.assistant_button.setFrame(ui::rect(rx, by, bh, bh));
+            self.notes_button.setFrame(ui::rect(rx, by, bh, bh));
+            if !self.assistant_button.isHidden() {
+                rx -= bh + 2.0;
+                self.assistant_button.setFrame(ui::rect(rx, by, bh, bh));
+            }
         }
         let ay = (band_h - metrics::ADDRESS_HEIGHT) / 2.0;
         self.address.container.setFrame(ui::rect(
@@ -7893,6 +7965,10 @@ define_class!(
 
         #[unsafe(method(toggleBookmarksBar:))]
         fn toggle_bookmarks_bar(&self, _s: Option<&AnyObject>) {
+            // Not from a private window: it has no bar to show.
+            if self.ivars().window.upgrade().is_some_and(|w| w.try_borrow().is_ok_and(|w| w.is_private())) {
+                return;
+            }
             crate::app::toggle_bookmarks_bar();
         }
 

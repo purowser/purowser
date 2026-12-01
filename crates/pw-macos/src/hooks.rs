@@ -1150,6 +1150,34 @@ fn handle(command: Command) -> Reply {
                 .flatten()
                 .ok_or_else(|| "the private window is gone".to_string())
             };
+            if let Some(path) = action.strip_prefix("screenshot:") {
+                let path = path.to_string();
+                return on_main_async(Duration::from_secs(15), move |_, tx| {
+                    let w = match find() {
+                        Ok(w) => w,
+                        Err(e) => {
+                            let _ = tx.send(Err(e));
+                            return;
+                        }
+                    };
+                    let w = w.borrow();
+                    w.capture_png(move |png| {
+                        let _ = tx.send(match png {
+                            Some(bytes) => std::fs::write(&path, bytes)
+                                .map(|_| Value::Null)
+                                .map_err(|e| e.to_string()),
+                            None => Err("no picture".into()),
+                        });
+                    });
+                });
+            }
+            if action == "passwords" {
+                return on_main(move |_| {
+                    let w = find()?;
+                    let page = w.borrow().active_page().ok_or("no page")?;
+                    Ok(json!(page.passwords_enabled()))
+                });
+            }
             if let Some(js) = action.strip_prefix("eval:") {
                 let js = js.to_string();
                 let (tx, rx) = std::sync::mpsc::channel();
@@ -1507,7 +1535,7 @@ fn state(mtm: MainThreadMarker) -> Value {
                 let layout = json!({ "tabs": name, "collapsed": collapsed, "strip": strip, "address": address, "content": content });
                 let (find_open, find_text, find_count) = w.find_state();
                 let find = json!({ "open": find_open, "text": find_text, "count": find_count });
-                Some(json!({ "address": w.address_bar().text(), "address_editing": w.address_bar().is_editing(), "address_selection": w.address_bar().selection(), "frame": { "w": w.ns_window().frame().size.width, "h": w.ns_window().frame().size.height }, "suggestions": w.address_bar().suggestion_urls(), "downloads_indicator": w.downloads_indicator_visible(), "tinted": w.tinted(), "solid": w.solid(), "find": find, "downloads_badge": w.download_badge_state().map(|(ring, fraction, tint)| json!({ "ring": ring, "fraction": fraction, "tint": tint })), "strip_layouts": w.strip_layouts(), "layout": layout, "sheet": w.sheet_tab().map(|t| t.0), "responder_tab": w.responder_tab().map(|t| t.0), "notes_open": w.notes_panel().is_some(), "site": w.active_site(), "agent_bar": w.agent_bar_text(), "link_shown": w.link_shown(), "page_view": w.shown_view(), "assistant": w.assistant().map(|a| json!({ "ready": a.ready(), "process": a.process(), "width": a.view().frame().size.width })), "watch": w.watch_state(), "memory_bar": w.memory_bar_text(), "hang_bar": w.hang_text(), "id": w.id(), "key": is_key, "occluded": !w.ns_window().occlusionState().contains(objc2_app_kit::NSWindowOcclusionState::Visible), "title": w.ns_window().title().to_string(), "private": w.is_private(), "tabs": tabs }))
+                Some(json!({ "address": w.address_bar().text(), "address_editing": w.address_bar().is_editing(), "address_selection": w.address_bar().selection(), "frame": { "w": w.ns_window().frame().size.width, "h": w.ns_window().frame().size.height }, "suggestions": w.address_bar().suggestion_urls(), "downloads_indicator": w.downloads_indicator_visible(), "tinted": w.tinted(), "solid": w.solid(), "find": find, "downloads_badge": w.download_badge_state().map(|(ring, fraction, tint)| json!({ "ring": ring, "fraction": fraction, "tint": tint })), "strip_layouts": w.strip_layouts(), "layout": layout, "sheet": w.sheet_tab().map(|t| t.0), "responder_tab": w.responder_tab().map(|t| t.0), "notes_open": w.notes_panel().is_some(), "site": w.active_site(), "agent_bar": w.agent_bar_text(), "link_shown": w.link_shown(), "page_view": w.shown_view(), "assistant": w.assistant().map(|a| json!({ "ready": a.ready(), "process": a.process(), "width": a.view().frame().size.width })), "watch": w.watch_state(), "memory_bar": w.memory_bar_text(), "hang_bar": w.hang_text(), "id": w.id(), "key": is_key, "occluded": !w.ns_window().occlusionState().contains(objc2_app_kit::NSWindowOcclusionState::Visible), "title": w.ns_window().title().to_string(), "private": w.is_private(), "chrome": w.chrome_shown(), "tabs": tabs }))
             })
             .collect()
     })

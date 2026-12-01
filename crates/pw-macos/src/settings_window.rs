@@ -32,6 +32,7 @@ struct Open {
     tabs: Retained<NSSegmentedControl>,
     collapse: Retained<NSButton>,
     share_passwords: Retained<NSButton>,
+    private_passwords: Retained<NSButton>,
     loop_guard: Retained<NSButton>,
     translucent: Retained<NSButton>,
     accents: Vec<(Option<Swatch>, Retained<PwView>)>,
@@ -128,6 +129,8 @@ pub fn refresh() {
         open.collapse.setEnabled(s.tabs != TabLayout::Top);
         open.share_passwords
             .setState(if s.share_passwords_with_agents { 1 } else { 0 });
+        open.private_passwords
+            .setState(if s.private_passwords { 1 } else { 0 });
         open.translucent.setState(if s.translucent { 1 } else { 0 });
         open.loop_guard.setState(if s.loop_guard { 1 } else { 0 });
         // The rings: each swatch reads the theme in force when it draws.
@@ -238,7 +241,7 @@ fn swatch(
 }
 
 fn build(mtm: MainThreadMarker) -> Open {
-    let height = 590.0;
+    let height = 622.0;
     let window = unsafe {
         NSWindow::initWithContentRect_styleMask_backing_defer(
             NSWindow::alloc(mtm),
@@ -422,9 +425,24 @@ fn build(mtm: MainThreadMarker) -> Open {
     hint.setLineBreakMode(objc2_app_kit::NSLineBreakMode::ByWordWrapping);
     hint.setFrame(ui::rect(CONTROL_X + 20.0, y + 22.0, CONTROL_W - 20.0, 30.0));
     root.addSubview(&hint);
+    y += 60.0;
+    let private_target = Target::new(mtm, || {
+        crate::app::set_private_passwords(!crate::app::private_passwords());
+    });
+    let private_passwords = unsafe {
+        NSButton::checkboxWithTitle_target_action(
+            &NSString::from_str(pw_i18n::SETTINGS_PRIVATE_PASSWORDS),
+            Some(&private_target),
+            Some(Target::selector()),
+            mtm,
+        )
+    };
+    private_passwords.setFrame(ui::rect(CONTROL_X, y, CONTROL_W, 20.0));
+    root.addSubview(&private_passwords);
+    targets.push(private_target);
 
     // Agents: what Purowser does when an agent asks (D-42).
-    y += 66.0;
+    y += 36.0;
     root.addSubview(&label(mtm, pw_i18n::SETTINGS_AGENTS, y + 3.0));
     let approvals_target = Target::new(mtm, move || crate::approvals_window::show(mtm));
     let approvals = unsafe {
@@ -471,6 +489,7 @@ fn build(mtm: MainThreadMarker) -> Open {
         tabs,
         collapse,
         share_passwords,
+        private_passwords,
         loop_guard,
         translucent,
         accents,
@@ -493,6 +512,7 @@ pub fn hook_state() -> serde_json::Value {
                 "collapse": open.collapse.state() == 1,
                 "collapse_enabled": open.collapse.isEnabled(),
                 "share_passwords": open.share_passwords.state() == 1,
+                "private_passwords": open.private_passwords.state() == 1,
                 "translucent": open.translucent.state() == 1,
                 "loop_guard": open.loop_guard.state() == 1,
             }),
@@ -510,6 +530,19 @@ pub fn hook_pick(what: &str) -> bool {
         // As a click on the checkbox would.
         let button = OPEN.with(|o| o.borrow().as_ref().map(|o| o.loop_guard.clone()));
         let on = crate::app::try_with_state(|s| s.settings.loop_guard).unwrap_or(false);
+        return match (button, name) {
+            (Some(b), "on" | "off") => {
+                if on != (name == "on") {
+                    unsafe { b.performClick(None) };
+                }
+                true
+            }
+            _ => false,
+        };
+    }
+    if row == "private_passwords" {
+        let button = OPEN.with(|o| o.borrow().as_ref().map(|o| o.private_passwords.clone()));
+        let on = crate::app::private_passwords();
         return match (button, name) {
             (Some(b), "on" | "off") => {
                 if on != (name == "on") {
