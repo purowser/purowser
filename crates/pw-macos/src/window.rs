@@ -290,6 +290,8 @@ pub struct BrowserWindow {
     link_strip: LinkStrip,
     overlay_title: Retained<NSTextField>,
     overlay_message: Retained<NSTextField>,
+    /// The private window's mark on its new tab.
+    private_art: Retained<PwView>,
     overlay_button: Retained<NSButton>,
     star: Retained<NSButton>,
     notes_button: Retained<NSButton>,
@@ -480,6 +482,7 @@ impl BrowserWindow {
                 message: overlay_message,
                 button: overlay_button,
                 target: overlay_target,
+                art: private_art,
             } = {
                 let weak = me.clone();
                 build_overlay(mtm, &overlay, move || with(&weak, |w| w.overlay_action()))
@@ -614,6 +617,7 @@ impl BrowserWindow {
                 link_strip,
                 overlay_title,
                 overlay_message,
+                private_art,
                 overlay_button,
                 star,
                 notes_button,
@@ -3412,6 +3416,8 @@ impl BrowserWindow {
             ),
         };
         self.overlay_view.setHidden(!visible);
+        self.private_art
+            .setHidden(!(self.config.private && overlay.as_ref() == Some(&Overlay::NewTab)));
         // A private window's new tab is only its explanation: no greeting page, no sites from the history.
         let new_tab = overlay.as_ref() == Some(&Overlay::NewTab) && !self.config.private;
         // An engine host's windows are never looked at: they never build the page.
@@ -7830,6 +7836,7 @@ struct OverlayParts {
     message: Retained<NSTextField>,
     button: Retained<NSButton>,
     target: Retained<Target>,
+    art: Retained<PwView>,
 }
 
 fn build_overlay(
@@ -7854,15 +7861,25 @@ fn build_overlay(
             mtm,
         )
     };
+    // A private window's mark, above the title of its new tab.
+    let art = crate::private_mark::view(mtm, PRIVATE_MARK);
+    art.setHidden(true);
+    overlay.addSubview(&art);
     overlay.addSubview(&title);
     overlay.addSubview(&message);
     overlay.addSubview(&button);
-    let (t, m, b) = (title.clone(), message.clone(), button.clone());
+    let (t, m, b, a) = (title.clone(), message.clone(), button.clone(), art.clone());
     overlay.on_layout(move |v| {
         let bounds = v.bounds();
         let cx = bounds.size.width / 2.0;
         let cy = bounds.size.height / 2.0 - 40.0;
         let w = (bounds.size.width - 80.0).min(560.0);
+        a.setFrame(ui::rect(
+            cx - PRIVATE_MARK / 2.0,
+            cy - 20.0 - PRIVATE_MARK - 8.0,
+            PRIVATE_MARK,
+            PRIVATE_MARK,
+        ));
         t.setFrame(ui::rect(cx - w / 2.0, cy - 20.0, w, 36.0));
         m.setFrame(ui::rect(cx - w / 2.0, cy + 26.0, w, 54.0));
         b.sizeToFit();
@@ -7875,8 +7892,12 @@ fn build_overlay(
         message,
         button,
         target,
+        art,
     }
 }
+
+/// The private window's mark on its new tab (points).
+const PRIVATE_MARK: f64 = 96.0;
 
 pub struct ControllerIvars {
     id: usize,

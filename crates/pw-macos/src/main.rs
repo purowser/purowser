@@ -79,6 +79,8 @@ mod permissions;
 #[cfg(target_os = "macos")]
 mod persist;
 #[cfg(target_os = "macos")]
+mod private_mark;
+#[cfg(target_os = "macos")]
 mod requests;
 #[cfg(target_os = "macos")]
 mod resources;
