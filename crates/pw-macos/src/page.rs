@@ -1171,6 +1171,19 @@ impl Page {
         });
     }
 
+    /// Puts a password the browser made into the pressed new-password field (and its "again" field).
+    pub fn fill_new_password(&self, host: &str, password: &str, done: impl FnOnce(bool) + 'static) {
+        let quote = |s: &str| serde_json::to_string(s).unwrap_or_else(|_| "\"\"".into());
+        let body = format!(
+            "return window.__pwFillNew ? window.__pwFillNew({}, {}) : false;",
+            quote(host),
+            quote(password)
+        );
+        self.call_isolated(&body, move |r| {
+            done(r.is_ok_and(|v| v == "1" || v == "true"))
+        });
+    }
+
     pub fn start_recording(&self, source: &str) {
         self.scripts.borrow_mut().recorder = Some(source.to_string());
         self.install_scripts();

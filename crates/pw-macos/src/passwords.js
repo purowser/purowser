@@ -27,10 +27,31 @@
     }
     return before;
   };
+  // A field for a new password: marked so, or one of two or more password fields (new and again).
+  const isNew = (pw) =>
+    /new-password/.test(pw.autocomplete || '') ||
+    (!/current-password/.test(pw.autocomplete || '') && passwordFields(scopeOf(pw)).length >= 2);
+  // A sign-in in two steps sends the username alone first: the browser keeps it for the password's step.
+  const usernameOnly = (from) => {
+    const scope = scopeOf(from);
+    if (passwordFields(scope).length) return;
+    const field = [...scope.querySelectorAll('input')].find(
+      (i) =>
+        shown(i) &&
+        i.value.trim() &&
+        (/username|email/.test(i.autocomplete || '') ||
+          (i.getAttribute('type') || '').toLowerCase() === 'email' ||
+          /user|email|login/i.test((i.name || '') + ' ' + (i.id || '')))
+    );
+    if (field) post({ kind: 'username', username: field.value.trim() });
+  };
   let last = '';
   const sent = (from) => {
     const pws = passwordFields(scopeOf(from)).filter((p) => p.value);
-    if (!pws.length) return;
+    if (!pws.length) {
+      usernameOnly(from);
+      return;
+    }
     // A sign-up or a change of password: the last field holds the new one.
     const pw = pws[pws.length - 1];
     const user = usernameFor(pws[0]);
@@ -47,9 +68,7 @@
     'keydown',
     (e) => {
       if (!e.isTrusted) return;
-      if (e.key === 'Enter' && e.target instanceof HTMLInputElement && passwordFields(scopeOf(e.target)).length) {
-        sent(e.target);
-      }
+      if (e.key === 'Enter' && e.target instanceof HTMLInputElement) sent(e.target);
     },
     true
   );
@@ -63,7 +82,7 @@
       if (!b) return;
       const type = (b.getAttribute('type') || '').toLowerCase();
       if (b.tagName === 'BUTTON' && type && type !== 'submit') return;
-      if (passwordFields(scopeOf(b)).some((p) => p.value)) sent(b);
+      sent(b);
     },
     true
   );
@@ -80,7 +99,7 @@
       if (t.type !== 'password' && usernameFor(pws[0]) !== t) return;
       pressed = t;
       const r = t.getBoundingClientRect();
-      post({ kind: 'field', x: r.left, y: r.bottom, w: r.width });
+      post({ kind: 'field', x: r.left, y: r.bottom, w: r.width, new: t.type === 'password' && isNew(t) });
     },
     true
   );
@@ -102,6 +121,19 @@
     };
     if (user && username) set(user, username);
     set(pw, password);
+    return true;
+  };
+  // A strong password the browser made, into the pressed new-password field and the other new-password fields of
+  // its form (the "again" field).
+  window.__pwFillNew = (host, password) => {
+    if (location.host !== host || !pressed || !pressed.isConnected || pressed.type !== 'password') return false;
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+    for (const pw of passwordFields(scopeOf(pressed))) {
+      if (pw !== pressed && !isNew(pw)) continue;
+      setter.call(pw, password);
+      pw.dispatchEvent(new Event('input', { bubbles: true }));
+      pw.dispatchEvent(new Event('change', { bubbles: true }));
+    }
     return true;
   };
 })();

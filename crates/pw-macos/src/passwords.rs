@@ -266,6 +266,61 @@ pub fn save_then(
     off_main(true, move || save(&site, &username, &password), then);
 }
 
+/// What an import did.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Imported {
+    /// Saved now.
+    pub added: usize,
+    /// Already saved for that site and username: kept as it was.
+    pub kept: usize,
+}
+
+/// Saves passwords read from an export, off the main thread and in order with other changes; one already saved for
+/// the same site and username is kept (the user's own wins over the file). The Keychain may ask once for the key.
+pub fn import_then(
+    list: Vec<pw_core::password_tools::Imported>,
+    then: impl FnOnce(Result<Imported, Failed>) + 'static,
+) {
+    off_main(true, move || import(list), then);
+}
+
+fn import(list: Vec<pw_core::password_tools::Imported>) -> Result<Imported, Failed> {
+    let p = profile().ok_or_else(|| Failed::other("no profile"))?;
+    let keyring = crate::secret_key::keyring(&p);
+    let mut report = Imported::default();
+    let mut sealed = Vec::new();
+    for item in list {
+        if is_saved(&item.site, &item.username) {
+            report.kept += 1;
+            continue;
+        }
+        let s = keyring
+            .seal(
+                Sealing::Passwords,
+                None,
+                &item.site,
+                &item.username,
+                &item.password,
+            )
+            .map_err(Failed::locked)?;
+        sealed.push((item.site, item.username, s));
+    }
+    report.added = sealed.len();
+    if sealed.is_empty() {
+        return Ok(report);
+    }
+    let when = now();
+    rewrite(&p, move |i| {
+        for (site, username, s) in sealed {
+            i.save(&site, &username, when);
+            i.set_sealed(&site, &username, s);
+        }
+        true
+    })
+    .map_err(Failed::other)?;
+    Ok(report)
+}
+
 pub fn remove(site: &str, username: &str) -> Result<(), String> {
     if !is_saved(site, username) {
         return Err(format!("no saved password for {username} on {site}"));

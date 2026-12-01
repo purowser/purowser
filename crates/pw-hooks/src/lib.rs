@@ -293,7 +293,8 @@ pub enum Command {
         action: String,
     },
     /// The user's saved passwords: "state" (the save offer's bar and the fill menu's usernames), "save" / "never"
-    /// / "later" (answer the offer), "fill:<username>" (choose it from the fill menu), "list" (what is saved: sites
+    /// / "later" (answer the offer), "fill:<username>" (choose it from the fill menu), "suggest" (its Use a Strong
+    /// Password), "list" (what is saved: sites
     /// and usernames, never a password), "share:on|off" (Settings → Share saved passwords with agents), and the
     /// passwords window: "window:open", "window:close", "window:state", "window:<action>"
     /// (`passwords_window::hook_action`).

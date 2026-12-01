@@ -947,6 +947,7 @@ fn handle(command: Command) -> Reply {
                         "save" => Ok(json!(w.answer_password_offer(A::Save))),
                         "never" => Ok(json!(w.answer_password_offer(A::Never))),
                         "later" => Ok(json!(w.answer_password_offer(A::Later))),
+                        "suggest" => Ok(json!(w.choose_suggest())),
                         other => match other.strip_prefix("fill:") {
                             Some(u) => Ok(json!(w.choose_fill(u))),
                             None => Err(format!("unknown passwords action: {other}")),

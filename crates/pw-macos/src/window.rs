@@ -164,6 +164,8 @@ struct TabEntry {
     /// The user's form input is on the page (fields changed from the page's own values; refreshed with the media
     /// state): the user's tab never sleeps then.
     typed: bool,
+    /// The username a sign-in's first step sent (site, username, when), for its password step.
+    sign_in_username: Option<(String, String, Instant)>,
     /// A video or sound stopped part-way (refreshed with the media state): sleeping would lose its position.
     media_progress: bool,
     /// Muted from the tab menu; re-applied when the page is recreated (restore after suspension).
@@ -225,6 +227,7 @@ impl TabEntry {
             last_auto_retry: None,
             media_playing: false,
             typed: false,
+            sign_in_username: None,
             media_progress: false,
             muted: false,
             killed_for_memory: false,
@@ -5164,8 +5167,29 @@ impl BrowserWindow {
             return;
         };
         match v["kind"].as_str() {
+            // The first step of a sign-in in two: its username, for the password's step (same site, a short while).
+            Some("username") => {
+                let username = v["username"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .trim()
+                    .to_string();
+                if let Some(e) = self.tabs.get_mut(&tab)
+                    && !username.is_empty()
+                {
+                    e.sign_in_username = Some((site.clone(), username, Instant::now()));
+                }
+            }
             Some("sent") => {
-                let username = v["username"].as_str().unwrap_or_default().to_string();
+                let mut username = v["username"].as_str().unwrap_or_default().to_string();
+                if username.is_empty()
+                    && let Some((s, u, at)) =
+                        self.tabs.get(&tab).and_then(|e| e.sign_in_username.clone())
+                    && s == site
+                    && at.elapsed() < SIGN_IN_STEP
+                {
+                    username = u;
+                }
                 let password = v["password"].as_str().unwrap_or_default().to_string();
                 // A private window offers no saving (D-43); saved sign-ins still fill there.
                 if password.is_empty() || crate::passwords::never(&site) || self.config.private {
@@ -5200,14 +5224,19 @@ impl BrowserWindow {
             }
             Some("field") if self.model.active() == Some(tab) => {
                 let users = crate::passwords::for_page(&site);
-                if users.is_empty() {
+                let suggest = v["new"].as_bool().unwrap_or(false);
+                if users.is_empty() && !suggest {
                     return;
                 }
                 let at = (
                     v["x"].as_f64().unwrap_or(0.0),
                     v["y"].as_f64().unwrap_or(0.0),
                 );
-                self.fill_offer = Some(FillOffer { tab, users });
+                self.fill_offer = Some(FillOffer {
+                    tab,
+                    users,
+                    suggest,
+                });
                 // The menu is modal: never with the window borrowed, never in a window nobody looks at.
                 if !crate::app::background_mode() {
                     let me = self.me.clone();
@@ -5216,6 +5245,30 @@ impl BrowserWindow {
             }
             _ => {}
         }
+    }
+
+    /// A strong password into the tab's new-password field (the user picked it from the fill menu). Saving it is
+    /// offered when the form is sent, as for any password.
+    pub fn fill_strong_password(&mut self, tab: TabId) -> bool {
+        let Some(page) = self.page_of(tab) else {
+            return false;
+        };
+        let Some(url) = page.url().filter(|u| pw_core::passwords::secure_page(u)) else {
+            return false;
+        };
+        let host = url
+            .split_once("://")
+            .map(|(_, r)| r.split(['/', '?', '#']).next().unwrap_or_default())
+            .map(|h| h.rsplit_once('@').map_or(h, |(_, h)| h))
+            .unwrap_or_default()
+            .to_string();
+        let Some(password) = pw_core::password_tools::generate() else {
+            return false;
+        };
+        // Never shown to an agent in network data.
+        crate::net::add_secret(&password);
+        page.fill_new_password(&host, &password, |_| {});
+        true
     }
 
     /// Fills the tab's sign-in form with a saved password (the user picked it from the fill menu).
@@ -5396,7 +5449,17 @@ impl BrowserWindow {
         serde_json::json!({
             "bar": (!self.password_bar.view.isHidden()).then(|| self.password_bar.label.stringValue().to_string()),
             "fill": self.fill_offer.as_ref().map(|f| f.users.iter().map(|(_, u)| u.clone()).collect::<Vec<_>>()),
+            "suggest": self.fill_offer.as_ref().is_some_and(|f| f.suggest),
         })
+    }
+
+    #[cfg_attr(not(feature = "test-hooks"), allow(dead_code))] // used by test hooks
+    /// Test hooks: chooses "Use a Strong Password" from the fill menu's last offer.
+    pub fn choose_suggest(&mut self) -> bool {
+        match self.fill_offer.clone() {
+            Some(offer) if offer.suggest => self.fill_strong_password(offer.tab),
+            _ => false,
+        }
     }
 
     #[cfg_attr(not(feature = "test-hooks"), allow(dead_code))] // used by test hooks
@@ -7491,10 +7554,15 @@ struct PasswordOffer {
 }
 
 /// The fill menu's offer: the (site, username) pairs saved for the tab's site.
+/// How long a sign-in's first step's username waits for its password step.
+const SIGN_IN_STEP: std::time::Duration = std::time::Duration::from_secs(600);
+
 #[derive(Clone)]
 struct FillOffer {
     tab: TabId,
     users: Vec<(String, String)>,
+    /// A field for a new password: the menu offers a strong one.
+    suggest: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -7595,6 +7663,20 @@ fn show_fill_menu(me: &Weak<RefCell<BrowserWindow>>, tab: TabId, at: (f64, f64))
         (w.mtm, offer, page)
     };
     let menu = objc2_app_kit::NSMenu::new(mtm);
+    if offer.suggest {
+        let weak = me.clone();
+        menu.addItem(&ui::menu_item(mtm, pw_i18n::PASSWORDS_SUGGEST, move || {
+            let weak = weak.clone();
+            defer(move || {
+                with(&weak, move |w| {
+                    w.fill_strong_password(tab);
+                })
+            });
+        }));
+        if !offer.users.is_empty() {
+            menu.addItem(&objc2_app_kit::NSMenuItem::separatorItem(mtm));
+        }
+    }
     for (site, user) in offer.users {
         let weak = me.clone();
         let title = if user.is_empty() {

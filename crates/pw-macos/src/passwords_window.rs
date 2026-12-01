@@ -469,6 +469,197 @@ fn delete_now(mtm: MainThreadMarker, s: &Saved) {
     }
 }
 
+const IMPORT_W: f64 = 96.0;
+
+thread_local! {
+    /// Test hooks: what the last import did (or why it couldn't).
+    static LAST_IMPORT: RefCell<Option<serde_json::Value>> = const { RefCell::new(None) };
+}
+
+/// Import…: the user picks the exported file.
+fn choose_import(mtm: MainThreadMarker) {
+    let Some(open) = open_window() else { return };
+    let panel = objc2_app_kit::NSOpenPanel::openPanel(mtm);
+    panel.setCanChooseDirectories(false);
+    panel.setAllowsMultipleSelection(false);
+    panel.setMessage(Some(&NSString::from_str(pw_i18n::PASSWORDS_IMPORT_PICK)));
+    let panel_c = panel.clone();
+    let block = block2::RcBlock::new(move |response: objc2_app_kit::NSModalResponse| {
+        if response != objc2_app_kit::NSModalResponseOK {
+            return;
+        }
+        let Some(path) = panel_c
+            .URL()
+            .and_then(|u| u.path())
+            .map(|p| std::path::PathBuf::from(p.to_string()))
+        else {
+            return;
+        };
+        crate::window::defer(move || read_import(mtm, path, true));
+    });
+    panel.beginSheetModalForWindow_completionHandler(&open.window, &block);
+}
+
+/// Reads the file off the main thread; `ask`: the user confirms what will be added (test hooks don't ask).
+fn read_import(mtm: MainThreadMarker, path: std::path::PathBuf, ask: bool) {
+    let p = path.clone();
+    crate::passwords::off_main(
+        false,
+        move || {
+            // io-ok: off the main thread (off_main's worker), the file the user picked
+            std::fs::read(&p)
+                .map_err(|e| e.to_string())
+                .and_then(|b| String::from_utf8(b).map_err(|_| "not a text file".to_string()))
+                .and_then(|t| pw_core::password_tools::read_csv(&t))
+        },
+        move |read| match read {
+            Err(why) => tell_import(
+                mtm,
+                &pw_i18n::fill(pw_i18n::PASSWORDS_IMPORT_UNREADABLE, &[("reason", &why)]),
+                None,
+                None,
+            ),
+            Ok(found) if found.passwords.is_empty() => {
+                tell_import(mtm, pw_i18n::PASSWORDS_IMPORT_NONE, None, None)
+            }
+            Ok(found) if ask && std::env::var_os("PUROWSER_NO_DIALOGS").is_none() => {
+                confirm_import(mtm, path, found)
+            }
+            Ok(found) => import_now(mtm, path, found),
+        },
+    );
+}
+
+fn confirm_import(
+    mtm: MainThreadMarker,
+    path: std::path::PathBuf,
+    found: pw_core::password_tools::Import,
+) {
+    let Some(open) = open_window() else { return };
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let alert = objc2_app_kit::NSAlert::new(mtm);
+    alert.setMessageText(&NSString::from_str(&pw_i18n::fill(
+        pw_i18n::PASSWORDS_IMPORT_CONFIRM,
+        &[
+            ("count", &found.passwords.len().to_string()),
+            ("file", &name),
+        ],
+    )));
+    let mut info = pw_i18n::PASSWORDS_IMPORT_CONFIRM_INFO.to_string();
+    if found.skipped > 0 {
+        info.push(' ');
+        info.push_str(&pw_i18n::fill(
+            pw_i18n::PASSWORDS_IMPORT_SKIPPED,
+            &[("count", &found.skipped.to_string())],
+        ));
+    }
+    alert.setInformativeText(&NSString::from_str(&info));
+    alert.addButtonWithTitle(&NSString::from_str(pw_i18n::PASSWORDS_IMPORT_GO));
+    alert.addButtonWithTitle(&NSString::from_str(pw_i18n::DIALOG_CANCEL));
+    let found = RefCell::new(Some(found));
+    let block = block2::RcBlock::new(move |response: objc2_app_kit::NSModalResponse| {
+        if response != objc2_app_kit::NSAlertFirstButtonReturn {
+            return;
+        }
+        if let Some(found) = found.borrow_mut().take() {
+            let path = path.clone();
+            crate::window::defer(move || import_now(mtm, path, found));
+        }
+    });
+    alert.beginSheetModalForWindow_completionHandler(&open.window, Some(&block));
+}
+
+fn import_now(
+    mtm: MainThreadMarker,
+    path: std::path::PathBuf,
+    found: pw_core::password_tools::Import,
+) {
+    let skipped = found.skipped;
+    crate::passwords::import_then(found.passwords, move |done| {
+        if let Some(open) = open_window() {
+            refresh(mtm, &open);
+        }
+        match done {
+            Ok(r) => {
+                LAST_IMPORT.with(|l| {
+                    *l.borrow_mut() = Some(
+                        serde_json::json!({ "added": r.added, "kept": r.kept, "skipped": skipped }),
+                    )
+                });
+                let mut text = pw_i18n::fill(
+                    pw_i18n::PASSWORDS_IMPORT_DONE,
+                    &[("added", &r.added.to_string())],
+                );
+                if r.kept > 0 {
+                    text.push(' ');
+                    text.push_str(&pw_i18n::fill(
+                        pw_i18n::PASSWORDS_IMPORT_KEPT,
+                        &[("count", &r.kept.to_string())],
+                    ));
+                }
+                tell_import(
+                    mtm,
+                    &text,
+                    Some(pw_i18n::PASSWORDS_IMPORT_TRASH_INFO),
+                    Some(path),
+                );
+            }
+            Err(f) => tell_import(
+                mtm,
+                &pw_i18n::fill(
+                    pw_i18n::PASSWORDS_IMPORT_FAILED,
+                    &[("reason", f.failure.reason())],
+                ),
+                None,
+                None,
+            ),
+        }
+    });
+}
+
+/// Says how it went; after an import, offers to move the file (passwords in plain text) to the Trash.
+fn tell_import(
+    mtm: MainThreadMarker,
+    text: &str,
+    info: Option<&str>,
+    trash: Option<std::path::PathBuf>,
+) {
+    if trash.is_none() {
+        LAST_IMPORT.with(|l| *l.borrow_mut() = Some(serde_json::json!({ "error": text })));
+    }
+    let Some(open) = open_window() else { return };
+    if std::env::var_os("PUROWSER_NO_DIALOGS").is_some() {
+        return;
+    }
+    let alert = objc2_app_kit::NSAlert::new(mtm);
+    alert.setMessageText(&NSString::from_str(text));
+    if let Some(info) = info {
+        alert.setInformativeText(&NSString::from_str(info));
+    }
+    if trash.is_some() {
+        alert.addButtonWithTitle(&NSString::from_str(pw_i18n::PASSWORDS_IMPORT_TRASH));
+        alert.addButtonWithTitle(&NSString::from_str(pw_i18n::PASSWORDS_IMPORT_KEEP_FILE));
+    } else {
+        alert.addButtonWithTitle(&NSString::from_str(pw_i18n::PASSWORDS_OK));
+    }
+    let block = block2::RcBlock::new(move |response: objc2_app_kit::NSModalResponse| {
+        if response != objc2_app_kit::NSAlertFirstButtonReturn {
+            return;
+        }
+        if let Some(path) = &trash {
+            let url = objc2_foundation::NSURL::fileURLWithPath(&NSString::from_str(
+                &path.to_string_lossy(),
+            ));
+            let _ = objc2_foundation::NSFileManager::defaultManager()
+                .trashItemAtURL_resultingItemURL_error(&url, None);
+        }
+    });
+    alert.beginSheetModalForWindow_completionHandler(&open.window, Some(&block));
+}
+
 fn build(mtm: MainThreadMarker) -> Open {
     let window = unsafe {
         NSWindow::initWithContentRect_styleMask_backing_defer(
@@ -493,8 +684,27 @@ fn build(mtm: MainThreadMarker) -> Open {
     let search = NSSearchField::new(mtm);
     search.setPlaceholderString(Some(&NSString::from_str(pw_i18n::PASSWORDS_SEARCH)));
     search.setSendsSearchStringImmediately(true);
-    search.setFrame(ui::rect(PAD, 16.0, WIDTH - 2.0 * PAD, 26.0));
+    search.setFrame(ui::rect(
+        PAD,
+        16.0,
+        WIDTH - 2.0 * PAD - IMPORT_W - 8.0,
+        26.0,
+    ));
     search.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable);
+    // Import…: passwords exported from another browser or password manager (CSV).
+    let import_target = Target::new(mtm, move || choose_import(mtm));
+    let import = unsafe {
+        NSButton::buttonWithTitle_target_action(
+            &NSString::from_str(pw_i18n::PASSWORDS_IMPORT),
+            Some(&import_target),
+            Some(Target::selector()),
+            mtm,
+        )
+    };
+    import.setFrame(ui::rect(WIDTH - PAD - IMPORT_W, 14.0, IMPORT_W, 30.0));
+    import.setAutoresizingMask(NSAutoresizingMaskOptions::ViewMinXMargin);
+    fixed.push(import_target);
+    root.addSubview(&import);
     let search_target = Target::new(mtm, move || {
         if let Some(open) = open_window() {
             refresh(mtm, &open);
@@ -583,6 +793,7 @@ pub fn hook_state() -> serde_json::Value {
                 "unread": unread,
                 "copy_titles": copy_titles,
                 "copied_chars": copied,
+                "import": LAST_IMPORT.with(|l| l.borrow().clone()),
             })
         }
     }
@@ -637,6 +848,11 @@ pub fn hook_action(mtm: MainThreadMarker, action: &str) -> bool {
     }
     if action == "lock" {
         open.unlocked_until.set(0.0);
+        return true;
+    }
+    if let Some(path) = action.strip_prefix("import:") {
+        LAST_IMPORT.with(|l| *l.borrow_mut() = None);
+        read_import(mtm, std::path::PathBuf::from(path), false);
         return true;
     }
     false

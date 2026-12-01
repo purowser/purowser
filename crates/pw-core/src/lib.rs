@@ -8,6 +8,7 @@ pub mod history;
 pub mod input;
 pub mod origins;
 pub mod page_text;
+pub mod password_tools;
 pub mod passwords;
 pub mod profile;
 pub mod sealed;

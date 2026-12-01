@@ -1165,6 +1165,35 @@ fn serve(stream: TcpStream, log: &Mutex<Vec<String>>, net: &Mutex<Vec<String>>) 
         // instrumentation and writes it to #out as JSON; comparing it across modes shows what gives a mode away.
         "/detect" => (200, page("Detector", DETECTOR)),
         // IT-242: a sign-in form, passed only with the saved password.
+        // IT-381: a sign-up form (a new password and again), and a sign-in in two steps.
+        "/signup" => (
+            200,
+            page(
+                "Sign up",
+                r#"<form id=f onsubmit="event.preventDefault(); document.getElementById('out').textContent = 'created'">
+                   <label>Username <input id=u autocomplete=username></label>
+                   <label>Password <input id=pw type=password autocomplete=new-password></label>
+                   <label>Again <input id=pw2 type=password></label>
+                   <button id=go>Create account</button></form><p id=out></p>"#,
+            ),
+        ),
+        "/step1" => (
+            200,
+            page(
+                "Sign in",
+                r#"<form action=/step2 method=get><label>Email <input id=e type=email name=email></label>
+                   <button id=next>Next</button></form>"#,
+            ),
+        ),
+        "/step2" => (
+            200,
+            page(
+                "Sign in",
+                r#"<form onsubmit="event.preventDefault(); document.getElementById('out').textContent = 'in'">
+                   <label>Password <input id=pw type=password autocomplete=current-password></label>
+                   <button id=go>Sign in</button></form><p id=out></p>"#,
+            ),
+        ),
         "/login" => (
             200,
             page(

@@ -19755,6 +19755,178 @@ fn it380_page_context_menu() {
     app.quit();
 }
 
+/// IT-381: passwords beyond the save offer. A new-password field offers a strong password, which goes into it and
+/// its "again" field, and is offered for saving when the form is sent. A sign-in in two steps (the email first, the
+/// password on the next page) is saved under that email. Passwords exported as CSV are imported (sealed, never in
+/// plain text in the profile); one already saved is kept, and rows without a web address are left out.
+#[test]
+#[ignore]
+fn it381_password_suggest_steps_and_import() {
+    use serde_json::json;
+    let fx = Fixtures::start();
+    let mut app = App::launch(&["--control", &fx.url("/signup")]);
+    app.wait(None, "finished", 0);
+    let center = |app: &mut App, id: &str| -> (f64, f64) {
+        let at = app.eval(&format!(
+            "(() => {{ const r = document.getElementById('{id}').getBoundingClientRect(); \
+             return (r.left + r.width / 2) + ',' + (r.top + r.height / 2); }})()"
+        ));
+        let (x, y) = at.split_once(',').expect("a point");
+        (x.parse().unwrap(), y.parse().unwrap())
+    };
+    let pw = |app: &mut App, action: &str| {
+        app.call(Command::Passwords {
+            action: action.into(),
+        })
+    };
+    let wait_bar = |app: &mut App| -> Option<String> {
+        for _ in 0..50 {
+            let bar = app.call(Command::Passwords {
+                action: "state".into(),
+            })["bar"]
+                .as_str()
+                .map(str::to_string);
+            if bar.is_some() {
+                return bar;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        None
+    };
+    app.call(Command::Key {
+        key: "\u{1b}".into(),
+        modifiers: String::new(),
+        key_code: Some(53),
+    });
+
+    // A strong password for a new-password field.
+    app.eval("document.getElementById('u').value = 'ann'; 1");
+    let (x, y) = center(&mut app, "pw");
+    app.call(Command::AppClick { x, y });
+    let mut offered = false;
+    for _ in 0..30 {
+        if pw(&mut app, "state")["suggest"] == true {
+            offered = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert!(offered, "{}", pw(&mut app, "state"));
+    assert_eq!(pw(&mut app, "suggest"), json!(true));
+    let mut both = String::new();
+    for _ in 0..30 {
+        both = app.eval(
+            "document.getElementById('pw').value + ' ' + document.getElementById('pw2').value",
+        );
+        if both.len() > 2 {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let (a, b) = both.split_once(' ').unwrap();
+    assert_eq!(a, b, "the password and its again field match");
+    assert_eq!(a.len(), 23, "four groups of five: {a}");
+    assert!(a.chars().filter(|c| *c == '-').count() == 3, "{a}");
+    let (gx, gy) = center(&mut app, "go");
+    app.call(Command::AppClick { x: gx, y: gy });
+    assert_eq!(
+        wait_bar(&mut app).as_deref(),
+        Some("Save the password for ann on 127.0.0.1?")
+    );
+    pw(&mut app, "later");
+
+    // A sign-in in two steps: saved under the email the first step sent.
+    app.call(Command::Navigate {
+        text: fx.url("/step1"),
+    });
+    app.until("step 1", |s| {
+        s["windows"][0]["tabs"][0]["title"] == "Sign in"
+    });
+    app.eval("document.getElementById('e').value = 'bo@example.com'; 1");
+    let (nx, ny) = center(&mut app, "next");
+    app.call(Command::AppClick { x: nx, y: ny });
+    app.until("step 2", |s| {
+        s["windows"][0]["tabs"][0]["url"]
+            .as_str()
+            .is_some_and(|u| u.contains("/step2"))
+    });
+    std::thread::sleep(Duration::from_millis(300));
+    app.eval("document.getElementById('pw').value = 'two-step-pw'; 1");
+    let (sx, sy) = center(&mut app, "go");
+    app.call(Command::AppClick { x: sx, y: sy });
+    assert_eq!(
+        wait_bar(&mut app).as_deref(),
+        Some("Save the password for bo@example.com on 127.0.0.1?")
+    );
+    pw(&mut app, "save");
+    let mut list = Value::Null;
+    for _ in 0..50 {
+        list = pw(&mut app, "list");
+        if list.as_array().is_some_and(|l| !l.is_empty()) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert_eq!(
+        list,
+        json!([{"site": "127.0.0.1", "username": "bo@example.com"}])
+    );
+
+    // Import: a CSV export with a header, quoting, an app's row and a row already saved.
+    let dir = tempfile::tempdir().unwrap();
+    let csv = dir.path().join("export.csv");
+    std::fs::write(
+        &csv,
+        "name,url,username,password\r\n\
+         Mail,https://mail.example.com/login,cy,IMPORT_CANARY_1\r\n\
+         Bank,https://www.bank.example/,\"d,e\",\"IMPORT_CANARY_\"\"2\"\r\n\
+         App,android://com.example.app,eve,x\r\n\
+         Here,http://127.0.0.1/,bo@example.com,other\r\n",
+    )
+    .unwrap();
+    pw(&mut app, "window:open");
+    pw(&mut app, &format!("window:import:{}", csv.display()));
+    let mut done = Value::Null;
+    for _ in 0..50 {
+        done = pw(&mut app, "window:state")["import"].clone();
+        if !done.is_null() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert_eq!(done, json!({"added": 2, "kept": 1, "skipped": 1}));
+    let list = pw(&mut app, "list");
+    for (site, user) in [
+        ("mail.example.com", "cy"),
+        ("bank.example", "d,e"),
+        ("127.0.0.1", "bo@example.com"),
+    ] {
+        assert!(
+            list.as_array()
+                .unwrap()
+                .contains(&json!({"site": site, "username": user})),
+            "{site} {user} in {list}"
+        );
+    }
+    let index = std::fs::read_to_string(app.profile().join("passwords.json")).unwrap();
+    assert!(
+        !index.contains("IMPORT_CANARY"),
+        "imported passwords are sealed"
+    );
+    // The same file again: nothing new.
+    pw(&mut app, &format!("window:import:{}", csv.display()));
+    let mut again = Value::Null;
+    for _ in 0..50 {
+        again = pw(&mut app, "window:state")["import"].clone();
+        if !again.is_null() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert_eq!(again, json!({"added": 0, "kept": 3, "skipped": 1}));
+    app.quit();
+}
+
 /// IT-335: a page that stops answering (its process paused, as macOS does to a suspended app) is noticed when the
 /// user acts on it: the bar says it isn't responding, and goes by itself when the page answers again. Restart
 /// Page ends its process and loads it again. Nothing pings while all is well.
