@@ -307,6 +307,10 @@ define_class!(
                 open_window(mtm, url.as_deref());
             }
             show_session_notice(mtm);
+            // Links another app sent while launching (Purowser as the default browser).
+            for url in PENDING_URLS.with(|p| std::mem::take(&mut *p.borrow_mut())) {
+                open_from_elsewhere(mtm, &url);
+            }
             crate::memory::install();
             crate::persist::install();
             quit_on_sigterm();
@@ -334,6 +338,32 @@ define_class!(
         #[unsafe(method(applicationShouldTerminateAfterLastWindowClosed:))]
         fn should_terminate_after_last_window(&self, _app: &NSApplication) -> bool {
             false
+        }
+
+        /// A link or web page from another app (Purowser as the default browser, or Open With): a new tab of the
+        /// front normal window. Before the first window exists, kept until it does.
+        #[unsafe(method(application:openURLs:))]
+        fn open_urls(
+            &self,
+            _app: &NSApplication,
+            urls: &objc2_foundation::NSArray<objc2_foundation::NSURL>,
+        ) {
+            let list: Vec<String> = urls
+                .iter()
+                .filter_map(|u| u.absoluteString().map(|s| s.to_string()))
+                .filter(|u| {
+                    u.starts_with("http://")
+                        || u.starts_with("https://")
+                        || u.starts_with("file://")
+                })
+                .collect();
+            if !launched() {
+                PENDING_URLS.with(|p| p.borrow_mut().extend(list));
+                return;
+            }
+            for url in list {
+                open_from_elsewhere(self.mtm(), &url);
+            }
         }
 
         /// Clicking the Dock icon with no open windows opens a new one.
@@ -480,6 +510,47 @@ pub fn launched() -> bool {
 
 pub fn open_window(mtm: MainThreadMarker, url: Option<&str>) {
     open_window_of_kind(mtm, url, false);
+}
+
+thread_local! {
+    /// Links another app sent before the first window existed.
+    static PENDING_URLS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+}
+
+/// A link from another app: a new tab, shown, in the front normal window (never a private one); a new window when
+/// there is none.
+fn open_from_elsewhere(mtm: MainThreadMarker, url: &str) {
+    let window = key_window(mtm)
+        .filter(|w| w.try_borrow().is_ok_and(|w| !w.is_private()))
+        .or_else(|| {
+            with_state(|s| {
+                s.windows
+                    .iter()
+                    .find(|w| w.try_borrow().is_ok_and(|w| !w.is_private()))
+                    .cloned()
+            })
+            .flatten()
+        });
+    match window {
+        Some(w) => {
+            if let Ok(mut w) = w.try_borrow_mut() {
+                if let Some(path) = url.strip_prefix("file://") {
+                    let path = objc2_foundation::NSString::from_str(path);
+                    let path = path
+                        .stringByRemovingPercentEncoding()
+                        .map(|p| p.to_string());
+                    if let Some(p) = path {
+                        w.open_file(std::path::Path::new(&p));
+                    }
+                } else {
+                    w.open_tab(pw_core::tabs::Owner::Human, Some(url), true);
+                }
+                w.ns_window().makeKeyAndOrderFront(None);
+            }
+        }
+        None => open_window(mtm, Some(url)),
+    }
+    NSApplication::sharedApplication(mtm).activate();
 }
 
 /// Whether an NSWindow is a private browser window.

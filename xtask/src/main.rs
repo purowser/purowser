@@ -233,6 +233,36 @@ const DIST_ENTITLEMENTS: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 </dict></plist>
 "#;
 
+/// Where the provisioning profile from the developer account goes (`PUROWSER_PROVISIONING_PROFILE` names another). With
+/// it, the app carries the passkeys entitlement for web browsers; without it, none (the entitlement without its
+/// profile stops the app from launching).
+const PROFILE_PATH: &str = "signing/Purowser.provisionprofile";
+const PASSKEYS_ENTITLEMENT: &str = "com.apple.developer.web-browser.public-key-credential";
+
+/// The provisioning profile to embed, if there is one; refused if it doesn't grant the passkeys entitlement.
+fn provisioning_profile() -> Result<Option<PathBuf>, String> {
+    let path = std::env::var("PUROWSER_PROVISIONING_PROFILE")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| root().join(PROFILE_PATH));
+    if !path.exists() {
+        return Ok(None);
+    }
+    let decoded = tool("security", &["cms", "-D", "-i", &path.to_string_lossy()])?;
+    if !decoded.contains(PASSKEYS_ENTITLEMENT) {
+        return Err(format!(
+            "{} doesn't grant {PASSKEYS_ENTITLEMENT}: make the profile from the App ID that has the capability",
+            path.display()
+        ));
+    }
+    Ok(Some(path))
+}
+
+/// The team ID from a Developer ID identity's name ("Developer ID Application: Name (TEAMID)").
+fn team_id(identity: &str) -> Option<String> {
+    let id = identity.rsplit_once('(')?.1.strip_suffix(')')?;
+    (!id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric())).then(|| id.to_string())
+}
+
 /// The notarization credentials' name in the keychain (`xcrun notarytool store-credentials purowser-notary`).
 const NOTARY_PROFILE: &str = "purowser-notary";
 
@@ -285,7 +315,26 @@ fn dist(local: bool) -> Result<(), String> {
     let app = bundle(true, false)?;
     let release = app.parent().ok_or("no release folder")?.to_path_buf();
     let ent = release.join("purowser-dist.entitlements");
-    std::fs::write(&ent, DIST_ENTITLEMENTS).map_err(|e| e.to_string())?;
+    // Passkeys: the profile goes inside the app, and its entitlements with the team's identifiers join ours.
+    let profile = if local { None } else { provisioning_profile()? };
+    let entitlements = match &profile {
+        None => DIST_ENTITLEMENTS.to_string(),
+        Some(path) => {
+            let team = team_id(&identity).ok_or("no team ID in the signing identity's name")?;
+            std::fs::copy(path, app.join("Contents/embedded.provisionprofile"))
+                .map_err(|e| e.to_string())?;
+            println!("embedded {} (passkeys)", path.display());
+            DIST_ENTITLEMENTS.replace(
+                "</dict></plist>",
+                &format!(
+                    "<key>com.apple.application-identifier</key><string>{team}.{BUNDLE_ID}</string>\n\
+                     <key>com.apple.developer.team-identifier</key><string>{team}</string>\n\
+                     <key>{PASSKEYS_ENTITLEMENT}</key><true/>\n</dict></plist>"
+                ),
+            )
+        }
+    };
+    std::fs::write(&ent, entitlements).map_err(|e| e.to_string())?;
     let ent = ent.to_string_lossy().into_owned();
     let sign = |path: &Path, entitlements: Option<&str>| -> Result<(), String> {
         let path = path.to_string_lossy();
@@ -683,6 +732,24 @@ fn info_plist() -> String {
     <dict>
         <key>NSAllowsArbitraryLoadsInWebContent</key><true/>
     </dict>
+    <key>CFBundleURLTypes</key>
+    <array>
+        <dict>
+            <key>CFBundleURLName</key><string>Web site URL</string>
+            <key>CFBundleURLSchemes</key><array><string>http</string><string>https</string></array>
+            <key>CFBundleTypeRole</key><string>Viewer</string>
+        </dict>
+    </array>
+    <key>CFBundleDocumentTypes</key>
+    <array>
+        <dict>
+            <key>CFBundleTypeName</key><string>Web page</string>
+            <key>CFBundleTypeRole</key><string>Viewer</string>
+            <key>LSHandlerRank</key><string>Alternate</string>
+            <key>LSItemContentTypes</key>
+            <array><string>public.html</string><string>public.xhtml</string><string>com.apple.webarchive</string></array>
+        </dict>
+    </array>
 </dict>
 </plist>
 "#
