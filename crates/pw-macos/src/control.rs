@@ -3378,12 +3378,7 @@ fn page_open(agent: &AgentId, p: m::PageOpenParams) -> Rpc<m::PageInfo> {
         return Err(bad_sleep_after());
     }
     let url = match p.url.as_deref() {
-        Some(u) => Some(
-            pw_core::input::resolve(u, pw_core::input::DEFAULT_SEARCH)
-                .ok_or_else(|| RpcError::new(ErrorKind::InvalidRequest, "not a URL"))?
-                .url()
-                .to_string(),
-        ),
+        Some(u) => Some(agent_url(u)?),
         None => Some("about:blank".to_string()),
     };
     if p.reuse
@@ -3838,13 +3833,28 @@ fn page_close(agent: &AgentId, p: m::PageRef) -> Rpc<m::Empty> {
     })
 }
 
+/// An agent's address as the browser loads it. A `javascript:` one would run code in the page: refused, where it
+/// became a web search for its text (an agent took the search page for its answer).
+fn agent_url(u: &str) -> Rpc<String> {
+    if u.trim_start()
+        .to_ascii_lowercase()
+        .starts_with("javascript:")
+    {
+        return Err(RpcError::new(
+            ErrorKind::InvalidRequest,
+            "a javascript: address runs code in the page: use run_script, or the page's own controls",
+        ));
+    }
+    Ok(pw_core::input::resolve(u, pw_core::input::DEFAULT_SEARCH)
+        .ok_or_else(|| RpcError::new(ErrorKind::InvalidRequest, "not a URL"))?
+        .url()
+        .to_string())
+}
+
 fn page_navigate(agent: &AgentId, p: m::PageNavigateParams) -> Rpc<m::NavResult> {
     not_taken_over(agent, &p.page)?;
     check_state(agent, &p.page, p.meta.expect_state.as_ref())?;
-    let url = pw_core::input::resolve(&p.url, pw_core::input::DEFAULT_SEARCH)
-        .ok_or_else(|| RpcError::new(ErrorKind::InvalidRequest, "not a URL"))?
-        .url()
-        .to_string();
+    let url = agent_url(&p.url)?;
     sent_to(agent, &p.page, &url);
     load_url(agent, &p.page, &url)?;
     let readiness = settle_load(agent, &p.page, &url)?;

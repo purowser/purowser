@@ -19386,6 +19386,112 @@ fn it377_workflows_window() {
     app.quit();
 }
 
+/// IT-378: the address field follows the shown tab's page when it changes on its own (an agent navigating its tab
+/// the user watches, a site changing its address), also while the field has the focus with nothing typed in it.
+/// (Focused, it kept the old address: an agent's navigations didn't show.)
+#[test]
+#[ignore]
+fn it378_address_follows_the_page() {
+    use serde_json::json;
+    let fx = Fixtures::start();
+    let mut app = App::launch(&["--control", &fx.url("/page?title=Human")]);
+    app.wait(None, "finished", 0);
+    let mut a = Agent::connect(app.profile());
+    a.ok("hello", json!({"protocol": "0.1", "token": "nav"}));
+    let p = a.ok("page.open", json!({"url": fx.url("/page?title=One")}))["page"].clone();
+    let tab = app.state()["windows"][0]["tabs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["owner"] == "agent:nav")
+        .unwrap()["id"]
+        .as_u64()
+        .unwrap();
+    app.call(Command::SelectTab { tab });
+    let address = |app: &mut App| {
+        app.state()["windows"][0]["address"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string()
+    };
+    app.until("the agent's page shown", |s| {
+        s["windows"][0]["address"]
+            .as_str()
+            .is_some_and(|a| a.ends_with("title=One"))
+    });
+    // The field focused, nothing typed.
+    let st = app.state();
+    let num = |v: &Value, i: usize| v.as_array().unwrap()[i].as_f64().unwrap();
+    let field = st["windows"][0]["layout"]["address"].clone();
+    let content = st["windows"][0]["layout"]["content"].clone();
+    let click = |app: &mut App, x: f64, y: f64| {
+        app.call(Command::WindowClick {
+            x,
+            y,
+            clicks: None,
+            drag_to_y: None,
+            window: None,
+            drag_to: None,
+            hold_ms: Some(90),
+        });
+    };
+    click(
+        &mut app,
+        num(&content, 0) + num(&content, 2) / 2.0,
+        num(&content, 1) + num(&content, 3) - 40.0,
+    );
+    std::thread::sleep(Duration::from_millis(300));
+    click(
+        &mut app,
+        num(&field, 0) + num(&field, 2) - 40.0,
+        num(&field, 1) + num(&field, 3) / 2.0,
+    );
+    app.until("the field focused", |s| {
+        s["windows"][0]["address_editing"] == true
+    });
+    a.ok(
+        "page.navigate",
+        json!({"page": p, "url": fx.url("/page?title=Two")}),
+    );
+    app.until("the new address, the field still focused", |s| {
+        s["windows"][0]["address"]
+            .as_str()
+            .is_some_and(|a| a.ends_with("title=Two"))
+    });
+    // A site changing its own address (a single-page site).
+    app.call(Command::Eval {
+        tab: Some(tab),
+        js: "history.pushState({}, '', '/page?title=Three'); 1".into(),
+    });
+    app.until("the site's new address", |s| {
+        s["windows"][0]["address"]
+            .as_str()
+            .is_some_and(|a| a.ends_with("title=Three"))
+    });
+    let _ = address(&mut app);
+    // A javascript: address from an agent is refused (it became a web search for its text).
+    assert_eq!(
+        a.call(
+            "page.navigate",
+            json!({"page": p, "url": "javascript:void(document.title='x')"})
+        ),
+        Err("invalid_request".into())
+    );
+    assert!(
+        a.last_error["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("run_script"),
+        "{}",
+        a.last_error
+    );
+    assert_eq!(
+        a.call("page.open", json!({"url": "JavaScript:alert(1)"})),
+        Err("invalid_request".into())
+    );
+    app.quit();
+}
+
 /// IT-335: a page that stops answering (its process paused, as macOS does to a suspended app) is noticed when the
 /// user acts on it: the bar says it isn't responding, and goes by itself when the page answers again. Restart
 /// Page ends its process and loads it again. Nothing pings while all is well.

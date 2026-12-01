@@ -350,9 +350,21 @@ impl AddressBar {
 
     /// Shows the page's URL (unless the user is editing) and the security icon.
     pub fn show(&self, url: &str, secure: Option<bool>) {
+        let changed = *self.shown.borrow() != url;
         *self.shown.borrow_mut() = url.to_string();
-        if !self.editing.get() && self.field.currentEditor().is_none() {
-            self.field.setAttributedStringValue(&display_url(url));
+        // What the user typed is kept. A field that only has the focus (clicked, or a new tab's) follows the page:
+        // it kept the old address while an agent navigated the tab the user watched. Still all selected, so typing
+        // replaces it.
+        if !self.editing.get() {
+            match self.field.currentEditor() {
+                None => self.field.setAttributedStringValue(&display_url(url)),
+                Some(editor) if changed => {
+                    self.field.setStringValue(&NSString::from_str(url));
+                    editor.setString(&NSString::from_str(url));
+                    unsafe { editor.selectAll(None) };
+                }
+                Some(_) => {}
+            }
         }
         if self.secure.get() != secure {
             self.secure.set(secure);
