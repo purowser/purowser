@@ -1594,6 +1594,22 @@ pub fn run() -> ExitCode {
         let key_refs: Vec<&NSString> = keys.iter().map(|k| &**k).collect();
         let dict = objc2_foundation::NSDictionary::from_slices(&key_refs, &values);
         unsafe { defaults.registerDefaults(&dict) };
+        // The Web Inspector opens docked to the right of the page, not in a window of its own. Registered defaults:
+        // once the user docks it elsewhere or detaches it, WebKit keeps their choice.
+        let yes = objc2_foundation::NSNumber::new_bool(true);
+        let right = objc2_foundation::NSNumber::new_i32(1);
+        let starts =
+            NSString::from_str("__WebInspectorPageGroupLevel1__.WebKit2InspectorStartsAttached");
+        let side =
+            NSString::from_str("__WebInspectorPageGroupLevel1__.WebKit2InspectorAttachmentSide");
+        let inspector = objc2_foundation::NSDictionary::from_slices(
+            &[&*starts, &*side],
+            &[
+                &*yes as &objc2::runtime::AnyObject,
+                &*right as &objc2::runtime::AnyObject,
+            ],
+        );
+        unsafe { defaults.registerDefaults(&inspector) };
     }
 
     // Rule: setup before app.run runs inside an autorelease pool.

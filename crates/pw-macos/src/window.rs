@@ -4349,6 +4349,13 @@ impl BrowserWindow {
         self.active_page().is_some_and(|p| p.is_inspectable())
     }
 
+    /// The shown page's Web Inspector: (shown, docked) (test hooks).
+    #[cfg_attr(not(feature = "test-hooks"), allow(dead_code))]
+    pub fn active_inspector(&self) -> (bool, Option<bool>) {
+        self.active_page()
+            .map_or((false, None), |p| p.inspector_state())
+    }
+
     /// The shown page as a print job: paginated to the paper's width (WebKit's print operation, whose view needs the
     /// web view's size or it prints blank); saved to `save_to` as a PDF instead of printed when given.
     fn print_operation(

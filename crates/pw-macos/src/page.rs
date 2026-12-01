@@ -919,6 +919,36 @@ impl Page {
     }
 
     /// Opens the Web Inspector for this page (WebKit's `_inspector`, where it exists).
+    /// The Web Inspector: (shown, docked in the window; `None` where WebKit doesn't say) (test hooks).
+    #[cfg_attr(not(feature = "test-hooks"), allow(dead_code))]
+    pub fn inspector_state(&self) -> (bool, Option<bool>) {
+        let has: bool =
+            unsafe { msg_send![&*self.webview, respondsToSelector: objc2::sel!(_inspector)] };
+        if !has {
+            return (false, None);
+        }
+        let inspector: *mut AnyObject = unsafe { msg_send![&*self.webview, _inspector] };
+        let Some(i) = (unsafe { inspector.as_ref() }) else {
+            return (false, None);
+        };
+        let ask = |sel: objc2::runtime::Sel| -> Option<bool> {
+            let responds: bool = unsafe { msg_send![i, respondsToSelector: sel] };
+            if !responds {
+                return None;
+            }
+            let get: unsafe extern "C" fn(
+                *const AnyObject,
+                objc2::runtime::Sel,
+            ) -> objc2::runtime::Bool =
+                unsafe { std::mem::transmute(objc2::ffi::objc_msgSend as *const ()) };
+            Some(unsafe { get(i, sel) }.as_bool())
+        };
+        (
+            ask(objc2::sel!(isVisible)).unwrap_or(false),
+            ask(objc2::sel!(isAttached)),
+        )
+    }
+
     pub fn show_inspector(&self) {
         let has: bool =
             unsafe { msg_send![&*self.webview, respondsToSelector: objc2::sel!(_inspector)] };

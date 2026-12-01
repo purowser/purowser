@@ -8261,6 +8261,25 @@ fn it322_view_source_and_web_inspector() {
         (&st["allowed"], &st["inspectable"]),
         (&true.into(), &true.into())
     );
+    // Shown, it opens docked in the window (to the right of the page), not in a window of its own (WebKit doesn't
+    // say whether it is docked: no other window may show).
+    dev(&mut app, "show");
+    let mut st = Value::Null;
+    for _ in 0..50 {
+        st = dev(&mut app, "state");
+        if st["inspector"]["shown"] == true {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert_eq!(st["inspector"]["shown"], true, "{st}");
+    std::thread::sleep(Duration::from_millis(500));
+    let st = dev(&mut app, "state");
+    assert_eq!(
+        st["visible_windows"].as_array().map(Vec::len),
+        Some(1),
+        "only the browser window shows: {st}"
+    );
     let profile = app.quit_keep_profile();
     let settings = std::fs::read_to_string(profile.path().join("settings.json")).unwrap();
     assert!(settings.contains("\"web_inspector\": true"), "{settings}");

@@ -828,9 +828,16 @@ fn handle(command: Command) -> Reply {
                 crate::app::set_web_inspector(action == "allow:on");
                 Ok(Value::Null)
             }
+            "show" => {
+                w.show_web_inspector();
+                Ok(Value::Null)
+            }
             "state" => Ok(json!({
                 "allowed": crate::app::web_inspector_allowed(),
                 "inspectable": w.active_inspectable(),
+                "inspector": { "shown": w.active_inspector().0, "docked": w.active_inspector().1 },
+                "visible_windows": objc2_app_kit::NSApplication::sharedApplication(objc2::MainThreadMarker::new().expect("main"))
+                    .windows().iter().filter(|x| x.isVisible()).map(|x| x.title().to_string()).collect::<Vec<_>>(),
             })),
             other => Err(format!("unknown developer action: {other}")),
         }),
