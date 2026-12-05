@@ -5401,8 +5401,9 @@ struct Located {
     desc: Option<Desc>,
 }
 
-/// Where a target is, for the pointer (`locate` or `locateMarked` in control.js): a point in the element's middle
-/// half, another each time, as a hand lands (the exact middle at the `instant` pace). A target outside the viewport comes
+/// Where a target is, for the pointer (`locate` or `locateMarked` in control.js): the element's middle, a few
+/// pixels off it and another point each time, as a hand lands (the exact middle at the `instant` pace, and always
+/// for an element that reads where it was pressed). A target outside the viewport comes
 /// into it as under a hand: the wheel turns over the page until it has scrolled there (`bringPlan`), and the target
 /// is asked for again. Where the wheel isn't the way (a frame, a box that scrolls on its own, a page that didn't
 /// follow), the page scrolls to it from script, as before.
@@ -8644,10 +8645,14 @@ fn act_drag(agent: &AgentId, p: m::ActDragParams) -> Rpc<m::ActionResult> {
             use crate::pointer::Step;
             let pace = crate::pointer::pace();
             point_at(agent, &p.page, plan.x, plan.y, false)?;
+            std::thread::sleep(crate::pointer::between(pace.aim));
             pointer_step(agent, &p.page, plan.x, plan.y, Step::Down(1))?;
             std::thread::sleep(crate::pointer::between(pace.hold));
             point_at(agent, &p.page, plan.tx, plan.ty, true)?;
-            std::thread::sleep(crate::pointer::between(pace.hold));
+            // Over the place to let go: a moment's rest there too.
+            std::thread::sleep(
+                crate::pointer::between(pace.hold) + crate::pointer::between(pace.aim),
+            );
             pointer_step(agent, &p.page, plan.tx, plan.ty, Step::Up(1))?;
             ACT_TRUSTED.with(|t| t.set(Some(true)));
             Ok(Some(plan.node))

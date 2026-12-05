@@ -31,8 +31,7 @@ user's screen, keyboard or pointer.**
   page is in. A parked page (an agent's, on its stage) gets the frame its own window would have around where the
   page is, so the frame and the screen points of its events agree, as they do in a window a person uses.
 - **Safari's version** in the user agent is the installed Safari's.
-- **Safari's interfaces** are switched on with WebKit's own feature switches. A sheet a page opens over an agent's
-  parked page (a payment sheet) is never shown: the page is told it was dismissed.
+- **Safari's interfaces** are switched on with WebKit's own feature switches.
 - **`window.browser`**, Safari's object for a page to message an extension: WebKit provides it itself once the
   configuration has an extension controller (macOS 15.4 and later). Ours has no extension and keeps nothing on
   disk.
@@ -53,12 +52,12 @@ user's screen, keyboard or pointer.**
   security setting allows arbitrary loads for the whole app (a browser loads what it is given), which is also what
   gives this client the hello the pages have.
 - **The pointer** (`pointer.rs`). Each page has one. It travels to a target on a slightly bowed path of moves, the
-  page sees it come, and `:hover` applies. It rests there a moment, then presses: somewhere in the middle half of
-  its target, another point each time (a field keeps the middle across, where the caret goes), holding the button
-  for a moment and reporting it down. A key rests down for a moment, with its modifier keys going down before and
-  coming up after (a capital letter is Shift, the letter, Shift). A scroll by a distance is a run of wheel steps
-  over the page or over the list it is meant for. `act.hover`, `act.scroll` and `act.drag` (a slider, a sortable
-  list) are native; `act.select` is, where one key picks the option, as at a closed list.
+  page sees it come, and `:hover` applies. It rests there a moment, then presses: a few pixels off the middle of its
+  target, another point each time (the exact middle where the place of a press is its meaning: a slider, a
+  picture, a canvas, a field that holds text), holding the button for a moment and reporting it down. A key rests down for a moment, with its modifier keys
+  going down before and coming up after (a capital letter is Shift, the letter, Shift). A scroll by a distance is a
+  run of wheel steps over the page or over the list it is meant for. `act.hover`, `act.scroll` and `act.drag` (a
+  slider, a sortable list) are native; `act.select` is, where one key picks the option, as at a closed list.
 - **Into view.** A target that lies whole and uncovered in the viewport is acted on where it is (the page was
   scrolled to centre every target, seen or not). One outside it comes in by the wheel, in steps, as far as the
   page scrolls; never in one jump.
@@ -96,8 +95,11 @@ user's screen, keyboard or pointer.**
 - Observe mode and the loop guard change the page's world by design. Both keep the engine's own functions to look
   at (name, length, prototype, source); a frame's own `Function.prototype.toString` asked about the top window's
   functions still tells.
-- A page a user watches while another app is in front takes no pointer moves; `act.hover` there says
-  `trusted: false`.
+- Not measured yet: an agent acting in a tab of the user's own that it was let into (the page stays in the
+  user's window, off the stage: where that window isn't the front one, the pointer's moves may not reach the page,
+  and `act.hover` then says `trusted: false`); what happens when a page in an agent's tab asks for a payment sheet
+  (a sheet asked of a stage window is refused, but whether the system's sheet comes that way is unknown); how the
+  interfaces switched on above answer on a secure page compared with Safari's.
 
 ## Consequences
 - An action takes longer than back-to-back events did: a click by the pointer's way and its hold (tens of
@@ -111,5 +113,6 @@ user's screen, keyboard or pointer.**
   person by any of the above.
 
 ## Source and evidence
-Measured on macOS 26.1 with Safari 26.1 as the reference, each fix alone and then in the product, in every mode a
-tab can be in.
+Measured on macOS 26.1 with Safari 26.1 as the reference, each fix alone and then in the product: an agent's tab
+on its stage and one the user watches, the headless host, a window the page opened, a frame of another site, with
+observe mode, with network contents, and with decryption.

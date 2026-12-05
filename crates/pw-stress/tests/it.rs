@@ -5944,40 +5944,63 @@ fn it390_a_page_sees_a_person() {
     app.wait(None, "finished", 0);
     let mut a = Agent::connect(app.profile());
     a.ok("hello", json!({"protocol": pw_protocol::PROTOCOL_VERSION}));
+    // In a tab nobody looks at, on its stage.
+    seen_as_a_person(&mut a, &fx, "parked", |_| {});
+    // And in one the user watches (its tab selected in their window): the same page, the same person.
+    seen_as_a_person(&mut a, &fx, "watched", |p| {
+        let tab: u64 = p
+            .as_str()
+            .unwrap()
+            .rsplit('.')
+            .next()
+            .unwrap()
+            .parse()
+            .unwrap();
+        app.call(Command::SelectTab { tab });
+        assert_eq!(app.state()["windows"][0]["watch"]["locked"], true);
+    });
+    app.quit();
+}
+
+/// IT-390's page and checks, for an agent's page in `mode` (`before` runs once the page is open).
+fn seen_as_a_person(a: &mut Agent, fx: &Fixtures, mode: &str, before: impl FnOnce(&Value)) {
+    use serde_json::json;
+    eprintln!("IT-390: {mode}");
     let p = a.ok("page.open", json!({"url": fx.url("/seen")}))["page"].clone();
+    before(&p);
     let act = |a: &mut Agent, method: &str, mut params: Value| -> Value {
         params["page"] = p.clone();
         let r = a.ok(method, params);
         assert_eq!(r["trusted"], true, "{method}: {r}");
         r
     };
-    act(&mut a, "act.hover", json!({"target": {"selector": "#h"}}));
-    act(&mut a, "act.click", json!({"target": {"selector": "#b"}}));
+    act(a, "act.hover", json!({"target": {"selector": "#h"}}));
+    act(a, "act.click", json!({"target": {"selector": "#b"}}));
     act(
-        &mut a,
+        a,
         "act.type",
         json!({"target": {"selector": "#t"}, "text": "hi there"}),
     );
     act(
-        &mut a,
+        a,
         "act.select",
         json!({"target": {"selector": "#s"}, "label": "Green"}),
     );
     act(
-        &mut a,
+        a,
         "act.scroll",
         json!({"target": {"selector": "#list"}, "dy": 300}),
     );
-    act(&mut a, "act.scroll", json!({"dy": 400}));
-    act(&mut a, "act.scroll", json!({"dy": -400}));
+    act(a, "act.scroll", json!({"dy": 400}));
+    act(a, "act.scroll", json!({"dy": -400}));
     act(
-        &mut a,
+        a,
         "act.drag",
         json!({"target": {"selector": "#knob"}, "to": {"selector": "#track"}}),
     );
     // A button far below the viewport, then one far above it: the wheel brings each into view.
-    act(&mut a, "act.click", json!({"target": {"selector": "#far"}}));
-    act(&mut a, "act.click", json!({"target": {"selector": "#r"}}));
+    act(a, "act.click", json!({"target": {"selector": "#far"}}));
+    act(a, "act.click", json!({"target": {"selector": "#r"}}));
     let text = a.ok("tree.read", json!({"page": p}))["text"]
         .as_str()
         .unwrap()
@@ -6048,13 +6071,14 @@ fn it390_a_page_sees_a_person() {
         assert!(held >= 15.0, "a press holds for a moment: {held} ms");
     }
 
-    // Presses land in their targets, not on the exact middle of each (a field's keeps the middle across).
+    // Presses land in their targets, not on the exact middle of each (an empty field's neither; one that holds text
+    // keeps the middle across).
     let on_buttons: Vec<&Value> = downs
         .iter()
-        .filter(|e| ["b", "far", "r"].contains(&e["on"].as_str().unwrap_or("")))
+        .filter(|e| ["b", "far", "r", "t"].contains(&e["on"].as_str().unwrap_or("")))
         .copied()
         .collect();
-    assert!(on_buttons.len() >= 3, "{on_buttons:?}");
+    assert!(on_buttons.len() >= 4, "{on_buttons:?}");
     let dead_centre = |e: &&Value| num(&e["off"][0]).abs() < 0.75 && num(&e["off"][1]).abs() < 0.75;
     assert!(
         !on_buttons.iter().all(dead_centre),
@@ -6171,7 +6195,6 @@ fn it390_a_page_sees_a_person() {
         browser == "[object WebPageNamespace]" || browser == "[object Undefined]",
         "window.browser is WebKit's own or absent: {browser}"
     );
-    app.quit();
 }
 
 /// IT-371: a scroll says what came of it (Paw scrolled a feed faster than it loaded and took a part for the

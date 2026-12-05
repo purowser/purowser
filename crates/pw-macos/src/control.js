@@ -890,13 +890,19 @@ if (!globalThis.__pw) {
     let x = r.left + r.width / 2;
     let y = r.top + r.height / 2;
     if (covered(el, x, y)) return { error: 'not_actionable', reason: 'covered' };
-    // A hand doesn't land on the exact middle every time: with `target.hand` (two numbers in 0..1), somewhere in
-    // the middle half of the element, where that point is the element's own. A field keeps the middle across:
-    // where a click lands in its text is where the caret goes.
-    if (Array.isArray(target.hand)) {
+    // A hand doesn't land on the exact middle every time: with `target.hand` (two numbers in 0..1), a few pixels
+    // off it (at most six, and a quarter of the element's size), where that point is the element's own. Not where
+    // the place of a press is its meaning: an element that reads it (a slider, a picture, a canvas) gets the
+    // middle, and so does a field across, unless it is a text field with nothing in it (where a press lands in
+    // text is where the caret goes; other fields have parts side by side).
+    if (Array.isArray(target.hand) &&
+        !el.closest('canvas, img, svg, video, map, input[type=range], input[type=image], [role=slider], [role=scrollbar], [role=separator]')) {
+      const off = (size, u) => Math.min(6, size / 4) * (2 * u - 1);
       const field = el.isContentEditable || el.matches('input, textarea, select');
-      const hx = field ? x : r.left + r.width * (0.25 + 0.5 * target.hand[0]);
-      const hy = r.top + r.height * (0.25 + 0.5 * target.hand[1]);
+      const TEXT = ['text', 'search', 'email', 'url', 'tel', 'password', 'number'];
+      const empty = el.isContentEditable ? !el.textContent : (el.matches('textarea') || (el.matches('input') && TEXT.includes(el.type))) && !el.value;
+      const hx = field && !empty ? x : x + off(r.width, target.hand[0]);
+      const hy = y + off(r.height, target.hand[1]);
       const root = el.getRootNode();
       const hit = (root.elementFromPoint ? root : document).elementFromPoint(hx, hy);
       if (hit && (hit === el || el.contains(hit))) { x = hx; y = hy; }
