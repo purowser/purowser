@@ -79,17 +79,22 @@ user's screen, keyboard or pointer.**
 - A scroll the wheel can't take all the way; and bringing a target into view where the wheel isn't the way to it
   (a target in a frame, in a box that scrolls on its own, or off to the side): a scroll with no wheel, as from the
   keyboard.
-- **`window.safari`**, which sites ask for to tell Safari from a browser that only names it in its user agent
-  (its `pushNotification` is a native object of Safari's own). Open. Safari makes it with code of its own in the
-  page's process. We built the same (a plug-in the pool names) and measured it: the object came out exactly as
-  Safari's, but WebKit runs a page whose pool names an app's plug-in in another variant of its page process, one
-  made for development: 8 entitlements instead of 175 (no hardened process, none of the sandbox's restrictions
-  on the graphics and I/O paths), and in it an unseen page's `requestAnimationFrame` ran 5 times a second instead
-  of 58 and pointer moves arrived 8 to a path instead of 20. A weaker sandbox for every page is no price for one
-  object: rejected. Safari's own plug-in, named instead, loads in the normal process but makes no object without
-  Safari at the other end. What remains is an object made by script in the page's world, which D-13 keeps ours
-  out of: it would pass the usual checks and show its making to a script that reads the functions' source.
-  Undecided; until then a page finds no `window.safari`, as in any app that shows pages with the system's engine.
+- **`window.safari`**, which sites ask for to tell Safari from a browser that only names it in its user agent (its
+  `pushNotification` is a native object of Safari's own). Left out, by decision. Safari makes it with code of its own
+  in the page's process. We built the same (a plug-in the pool names) and measured it: the object came out exactly as
+  Safari's, but WebKit runs a page whose pool names an app's plug-in in another variant of its page process, one made
+  for development: 8 entitlements instead of 175 (no hardened process, none of the sandbox's restrictions on the
+  graphics and I/O paths), and in it an unseen page's `requestAnimationFrame` ran 5 times a second instead of 58 and
+  pointer moves arrived 8 to a path instead of 20. A weaker sandbox for every page is no price for one object:
+  rejected. Safari's own plug-in, named instead, loads in the normal process but makes no object without Safari at the
+  other end. What remains is an object made by script in the page's world. Measured, it is the same as Safari's in ten
+  rows of thirteen and passes every check in common use; a script that reads its functions' source, looks for a tag
+  symbol on its prototype, or reads a `srcdoc` frame at once sees it was made. **Decided: not made.** Everything else a
+  page reads here is true: the engine, its loader, its events. Without the object a page concludes "the system's engine
+  in an app that isn't Safari", which is so, and is what other browsers built on it look like too. With a made one, the
+  script that looks closely concludes "an object put there to pass for Safari", which is what tools that fake a browser
+  do, and the one finding that makes a page doubt the rest. A missing object costs less than a false one, and D-13
+  keeps our scripts out of the page's world. To look at again if a site is seen to turn a page away for this alone.
 - The platform authenticator (`isUserVerifyingPlatformAuthenticatorAvailable()`), which needs the passkeys
   entitlement of a signed distribution. `window.browser` on macOS before 15.4.
 - Decryption mode: the proxy opens the connection to the server itself, with another TLS hello and HTTP/2
