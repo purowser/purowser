@@ -95,11 +95,9 @@ user's screen, keyboard or pointer.**
 - Observe mode and the loop guard change the page's world by design. Both keep the engine's own functions to look
   at (name, length, prototype, source); a frame's own `Function.prototype.toString` asked about the top window's
   functions still tells.
-- Not measured yet: an agent acting in a tab of the user's own that it was let into (the page stays in the
-  user's window, off the stage: where that window isn't the front one, the pointer's moves may not reach the page,
-  and `act.hover` then says `trusted: false`); what happens when a page in an agent's tab asks for a payment sheet
-  (a sheet asked of a stage window is refused, but whether the system's sheet comes that way is unknown); how the
-  interfaces switched on above answer on a secure page compared with Safari's.
+- Not measured yet: what happens when a page in an agent's tab asks for a payment sheet (a sheet asked of a stage
+  window is refused, but whether the system's sheet comes that way is unknown); how the interfaces switched on
+  above answer on a secure page compared with Safari's.
 
 ## Consequences
 - An action takes longer than back-to-back events did: a click by the pointer's way and its hold (tens of
@@ -110,9 +108,10 @@ user's screen, keyboard or pointer.**
 - Tests that resolve made-up hosts or trust a test root keep the proxy's own client for the browser's requests
   (the system's client knows neither); the system's client is checked by hand against real hosts.
 - IT-390 (`it390_a_page_sees_a_person`) holds the behaviour: it fails when a page can again tell a program from a
-  person by any of the above.
+  person by any of the above, in an agent's tab on its stage, in one the user watches, and in a tab of the user's
+  own that an agent was let into.
 
 ## Source and evidence
 Measured on macOS 26.1 with Safari 26.1 as the reference, each fix alone and then in the product: an agent's tab
-on its stage and one the user watches, the headless host, a window the page opened, a frame of another site, with
-observe mode, with network contents, and with decryption.
+on its stage, one the user watches, a tab of the user's own that an agent was let into, the headless host, a
+window the page opened, a frame of another site, with observe mode, with network contents, and with decryption.

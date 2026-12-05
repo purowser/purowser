@@ -5925,7 +5925,8 @@ fn it370_trap_pages() {
 
 /// IT-390: what a page sees of an agent is what it sees of a person. The page of `/seen` records its window, its
 /// focus and every event of a hover, a click, typing, a list picked by key, the wheel over the page and over a list
-/// inside it, and a drag with the pointer; none of it may be what only a program produces:
+/// inside it, and a drag with the pointer, in each place an agent acts (its own tab on the stage, one the user
+/// watches, a tab of the user's own it was let into); none of it may be what only a program produces:
 /// - the window has a frame, the page lies inside it, and events' screen points lie inside it too;
 /// - the page has the keyboard from its first script on, in a tab the user isn't looking at;
 /// - the pointer travels (moves before the first press, `:hover` applies), a press holds its button for a
@@ -5945,29 +5946,74 @@ fn it390_a_page_sees_a_person() {
     let mut a = Agent::connect(app.profile());
     a.ok("hello", json!({"protocol": pw_protocol::PROTOCOL_VERSION}));
     // In a tab nobody looks at, on its stage.
-    seen_as_a_person(&mut a, &fx, "parked", |_| {});
-    // And in one the user watches (its tab selected in their window): the same page, the same person.
-    seen_as_a_person(&mut a, &fx, "watched", |p| {
-        let tab: u64 = p
-            .as_str()
-            .unwrap()
-            .rsplit('.')
-            .next()
-            .unwrap()
-            .parse()
-            .unwrap();
-        app.call(Command::SelectTab { tab });
-        assert_eq!(app.state()["windows"][0]["watch"]["locked"], true);
+    let p = a.ok("page.open", json!({"url": fx.url("/seen")}))["page"].clone();
+    seen_as_a_person(&mut a, "parked", &p, true);
+    // In one the user watches (its tab selected in their window): the same page, the same person.
+    let p = a.ok("page.open", json!({"url": fx.url("/seen")}))["page"].clone();
+    let tab: u64 = p
+        .as_str()
+        .unwrap()
+        .rsplit('.')
+        .next()
+        .unwrap()
+        .parse()
+        .unwrap();
+    app.call(Command::SelectTab { tab });
+    assert_eq!(app.state()["windows"][0]["watch"]["locked"], true);
+    seen_as_a_person(&mut a, "watched", &p, true);
+    // And in a tab of the user's own that the agent was let into, while the user is in another.
+    app.call(Command::OpenTab {
+        url: Some(fx.url("/seen")),
+        owner: None,
+        background: Some(false),
     });
+    app.wait(None, "finished", 0);
+    let profile = app.profile().to_path_buf();
+    let asking = {
+        let path = profile.clone();
+        std::thread::spawn(move || {
+            let mut helper = Agent::connect(&path);
+            helper.ok(
+                "hello",
+                json!({"protocol": pw_protocol::PROTOCOL_VERSION, "token": "helper"}),
+            );
+            helper
+                .call(
+                    "page.access_request",
+                    json!({"minutes": 5, "timeout_ms": 30_000}),
+                )
+                .map_err(|_| helper.last_error.clone())
+        })
+    };
+    app.until("request bar", |s| {
+        s["windows"][0]["agent_bar"]
+            .as_str()
+            .is_some_and(|bar| bar.starts_with("helper asks to work in this tab"))
+    });
+    app.call(Command::Click {
+        control: "agent_bar".into(),
+    }); // Allow
+    let p = asking.join().unwrap().expect("allowed")["page"].clone();
+    app.call(Command::OpenTab {
+        url: Some(fx.url("/page?title=Elsewhere")),
+        owner: None,
+        background: Some(false),
+    });
+    app.wait(None, "finished", 0);
+    let mut helper = Agent::connect(&profile);
+    helper.ok(
+        "hello",
+        json!({"protocol": pw_protocol::PROTOCOL_VERSION, "token": "helper"}),
+    );
+    seen_as_a_person(&mut helper, "the user's own tab", &p, false);
     app.quit();
 }
 
-/// IT-390's page and checks, for an agent's page in `mode` (`before` runs once the page is open).
-fn seen_as_a_person(a: &mut Agent, fx: &Fixtures, mode: &str, before: impl FnOnce(&Value)) {
+/// IT-390's checks on its page `p`, in `mode`. `opened_by_agent`: the agent opened the page itself (one the user
+/// opened had the keyboard or not as the user left it).
+fn seen_as_a_person(a: &mut Agent, mode: &str, p: &Value, opened_by_agent: bool) {
     use serde_json::json;
     eprintln!("IT-390: {mode}");
-    let p = a.ok("page.open", json!({"url": fx.url("/seen")}))["page"].clone();
-    before(&p);
     let act = |a: &mut Agent, method: &str, mut params: Value| -> Value {
         params["page"] = p.clone();
         let r = a.ok(method, params);
@@ -6037,7 +6083,9 @@ fn seen_as_a_person(a: &mut Agent, fx: &Fixtures, mode: &str, before: impl FnOnc
     }
 
     // The keyboard: the page has it, in a tab nobody looks at.
-    assert_eq!(seen["early"]["hasFocus"], true, "from the first script on");
+    if opened_by_agent {
+        assert_eq!(seen["early"]["hasFocus"], true, "from the first script on");
+    }
     assert!(
         log.iter().all(|e| e["hasFocus"] == true),
         "through every event"
