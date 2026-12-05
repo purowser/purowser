@@ -5932,6 +5932,8 @@ fn it370_trap_pages() {
 ///   moment and reports it down, a key rests down for a moment, the wheel turns in steps;
 /// - every event is the engine's own (`isTrusted`), with a time of its own;
 /// - the user agent carries the installed Safari's version, and the interfaces Safari shows are there.
+///
+/// Times are the events' own (`t - lag`): when a page is slow to get to an event says nothing of who made it.
 #[test]
 #[ignore]
 fn it390_a_page_sees_a_person() {
@@ -5984,6 +5986,7 @@ fn it390_a_page_sees_a_person() {
     )
     .unwrap();
     let num = |v: &Value| v.as_f64().unwrap_or_else(|| panic!("a number: {v}"));
+    let at = |e: &Value| num(&e["t"]) - num(&e["lag"]);
     let log = seen["log"].as_array().unwrap();
     let of = |ty: &str| -> Vec<&Value> { log.iter().filter(|e| e["type"] == ty).collect() };
 
@@ -6038,7 +6041,7 @@ fn it390_a_page_sees_a_person() {
     assert!(of("mouseup").iter().all(|e| e["buttons"] == 0));
     let (downs, ups) = (of("mousedown"), of("mouseup"));
     for (d, u) in downs.iter().zip(&ups) {
-        let held = num(&u["t"]) - num(&d["t"]);
+        let held = at(u) - at(d);
         assert!(held >= 15.0, "a press holds for a moment: {held} ms");
     }
 
@@ -6051,11 +6054,11 @@ fn it390_a_page_sees_a_person() {
         ku.len()
     );
     for (d, u) in kd.iter().zip(&ku) {
-        let rest = num(&u["t"]) - num(&d["t"]);
+        let rest = at(u) - at(d);
         assert!(rest >= 12.0, "a key rests down for a moment: {rest} ms");
     }
     for pair in kd.windows(2) {
-        let gap = num(&pair[1]["t"]) - num(&pair[0]["t"]);
+        let gap = at(pair[1]) - at(pair[0]);
         assert!(
             gap >= 25.0,
             "keys follow each other no faster than a hand: {gap} ms"
@@ -6121,6 +6124,12 @@ fn it390_a_page_sees_a_person() {
     for (name, kind) in seen["has"].as_object().unwrap() {
         assert_eq!(kind, "function", "{name} is there, as in Safari");
     }
+    // Safari's object for messaging extensions, from WebKit itself where this macOS has the means.
+    let browser = seen["browser"].as_str().unwrap();
+    assert!(
+        browser == "[object WebPageNamespace]" || browser == "[object Undefined]",
+        "window.browser is WebKit's own or absent: {browser}"
+    );
     app.quit();
 }
 

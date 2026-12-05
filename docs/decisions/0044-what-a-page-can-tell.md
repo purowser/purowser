@@ -33,6 +33,9 @@ user's screen, keyboard or pointer.**
 - **Safari's version** in the user agent is the installed Safari's.
 - **Safari's interfaces** are switched on with WebKit's own feature switches. A sheet a page opens over an agent's
   parked page (a payment sheet) is never shown: the page is told it was dismissed.
+- **`window.browser`**, Safari's object for a page to message an extension: WebKit provides it itself once the
+  configuration has an extension controller (macOS 15.4 and later). Ours has no extension and keeps nothing on
+  disk.
 - **Safari's HTTP loader.** WebKit gives the system's newer loader to Safari by name, and to another app that asks
   with a default. We ask exactly when Safari gets it (the system's own switch says), so the preface and the header
   order are Safari's where Safari's are the newer loader's, and the older one's where Safari keeps that.
@@ -67,8 +70,19 @@ user's screen, keyboard or pointer.**
   lists that aren't closed pop-up lists.
 - A scroll the wheel can't take all the way, and bringing a target into view before an action (a scroll with no
   wheel, as from the keyboard).
-- `window.safari` and `window.browser` (Safari's own objects), and the platform authenticator, which needs the
-  passkeys entitlement.
+- **`window.safari`**, which sites ask for to tell Safari from a browser that only names it in its user agent
+  (its `pushNotification` is a native object of Safari's own). Open. Safari makes it with code of its own in the
+  page's process. We built the same (a plug-in the pool names) and measured it: the object came out exactly as
+  Safari's, but WebKit runs a page whose pool names an app's plug-in in another variant of its page process, one
+  made for development: 8 entitlements instead of 175 (no hardened process, none of the sandbox's restrictions
+  on the graphics and I/O paths), and in it an unseen page's `requestAnimationFrame` ran 5 times a second instead
+  of 58 and pointer moves arrived 8 to a path instead of 20. A weaker sandbox for every page is no price for one
+  object: rejected. Safari's own plug-in, named instead, loads in the normal process but makes no object without
+  Safari at the other end. What remains is an object made by script in the page's world, which D-13 keeps ours
+  out of: it would pass the usual checks and show its making to a script that reads the functions' source.
+  Undecided; until then a page finds no `window.safari`, as in any app that shows pages with the system's engine.
+- The platform authenticator (`isUserVerifyingPlatformAuthenticatorAvailable()`), which needs the passkeys
+  entitlement of a signed distribution. `window.browser` on macOS before 15.4.
 - Decryption mode: the proxy opens the connection to the server itself, with another TLS hello and HTTP/2
   preface than the engine's. Where that matters, the engine's own capture (D-40) shows a page's traffic without it.
 - A replayed request sets its headers in the order they were captured in; the loader's table may still send two

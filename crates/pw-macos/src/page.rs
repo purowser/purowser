@@ -45,6 +45,42 @@ fn process_pool(mtm: MainThreadMarker) -> Retained<objc2_web_kit::WKProcessPool>
     })
 }
 
+/// `window.browser`, as Safari's pages have it (a page's way to message an extension that lets it): WebKit puts
+/// it there itself for a web view whose configuration has an extension controller. Ours has none loaded and keeps
+/// nothing on disk; one for every page. Without the class (macOS before 15.4) pages are as before.
+fn page_extension_controller(config: &WKWebViewConfiguration) {
+    thread_local! {
+        static CONTROLLER: std::cell::OnceCell<Option<Retained<objc2::runtime::NSObject>>> = const { std::cell::OnceCell::new() };
+    }
+    // SAFETY: WebKit's extension classes by name, each entry checked to exist; on the main thread (a
+    // configuration is made there).
+    unsafe {
+        let takes: bool =
+            msg_send![config, respondsToSelector: objc2::sel!(setWebExtensionController:)];
+        if !takes {
+            return;
+        }
+        CONTROLLER.with(|c| {
+            let controller = c.get_or_init(|| {
+                let class = objc2::runtime::AnyClass::get(c"WKWebExtensionController")?;
+                let settings = objc2::runtime::AnyClass::get(c"WKWebExtensionControllerConfiguration")?;
+                let in_memory: bool =
+                    msg_send![settings, respondsToSelector: objc2::sel!(nonPersistentConfiguration)];
+                if !in_memory {
+                    return None;
+                }
+                let settings: Retained<objc2::runtime::NSObject> =
+                    msg_send![settings, nonPersistentConfiguration];
+                let alloc: objc2::rc::Allocated<objc2::runtime::NSObject> = msg_send![class, alloc];
+                msg_send![alloc, initWithConfiguration: &*settings]
+            });
+            if let Some(controller) = controller {
+                let _: () = msg_send![config, setWebExtensionController: &**controller];
+            }
+        });
+    }
+}
+
 thread_local! {
     /// The private windows' data store (D-43): one object while any private window lives, in memory only.
     static PRIVATE_STORE: RefCell<Option<Retained<WKWebsiteDataStore>>> = const { RefCell::new(None) };
@@ -133,6 +169,7 @@ impl PageConfig {
             prefs.setElementFullscreenEnabled(true);
             prefs.setJavaScriptCanOpenWindowsAutomatically(false);
             safari_features(&prefs);
+            page_extension_controller(&config);
             // WebKit's developer extras: "Inspect Element" in the page's context menu, and the Web Inspector opening
             // at all (View → Developer → Show Web Inspector, F12). `isInspectable` alone only allows attaching from
             // another app's developer tools.
