@@ -12896,7 +12896,14 @@ fn it221_settle() {
     app.wait(None, "finished", 0);
     let mut a = Agent::connect(app.profile());
     a.ok("hello", json!({"protocol": "0.1"}));
-    for case in ["fetch600", "fetch1000", "timer400", "chain", "longpoll"] {
+    for case in [
+        "fetch600",
+        "fetch1000",
+        "cross900",
+        "timer400",
+        "chain",
+        "longpoll",
+    ] {
         let p = a.ok(
             "page.open",
             json!({"url": fx.url(&format!("/settle?case={case}"))}),

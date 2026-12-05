@@ -5658,8 +5658,9 @@ fn settle(
         .with(|at| at.take())
         .or_else(|| acted.checked_sub(Duration::from_millis(100)))
         .unwrap_or(acted);
-    // The page has reacted: it changed after the last input, a new document came, or it asked the server for
-    // something (which shows only when the answer is there).
+    // The page has reacted: it changed after the last input, or a new document came.
+    // When a request of the action's was last seen in flight: what its answer brings comes a moment after it.
+    let mut held_at: Option<Instant> = None;
     let mut reacted = false;
     let mut quiet_since: Option<Instant> = None;
     let mut state = None;
@@ -5680,7 +5681,7 @@ fn settle(
             }
             // Loading, and the requests in flight that started since the action (WebKit's own account): whether
             // there is one, and whether one is worth waiting for.
-            let (loading, asking, waiting) = {
+            let (loading, waiting) = {
                 let (a, p) = (agent.clone(), page.clone());
                 // The action's requests: started since its input (what the pointer brought on its way, a link's
                 // preload under it, isn't the reaction) and before the wait for a first sign was over (what a
@@ -5693,17 +5694,17 @@ fn settle(
                 on_main(move |_| {
                     Ok(live_page(&a, &p)
                         .map(|pg| {
-                            let (any, own) = if typing {
-                                (false, false)
-                            } else {
-                                pg.0.loads_since(oldest, youngest, SETTLE_REQUEST_WAIT)
-                            };
-                            (pg.0.is_loading(), any, own)
+                            (
+                                pg.0.is_loading(),
+                                !typing && pg.0.loads_since(oldest, youngest, SETTLE_REQUEST_WAIT),
+                            )
                         })
-                        .unwrap_or((false, false, false)))
+                        .unwrap_or((false, false)))
                 })?
             };
-            reacted = reacted || asking;
+            if waiting {
+                held_at = Some(Instant::now());
+            }
             // Asked again rather than waited on: a call made as the document is replaced can answer only much later
             // (15 s, once in ~700 calls), past SETTLE_MAX. A late answer never counts as quiet.
             let wait = SETTLE_MAX
@@ -5714,13 +5715,19 @@ fn settle(
             state = since.as_ref().ok().and_then(|s| s.state.clone());
             if let Ok(s) = &since {
                 changed = changed || s.raw > mark.raw || s.doc != mark.doc;
-                // A change older than the last input isn't its reaction: the page changed under the pointer on its
-                // way, or for an earlier field, and what the last input brings may still be coming.
-                let after_input =
-                    typing || s.dom.min(s.net) <= input_at.elapsed().as_millis() as u64 + 30;
+                // A reaction is the document changing after the last input, or a new document. A change older than
+                // the input isn't one (the page changed under the pointer on its way, or for an earlier field), and
+                // neither is a request alone: one in flight holds the wait below, but only what it brings is a sign
+                // (a page that reports every click to its server hasn't reacted by that). Typing: any activity
+                // since its first key, as before.
+                let since_input = input_at.elapsed().as_millis() as u64 + 30;
                 reacted = reacted
                     || (mark.doc != 0 && s.doc != mark.doc)
-                    || (s.count > mark.count && after_input);
+                    || if typing {
+                        s.count > mark.count
+                    } else {
+                        s.dom <= since_input
+                    };
             }
             match since {
                 // Nothing has reacted yet: give the page its grace period before calling it quiet. A new document
@@ -5733,7 +5740,8 @@ fn settle(
                     if !loading
                         && !waiting
                         && s.dom.min(s.net) >= quiet.as_millis() as u64
-                        && (typing || input_at.elapsed() >= quiet) =>
+                        && (typing || input_at.elapsed() >= quiet)
+                        && held_at.is_none_or(|t| t.elapsed() >= quiet) =>
                 {
                     break;
                 }

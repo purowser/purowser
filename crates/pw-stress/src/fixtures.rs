@@ -1066,6 +1066,11 @@ fn serve(stream: TcpStream, log: &Mutex<Vec<String>>, net: &Mutex<Vec<String>>) 
                 "instant" => "out('done')".to_string(),
                 "nothing" => String::new(),
                 "chain" => "fetch('/slow?ms=300').then(() => { out('step 1'); return fetch('/slow?ms=300'); }).then(() => out('done'))".to_string(),
+                // The answer comes from another site (the same server under its other name).
+                c if c.starts_with("cross") => format!(
+                    "fetch('http://localhost:' + location.port + '/slow?ms={}', {{ mode: 'no-cors' }}).then(() => out('done'))",
+                    &c[5..]
+                ),
                 c if c.starts_with("timer") => format!("setTimeout(() => out('done'), {})", &c[5..]),
                 c if c.starts_with("fetch") => format!("fetch('/slow?ms={}').then(() => out('done'))", &c[5..]),
                 "ticker" | "anim" => "out('done')".to_string(),
