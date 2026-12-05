@@ -12987,6 +12987,63 @@ fn it221_settle() {
     app.quit();
 }
 
+/// IT-393: reading a page gives it no user activation. The browser's own calls into a page run without a gesture:
+/// after an agent opened it, looked at it and read it, the page still counts as untouched; an agent's press is a
+/// gesture, as a person's is.
+#[test]
+#[ignore]
+fn it393_reading_a_page_is_no_gesture() {
+    use serde_json::json;
+    let fx = Fixtures::start();
+    let mut app = App::launch(&["--control", &fx.url("/activation")]);
+    app.wait(None, "finished", 0);
+    let mut a = Agent::connect(app.profile());
+    a.ok("hello", json!({"protocol": "0.1"}));
+    let p = a.ok("page.open", json!({"url": fx.url("/activation")}))["page"].clone();
+    a.ok("tree.view", json!({"page": p}));
+    a.ok("tree.read", json!({"page": p}));
+    let title = |a: &mut Agent, p: &serde_json::Value| -> String {
+        let pages = a.ok("page.list", json!({}));
+        pages["pages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|pg| &pg["page"] == p)
+            .and_then(|pg| pg["title"].as_str())
+            .unwrap_or_default()
+            .to_string()
+    };
+    a.ok(
+        "wait.text",
+        json!({"page": p, "text": "Press", "timeout_ms": 2000}),
+    );
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !title(&mut a, &p).starts_with("idle:") && Instant::now() < deadline {
+        a.ok("tree.view", json!({"page": p}));
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert_eq!(title(&mut a, &p), "idle:false/false", "an agent's tab");
+    // The user's own tab, which the browser reads too (its state, its selection). Its title is read from the
+    // window: a test's script call into the page would itself be a gesture.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let own = |app: &mut App| {
+        app.tabs()[0]["title"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string()
+    };
+    while !own(&mut app).starts_with("idle:") && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert_eq!(own(&mut app), "idle:false/false", "the user's own tab");
+    a.ok(
+        "act.click",
+        json!({"page": p, "target": {"selector": "#b"}}),
+    );
+    assert_eq!(title(&mut a, &p), "press:true", "a press is a gesture");
+    app.quit();
+}
+
 /// IT-392: a page that moves a button while the pointer is on its way to it (something comes in above it) gets the
 /// press on the button, where it is now, not on what took its place.
 #[test]

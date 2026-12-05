@@ -1050,6 +1050,15 @@ fn serve(stream: TcpStream, log: &Mutex<Vec<String>>, net: &Mutex<Vec<String>>) 
             ),
         ),
         // what a click sets off, by `case`; `#out` reads "done" once the final render happened.
+        // What the page knows of its user's activation: after a while with nobody touching it, and at a press.
+        "/activation" => (
+            200,
+            page(
+                "Activation",
+                r#"<button id=b onclick="document.title = 'press:' + navigator.userActivation.isActive">Press</button>
+                   <script>setTimeout(() => { document.title = 'idle:' + navigator.userActivation.hasBeenActive + '/' + navigator.userActivation.isActive; }, 700);</script>"#,
+            ),
+        ),
         // A button that the page moves as soon as the pointer sets off: a block comes in above it.
         "/moves" => (
             200,

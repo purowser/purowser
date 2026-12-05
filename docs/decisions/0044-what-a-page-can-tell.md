@@ -51,13 +51,14 @@ user's screen, keyboard or pointer.**
   page's own keeps its headers; the loader writes `Priority` from the urgency it names. The app's transport
   security setting allows arbitrary loads for the whole app (a browser loads what it is given), which is also what
   gives this client the hello the pages have.
-- **The pointer** (`pointer.rs`). Each page has one. It travels to a target on a slightly bowed path of moves, the
-  page sees it come, and `:hover` applies. It rests there a moment, then presses: a few pixels off the middle of its
-  target, another point each time (the exact middle where the place of a press is its meaning: a slider, a
-  picture, a canvas, a field that holds text), holding the button for a moment and reporting it down. A key rests down for a moment, with its modifier keys
-  going down before and coming up after (a capital letter is Shift, the letter, Shift). A scroll by a distance is a
-  run of wheel steps over the page or over the list it is meant for. `act.hover`, `act.scroll` and `act.drag` (a
-  slider, a sortable list) are native; `act.select` is, where one key picks the option, as at a closed list.
+- **The pointer** (`pointer.rs`). Each page has one. It travels to a target on a slightly bowed path of moves, the page
+  sees it come, and `:hover` applies. It rests there a moment, then presses: a few pixels off the middle of its target,
+  another point each time (the exact middle where the place of a press is its meaning: a slider, a picture, a canvas, a
+  field that holds text), holding the button for a moment and reporting it down. A key rests down for a moment, with
+  its modifier keys going down before and coming up after (a capital letter is Shift, the letter, Shift). A scroll by a
+  distance is a run of wheel steps over the page or over the list it is meant for. `act.hover`, `act.scroll` and
+  `act.drag` (a slider, a sortable list) are native; `act.select` is, where one key picks the option, as at a closed
+  list.
 - **Into view.** A target that lies whole and uncovered in the viewport is acted on where it is (the page was
   scrolled to centre every target, seen or not). One outside it comes in by the wheel, in steps, as far as the
   page scrolls; never in one jump.
@@ -67,6 +68,10 @@ user's screen, keyboard or pointer.**
   page is about 140 ms slower than at `instant`, a typed character 99 ms instead of 20. An agent asks for a pace of
   its own when it connects (`pace` in `hello`), for all its connections until the last one closes; the others keep
   the browser's (`PUROWSER_PACE`). The browser decides the timing because an agent names an element, not events.
+- **No gesture is made up.** The browser's own calls into a page (to read it, to find an element, to see whether
+  it is quiet) run without a user gesture. The system's public call makes one up each time, so a page nobody had
+  touched counted as activated by its user (`navigator.userActivation`) and could do what only a gesture allows
+  whenever it was read; in every tab, the user's too. A press or a key from an agent is a gesture, as a person's is.
 - **Honest results.** Where an action still falls back to script, its result says `trusted: false`.
 
 ## What remains from script, or differs
@@ -110,14 +115,16 @@ user's screen, keyboard or pointer.**
 ## Consequences
 - An action takes longer than back-to-back events did: a click by the pointer's way and its hold (tens of
   milliseconds), typing by its keys' rhythm. `instant` is there where that matters more.
-- Private WebKit entries are used (the window-frame question, the simulated pointer move, move preparation, the
-  feature switches, the loader default, the session's loader choice); each is checked to exist, and without it the
-  page is as it was before.
+- Private WebKit entries are used (the window-frame question, the simulated pointer move, move preparation, the feature
+  switches, the loader default, the session's loader choice, the script call that takes no gesture); each is checked to
+  exist, and without it the page is as it was before.
 - Tests that resolve made-up hosts or trust a test root keep the proxy's own client for the browser's requests
   (the system's client knows neither); the system's client is checked by hand against real hosts.
-- IT-390 (`it390_a_page_sees_a_person`) holds the behaviour: it fails when a page can again tell a program from a
-  person by any of the above, in an agent's tab on its stage, in one the user watches, and in a tab of the user's
-  own that an agent was let into.
+- A page's handler that runs on an event made by script (a list set from the page, an HTML5 drag) no longer has a
+  gesture to spend, as with any untrusted event.
+- IT-393 holds that reading a page is no gesture. IT-390 (`it390_a_page_sees_a_person`) holds the behaviour: it fails
+  when a page can again tell a program from a person by any of the above, in an agent's tab on its stage, in one the
+  user watches, and in a tab of the user's own that an agent was let into.
 
 ## Source and evidence
 Measured on macOS 26.1 with Safari 26.1 as the reference, each fix alone and then in the product: an agent's tab

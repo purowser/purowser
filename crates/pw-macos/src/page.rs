@@ -1327,9 +1327,25 @@ impl Page {
         unsafe { self.webview.setPageZoom(1.0) };
     }
 
-    #[cfg_attr(not(feature = "test-hooks"), allow(dead_code))] // used by test hooks (and the Phase 2 host)
-    /// Evaluates JS in the page world; `done` gets the result's description or an error.
+    /// Evaluates JS in the page world; `done` gets the result's description or an error. Without a user gesture
+    /// (see `call_isolated`), where WebKit has the entry for it.
     pub fn eval(&self, js: &str, done: impl FnOnce(Result<String, String>) + 'static) {
+        self.eval_as(js, false, done);
+    }
+
+    /// `eval` as the system's public call does it, with a user gesture made up: for tests that stand in for a person
+    /// from script.
+    #[cfg(feature = "test-hooks")]
+    pub fn eval_gesture(&self, js: &str, done: impl FnOnce(Result<String, String>) + 'static) {
+        self.eval_as(js, true, done);
+    }
+
+    fn eval_as(
+        &self,
+        js: &str,
+        gesture: bool,
+        done: impl FnOnce(Result<String, String>) + 'static,
+    ) {
         let done = std::cell::Cell::new(Some(done));
         let block = block2::RcBlock::new(move |res: *mut AnyObject, err: *mut NSError| {
             let Some(done) = done.take() else { return };
@@ -1342,6 +1358,18 @@ impl Page {
             });
             done(Ok(text.unwrap_or_default()));
         });
+        let plain = objc2::sel!(_evaluateJavaScriptWithoutUserGesture:completionHandler:);
+        let has_plain: bool = unsafe { msg_send![&*self.webview, respondsToSelector: plain] };
+        if !gesture && has_plain {
+            let _: () = unsafe {
+                msg_send![
+                    &*self.webview,
+                    _evaluateJavaScriptWithoutUserGesture: &*NSString::from_str(js),
+                    completionHandler: &*block,
+                ]
+            };
+            return;
+        }
         unsafe {
             self.webview
                 .evaluateJavaScript_completionHandler(&NSString::from_str(js), Some(&block))
@@ -1579,6 +1607,10 @@ impl Page {
         }
     }
 
+    ///
+    /// It runs without a user gesture. The public call makes one up, and with it the page would count as
+    /// activated by its user (`navigator.userActivation`) though nobody touched it, and could do what only a
+    /// gesture allows (open a window, go full screen) whenever the browser reads something from it.
     pub fn call_isolated(&self, body: &str, done: impl FnOnce(Result<String, String>) + 'static) {
         let mtm = self.webview.mtm();
         let Some(world) = purowser_world(mtm) else {
@@ -1596,6 +1628,26 @@ impl Page {
             });
             done(Ok(text.unwrap_or_default()));
         });
+        // WebKit's own entry behind the public call, which says whether a gesture is made up (the public one always
+        // does). Without it (another WebKit), the public call.
+        let with_flag = objc2::sel!(_evaluateJavaScript:asAsyncFunction:withSourceURL:withArguments:forceUserGesture:inFrame:inWorld:completionHandler:);
+        let has_flag: bool = unsafe { msg_send![&*self.webview, respondsToSelector: with_flag] };
+        if has_flag {
+            let _: () = unsafe {
+                msg_send![
+                    &*self.webview,
+                    _evaluateJavaScript: &*NSString::from_str(body),
+                    asAsyncFunction: true,
+                    withSourceURL: None::<&NSURL>,
+                    withArguments: None::<&AnyObject>,
+                    forceUserGesture: false,
+                    inFrame: None::<&AnyObject>,
+                    inWorld: &*world,
+                    completionHandler: &*block,
+                ]
+            };
+            return;
+        }
         unsafe {
             self.webview
                 .callAsyncJavaScript_arguments_inFrame_inContentWorld_completionHandler(

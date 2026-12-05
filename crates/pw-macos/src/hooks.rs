@@ -239,7 +239,7 @@ fn handle(command: Command) -> Reply {
                 w.page_of(tab).ok_or_else(|| "tab has no page".to_string())
             });
             match page {
-                Ok(page) => page.eval(&js, move |r| {
+                Ok(page) => page.eval_gesture(&js, move |r| {
                     let _ = tx.send(r.map(Value::String));
                 }),
                 Err(e) => {
@@ -1192,7 +1192,7 @@ fn handle(command: Command) -> Reply {
                 on_main(move |_| {
                     let w = find()?;
                     let page = w.borrow().active_page().ok_or("no page")?;
-                    page.eval(&js, move |r| {
+                    page.eval_gesture(&js, move |r| {
                         let _ = tx.send(r);
                     });
                     Ok(Value::Null)
