@@ -475,13 +475,15 @@ pub(crate) fn t2_core(run: &mut Run) -> Result<(), String> {
         std::fs::read_to_string(profile.join("logs/calls.log"))
             .unwrap_or_default()
             .lines()
-            .skip(from)
             .filter_map(|l| {
                 let mut it = l.split_whitespace();
-                let name = it.next()?.to_string();
+                // Actions only: a page open writes a line of its phases too.
+                let name = it.next().filter(|n| n.starts_with("act."))?.to_string();
                 let mut v = it.filter_map(|kv| kv.split_once('=')?.1.parse::<f64>().ok());
                 Some((name, v.next()?, v.next()?, v.next()?))
             })
+            // `from` counts the actions already read.
+            .skip(from)
             .collect()
     };
     let mut lines_seen = 0;
