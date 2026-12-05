@@ -13063,7 +13063,7 @@ fn it394_a_frame_of_another_site() {
     let view = a.ok("tree.view", json!({"page": p}));
     assert_eq!(
         inside(&view, "alert", "sent:").expect("the frame's answer")["name"],
-        "sent:ada@example.org:18",
+        "sent:ada@example.org:18#1",
         "{view}"
     );
     assert!(
@@ -13072,6 +13072,44 @@ fn it394_a_frame_of_another_site() {
     );
     let read = a.ok("tree.read", json!({"page": p}));
     assert!(!read.to_string().contains("hunter2"), "{read}");
+    // Nor in the journal, nor in what a workflow is learned from.
+    let journal = a.ok("journal.query", json!({"page": p, "limit": 1000}));
+    assert!(journal.to_string().contains("ada@example.org"), "{journal}");
+    assert!(!journal.to_string().contains("hunter2"), "{journal}");
+    let learned = a.call("workflow.learn", json!({"name": "frame-form", "page": p}));
+    assert!(!format!("{learned:?}").contains("hunter2"), "{learned:?}");
+    // A press that can't be taken back is held in a frame as in the page.
+    let pay = inside(&view, "button", "Pay now").expect("the frame's pay button");
+    assert_eq!(
+        a.call_raw(
+            "act.click",
+            json!({"page": p, "target": {"ref": pay["ref"]}})
+        ),
+        Err("needs_confirmation".into())
+    );
+    assert!(
+        a.last_error["data"]["preview"].as_str().is_some_and(|t| {
+            t.contains("Pay now") && t.contains("ada@example.org") && !t.contains("hunter2")
+        }),
+        "{}",
+        a.last_error
+    );
+    // What isn't asked of frames yet is refused, not asked of the page.
+    assert_eq!(
+        a.call(
+            "act.hover",
+            json!({"page": p, "target": {"ref": pay["ref"]}})
+        ),
+        Err("unsupported".into())
+    );
+    let email = inside(&view, "textbox", "Email").unwrap();
+    assert_eq!(
+        a.call(
+            "act.fill",
+            json!({"page": p, "target": {"ref": email["ref"]}, "value": "x"})
+        ),
+        Err("unsupported".into())
+    );
     // The page's own field next to it still works.
     let outer = node(&view, "textbox", "Outer field")["ref"].clone();
     a.ok(
@@ -13133,7 +13171,36 @@ fn it394_a_frame_of_another_site() {
     let view = a.ok("tree.view", json!({"page": p}));
     assert_eq!(
         inside(&view, "alert", "sent:").expect("the press landed in the moved frame")["name"],
-        "sent::0",
+        "sent::0#1",
+        "{view}"
+    );
+    // The second press of the same button, with the page moving the frame on the pointer's second way to it.
+    let p = a.ok(
+        "page.open",
+        json!({"url": fx.url("/frames/outer?shift=again")}),
+    )["page"]
+        .clone();
+    let mut view = a.ok("tree.view", json!({"page": p}));
+    let deadline = Instant::now() + Duration::from_secs(8);
+    while inside(&view, "button", "Continue").is_none() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(150));
+        view = a.ok("tree.view", json!({"page": p}));
+    }
+    let go = inside(&view, "button", "Continue").expect("the frame's button");
+    a.ok(
+        "act.click",
+        json!({"page": p, "target": {"ref": go["ref"]}}),
+    );
+    let outer = node(&view, "textbox", "Outer field")["ref"].clone();
+    a.ok("act.click", json!({"page": p, "target": {"ref": outer}}));
+    a.ok(
+        "act.click",
+        json!({"page": p, "target": {"ref": go["ref"]}}),
+    );
+    let view = a.ok("tree.view", json!({"page": p}));
+    assert_eq!(
+        inside(&view, "alert", "sent:").expect("both presses landed")["name"],
+        "sent::0#2",
         "{view}"
     );
     app.quit();

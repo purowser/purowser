@@ -1946,11 +1946,14 @@ if (!globalThis.__pw) {
   // showed it. `moved`: it is shown, but no longer where it was located: the page moved it while the pointer was on
   // its way (something came in above it), and a press where it was would land on something else.
   let pointer = null;
-  const under = ({ ref, x, y }) => {
+  const under = ({ ref, x, y, arm }) => {
+    countIn(window);
     for (const f of deepQuery('iframe,frame')) {
       const d = frameDoc(f);
       if (d) countIn(d.defaultView);
     }
+    // Before the pointer sets off: where it was last seen is forgotten, so only its arrival counts.
+    if (arm) pointer = null;
     const el = els.get(ref) && els.get(ref).deref();
     const there = !!el && el.isConnected && el.getClientRects().length > 0;
     const seen = !!pointer && Math.abs(pointer[0] - x) < 1.5 && Math.abs(pointer[1] - y) < 1.5;

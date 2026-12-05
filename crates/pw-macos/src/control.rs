@@ -442,13 +442,17 @@ struct StepFacts {
 fn field_guard(agent: &AgentId, page: &PageId, target: Option<&Target>) -> Rpc<()> {
     // A field in a frame of another site is asked about in the frame's document: a card field there is a card field.
     let _frame = FrameScope::of(page, target);
-    let facts: StepFacts = helper(
+    let facts: StepFacts = match helper(
         agent,
         page,
         "stepFacts",
         json!({ "target": target.map(target_json) }),
-    )
-    .unwrap_or_default();
+    ) {
+        Ok(facts) => facts,
+        // What kind of field it is couldn't be asked: not typed into, where the field is another site's.
+        Err(e) if target.is_some_and(|t| frame_site(page, t).is_some()) => return Err(e),
+        Err(_) => StepFacts::default(),
+    };
     let what = match facts.field.as_str() {
         "" => return Ok(()),
         "password" => "password",
@@ -2057,6 +2061,13 @@ impl Exec {
     /// `request_id` returns its first result instead of acting twice (D-28, across restarts too), and an action is
     /// journaled before its response (G2-01).
     fn execute(&self, agent: &AgentId, name: &str, p: Value, script: Option<&str>) -> Rpc<Value> {
+        // An element of a frame of another site: only by the calls that are asked of frames.
+        if !FRAME_METHODS.contains(&name)
+            && let Some(page) = p.get("page").and_then(Value::as_str)
+            && frame_named_in(&PageId(page.to_string()), &p).is_some()
+        {
+            return Err(not_in_frames_yet());
+        }
         // Runs of a workflow and a script's calls come here on threads of their own.
         let _pace = crate::pointer::for_call(&agent.0);
         calltrace::begin();
@@ -4734,7 +4745,7 @@ const FRAME_OPS: &[&str] = &[
     "stepFacts",
     "describe",
     "noteTarget",
-    "fill",
+    "sendsVia",
     "frameSelf",
     "view",
 ];
@@ -4753,6 +4764,53 @@ struct FramePlace {
     site: String,
 }
 static FRAME_PLACES: Mutex<Option<HashMap<(PageId, u64), FramePlace>>> = Mutex::new(None);
+
+/// The frame of another site whose elements a helper question names (`{"ref": n}`, alone or under `target`, in a
+/// list of fields, at a drag's two ends): `Err` when it names elements of more than one document.
+fn frame_named_in(page: &PageId, arg: &Value) -> Option<Result<u64, ()>> {
+    fn refs(v: &Value, depth: u8, out: &mut Vec<u32>) {
+        match v {
+            Value::Object(map) => {
+                if let Some(n) = map.get("ref").and_then(Value::as_u64) {
+                    out.push(n as u32);
+                }
+                if depth < 4 {
+                    map.values().for_each(|v| refs(v, depth + 1, out));
+                }
+            }
+            Value::Array(list) if depth < 4 => list.iter().for_each(|v| refs(v, depth + 1, out)),
+            _ => {}
+        }
+    }
+    let mut named = Vec::new();
+    refs(arg, 0, &mut named);
+    let frames: Vec<Option<u64>> = named.iter().map(|n| frame_of_ref(page, *n)).collect();
+    let first = frames.iter().flatten().next().copied()?;
+    Some(if frames.iter().all(|f| *f == Some(first)) {
+        Ok(first)
+    } else {
+        Err(())
+    })
+}
+
+fn not_in_frames_yet() -> RpcError {
+    RpcError::new(
+        ErrorKind::Unsupported,
+        "this element is in a frame of another site: pressing and typing work there by ref; this doesn't yet",
+    )
+    .with("reason", "frame_of_another_site")
+}
+
+/// The calls that take an element of a frame of another site. Any other call that names one is refused before it
+/// runs: what it would ask about the element isn't asked of frames yet.
+const FRAME_METHODS: &[&str] = &[
+    "act.click",
+    "act.dblclick",
+    "act.type",
+    "act.press",
+    "act.fill_secret",
+    "act.fill_credential",
+];
 
 /// The frame of another site a ref belongs to (`None`: the page's own document, or a frame it can walk into).
 fn frame_of_ref(page: &PageId, node: u32) -> Option<u64> {
@@ -4835,11 +4893,17 @@ fn helper_call<T: DeserializeOwned + Send + 'static>(
     // The tab's ref floor in, the document's next ref out (after what the helper handed out): refs stay unique
     // across the tab's documents (`refsFrom` in control.js).
     let floor = ref_floor(page);
-    // An action on an element in a frame of another site: what is asked about the element goes to that frame's
-    // document (`FRAME_OPS`); the rest, as ever, to the page's own.
-    let frame = ACT_FRAME
-        .with(|f| f.get())
-        .filter(|_| FRAME_OPS.contains(&op));
+    // A question that names an element of a frame of another site is that frame's document's: asked there, or (one
+    // that isn't asked of frames yet) refused. Never asked of the page's own document, which knows no such
+    // element and would answer as for nothing: no guard, no hold. A question that names none goes to the frame the
+    // running action acts in (`FRAME_OPS`), else to the page's own.
+    let frame = match frame_named_in(page, &arg) {
+        Some(Ok(frame)) if FRAME_OPS.contains(&op) => Some(frame),
+        Some(_) => return Err(not_in_frames_yet()),
+        None => ACT_FRAME
+            .with(|f| f.get())
+            .filter(|_| FRAME_OPS.contains(&op)),
+    };
     let call = format!(
         "globalThis.__pw.refsFrom({floor}); const out = JSON.stringify(globalThis.__pw.{op}({arg})); \
          return out + '{REFS_NEXT}' + globalThis.__pw.refsFrom(0);"
@@ -5373,15 +5437,17 @@ struct FrameBox {
     name: String,
 }
 
-/// The most frames of other sites whose documents one view reads, and the bytes each may take of it.
+/// The most frames of other sites whose documents one view reads, the bytes they may add to it together (a quarter
+/// of the view's own budget, and this at most), and the least side of a frame worth reading.
 const FRAMES_IN_VIEW: usize = 6;
 const FRAME_VIEW_BUDGET: u64 = 3_000;
+const FRAME_MIN_SIDE: f64 = 20.0;
 
 /// Puts what is inside the page's frames of other sites into its view, under each frame's node: the page's own
 /// document can't read them, the browser can (a call into each frame's document). Each frame element is told from
 /// the others by what both sides know (its name, and the size of the viewport it gives); a frame that can't be told
 /// stays the closed node it was.
-fn view_into_frames(agent: &AgentId, page: &PageId, view: &mut m::TreeViewResult) {
+fn view_into_frames(agent: &AgentId, page: &PageId, view: &mut m::TreeViewResult, budget: u64) {
     let elements: Vec<u32> = view
         .nodes
         .iter()
@@ -5406,12 +5472,16 @@ fn view_into_frames(agent: &AgentId, page: &PageId, view: &mut m::TreeViewResult
         name: String,
         inner: [f64; 2],
     }
+    // Only frames big enough to hold something to act on are asked: a page can have a dozen of no size at all
+    // (trackers, controllers), and asking each costs a round trip and the helpers.
     let inside: Vec<(u64, Own)> = frames
         .iter()
         .filter(|f| {
             f.parent == Some(top.id)
                 && f.url.starts_with("http")
                 && origin(&f.url) != origin(&top.url)
+                && f.size
+                    .is_none_or(|(w, h)| w >= FRAME_MIN_SIDE && h >= FRAME_MIN_SIDE)
         })
         .filter_map(|f| {
             in_frame(Some(f.id), || {
@@ -5422,6 +5492,11 @@ fn view_into_frames(agent: &AgentId, page: &PageId, view: &mut m::TreeViewResult
         })
         .collect();
     let mut used: Vec<u64> = Vec::new();
+    // What the frames may add, shared among them (0: the caller asked for everything).
+    let each = match budget {
+        0 => 0,
+        b => ((b / 4).min(FRAME_VIEW_BUDGET) / elements.len().max(1) as u64).max(400),
+    };
     for element in elements {
         let Ok(place) = helper::<FrameBox>(agent, page, "frameBox", json!({ "ref": element }))
         else {
@@ -5454,7 +5529,7 @@ fn view_into_frames(agent: &AgentId, page: &PageId, view: &mut m::TreeViewResult
                 },
             );
         let Ok(inner) = in_frame(Some(*frame), || {
-            helper::<m::TreeViewResult>(agent, page, "view", json!(FRAME_VIEW_BUDGET))
+            helper::<m::TreeViewResult>(agent, page, "view", json!(each))
         }) else {
             continue;
         };
@@ -5487,7 +5562,9 @@ fn tree_view(agent: &AgentId, p: m::TreeViewParams) -> Rpc<m::TreeViewResult> {
     let still_changing = !p.now && settle_young(agent, &p.page);
     calltrace::mark("young");
     let mut view: m::TreeViewResult = helper(agent, &p.page, "view", arg)?;
-    view_into_frames(agent, &p.page, &mut view);
+    calltrace::mark("view");
+    view_into_frames(agent, &p.page, &mut view, budget);
+    calltrace::mark("frames");
     view.still_changing = still_changing;
     view.notes = crate::notes::list(&agent.0, Some(&page_info(agent, &p.page)?.url));
     view.challenge = open_challenge(&p.page);
@@ -5544,6 +5621,16 @@ pub fn forget_page(agent: &str, page: &PageId) {
     }
     if let Ok(mut floors) = REF_FLOORS.lock() {
         floors.remove(page);
+    }
+    if let Ok(mut refs) = FRAME_REFS.lock()
+        && let Some(refs) = refs.as_mut()
+    {
+        refs.remove(page);
+    }
+    if let Ok(mut places) = FRAME_PLACES.lock()
+        && let Some(places) = places.as_mut()
+    {
+        places.retain(|(of, _), _| of != page);
     }
     if let Ok(mut commits) = COMMITS.lock() {
         commits.remove(page);
@@ -5730,11 +5817,13 @@ fn located_in_frame(
     // Asked again with the point: the frame's own scrolling may have moved the page too.
     let shown = top(json!({ "ref": place.element, "x": at.x, "y": at.y }))?;
     FRAME_ORIGIN.with(|o| o.set((shown.x, shown.y)));
+    // Told to watch, and to forget where it last saw the pointer: an earlier press at the same point isn't this
+    // one's arrival.
     let _ = helper::<Value>(
         agent,
         page,
         "under",
-        json!({ "ref": at.node, "x": at.x, "y": at.y }),
+        json!({ "ref": at.node, "x": at.x, "y": at.y, "arm": true }),
     );
     at.x += shown.x;
     at.y += shown.y;
@@ -10260,6 +10349,8 @@ fn mouse_at(
             // A frame of another site that never saw the pointer come is not where it was taken to be: the page
             // moved it meanwhile, or it was taken for another. Located again; never pressed unseen.
             None if in_a_frame && !anyway => return Ok(false),
+            // Seen there; and the page still shows the frame where it was measured (it can move it after).
+            Some(_) if in_a_frame && !anyway && frame_moved(agent, page) => return Ok(false),
             None if in_a_frame => {
                 return Err(RpcError::new(
                     ErrorKind::NotActionable,
@@ -10296,6 +10387,23 @@ fn mouse_at(
         }
     }
     Ok(true)
+}
+
+/// Whether the page's document now shows the action's frame elsewhere than where it was measured.
+fn frame_moved(agent: &AgentId, page: &PageId) -> bool {
+    let Some(place) = ACT_FRAME
+        .with(|f| f.get())
+        .and_then(|frame| frame_place(page, frame))
+    else {
+        return false;
+    };
+    let (x, y) = FRAME_ORIGIN.with(|o| o.get());
+    match in_frame(None, || {
+        helper::<FrameBox>(agent, page, "frameBox", json!({ "ref": place.element }))
+    }) {
+        Ok(now) => (now.x - x).abs() > 1.0 || (now.y - y).abs() > 1.0,
+        Err(_) => true,
+    }
 }
 
 /// What became of the element the pointer went for (`still_under`).

@@ -1013,6 +1013,8 @@ pub struct Frame {
     pub parent: Option<u64>,
     /// The address of the document it shows.
     pub url: String,
+    /// The size of what it shows, where WebKit tells.
+    pub size: Option<(f64, f64)>,
 }
 
 #[derive(Default)]
@@ -1681,7 +1683,20 @@ impl Page {
                     .and_then(|u| u.absoluteString())
                     .map(|u| u.to_string())
                     .unwrap_or_default();
-                out.push(Frame { id, parent, url });
+                let sized: bool = unsafe {
+                    msg_send![&*info, respondsToSelector: objc2::sel!(_visibleContentSize)]
+                };
+                let size = sized.then(|| {
+                    let s: objc2_foundation::NSSize =
+                        unsafe { msg_send![&*info, _visibleContentSize] };
+                    (s.width, s.height)
+                });
+                out.push(Frame {
+                    id,
+                    parent,
+                    url,
+                    size,
+                });
                 infos.insert(id, info);
                 let children: Option<Retained<objc2_foundation::NSArray<AnyObject>>> =
                     unsafe { msg_send![&*node, childFrames] };

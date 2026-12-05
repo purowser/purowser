@@ -1071,10 +1071,20 @@ fn serve(stream: TcpStream, log: &Mutex<Vec<String>>, net: &Mutex<Vec<String>>) 
                    <p><input id=outer aria-label="Outer field"></p>
                    <script>document.getElementById('f').src = 'http://localhost:' + location.port + '/frames/inner';
                    {}</script>"#,
-                    if param("shift").is_some() {
-                        "addEventListener('mousemove', () => { document.getElementById('slot').style.height = '140px'; }, { once: true });"
-                    } else {
-                        ""
+                    match param("shift").as_deref() {
+                        // The second time the pointer comes for the frame: once it has been in the frame, out of
+                        // it, and pressed in the page.
+                        Some("again") => {
+                            "let state = 0; const f = document.getElementById('f');
+                             f.addEventListener('mouseover', () => { if (state === 0) state = 1; });
+                             f.addEventListener('mouseout', () => { if (state === 1) state = 2; });
+                             addEventListener('mousedown', () => { if (state === 2) state = 3; });
+                             addEventListener('mousemove', () => { if (state === 3) { state = 4; document.getElementById('slot').style.height = '140px'; } });"
+                        }
+                        Some(_) => {
+                            "addEventListener('mousemove', () => { document.getElementById('slot').style.height = '140px'; }, { once: true });"
+                        }
+                        None => "",
                     }
                 ),
             ),
@@ -1087,7 +1097,8 @@ fn serve(stream: TcpStream, log: &Mutex<Vec<String>>, net: &Mutex<Vec<String>>) 
                    <label>Email <input id=e name=email></label>
                    <label>Password <input id=p name=password type=password></label>
                    <label>Card number <input id=c name=card autocomplete=cc-number></label>
-                   <button id=go type=button onclick="document.getElementById('sent').textContent = 'sent:' + document.getElementById('e').value + ':' + document.getElementById('p').value.length">Continue</button>
+                   <button id=go type=button onclick="document.getElementById('sent').textContent = 'sent:' + document.getElementById('e').value + ':' + document.getElementById('p').value.length + '#' + (window.n = (window.n || 0) + 1)">Continue</button>
+                   <button id=pay type=button onclick="document.getElementById('sent').textContent = 'paid'">Pay now</button>
                    </form><p><a id=next href="/frames/inner2">Next step</a></p>
                    <p id=sent role=alert></p><p id=idle role=alert></p>
                    <script>setTimeout(() => { document.getElementById('idle').textContent = 'idle:' + navigator.userActivation.hasBeenActive + '/' + navigator.userActivation.isActive; }, 600);</script>"#,
