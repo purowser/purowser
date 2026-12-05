@@ -887,9 +887,20 @@ if (!globalThis.__pw) {
     }
     if (!visible(el, r)) return { error: 'not_actionable', reason: 'invisible' };
     if (!enabled(el)) return { error: 'not_actionable', reason: 'disabled' };
-    const x = r.left + r.width / 2;
-    const y = r.top + r.height / 2;
+    let x = r.left + r.width / 2;
+    let y = r.top + r.height / 2;
     if (covered(el, x, y)) return { error: 'not_actionable', reason: 'covered' };
+    // A hand doesn't land on the exact middle every time: with `target.hand` (two numbers in 0..1), somewhere in
+    // the middle half of the element, where that point is the element's own. A field keeps the middle across:
+    // where a click lands in its text is where the caret goes.
+    if (Array.isArray(target.hand)) {
+      const field = el.isContentEditable || el.matches('input, textarea, select');
+      const hx = field ? x : r.left + r.width * (0.25 + 0.5 * target.hand[0]);
+      const hy = r.top + r.height * (0.25 + 0.5 * target.hand[1]);
+      const root = el.getRootNode();
+      const hit = (root.elementFromPoint ? root : document).elementFromPoint(hx, hy);
+      if (hit && (hit === el || el.contains(hit))) { x = hx; y = hy; }
+    }
     const [ox, oy] = frameOffset(el);
     return { ref: refOf(el), x: x + ox, y: y + oy };
   };

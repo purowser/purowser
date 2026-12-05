@@ -5929,8 +5929,8 @@ fn it370_trap_pages() {
 /// - the window has a frame, the page lies inside it, and events' screen points lie inside it too;
 /// - the page has the keyboard from its first script on, in a tab the user isn't looking at;
 /// - the pointer travels (moves before the first press, `:hover` applies), a press holds its button for a
-///   moment and reports it down, a key rests down for a moment, the wheel turns in steps, and a target outside the
-///   viewport comes into it by the wheel, not by a jump;
+///   moment and reports it down (somewhere in its target, not the exact middle each time), a key rests down for a
+///   moment, the wheel turns in steps, and a target outside the viewport comes into it by the wheel, not by a jump;
 /// - every event is the engine's own (`isTrusted`), with a time of its own;
 /// - the user agent carries the installed Safari's version, and the interfaces Safari shows are there.
 ///
@@ -6046,6 +6046,31 @@ fn it390_a_page_sees_a_person() {
     for (d, u) in downs.iter().zip(&ups) {
         let held = at(u) - at(d);
         assert!(held >= 15.0, "a press holds for a moment: {held} ms");
+    }
+
+    // Presses land in their targets, not on the exact middle of each (a field's keeps the middle across).
+    let on_buttons: Vec<&Value> = downs
+        .iter()
+        .filter(|e| ["b", "far", "r"].contains(&e["on"].as_str().unwrap_or("")))
+        .copied()
+        .collect();
+    assert!(on_buttons.len() >= 3, "{on_buttons:?}");
+    let dead_centre = |e: &&Value| num(&e["off"][0]).abs() < 0.75 && num(&e["off"][1]).abs() < 0.75;
+    assert!(
+        !on_buttons.iter().all(dead_centre),
+        "every press on the exact middle of its button: {on_buttons:?}"
+    );
+
+    // And not the instant the pointer arrives: it rests there a moment first.
+    for (i, e) in log.iter().enumerate() {
+        if e["type"] != "mousedown" || !["b", "far", "r"].contains(&e["on"].as_str().unwrap_or(""))
+        {
+            continue;
+        }
+        if let Some(arrived) = log[..i].iter().rev().find(|m| m["type"] == "mousemove") {
+            let rest = at(e) - at(arrived);
+            assert!(rest >= 12.0, "pressed {rest} ms after arriving: {e}");
+        }
     }
 
     // Keys.

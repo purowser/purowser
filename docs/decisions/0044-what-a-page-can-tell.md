@@ -53,11 +53,12 @@ user's screen, keyboard or pointer.**
   security setting allows arbitrary loads for the whole app (a browser loads what it is given), which is also what
   gives this client the hello the pages have.
 - **The pointer** (`pointer.rs`). Each page has one. It travels to a target on a slightly bowed path of moves, the
-  page sees it come, and `:hover` applies. A press holds its button for a moment and reports it down; a key rests
-  down for a moment, with its modifier keys going down before and coming up after (a capital letter is Shift, the
-  letter, Shift); a scroll by a distance is a run
-  of wheel steps over the page or over the list it is meant for. `act.hover`, `act.scroll` and `act.drag` (a
-  slider, a sortable list) are native; `act.select` is, where one key picks the option, as at a closed list.
+  page sees it come, and `:hover` applies. It rests there a moment, then presses: somewhere in the middle half of
+  its target, another point each time (a field keeps the middle across, where the caret goes), holding the button
+  for a moment and reporting it down. A key rests down for a moment, with its modifier keys going down before and
+  coming up after (a capital letter is Shift, the letter, Shift). A scroll by a distance is a run of wheel steps
+  over the page or over the list it is meant for. `act.hover`, `act.scroll` and `act.drag` (a slider, a sortable
+  list) are native; `act.select` is, where one key picks the option, as at a closed list.
 - **Into view.** A target that lies whole and uncovered in the viewport is acted on where it is (the page was
   scrolled to centre every target, seen or not). One outside it comes in by the wheel, in steps, as far as the
   page scrolls; never in one jump.

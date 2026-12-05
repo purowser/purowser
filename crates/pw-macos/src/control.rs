@@ -5401,7 +5401,8 @@ struct Located {
     desc: Option<Desc>,
 }
 
-/// Where a target is, for the pointer (`locate` or `locateMarked` in control.js). A target outside the viewport comes
+/// Where a target is, for the pointer (`locate` or `locateMarked` in control.js): a point in the element's middle
+/// half, another each time, as a hand lands (the exact middle at the `instant` pace). A target outside the viewport comes
 /// into it as under a hand: the wheel turns over the page until it has scrolled there (`bringPlan`), and the target
 /// is asked for again. Where the wheel isn't the way (a frame, a box that scrolls on its own, a page that didn't
 /// follow), the page scrolls to it from script, as before.
@@ -5418,10 +5419,12 @@ fn located(agent: &AgentId, page: &PageId, how: &'static str, target: &Target) -
         Bring { bring: Bring },
         At(Located),
     }
-    let plain = target_json(target);
+    let mut plain = target_json(target);
     if crate::pointer::pace().wheel_gap.is_zero() || !plain.is_object() {
         return helper(agent, page, how, plain);
     }
+    // Where in the element the pointer lands: not its exact middle each time (`locate`).
+    plain["hand"] = json!([crate::pointer::vary(), crate::pointer::vary()]);
     let mut asking = plain.clone();
     asking["wheel"] = json!(true);
     match helper::<Answer>(agent, page, how, asking)? {
@@ -9793,6 +9796,8 @@ fn mouse_at(
         pointer_step(agent, page, x, y, Step::Move)?;
         std::thread::sleep(pace.move_gap * 2);
     }
+    // Arrived: a moment's rest before the press.
+    std::thread::sleep(crate::pointer::between(pace.aim));
     for (i, kind) in kinds.iter().enumerate() {
         let step = match kind {
             MouseKind::Down => Step::Down(1),

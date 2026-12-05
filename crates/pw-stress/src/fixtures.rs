@@ -2194,7 +2194,7 @@ for (const type of ['mousemove', 'mouseover', 'mousedown', 'mouseup', 'click', '
   addEventListener(type, (e) => {
     if ((type === 'mousemove' || type === 'wheel' || type === 'scroll') && log.filter((x) => x.type === type).length > 80) return;
     log.push({ type, t: performance.now(), lag: performance.now() - e.timeStamp, trusted: e.isTrusted, on: e.target === window ? 'window' : (e.target.id || e.target.tagName),
-      x: e.clientX, y: e.clientY, sx: e.screenX, sy: e.screenY, buttons: e.buttons, code: e.code, dy: e.deltaY, hover: hover.matches(':hover'), hasFocus: document.hasFocus() });
+      x: e.clientX, y: e.clientY, sx: e.screenX, sy: e.screenY, off: type === 'mousedown' && e.target instanceof Element ? ((r) => [e.clientX - (r.left + r.width / 2), e.clientY - (r.top + r.height / 2)])(e.target.getBoundingClientRect()) : null, buttons: e.buttons, code: e.code, dy: e.deltaY, hover: hover.matches(':hover'), hasFocus: document.hasFocus() });
   }, true);
 }
 document.getElementById('r').addEventListener('click', () => {

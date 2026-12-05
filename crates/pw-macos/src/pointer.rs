@@ -295,6 +295,8 @@ pub struct Pace {
     pub stride: f64,
     /// Between two of them.
     pub move_gap: Duration,
+    /// Between the pointer arriving at a target and pressing: a hand rests there a moment first.
+    pub aim: (Duration, Duration),
     /// How long a press holds its button, the shortest and the longest.
     pub hold: (Duration, Duration),
     /// Between a key going down and coming up.
@@ -312,6 +314,7 @@ impl Pace {
         move_steps: (1, 1),
         stride: f64::MAX,
         move_gap: Duration::ZERO,
+        aim: (Duration::ZERO, Duration::ZERO),
         hold: (Duration::ZERO, Duration::ZERO),
         key_dwell: (Duration::ZERO, Duration::ZERO),
         key_gap: (Duration::ZERO, Duration::ZERO),
@@ -323,6 +326,7 @@ impl Pace {
         move_steps: (5, 22),
         stride: 30.0,
         move_gap: Duration::from_millis(7),
+        aim: (Duration::from_millis(25), Duration::from_millis(70)),
         hold: (Duration::from_millis(40), Duration::from_millis(68)),
         key_dwell: (Duration::from_millis(32), Duration::from_millis(55)),
         key_gap: (Duration::from_millis(62), Duration::from_millis(98)),
@@ -333,6 +337,7 @@ impl Pace {
         move_steps: (12, 60),
         stride: 13.0,
         move_gap: Duration::from_millis(9),
+        aim: (Duration::from_millis(90), Duration::from_millis(220)),
         hold: (Duration::from_millis(70), Duration::from_millis(150)),
         key_dwell: (Duration::from_millis(60), Duration::from_millis(120)),
         key_gap: (Duration::from_millis(70), Duration::from_millis(210)),
