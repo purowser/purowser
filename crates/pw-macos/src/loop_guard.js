@@ -36,29 +36,53 @@
       dispatchEvent(new Event('pw-loop-guard'));
     } catch (_) {}
   };
-  class Guarded extends Native {
-    constructor(callback) {
-      if (typeof callback !== 'function') { super(callback); return; }
-      super((records, self) => {
-        if (!armed) { armed = true; since = performance.now(); channel.port2.postMessage(0); }
-        if (++run > LIMIT && performance.now() - since > BUDGET) {
-          if (!told) tell(callback, records, self);
-          const generation = generations.get(self) || 0;
-          setTimeout(() => {
-            if ((generations.get(self) || 0) === generation) callback.call(self, records, self);
-          }, 0);
-          return;
-        }
-        callback.call(self, records, self);
-      });
-      made.set(this, new Error());
+  // The page keeps the engine's own `MutationObserver`: the same function to look at (its source, name, length and
+  // prototype), making the engine's own observers. Only what happens when it is called differs, and that goes through
+  // proxies, which behave as the functions they stand for; a subclass in its place would read as page script to any
+  // script that looks.
+  const guarded = (callback) => function (records, self) {
+    if (!armed) { armed = true; since = performance.now(); channel.port2.postMessage(0); }
+    if (++run > LIMIT && performance.now() - since > BUDGET) {
+      if (!told) tell(callback, records, self);
+      const generation = generations.get(self) || 0;
+      setTimeout(() => {
+        if ((generations.get(self) || 0) === generation) callback.call(self, records, self);
+      }, 0);
+      return;
     }
-    disconnect() {
-      generations.set(this, (generations.get(this) || 0) + 1);
-      return super.disconnect();
-    }
-  }
-  Object.defineProperty(Guarded, 'name', { value: 'MutationObserver' });
-  window.MutationObserver = Guarded;
-  if ('WebKitMutationObserver' in window) window.WebKitMutationObserver = Guarded;
+    callback.call(self, records, self);
+  };
+  const Guarded = new Proxy(Native, {
+    construct(target, args, newTarget) {
+      const callback = args[0];
+      const rest = typeof callback === 'function' ? [guarded(callback), ...Array.prototype.slice.call(args, 1)] : args;
+      const observer = Reflect.construct(target, rest, newTarget === Guarded ? target : newTarget);
+      if (typeof callback === 'function') made.set(observer, new Error());
+      return observer;
+    },
+  });
+  const disconnect = Native.prototype.disconnect;
+  const own = (object, key, value) =>
+    Object.defineProperty(object, key, Object.assign({}, Object.getOwnPropertyDescriptor(object, key), { value }));
+  const disconnecting = new Proxy(disconnect, {
+    apply(target, self, args) {
+      if (self && typeof self === 'object') generations.set(self, (generations.get(self) || 0) + 1);
+      return Reflect.apply(target, self, args);
+    },
+  });
+  own(Native.prototype, 'disconnect', disconnecting);
+  own(Native.prototype, 'constructor', Guarded);
+  // A proxy's source reads as a proxy's: asked for theirs, the two show the functions they stand for (and the
+  // function that answers shows the engine's own). A frame's own `toString`, asked about this window's, still tells.
+  const sources = new WeakMap([[Guarded, Native], [disconnecting, disconnect]]);
+  const nativeToString = Function.prototype.toString;
+  const toString = {
+    toString() {
+      return nativeToString.call(sources.get(this) || this);
+    },
+  }.toString;
+  sources.set(toString, nativeToString);
+  own(Function.prototype, 'toString', toString);
+  own(window, 'MutationObserver', Guarded);
+  if ('WebKitMutationObserver' in window) own(window, 'WebKitMutationObserver', Guarded);
 })();
