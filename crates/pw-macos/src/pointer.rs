@@ -320,8 +320,7 @@ impl Pace {
         key_gap: (Duration::ZERO, Duration::ZERO),
         wheel_gap: Duration::ZERO,
     };
-    /// A quick hand: every part of an action is there and takes a time a practised hand takes, at its short end
-    /// (measured on a person: a key held 39–200 ms, keys 89–424 ms apart, a press held 43–196 ms).
+    /// A quick hand: every part of an action is there and takes a time a practised hand takes, at its short end.
     pub const QUICK: Self = Self {
         move_steps: (3, 14),
         stride: 40.0,
