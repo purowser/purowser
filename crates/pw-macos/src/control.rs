@@ -5401,6 +5401,70 @@ struct Located {
     desc: Option<Desc>,
 }
 
+/// Where a target is, for the pointer (`locate` or `locateMarked` in control.js). A target outside the viewport comes
+/// into it as under a hand: the wheel turns over the page until it has scrolled there (`bringPlan`), and the target
+/// is asked for again. Where the wheel isn't the way (a frame, a box that scrolls on its own, a page that didn't
+/// follow), the page scrolls to it from script, as before.
+fn located(agent: &AgentId, page: &PageId, how: &'static str, target: &Target) -> Rpc<Located> {
+    #[derive(serde::Deserialize)]
+    struct Bring {
+        x: f64,
+        y: f64,
+        dy: f64,
+    }
+    #[derive(serde::Deserialize)]
+    #[serde(untagged)]
+    enum Answer {
+        Bring { bring: Bring },
+        At(Located),
+    }
+    let plain = target_json(target);
+    if crate::pointer::pace().wheel_gap.is_zero() || !plain.is_object() {
+        return helper(agent, page, how, plain);
+    }
+    let mut asking = plain.clone();
+    asking["wheel"] = json!(true);
+    match helper::<Answer>(agent, page, how, asking)? {
+        Answer::At(at) => Ok(at),
+        Answer::Bring { bring } => {
+            // A wheel that didn't take the page there leaves the rest to the plain call.
+            if wheel_at(agent, page, bring.x, bring.y, 0.0, bring.dy).is_ok() {
+                let _ = wheel_arrives(agent, page);
+            }
+            helper(agent, page, how, plain)
+        }
+    }
+}
+
+/// After `wheel_at`: waits while the scroll travels (it takes the next frames), and says whether it got all the way
+/// (`wheelLeft` in control.js).
+fn wheel_arrives(agent: &AgentId, page: &PageId) -> Rpc<bool> {
+    #[derive(serde::Deserialize)]
+    struct Left {
+        x: f64,
+        y: f64,
+    }
+    let started = Instant::now();
+    let mut last = (f64::MAX, Instant::now());
+    loop {
+        let left: Left = helper(agent, page, "wheelLeft", Value::Null)?;
+        if left.x.abs() <= 2.0 && left.y.abs() <= 2.0 {
+            return Ok(true);
+        }
+        // On its way while the distance left shrinks; a box that stopped short for a moment isn't.
+        let now = left.x.abs() + left.y.abs();
+        if now < last.0 {
+            last = (now, Instant::now());
+        }
+        if started.elapsed() > Duration::from_millis(900)
+            || last.1.elapsed() > Duration::from_millis(160)
+        {
+            return Ok(false);
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
 /// The element an action acted on, as the page named it right before (`descOf` in control.js): the journal's
 /// `target_desc` when the agent's last view doesn't have it (the ref came in an action's answer, or the element is
 /// gone after the action).
@@ -8121,7 +8185,7 @@ fn mouse(
     kinds: &'static [MouseKind],
 ) -> Rpc<Option<u32>> {
     // The settle baseline comes along (used when the action frame asked for it: `MARK_IN_ACT`).
-    let at: Located = helper(agent, page, "locateMarked", target_json(target))?;
+    let at = located(agent, page, "locateMarked", target)?;
     ACT_DESC.with(|d| *d.borrow_mut() = at.desc.clone());
     if let Some(count) = at.mark {
         ACT_MARK.with(|m| {
@@ -8599,7 +8663,7 @@ fn act_hover(agent: &AgentId, p: m::ActTargetParams) -> Rpc<m::ActionResult> {
         true,
         None,
         || {
-            let at: Located = helper(agent, &p.page, "locate", target_json(&p.target))?;
+            let at = located(agent, &p.page, "locate", &p.target)?;
             point_at(agent, &p.page, at.x, at.y, false)?;
             if pointer_over(agent, &p.page, at.node) {
                 return Ok(Some(at.node));
@@ -8984,11 +9048,6 @@ fn act_scroll(agent: &AgentId, p: m::ActScrollParams) -> Rpc<m::ActionResult> {
                 #[serde(default)]
                 y: f64,
             }
-            #[derive(serde::Deserialize)]
-            struct Left {
-                x: f64,
-                y: f64,
-            }
             let plan: Plan = helper(agent, &p.page, "wheelPlan", arg.clone())?;
             if !plan.ok {
                 // No place where the page itself takes the wheel: from script, as before.
@@ -8997,28 +9056,7 @@ fn act_scroll(agent: &AgentId, p: m::ActScrollParams) -> Rpc<m::ActionResult> {
             }
             wheel_at(agent, &p.page, plan.x, plan.y, p.dx, p.dy)?;
             // The scroll travels over the next frames.
-            let started = Instant::now();
-            let far = |l: &Left| l.x.abs() > 2.0 || l.y.abs() > 2.0;
-            let mut arrived = false;
-            let mut last = (f64::MAX, Instant::now());
-            loop {
-                let left: Left = helper(agent, &p.page, "wheelLeft", Value::Null)?;
-                if !far(&left) {
-                    arrived = true;
-                    break;
-                }
-                // On its way while the distance left shrinks; a box that stopped short for a moment isn't.
-                let now = left.x.abs() + left.y.abs();
-                if now < last.0 {
-                    last = (now, Instant::now());
-                }
-                if started.elapsed() > Duration::from_millis(900)
-                    || last.1.elapsed() > Duration::from_millis(160)
-                {
-                    break;
-                }
-                std::thread::sleep(Duration::from_millis(20));
-            }
+            let arrived = wheel_arrives(agent, &p.page)?;
             if arrived {
                 ACT_TRUSTED.with(|t| t.set(Some(true)));
             } else {
@@ -9507,7 +9545,7 @@ fn type_strokes(
 ) -> Rpc<(Option<pw_protocol::types::NodeRef>, bool)> {
     let mut resolved = None;
     if let Some(target) = target {
-        let at: Located = helper(agent, page, "locate", target_json(target))?;
+        let at = located(agent, page, "locate", target)?;
         mouse_at(agent, page, at.x, at.y, Some(at.node), CLICK)?;
         // The click travels in the mouse event queue; poll until focus moves (or clearly won't).
         let deadline = Instant::now() + Duration::from_secs(1);

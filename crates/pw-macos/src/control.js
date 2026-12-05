@@ -846,14 +846,45 @@ if (!globalThis.__pw) {
     return { error: 'invalid_request', reason: 'empty target' };
   };
 
-  // Scrolls the target into view and returns the viewport point to click, or why it can't be clicked.
+  // Where to turn the wheel, and how far, for the page to scroll to an element outside the viewport as it does
+  // under a hand (`bring_into_view`). Null where the wheel isn't the way: the element is in a frame, in a box that
+  // scrolls on its own, fixed in place, off to the side, or no part of the page under the pointer takes the wheel.
+  const bringPlan = (el, r) => {
+    if (el.ownerDocument !== document || !(r.width > 0 && r.height > 0) || r.left < 0 || r.right > innerWidth) return null;
+    const doc = document.scrollingElement || document.documentElement;
+    const want = r.top + r.height / 2 - innerHeight / 2;
+    for (let n = el; n instanceof Element; n = n.parentElement) {
+      if (getComputedStyle(n).position === 'fixed') return null;
+    }
+    if (scrollerOf(el.parentElement || el, 0, want) !== doc) return null;
+    const dy = room(doc, 0, want)[1];
+    if (Math.abs(dy) < 2) return null;
+    const spots = [[0.5, 0.5], [0.5, 0.3], [0.3, 0.5], [0.7, 0.5], [0.5, 0.7], [0.15, 0.5], [0.85, 0.5], [0.5, 0.12]];
+    const free = spots.map(([fx, fy]) => [innerWidth * fx, innerHeight * fy])
+      .find(([px, py]) => { const at = document.elementFromPoint(px, py); return at && !(at instanceof HTMLIFrameElement) && scrollerOf(at, 0, dy) === doc; });
+    if (!free) return null;
+    wheeled = { box: new WeakRef(doc), left: doc.scrollLeft, top: doc.scrollTop, wx: 0, wy: dy };
+    return { x: free[0], y: free[1], dy };
+  };
+
+  // Returns the viewport point to act at, or why the target can't be acted on. A target that already lies whole and
+  // uncovered in the viewport stays where it is (a hand doesn't scroll to what it sees); one that doesn't is scrolled
+  // to the middle. With `target.wheel`, a target the wheel can bring is answered as `{ bring }` instead, for the
+  // caller to turn the wheel and ask again.
   const locate = (target) => {
     const f = find(target);
     if (f.error) return f;
     const el = f.el;
     if (f.point) return { ref: refOf(el), x: f.point[0], y: f.point[1] };
-    el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
-    const r = el.getBoundingClientRect();
+    let r = el.getBoundingClientRect();
+    const inView = el.ownerDocument === document && r.width > 0 && r.height > 0 && r.top >= 0 && r.left >= 0 &&
+      r.bottom <= innerHeight && r.right <= innerWidth && !covered(el, r.left + r.width / 2, r.top + r.height / 2);
+    if (!inView) {
+      const bring = target.wheel ? bringPlan(el, r) : null;
+      if (bring) return { bring };
+      el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
+      r = el.getBoundingClientRect();
+    }
     if (!visible(el, r)) return { error: 'not_actionable', reason: 'invisible' };
     if (!enabled(el)) return { error: 'not_actionable', reason: 'disabled' };
     const x = r.left + r.width / 2;
@@ -893,6 +924,7 @@ if (!globalThis.__pw) {
 
   const locateMarked = (target) => {
     const at = locate(target);
+    if (at.bring) return at;
     if (!at.error) {
       const el = els.get(at.ref) && els.get(at.ref).deref();
       const why = el && popsUp(el);

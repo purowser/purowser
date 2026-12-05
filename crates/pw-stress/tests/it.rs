@@ -5929,7 +5929,8 @@ fn it370_trap_pages() {
 /// - the window has a frame, the page lies inside it, and events' screen points lie inside it too;
 /// - the page has the keyboard from its first script on, in a tab the user isn't looking at;
 /// - the pointer travels (moves before the first press, `:hover` applies), a press holds its button for a
-///   moment and reports it down, a key rests down for a moment, the wheel turns in steps;
+///   moment and reports it down, a key rests down for a moment, the wheel turns in steps, and a target outside the
+///   viewport comes into it by the wheel, not by a jump;
 /// - every event is the engine's own (`isTrusted`), with a time of its own;
 /// - the user agent carries the installed Safari's version, and the interfaces Safari shows are there.
 ///
@@ -5974,6 +5975,8 @@ fn it390_a_page_sees_a_person() {
         "act.drag",
         json!({"target": {"selector": "#knob"}, "to": {"selector": "#track"}}),
     );
+    // A button far below the viewport, then one far above it: the wheel brings each into view.
+    act(&mut a, "act.click", json!({"target": {"selector": "#far"}}));
     act(&mut a, "act.click", json!({"target": {"selector": "#r"}}));
     let text = a.ok("tree.read", json!({"page": p}))["text"]
         .as_str()
@@ -6081,6 +6084,19 @@ fn it390_a_page_sees_a_person() {
         "the page scrolled: {}",
         seen["state"]
     );
+
+    // A target outside the viewport is scrolled to as under a hand: by the wheel, in steps, never in one jump.
+    assert_eq!(
+        seen["state"]["reached"], "reached true",
+        "the far button was pressed"
+    );
+    assert!(
+        num(&seen["state"]["maxTop"]) >= 1000.0,
+        "the page scrolled to it: {}",
+        seen["state"]
+    );
+    let step = num(&seen["state"]["maxStep"]);
+    assert!(step <= 400.0, "the page jumped {step} px at once");
 
     // What the actions did.
     assert_eq!(seen["state"]["text"], "hi there");

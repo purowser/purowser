@@ -2174,6 +2174,8 @@ body { font: 15px system-ui; margin: 20px; }
 <p><button id="r">Report</button></p>
 <pre id="out"></pre>
 <div style="height: 1800px"></div>
+<p><button id="far">Far</button> <span id="reached"></span></p>
+<div style="height: 400px"></div>
 <script>
 const list = document.getElementById('list');
 for (let i = 1; i <= 30; i++) { const d = document.createElement('div'); d.textContent = 'Row ' + i; list.append(d); }
@@ -2185,8 +2187,9 @@ addEventListener('mouseup', () => { held = false; });
 const log = [];
 const hover = document.getElementById('h');
 const early = { hasFocus: document.hasFocus() };
-let maxTop = 0;
-addEventListener('scroll', () => { maxTop = Math.max(maxTop, scrollY); });
+let maxTop = 0, lastTop = 0, maxStep = 0;
+addEventListener('scroll', () => { maxTop = Math.max(maxTop, scrollY); maxStep = Math.max(maxStep, Math.abs(scrollY - lastTop)); lastTop = scrollY; });
+document.getElementById('far').addEventListener('click', (e) => { document.getElementById('reached').textContent = 'reached ' + e.isTrusted; });
 for (const type of ['mousemove', 'mouseover', 'mousedown', 'mouseup', 'click', 'keydown', 'keyup', 'input', 'change', 'wheel', 'scroll', 'focus', 'blur']) {
   addEventListener(type, (e) => {
     if ((type === 'mousemove' || type === 'wheel' || type === 'scroll') && log.filter((x) => x.type === type).length > 80) return;
@@ -2200,7 +2203,7 @@ document.getElementById('r').addEventListener('click', () => {
     window: { innerWidth, innerHeight, outerWidth, outerHeight, screenX, screenY }, early,
     browser: Object.prototype.toString.call(window.browser),
     has: Object.fromEntries(['ApplePaySession', 'PaymentRequest', 'PushManager', 'DigitalCredential', 'MediaSessionCoordinator'].map((n) => [n, typeof window[n]])),
-    state: { text: document.getElementById('t').value, colour: document.getElementById('s').value, listTop: list.scrollTop, maxTop, knob: parseInt(knob.style.left || '0', 10) },
+    state: { text: document.getElementById('t').value, colour: document.getElementById('s').value, listTop: list.scrollTop, maxTop, maxStep, reached: document.getElementById('reached').textContent, knob: parseInt(knob.style.left || '0', 10) },
     log });
 });
 </script></body></html>"##;

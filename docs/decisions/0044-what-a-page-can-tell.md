@@ -58,6 +58,9 @@ user's screen, keyboard or pointer.**
   letter, Shift); a scroll by a distance is a run
   of wheel steps over the page or over the list it is meant for. `act.hover`, `act.scroll` and `act.drag` (a
   slider, a sortable list) are native; `act.select` is, where one key picks the option, as at a closed list.
+- **Into view.** A target that lies whole and uncovered in the viewport is acted on where it is (the page was
+  scrolled to centre every target, seen or not). One outside it comes in by the wheel, in steps, as far as the
+  page scrolls; never in one jump.
 - **Pace.** `PUROWSER_PACE`: `quick` (the default: every part of an action is there and takes a time a practised
   hand takes, at its short end), `person` (a person's measured pace), `instant` (nothing waits; for runs that
   measure the browser and for sites that are one's own).
@@ -68,8 +71,9 @@ user's screen, keyboard or pointer.**
   session follows the user's real pointer.
 - `act.select` where one key doesn't pick the option (another option with the same first letter comes first), and
   lists that aren't closed pop-up lists.
-- A scroll the wheel can't take all the way, and bringing a target into view before an action (a scroll with no
-  wheel, as from the keyboard).
+- A scroll the wheel can't take all the way; and bringing a target into view where the wheel isn't the way to it
+  (a target in a frame, in a box that scrolls on its own, or off to the side): a scroll with no wheel, as from the
+  keyboard.
 - **`window.safari`**, which sites ask for to tell Safari from a browser that only names it in its user agent
   (its `pushNotification` is a native object of Safari's own). Open. Safari makes it with code of its own in the
   page's process. We built the same (a plug-in the pool names) and measured it: the object came out exactly as
