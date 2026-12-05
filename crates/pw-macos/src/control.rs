@@ -440,6 +440,8 @@ struct StepFacts {
 /// - other agents: a payment card or one-time code field, unless the user's setting allows it (`card-and-code-fields`,
 ///   refused by default). A password an agent was given for a sign-in form is its task's.
 fn field_guard(agent: &AgentId, page: &PageId, target: Option<&Target>) -> Rpc<()> {
+    // A field in a frame of another site is asked about in the frame's document: a card field there is a card field.
+    let _frame = FrameScope::of(page, target);
     let facts: StepFacts = helper(
         agent,
         page,
@@ -4706,6 +4708,120 @@ fn commits_of(page: &PageId) -> u64 {
         .unwrap_or(0)
 }
 
+/// The error text of a call into a frame that isn't there any more (`Page::call_isolated_in`).
+const FRAME_GONE: &str = "the frame is gone";
+
+thread_local! {
+    /// The frame of another site (WebKit's id) the action running on this thread acts in: its element's document.
+    static ACT_FRAME: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
+    /// Where that frame's own viewport begins in the page's.
+    static FRAME_ORIGIN: std::cell::Cell<(f64, f64)> = const { std::cell::Cell::new((0.0, 0.0)) };
+}
+
+/// What is asked of the document an element is in (its place, its focus, its keys, its changes), and so goes to the
+/// frame when the element is in a frame of another site. Everything else is the page's own (its state, its view).
+const FRAME_OPS: &[&str] = &[
+    "locate",
+    "locateMarked",
+    "under",
+    "focused",
+    "keyCounts",
+    "activityMark",
+    "activitySince",
+    "contentSince",
+    "selectContents",
+    "focusPopsUp",
+    "stepFacts",
+    "describe",
+    "noteTarget",
+    "fill",
+    "frameSelf",
+    "view",
+];
+
+/// The refs handed out by frames of another site: (first, one past the last, WebKit's frame id), in rising order,
+/// per page. Refs are numbered across a tab's documents, so a ref names its frame.
+static FRAME_REFS: Mutex<Option<HashMap<PageId, Vec<RefRange>>>> = Mutex::new(None);
+/// (first ref, one past the last, WebKit's frame id).
+type RefRange = (u32, u32, u64);
+
+/// A frame of another site as the page's view last placed it: the frame element's ref in the page's own document,
+/// and the site of the document inside.
+#[derive(Clone)]
+struct FramePlace {
+    element: u32,
+    site: String,
+}
+static FRAME_PLACES: Mutex<Option<HashMap<(PageId, u64), FramePlace>>> = Mutex::new(None);
+
+/// The frame of another site a ref belongs to (`None`: the page's own document, or a frame it can walk into).
+fn frame_of_ref(page: &PageId, node: u32) -> Option<u64> {
+    let refs = FRAME_REFS.lock().unwrap_or_else(|e| e.into_inner());
+    let ranges = refs.as_ref()?.get(page)?;
+    let i = ranges.partition_point(|(first, _, _)| *first <= node);
+    let (first, end, frame) = *ranges.get(i.checked_sub(1)?)?;
+    (node >= first && node < end).then_some(frame)
+}
+
+/// The site of the frame of another site a target is in, if it is in one. A sign-in or a secret belongs to a site:
+/// what is typed into such a frame goes to the frame's site, not the page's.
+fn frame_site(page: &PageId, target: &Target) -> Option<String> {
+    let Target::Ref(node) = target else {
+        return None;
+    };
+    let frame = frame_of_ref(page, node.0)?;
+    Some(frame_place(page, frame).map(|p| p.site).unwrap_or_default())
+}
+
+/// Refuses a credential for a field in a frame of another site: its vault entry and the user's consent are for the
+/// page's site, and the field would hand it to the frame's.
+fn not_into_a_frame(page: &PageId, target: &Target, what: &str) -> Rpc<()> {
+    match frame_site(page, target) {
+        Some(site) => Err(RpcError::new(
+            ErrorKind::Forbidden,
+            format!(
+                "this field is in a frame of {}, not in the page's own document: {what} is typed only into the \
+                 page's own",
+                if site.is_empty() { "another site" } else { &site }
+            ),
+        )
+        .with("reason", "frame_of_another_site")),
+        None => Ok(()),
+    }
+}
+
+fn frame_place(page: &PageId, frame: u64) -> Option<FramePlace> {
+    let places = FRAME_PLACES.lock().unwrap_or_else(|e| e.into_inner());
+    places.as_ref()?.get(&(page.clone(), frame)).cloned()
+}
+
+/// Runs `f` with helper calls about an element going to `frame` (`None`: the page's own document).
+fn in_frame<T>(frame: Option<u64>, f: impl FnOnce() -> T) -> T {
+    let before = ACT_FRAME.with(|a| a.replace(frame));
+    let out = f();
+    ACT_FRAME.with(|a| a.set(before));
+    out
+}
+
+/// Until dropped, the action on this thread acts in the frame its target's ref belongs to.
+struct FrameScope(Option<u64>);
+
+impl FrameScope {
+    fn of(page: &PageId, target: Option<&Target>) -> Self {
+        let frame = match target {
+            Some(Target::Ref(node)) => frame_of_ref(page, node.0),
+            _ => None,
+        };
+        FrameScope(ACT_FRAME.with(|a| a.replace(frame)))
+    }
+}
+
+impl Drop for FrameScope {
+    fn drop(&mut self) {
+        ACT_FRAME.with(|a| a.set(self.0));
+    }
+}
+
 fn helper_call<T: DeserializeOwned + Send + 'static>(
     agent: &AgentId,
     page: &PageId,
@@ -4719,6 +4835,11 @@ fn helper_call<T: DeserializeOwned + Send + 'static>(
     // The tab's ref floor in, the document's next ref out (after what the helper handed out): refs stay unique
     // across the tab's documents (`refsFrom` in control.js).
     let floor = ref_floor(page);
+    // An action on an element in a frame of another site: what is asked about the element goes to that frame's
+    // document (`FRAME_OPS`); the rest, as ever, to the page's own.
+    let frame = ACT_FRAME
+        .with(|f| f.get())
+        .filter(|_| FRAME_OPS.contains(&op));
     let call = format!(
         "globalThis.__pw.refsFrom({floor}); const out = JSON.stringify(globalThis.__pw.{op}({arg})); \
          return out + '{REFS_NEXT}' + globalThis.__pw.refsFrom(0);"
@@ -4727,17 +4848,19 @@ fn helper_call<T: DeserializeOwned + Send + 'static>(
     // cost ~1 ms each, several times per action (T2-ACT). A document that hasn't got them yet (new, or after a
     // navigation) says so, and the call is made once more with them.
     let deadline = Instant::now() + timeout;
-    let text = isolated_for(
+    let text = isolated_at(
         agent,
         page,
+        frame,
         format!("if (!globalThis.__pw) return '{HELPERS_MISSING}';\n{call}"),
         timeout,
     )?;
     let text = if text == HELPERS_MISSING {
         let left = deadline.saturating_duration_since(Instant::now());
-        isolated_for(
+        isolated_at(
             agent,
             page,
+            frame,
             format!("{HELPERS}\n{call}"),
             left.max(MIN_CALL),
         )?
@@ -4749,6 +4872,18 @@ fn helper_call<T: DeserializeOwned + Send + 'static>(
             if let Ok(next) = next.parse::<u32>() {
                 let mut floors = REF_FLOORS.lock().unwrap_or_else(|e| e.into_inner());
                 let floor = floors.entry(page.clone()).or_insert(1);
+                // The refs this call handed out are that frame's document's: a later call finds the frame by them.
+                if let Some(frame) = frame
+                    && next > *floor
+                {
+                    FRAME_REFS
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .get_or_insert_with(HashMap::new)
+                        .entry(page.clone())
+                        .or_default()
+                        .push((*floor, next, frame));
+                }
                 *floor = (*floor).max(next);
             }
             out.to_string()
@@ -4816,6 +4951,17 @@ fn is_no_scripts(e: &RpcError) -> bool {
 
 /// Runs a script body in the page's isolated world; returns its string result, or `page_busy` after `timeout`.
 fn isolated_for(agent: &AgentId, page: &PageId, body: String, timeout: Duration) -> Rpc<String> {
+    isolated_at(agent, page, None, body, timeout)
+}
+
+/// `isolated_for` in one of the page's frames (WebKit's id), or in the page's own document.
+fn isolated_at(
+    agent: &AgentId,
+    page: &PageId,
+    frame: Option<u64>,
+    body: String,
+    timeout: Duration,
+) -> Rpc<String> {
     let (a, p) = (agent.clone(), page.clone());
     on_main_async(timeout, move |_, tx| {
         // A JS dialog blocks the page's scripts until answered: fail fast instead of timing out.
@@ -4826,15 +4972,21 @@ fn isolated_for(agent: &AgentId, page: &PageId, body: String, timeout: Duration)
                 return;
             }
         };
-        page.0.call_isolated(&body, move |r| {
+        let done = move |r: Result<String, String>| {
             let _ = tx.send(r.map_err(|e| {
                 if e.contains(NO_SCRIPTS) {
                     no_scripts()
+                } else if e == FRAME_GONE {
+                    RpcError::new(ErrorKind::RefNotFound, "the frame this element was in is gone")
                 } else {
                     RpcError::new(ErrorKind::EngineCrashed, format!("script failed: {e}"))
                 }
             }));
-        });
+        };
+        match frame {
+            Some(frame) => page.0.call_isolated_in(frame, &body, done),
+            None => page.0.call_isolated(&body, done),
+        }
     })
     .map_err(|e| {
         if e.kind() == ErrorKind::Timeout {
@@ -5195,6 +5347,136 @@ fn settle_young(agent: &AgentId, page: &PageId) -> bool {
     false
 }
 
+/// The page's frames as WebKit lists them (the page's own first); none where this WebKit doesn't tell.
+fn frames_of(agent: &AgentId, page: &PageId) -> Rpc<Vec<crate::page::Frame>> {
+    let (a, p) = (agent.clone(), page.clone());
+    on_main_async(Duration::from_secs(5), move |_, tx| {
+        match live_page(&a, &p) {
+            Ok(page) => page.0.frames(move |frames| {
+                let _ = tx.send(Ok(frames));
+            }),
+            Err(e) => {
+                let _ = tx.send(Err(e));
+            }
+        }
+    })
+}
+
+/// Where a frame's own viewport lies in the page's (`frameBox` in control.js).
+#[derive(serde::Deserialize)]
+struct FrameBox {
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+    #[serde(default)]
+    name: String,
+}
+
+/// The most frames of other sites whose documents one view reads, and the bytes each may take of it.
+const FRAMES_IN_VIEW: usize = 6;
+const FRAME_VIEW_BUDGET: u64 = 3_000;
+
+/// Puts what is inside the page's frames of other sites into its view, under each frame's node: the page's own
+/// document can't read them, the browser can (a call into each frame's document). Each frame element is told from
+/// the others by what both sides know (its name, and the size of the viewport it gives); a frame that can't be told
+/// stays the closed node it was.
+fn view_into_frames(agent: &AgentId, page: &PageId, view: &mut m::TreeViewResult) {
+    let elements: Vec<u32> = view
+        .nodes
+        .iter()
+        .filter(|n| n.role == "frame")
+        .map(|n| n.node.0)
+        .take(FRAMES_IN_VIEW)
+        .collect();
+    if elements.is_empty() {
+        return;
+    }
+    let Ok(frames) = frames_of(agent, page) else {
+        return;
+    };
+    let Some(top) = frames.iter().find(|f| f.parent.is_none()) else {
+        return;
+    };
+    let origin = |url: &str| url.splitn(4, '/').take(3).collect::<Vec<_>>().join("/");
+    // The frames right inside the page's document that are another origin's (the page walks into its own).
+    #[derive(serde::Deserialize)]
+    struct Own {
+        href: String,
+        name: String,
+        inner: [f64; 2],
+    }
+    let inside: Vec<(u64, Own)> = frames
+        .iter()
+        .filter(|f| {
+            f.parent == Some(top.id)
+                && f.url.starts_with("http")
+                && origin(&f.url) != origin(&top.url)
+        })
+        .filter_map(|f| {
+            in_frame(Some(f.id), || {
+                helper::<Own>(agent, page, "frameSelf", Value::Null)
+            })
+            .ok()
+            .map(|own| (f.id, own))
+        })
+        .collect();
+    let mut used: Vec<u64> = Vec::new();
+    for element in elements {
+        let Ok(place) = helper::<FrameBox>(agent, page, "frameBox", json!({ "ref": element }))
+        else {
+            continue;
+        };
+        let same_size = |own: &Own| {
+            (own.inner[0] - place.w).abs() <= 1.5 && (own.inner[1] - place.h).abs() <= 1.5
+        };
+        let pick = |named: bool| {
+            inside.iter().find(|(id, own)| {
+                !used.contains(id)
+                    && same_size(own)
+                    && (!named || (!place.name.is_empty() && own.name == place.name))
+            })
+        };
+        let Some((frame, own)) = pick(true).or_else(|| pick(false)) else {
+            continue;
+        };
+        used.push(*frame);
+        let site = pw_core::site_notes::site_of(&own.href).unwrap_or_default();
+        FRAME_PLACES
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get_or_insert_with(HashMap::new)
+            .insert(
+                (page.clone(), *frame),
+                FramePlace {
+                    element,
+                    site: site.clone(),
+                },
+            );
+        let Ok(inner) = in_frame(Some(*frame), || {
+            helper::<m::TreeViewResult>(agent, page, "view", json!(FRAME_VIEW_BUDGET))
+        }) else {
+            continue;
+        };
+        let at = view
+            .nodes
+            .iter()
+            .position(|n| n.node.0 == element)
+            .map_or(view.nodes.len(), |i| i + 1);
+        let nodes = inner.nodes.into_iter().map(|mut n| {
+            n.bounds[0] += place.x;
+            n.bounds[1] += place.y;
+            // Its headings are its own document's: not this view's list.
+            n.heading = None;
+            n.within = n.within.or(Some(element));
+            n.frame = Some(site.clone());
+            n
+        });
+        view.nodes.splice(at..at, nodes);
+        view.truncated = view.truncated || inner.truncated;
+    }
+}
+
 fn tree_view(agent: &AgentId, p: m::TreeViewParams) -> Rpc<m::TreeViewResult> {
     // 0 = no limit, on request only; the default keeps a typical page view small for model context.
     let budget = p.budget_bytes.unwrap_or(DEFAULT_TREE_BUDGET);
@@ -5205,6 +5487,7 @@ fn tree_view(agent: &AgentId, p: m::TreeViewParams) -> Rpc<m::TreeViewResult> {
     let still_changing = !p.now && settle_young(agent, &p.page);
     calltrace::mark("young");
     let mut view: m::TreeViewResult = helper(agent, &p.page, "view", arg)?;
+    view_into_frames(agent, &p.page, &mut view);
     view.still_changing = still_changing;
     view.notes = crate::notes::list(&agent.0, Some(&page_info(agent, &p.page)?.url));
     view.challenge = open_challenge(&p.page);
@@ -5420,6 +5703,44 @@ struct Located {
     desc: Option<Desc>,
 }
 
+/// `located` for an element in a frame of another site: the frame element comes into view in the page, the element
+/// is located in the frame's own document, and the point is the two put together, where the page shows the frame
+/// (inside it, nothing of the page over it). The frame's document is then told to watch for the pointer: the press
+/// waits until it has seen it arrive at its own point (`mouse_at`), so a frame taken for another, or one that isn't
+/// where it was measured, is never pressed.
+fn located_in_frame(
+    agent: &AgentId,
+    page: &PageId,
+    how: &'static str,
+    mut plain: Value,
+    frame: u64,
+) -> Rpc<Located> {
+    let place = frame_place(page, frame).ok_or_else(|| {
+        RpcError::new(
+            ErrorKind::RefNotFound,
+            "the frame this element was in is gone",
+        )
+    })?;
+    let top = |arg: Value| in_frame(None, || helper::<FrameBox>(agent, page, "frameBox", arg));
+    top(json!({ "ref": place.element, "bring": true }))?;
+    if plain.is_object() && !crate::pointer::pace().wheel_gap.is_zero() {
+        plain["hand"] = json!([crate::pointer::vary(), crate::pointer::vary()]);
+    }
+    let mut at: Located = helper(agent, page, how, plain)?;
+    // Asked again with the point: the frame's own scrolling may have moved the page too.
+    let shown = top(json!({ "ref": place.element, "x": at.x, "y": at.y }))?;
+    FRAME_ORIGIN.with(|o| o.set((shown.x, shown.y)));
+    let _ = helper::<Value>(
+        agent,
+        page,
+        "under",
+        json!({ "ref": at.node, "x": at.x, "y": at.y }),
+    );
+    at.x += shown.x;
+    at.y += shown.y;
+    Ok(at)
+}
+
 /// Where a target is, for the pointer (`locate` or `locateMarked` in control.js): the element's middle, a few
 /// pixels off it and another point each time, as a hand lands (the exact middle at the `instant` pace, and always
 /// for an element that reads where it was pressed). A target outside the viewport comes
@@ -5440,6 +5761,9 @@ fn located(agent: &AgentId, page: &PageId, how: &'static str, target: &Target) -
         At(Located),
     }
     let mut plain = target_json(target);
+    if let Some(frame) = ACT_FRAME.with(|f| f.get()) {
+        return located_in_frame(agent, page, how, plain, frame);
+    }
     if crate::pointer::pace().wheel_gap.is_zero() || !plain.is_object() {
         return helper(agent, page, how, plain);
     }
@@ -5915,6 +6239,8 @@ fn action(
     notes: Option<(NoteAction, Option<&Target>)>,
     act: impl FnOnce() -> Rpc<Option<u32>>,
 ) -> Rpc<m::ActionResult> {
+    // An element in a frame of another site: what is asked about it goes to the frame's document, to the end.
+    let _frame = FrameScope::of(page, notes.and_then(|(_, target)| target));
     // Read (and cleared) first: an early return mustn't leave it to the next action.
     let mark_in_act = MARK_IN_ACT.with(|m| m.replace(false));
     ACT_MARK.with(|m| m.set(None));
@@ -8899,6 +9225,7 @@ fn credential_add(agent: &AgentId, p: m::CredentialAddParams) -> Rpc<m::Empty> {
 /// agent the user allowed there. The password never reaches the agent, the journal or the page's own scripts'
 /// view of the request: it is typed like the user would.
 fn act_fill_credential(agent: &AgentId, p: m::ActFillCredentialParams) -> Rpc<m::ActionResult> {
+    not_into_a_frame(&p.page, &p.target, "a saved sign-in")?;
     let url = page_info(agent, &p.page)?.url;
     let page_site = pw_core::site_notes::site_of(&url)
         .ok_or_else(|| RpcError::new(ErrorKind::InvalidRequest, "this page isn't on a web site"))?;
@@ -9071,6 +9398,8 @@ fn act_fill_secret(agent: &AgentId, p: m::ActFillSecretParams) -> Rpc<m::ActionR
     struct Described {
         name: String,
     }
+    // The user is asked for a value "for this page's site": not one that a frame of another site would get.
+    not_into_a_frame(&p.page, &p.target, "a secret the user gives")?;
     // Ownership is checked here (on the main thread) before anything is shown to the user.
     let url = page_info(agent, &p.page)?.url;
     let field = helper::<Described>(agent, &p.page, "noteTarget", target_json(&p.target))?.name;
@@ -9635,6 +9964,7 @@ fn keyboard_strokes(
     clear: bool,
     strokes: Vec<crate::keys::Stroke>,
 ) -> Rpc<m::ActionResult> {
+    let _frame = FrameScope::of(page, target);
     key_window(agent, page)?;
     let b = before(agent, page, grace, false)?;
     let start = Instant::now();
@@ -9922,10 +10252,21 @@ fn mouse_at(
     let from = on_main(move |_| Ok(crate::pointer::at(live_page(&a, &pg)?.0.webview())))?;
     point_at(agent, page, x, y, false)?;
     let pace = crate::pointer::pace();
+    let in_a_frame = ACT_FRAME.with(|f| f.get()).is_some();
     if let Some(node) = node
-        && !pace.move_gap.is_zero()
+        && (in_a_frame || !pace.move_gap.is_zero())
     {
         match still_under(agent, page, node, x, y) {
+            // A frame of another site that never saw the pointer come is not where it was taken to be: the page
+            // moved it meanwhile, or it was taken for another. Located again; never pressed unseen.
+            None if in_a_frame && !anyway => return Ok(false),
+            None if in_a_frame => {
+                return Err(RpcError::new(
+                    ErrorKind::NotActionable,
+                    "the frame didn't see the pointer arrive at this element: look at the page again and retry",
+                )
+                .with("reason", "frame_moved"));
+            }
             Some(Under { there: false, .. }) => {
                 pointer_step(agent, page, from.0, from.1, Step::Move)?;
                 std::thread::sleep(pace.move_gap * 2);
@@ -9972,6 +10313,14 @@ struct Under {
 /// page has seen the pointer arrive. `None`: the page never saw it (a page that takes no pointer moves, or a frame
 /// of another site).
 fn still_under(agent: &AgentId, page: &PageId, node: u32, x: f64, y: f64) -> Option<Under> {
+    // In a frame of another site the question is the frame's document's, in its own coordinates.
+    let (x, y) = match ACT_FRAME.with(|f| f.get()) {
+        Some(_) => {
+            let (fx, fy) = FRAME_ORIGIN.with(|o| o.get());
+            (x - fx, y - fy)
+        }
+        None => (x, y),
+    };
     let deadline = Instant::now() + Duration::from_millis(80);
     loop {
         let u: Under = helper(agent, page, "under", json!({ "ref": node, "x": x, "y": y })).ok()?;

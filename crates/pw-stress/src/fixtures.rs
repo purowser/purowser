@@ -1059,6 +1059,47 @@ fn serve(stream: TcpStream, log: &Mutex<Vec<String>>, net: &Mutex<Vec<String>>) 
                    <script>setTimeout(() => { document.title = 'idle:' + navigator.userActivation.hasBeenActive + '/' + navigator.userActivation.isActive; }, 700);</script>"#,
             ),
         ),
+        // A form in a frame of another site (this server under its other name). `shift`: the page moves the frame as
+        // soon as the pointer sets off.
+        "/frames/outer" => (
+            200,
+            page(
+                "Outer",
+                &format!(
+                    r#"<p>Some text above.</p><div id=slot></div>
+                   <iframe id=f title="Sign in" style="width:420px;height:240px;border:3px solid #888;margin:30px 0 0 120px"></iframe>
+                   <p><input id=outer aria-label="Outer field"></p>
+                   <script>document.getElementById('f').src = 'http://localhost:' + location.port + '/frames/inner';
+                   {}</script>"#,
+                    if param("shift").is_some() {
+                        "addEventListener('mousemove', () => { document.getElementById('slot').style.height = '140px'; }, { once: true });"
+                    } else {
+                        ""
+                    }
+                ),
+            ),
+        ),
+        "/frames/inner" => (
+            200,
+            page(
+                "Inner",
+                r#"<form onsubmit="return false">
+                   <label>Email <input id=e name=email></label>
+                   <label>Password <input id=p name=password type=password></label>
+                   <label>Card number <input id=c name=card autocomplete=cc-number></label>
+                   <button id=go type=button onclick="document.getElementById('sent').textContent = 'sent:' + document.getElementById('e').value + ':' + document.getElementById('p').value.length">Continue</button>
+                   </form><p><a id=next href="/frames/inner2">Next step</a></p>
+                   <p id=sent role=alert></p><p id=idle role=alert></p>
+                   <script>setTimeout(() => { document.getElementById('idle').textContent = 'idle:' + navigator.userActivation.hasBeenActive + '/' + navigator.userActivation.isActive; }, 600);</script>"#,
+            ),
+        ),
+        "/frames/inner2" => (
+            200,
+            page(
+                "Inner 2",
+                "<h2>Second step</h2><button id=done>Done</button>",
+            ),
+        ),
         // A button that the page moves as soon as the pointer sets off: a block comes in above it.
         "/moves" => (
             200,

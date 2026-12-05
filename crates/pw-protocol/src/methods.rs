@@ -996,6 +996,11 @@ pub struct Node {
     /// or button belongs to.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub within: Option<u32>,
+    /// The site of the frame this element is in, when that frame is another site's than the page's (a payment or
+    /// sign-in form brought in from elsewhere): its document isn't the page's, and what is typed there goes to that
+    /// site.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frame: Option<String>,
     pub state: NodeState,
     /// `[x, y, width, height]` in CSS pixels, viewport coordinates.
     #[serde(rename = "box")]

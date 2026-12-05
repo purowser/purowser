@@ -92,6 +92,7 @@ fn values_round_trip() {
             value: None,
             url: None,
             within: None,
+            frame: None,
             state: NodeState {
                 enabled: true,
                 visible: true,
@@ -113,6 +114,7 @@ fn values_round_trip() {
                 value: Some("a@b.c".into()),
                 url: None,
                 within: None,
+                frame: None,
                 state: NodeState::default(),
                 bounds: [1.0, 2.0, 3.0, 4.0],
                 ops: vec!["fill".into(), "focus".into()],

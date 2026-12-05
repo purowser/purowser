@@ -284,6 +284,40 @@ if (!globalThis.__pw) {
     return [x, y];
   };
 
+  // A frame this document can't enter (another site's): where the frame's own viewport lies in this one's, for what
+  // the browser reads inside it by other means, with its name and address (what the two sides both know). `bring`:
+  // scrolled into view first. With a point of the frame's own (`x`, `y`): whether the frame shows there (inside it,
+  // in this viewport, nothing over it).
+  const frameBox = ({ ref, bring, x, y }) => {
+    const el = els.get(ref) && els.get(ref).deref();
+    if (!el || !el.isConnected || !FRAMES.has(el.tagName)) return { error: 'ref_not_found', reason: 'the frame is gone' };
+    let r = el.getBoundingClientRect();
+    const view = el.ownerDocument.defaultView;
+    if (bring && (r.top < 0 || r.left < 0 || r.bottom > view.innerHeight || r.right > view.innerWidth)) {
+      el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
+      r = el.getBoundingClientRect();
+    }
+    if (!visible(el, r)) return { error: 'not_actionable', reason: 'invisible' };
+    const st = cs(el);
+    const pad = (side) => parseFloat(st['padding' + side] || 0);
+    const [ox, oy] = frameOffset(el);
+    const left = r.left + el.clientLeft + pad('Left');
+    const top = r.top + el.clientTop + pad('Top');
+    const box = { x: left + ox, y: top + oy, w: el.clientWidth - pad('Left') - pad('Right'),
+      h: el.clientHeight - pad('Top') - pad('Bottom'), name: el.getAttribute('name') || '', src: el.src || '' };
+    if (x !== undefined) {
+      if (x < 0 || y < 0 || x > box.w || y > box.h) return { error: 'not_actionable', reason: 'outside the frame' };
+      const px = left + x;
+      const py = top + y;
+      if (px < 0 || py < 0 || px > view.innerWidth || py > view.innerHeight) return { error: 'not_actionable', reason: 'outside the viewport' };
+      if (covered(el, px, py)) return { error: 'not_actionable', reason: 'covered' };
+    }
+    return box;
+  };
+
+  // This document's own account of itself, for the frame element that holds it to be told from the others.
+  const frameSelf = () => ({ href: location.href, name: window.name || '', inner: [innerWidth, innerHeight], doc: DOC });
+
   const visible = (el, r) => {
     if (r.width <= 0 || r.height <= 0) return false;
     const s = cs(el);
@@ -2341,5 +2375,5 @@ if (!globalThis.__pw) {
     }, true);
   };
 
-  globalThis.__pw = { refsFrom, contentSince, uploadPlan, setFiles, heldFiles, extract, noteTarget, noteRefs, drag, hasText, activityMark, activitySince, quietness, describe, sendsVia, stepFacts, exists, markdown, links, keyCounts, view, locate, locateMarked, focusPopsUp, hover, pointerOver, under, dragPlan, wheelPlan, wheelLeft, wheelFinish, selectPlan, selectedIs, fill, read, state, focused, selectContents, scroll, scrollMark, focus, checkedOf, select, imageOf, fileOf, pasteFile, readiness, challenge, record };
+  globalThis.__pw = { frameBox, frameSelf, refsFrom, contentSince, uploadPlan, setFiles, heldFiles, extract, noteTarget, noteRefs, drag, hasText, activityMark, activitySince, quietness, describe, sendsVia, stepFacts, exists, markdown, links, keyCounts, view, locate, locateMarked, focusPopsUp, hover, pointerOver, under, dragPlan, wheelPlan, wheelLeft, wheelFinish, selectPlan, selectedIs, fill, read, state, focused, selectContents, scroll, scrollMark, focus, checkedOf, select, imageOf, fileOf, pasteFile, readiness, challenge, record };
 }

@@ -126,6 +126,7 @@ mod tests {
             value: None,
             url: None,
             within: None,
+            frame: None,
             state: NodeState::default(),
             bounds: [0.0; 4],
             ops: vec![],

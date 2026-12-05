@@ -4672,6 +4672,10 @@ fn render_node(n: &m::Node, ctx: &Ctx, place: Option<Place>, lines: &mut Vec<Str
     if let Some(w) = n.within.filter(|w| !ctx.lone_items.contains(w)) {
         s.push_str(&format!(" · in [{w}]"));
     }
+    // In a frame of another site: what is typed here goes to that site, not the page's.
+    if let Some(site) = &n.frame {
+        s.push_str(&format!(" · {site}'s frame"));
+    }
     let st = &n.state;
     let mut flags = Vec::new();
     if !st.enabled {

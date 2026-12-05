@@ -1000,6 +1000,19 @@ pub struct Page {
     delegate: Retained<PageDelegate>,
     /// The scripts that run on every load of this page, while they are on.
     scripts: RefCell<Scripts>,
+    /// The page's frames as WebKit last listed them (`frames`), by WebKit's id: what a call into a frame needs.
+    frames: RefCell<std::collections::HashMap<u64, Retained<objc2_web_kit::WKFrameInfo>>>,
+}
+
+/// A frame of a page, as WebKit's frame tree has it.
+#[derive(Debug, Clone)]
+pub struct Frame {
+    /// WebKit's id of the frame: the same for as long as the frame is there, whatever it shows.
+    pub id: u64,
+    /// The frame it is in (`None`: the page's own).
+    pub parent: Option<u64>,
+    /// The address of the document it shows.
+    pub url: String,
 }
 
 #[derive(Default)]
@@ -1065,6 +1078,7 @@ impl Page {
             webview,
             delegate,
             scripts: RefCell::default(),
+            frames: RefCell::default(),
         }
     }
 
@@ -1616,6 +1630,81 @@ impl Page {
     /// activated by its user (`navigator.userActivation`) though nobody touched it, and could do what only a
     /// gesture allows (open a window, go full screen) whenever the browser reads something from it.
     pub fn call_isolated(&self, body: &str, done: impl FnOnce(Result<String, String>) + 'static) {
+        self.call_isolated_at(None, body, done);
+    }
+
+    /// `call_isolated` in one of the page's frames (by WebKit's id, from `frames`): the frame's own document, which
+    /// the page around it can't read when it is another site's. The browser's world is the same one there.
+    pub fn call_isolated_in(
+        &self,
+        frame: u64,
+        body: &str,
+        done: impl FnOnce(Result<String, String>) + 'static,
+    ) {
+        let info = self.frames.borrow().get(&frame).cloned();
+        match info {
+            Some(info) => self.call_isolated_at(Some(&info), body, done),
+            None => done(Err("the frame is gone".into())),
+        }
+    }
+
+    /// The page's frames (the page's own first), from WebKit's frame tree; none where this WebKit doesn't tell.
+    /// Remembered for `call_isolated_in`.
+    pub fn frames(self: &Rc<Self>, done: impl FnOnce(Vec<Frame>) + 'static) {
+        let list = objc2::sel!(_frames:);
+        let has: bool = unsafe { msg_send![&*self.webview, respondsToSelector: list] };
+        if !has {
+            return done(Vec::new());
+        }
+        let me = Rc::downgrade(self);
+        let done = std::cell::Cell::new(Some(done));
+        let block = block2::RcBlock::new(move |root: *mut AnyObject| {
+            let Some(done) = done.take() else { return };
+            let Some(me) = me.upgrade() else {
+                return done(Vec::new());
+            };
+            let mut out = Vec::new();
+            let mut infos = std::collections::HashMap::new();
+            // (node, parent's id), depth first: a frame comes after the frame it is in.
+            let mut stack: Vec<(Retained<AnyObject>, Option<u64>)> = Vec::new();
+            if let Some(root) = unsafe { Retained::retain(root) } {
+                stack.push((root, None));
+            }
+            while let Some((node, parent)) = stack.pop() {
+                let info: Option<Retained<objc2_web_kit::WKFrameInfo>> =
+                    unsafe { msg_send![&*node, info] };
+                let Some(info) = info else { continue };
+                let handle: Option<Retained<AnyObject>> = unsafe { msg_send![&*info, _handle] };
+                let Some(handle) = handle else { continue };
+                let id: u64 = unsafe { msg_send![&*handle, frameID] };
+                let url = unsafe { info.request().URL() }
+                    .and_then(|u| u.absoluteString())
+                    .map(|u| u.to_string())
+                    .unwrap_or_default();
+                out.push(Frame { id, parent, url });
+                infos.insert(id, info);
+                let children: Option<Retained<objc2_foundation::NSArray<AnyObject>>> =
+                    unsafe { msg_send![&*node, childFrames] };
+                if let Some(children) = children {
+                    // Pushed last to first, so they come off the stack in the tree's order.
+                    let all: Vec<_> = children.iter().collect();
+                    for child in all.into_iter().rev() {
+                        stack.push((child, Some(id)));
+                    }
+                }
+            }
+            *me.frames.borrow_mut() = infos;
+            done(out);
+        });
+        let _: () = unsafe { msg_send![&*self.webview, _frames: &*block] };
+    }
+
+    fn call_isolated_at(
+        &self,
+        frame: Option<&objc2_web_kit::WKFrameInfo>,
+        body: &str,
+        done: impl FnOnce(Result<String, String>) + 'static,
+    ) {
         let mtm = self.webview.mtm();
         let Some(world) = purowser_world(mtm) else {
             return done(Err("the browser is quitting".into()));
@@ -1645,7 +1734,7 @@ impl Page {
                     withSourceURL: None::<&NSURL>,
                     withArguments: None::<&AnyObject>,
                     forceUserGesture: false,
-                    inFrame: None::<&AnyObject>,
+                    inFrame: frame,
                     inWorld: &*world,
                     completionHandler: &*block,
                 ]
@@ -1657,7 +1746,7 @@ impl Page {
                 .callAsyncJavaScript_arguments_inFrame_inContentWorld_completionHandler(
                     &NSString::from_str(body),
                     None,
-                    None,
+                    frame,
                     &world,
                     Some(&block),
                 )
