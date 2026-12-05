@@ -2228,7 +2228,8 @@ document.getElementById('r').addEventListener('click', () => {
     ua: navigator.userAgent, webdriver: navigator.webdriver, headers: [/*HEADERS*/],
     window: { innerWidth, innerHeight, outerWidth, outerHeight, screenX, screenY }, early,
     browser: Object.prototype.toString.call(window.browser),
-    has: Object.fromEntries(['ApplePaySession', 'PaymentRequest', 'PushManager', 'DigitalCredential', 'MediaSessionCoordinator'].map((n) => [n, typeof window[n]])),
+    has: Object.fromEntries(['PushManager', 'DigitalCredential', 'MediaSessionCoordinator'].map((n) => [n, typeof window[n]])),
+    lacks: Object.fromEntries(['ApplePaySession', 'PaymentRequest'].map((n) => [n, typeof window[n]])),
     state: { text: document.getElementById('t').value, colour: document.getElementById('s').value, listTop: list.scrollTop, maxTop, maxStep, reached: document.getElementById('reached').textContent, knob: parseInt(knob.style.left || '0', 10) },
     log });
 });

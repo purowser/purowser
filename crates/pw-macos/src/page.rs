@@ -286,11 +286,15 @@ fn window_frame(wv: &WKWebView) -> objc2_foundation::NSRect {
     }
 }
 
-/// Interfaces Safari shows to every page and a web view only when asked: Apple Pay and Payment Request, Push,
-/// Digital Credentials, the media session coordinator. A page that looks for them finds them, as in Safari. Each is
-/// one of WebKit's own feature switches (private; a WebKit without them leaves the page as it was).
-const SAFARI_FEATURE_KEYS: [&str; 4] = [
-    "ApplePayEnabled",
+/// Interfaces Safari shows to every page and a web view only when asked: Push, Digital Credentials, the media
+/// session coordinator. A page that looks for them finds them, as in Safari. Each is one of WebKit's own feature
+/// switches (private; a WebKit without them leaves the page as it was).
+///
+/// Not Apple Pay (and with it Payment Request): the system shows its payment sheet only for an app that holds
+/// the entitlement for it, which a signed distribution gets. Without it a page was told Apple Pay is there, showed
+/// its button, and got the session cancelled at once, for the user as for an agent. An interface that isn't there
+/// is the lesser difference from Safari than one that never works.
+const SAFARI_FEATURE_KEYS: [&str; 3] = [
     "PushAPIEnabled",
     "DigitalCredentialsEnabled",
     "MediaSessionCoordinatorEnabled",

@@ -6329,6 +6329,13 @@ fn seen_as_a_person(a: &mut Agent, mode: &str, p: &Value, opened_by_agent: bool)
     for (name, kind) in seen["has"].as_object().unwrap() {
         assert_eq!(kind, "function", "{name} is there, as in Safari");
     }
+    // What the system would refuse this app when used isn't offered to pages.
+    for (name, kind) in seen["lacks"].as_object().unwrap() {
+        assert_eq!(
+            kind, "undefined",
+            "{name} isn't offered without its entitlement"
+        );
+    }
     // Safari's object for messaging extensions, from WebKit itself where this macOS has the means.
     let browser = seen["browser"].as_str().unwrap();
     assert!(

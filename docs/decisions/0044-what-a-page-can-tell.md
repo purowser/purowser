@@ -31,7 +31,8 @@ user's screen, keyboard or pointer.**
   page is in. A parked page (an agent's, on its stage) gets the frame its own window would have around where the
   page is, so the frame and the screen points of its events agree, as they do in a window a person uses.
 - **Safari's version** in the user agent is the installed Safari's.
-- **Safari's interfaces** are switched on with WebKit's own feature switches.
+- **Safari's interfaces** (Push, Digital Credentials, the media session coordinator) are switched on with WebKit's
+  own feature switches. Not Apple Pay: see below.
 - **`window.browser`**, Safari's object for a page to message an extension: WebKit provides it itself once the
   configuration has an extension controller (macOS 15.4 and later). Ours has no extension and keeps nothing on
   disk.
@@ -108,9 +109,15 @@ user's screen, keyboard or pointer.**
 - Observe mode and the loop guard change the page's world by design. Both keep the engine's own functions to look
   at (name, length, prototype, source); a frame's own `Function.prototype.toString` asked about the top window's
   functions still tells.
-- Not measured yet: what happens when a page in an agent's tab asks for a payment sheet (a sheet asked of a stage
-  window is refused, but whether the system's sheet comes that way is unknown); how the interfaces switched on
-  above answer on a secure page compared with Safari's.
+- **Apple Pay and Payment Request** are not offered to pages. They were switched on with the others, and a page
+  then found them, as in Safari, with `canMakePayments()` true; but the system shows its payment sheet only for an
+  app that holds the entitlement for it (its log: "not entitled for payment request"), which a signed distribution
+  gets. So a session was cancelled within a fifth of a second of its start, in the user's own tab as in an agent's:
+  a site showed a button that never worked. An interface that isn't there is the lesser difference. To switch on
+  again with the entitlement; whether an agent's page may then bring up the sheet is decided then.
+- On a secure page the interfaces switched on answer as Safari's do (24 of 27 answers the same; the others are
+  the platform authenticator, conditional mediation with it, and `window.safari`). Not measured: whether Push and
+  Digital Credentials work when a page uses them, or are refused by the system as Apple Pay was.
 
 ## Consequences
 - An action takes longer than back-to-back events did: a click by the pointer's way and its hold (tens of
