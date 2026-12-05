@@ -204,8 +204,77 @@ define_class!(
             child.orderOut(None);
             blocked("a pop-up window (a date picker or a list's suggestions)");
         }
+
+        /// A sheet over the page (a payment sheet, a sharing panel) would show on the user's screen for a page
+        /// they aren't looking at: it never opens, and whoever asked for it is told it was dismissed.
+        #[unsafe(method(beginSheet:completionHandler:))]
+        fn begin_sheet(&self, _sheet: &NSWindow, done: Option<&block2::DynBlock<dyn Fn(isize)>>) {
+            blocked("a sheet over the page (a payment or sharing panel)");
+            if let Some(done) = done {
+                // `NSModalResponseCancel`.
+                done.call((0,));
+            }
+        }
     }
 );
+
+define_class!(
+    /// The window a parked page is told it is in, where WebKit asks whether the page's window is the one in front:
+    /// it answers yes, and never is. A page counts as focused only in the front window, and gets pointer moves only
+    /// there; a person's page is in one whenever they act in it, so an agent's is too. The page's real window (the
+    /// stage) stays one that isn't: WebKit turns on the system's secure keyboard entry for a password field focused
+    /// in a key window, and it asks the real window for that, so an agent's sign-in page never switches it on behind
+    /// the user's back. Never shown, never takes the keyboard or the pointer.
+    #[unsafe(super(NSWindow, NSResponder, NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "PWStageFront"]
+    pub struct StageFront;
+
+    impl StageFront {
+        #[unsafe(method(isKeyWindow))]
+        fn is_key_window(&self) -> bool {
+            true
+        }
+
+        #[unsafe(method(isMainWindow))]
+        fn is_main_window(&self) -> bool {
+            true
+        }
+
+        #[unsafe(method(canBecomeKeyWindow))]
+        fn can_become_key_window(&self) -> bool {
+            false
+        }
+
+        #[unsafe(method(canBecomeMainWindow))]
+        fn can_become_main_window(&self) -> bool {
+            false
+        }
+    }
+);
+
+impl StageFront {
+    pub fn create(mtm: MainThreadMarker, rect: objc2_foundation::NSRect) -> Retained<NSWindow> {
+        let this = Self::alloc(mtm).set_ivars(());
+        let window: Retained<Self> = unsafe {
+            msg_send![super(this), initWithContentRect: rect, styleMask: objc2_app_kit::NSWindowStyleMask::Borderless,
+                backing: objc2_app_kit::NSBackingStoreType::Buffered, defer: false]
+        };
+        Retained::into_super(window)
+    }
+}
+
+/// Tells `wv`'s page that `front` is its window, for what WebKit asks a page's window about being in front, on
+/// screen and on which display (its entry for a view about to move to another window, which this view then never
+/// does). The view stays where it is; moving it to a window for real ends this.
+pub fn take_for_front(wv: &objc2_web_kit::WKWebView, front: &NSWindow) {
+    let prepare = objc2::sel!(_prepareForMoveToWindow:completionHandler:);
+    if !wv.respondsToSelector(prepare) {
+        return;
+    }
+    let done = block2::RcBlock::new(|| {});
+    let _: () = unsafe { msg_send![wv, _prepareForMoveToWindow: front, completionHandler: &*done] };
+}
 
 impl AgentStage {
     /// A new stage window (as `NSWindow`: callers use it as one).

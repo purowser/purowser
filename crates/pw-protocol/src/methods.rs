@@ -155,8 +155,9 @@ methods! {
     TreeExtract = "tree.extract" (TreeExtractParams) -> TreeExtractResult;
     ActClick = "act.click" (ActTargetParams) -> ActionResult;
     ActDblclick = "act.dblclick" (ActTargetParams) -> ActionResult;
-    /// Drags `target` onto `to` (HTML5 drag and drop, or pointer / mouse based dragging). Script-dispatched on
-    /// macOS agent tabs (`trusted:false`): WebKit delivers mouse moves only to the active window.
+    /// Drags `target` onto `to`: a press on the target, the pointer's way to `to` with the button held, a release
+    /// (a slider, a sortable list, a canvas). A draggable element, a link or an image is dragged with HTML5 drag
+    /// events from script instead (`trusted:false`): the system's own drag would follow the user's real pointer.
     ActDrag = "act.drag" (ActDragParams) -> ActionResult;
     /// Clicks a file input (or a control that opens a file chooser) and answers the chooser with `files`
     /// (absolute paths; empty = cancel).
@@ -176,15 +177,20 @@ methods! {
     ActType = "act.type" (ActTypeParams) -> ActionResult;
     /// Presses one key or chord (`Enter`, `Shift+Tab`, `Meta+a`).
     ActPress = "act.press" (ActPressParams) -> ActionResult;
-    /// Moves the pointer over the target. On macOS agent tabs this is script-dispatched (`trusted:false`, no CSS
-    /// `:hover`): WebKit delivers mouse moves only to the active window.
+    /// Moves the pointer over the target: the page gets its moves, and its `:hover` rules apply. Where the page
+    /// can't take pointer moves (the user watches the tab while another app is in front), the events come from
+    /// script (`trusted:false`).
     ActHover = "act.hover" (ActTargetParams) -> ActionResult;
     ActFocus = "act.focus" (ActTargetParams) -> ActionResult;
-    /// Scrolls the target into view, or the page by `dx` / `dy` CSS pixels.
+    /// Scrolls the target into view; or, with `dx` / `dy` (CSS pixels), turns the wheel by that distance over the
+    /// page, or over the target when one is given (a list inside the page scrolls). `trusted:false` where the
+    /// wheel couldn't take it all the way and the rest was scrolled from script.
     ActScroll = "act.scroll" (ActScrollParams) -> ActionResult;
     /// Sets a checkbox / radio / switch to `checked` with a trusted click (no-op if it already is).
     ActCheck = "act.check" (ActCheckParams) -> ActionResult;
-    /// Picks an option of a `<select>` by value or visible label.
+    /// Picks an option of a `<select>` by value or visible label. With the keyboard where one key does it (the
+    /// option is the next one that starts with its letter): the list's own `input` and `change`, no menu. Otherwise
+    /// set from script (`trusted:false`).
     ActSelect = "act.select" (ActSelectParams) -> ActionResult;
     /// Fills several fields of a form as one action: text typed with trusted key events (replacing what a field
     /// holds), `<select>` options by label or value, checkboxes / radios / switches set. The page settles once, at

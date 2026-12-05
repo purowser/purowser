@@ -334,7 +334,10 @@ pub struct BrowserWindow {
     /// The content area's border, drawn in the stage over the page shown through it.
     glass_border: std::cell::OnceCell<Retained<PwView>>,
     /// Invisible window that hosts agent tabs while the user isn't looking at them.
-    agent_stage: std::cell::OnceCell<Retained<NSWindow>>,
+    /// Agents' parked pages, each in a stage of its own (`park`), by tab.
+    agent_stages: RefCell<std::collections::HashMap<TabId, Retained<NSWindow>>>,
+    /// The window those pages are told they are in, where WebKit asks about the front window (`StageFront`).
+    stage_front: std::cell::OnceCell<Retained<NSWindow>>,
     /// The tab whose sheet (dialog / open panel) is on screen; one sheet at a time.
     sheet_for: Option<TabId>,
     /// Set to put the on-screen request back in its tab's queue instead of answering it (tab switched away).
@@ -654,7 +657,8 @@ impl BrowserWindow {
                 hint_until: None,
                 glass_tab: None,
                 glass_border: std::cell::OnceCell::new(),
-                agent_stage: std::cell::OnceCell::new(),
+                agent_stages: RefCell::new(std::collections::HashMap::new()),
+                stage_front: std::cell::OnceCell::new(),
                 sheet_for: None,
                 sheet_requeue: None,
                 dialog,
@@ -5806,36 +5810,89 @@ impl BrowserWindow {
         self.model.get(tab).is_some_and(|t| t.owner.is_agent())
     }
 
-    /// Moves an agent tab's view into the agent stage: a borderless window that can't become key, fully
-    /// transparent, ignoring the mouse, on screen behind the user's windows. Pages there run at full speed
-    /// (no occlusion throttling), and clicks into them can't take the user's window's keyboard focus. The
-    /// page keeps the size it has when shown (under the agent bar), so watching it doesn't resize it.
-    fn park(&self, wv: &WKWebView, tab: TabId) {
-        let stage = self.agent_stage.get_or_init(|| {
-            let size = self.content.bounds().size;
-            // It takes no child windows: a date picker or a list's suggestions would show above the user's.
-            let stage = crate::native_ui::AgentStage::create(
+    /// The tab's stage: a borderless window that can't become key, fully transparent, ignoring the mouse, on
+    /// screen behind the user's windows. One per parked page: a window has one view that holds its keyboard, and
+    /// every parked page is to count as focused at once, each as in a window of its own.
+    fn stage_of(&self, tab: TabId) -> Retained<NSWindow> {
+        if let Some(stage) = self.agent_stages.borrow().get(&tab) {
+            return stage.clone();
+        }
+        let size = self.content.bounds().size;
+        // It takes no child windows: a date picker or a list's suggestions would show above the user's.
+        let stage = crate::native_ui::AgentStage::create(
+            self.mtm,
+            objc2_foundation::NSRect::new(self.window.frame().origin, size),
+            NSWindowStyleMask::Borderless,
+        );
+        self.unseen_behind(&stage);
+        // WebKit drops `mouseMoved:` (hover) unless the window takes mouse-moved events.
+        stage.setAcceptsMouseMovedEvents(true);
+        crate::app::register_agent_stage(stage.windowNumber());
+        self.agent_stages.borrow_mut().insert(tab, stage.clone());
+        stage
+    }
+
+    /// `window` as a stage is: never seen, never clicked, in no list of windows, behind this one.
+    fn unseen_behind(&self, window: &NSWindow) {
+        unsafe { window.setReleasedWhenClosed(false) };
+        window.setAlphaValue(0.0);
+        window.setIgnoresMouseEvents(true);
+        window.setExcludedFromWindowsMenu(true);
+        window.setCollectionBehavior(
+            objc2_app_kit::NSWindowCollectionBehavior::Transient
+                | objc2_app_kit::NSWindowCollectionBehavior::IgnoresCycle,
+        );
+        window.orderWindow_relativeTo(
+            objc2_app_kit::NSWindowOrderingMode::Below,
+            self.window.windowNumber(),
+        );
+    }
+
+    /// The window parked pages are told they are in where WebKit asks about the front window (`StageFront`).
+    fn stage_front(&self) -> &NSWindow {
+        self.stage_front.get_or_init(|| {
+            let front = crate::native_ui::StageFront::create(
                 self.mtm,
-                objc2_foundation::NSRect::new(self.window.frame().origin, size),
-                NSWindowStyleMask::Borderless,
+                objc2_foundation::NSRect::new(
+                    self.window.frame().origin,
+                    self.content.bounds().size,
+                ),
             );
-            unsafe { stage.setReleasedWhenClosed(false) };
-            stage.setAlphaValue(0.0);
-            stage.setIgnoresMouseEvents(true);
-            // WebKit drops `mouseMoved:` (hover) unless the window takes mouse-moved events.
-            stage.setAcceptsMouseMovedEvents(true);
-            stage.setExcludedFromWindowsMenu(true);
-            stage.setCollectionBehavior(
-                objc2_app_kit::NSWindowCollectionBehavior::Transient
-                    | objc2_app_kit::NSWindowCollectionBehavior::IgnoresCycle,
-            );
-            stage.orderWindow_relativeTo(
-                objc2_app_kit::NSWindowOrderingMode::Below,
-                self.window.windowNumber(),
-            );
-            crate::app::register_agent_stage(stage.windowNumber());
-            stage
-        });
+            self.unseen_behind(&front);
+            front
+        })
+    }
+
+    /// Closes the stages whose page left: shown in the window again, asleep, or closed.
+    fn sweep_stages(&self) {
+        let class = <WKWebView as objc2::ClassType>::class();
+        let empty: Vec<TabId> = self
+            .agent_stages
+            .borrow()
+            .iter()
+            .filter(|(tab, stage)| {
+                Some(**tab) != self.glass_tab
+                    && !stage
+                        .contentView()
+                        .is_some_and(|c| c.subviews().iter().any(|v| v.isKindOfClass(class)))
+            })
+            .map(|(tab, _)| *tab)
+            .collect();
+        for tab in empty {
+            if let Some(stage) = self.agent_stages.borrow_mut().remove(&tab) {
+                crate::app::unregister_agent_stage(stage.windowNumber());
+                stage.orderOut(None);
+            }
+        }
+    }
+
+    /// Moves an agent tab's view into its stage. Pages there run at full speed (no occlusion throttling), and clicks
+    /// into them can't take the user's window's keyboard focus. The page keeps the size it has when shown (under the
+    /// agent bar), so watching it doesn't resize it. To the page, it is in the front window with the keyboard, as a
+    /// page a person acts in is (`StageFront`).
+    fn park(&self, wv: &WKWebView, tab: TabId) {
+        self.sweep_stages();
+        let stage = &self.stage_of(tab);
         let shown = self.page_frame(tab).size;
         let in_stage = wv.window().is_some_and(|w| std::ptr::eq(&*w, &**stage));
         if !in_stage {
@@ -5849,15 +5906,39 @@ impl BrowserWindow {
         }
         wv.setFrame(ui::rect(0.0, 0.0, shown.width, shown.height));
         wv.setHidden(false);
+        if !in_stage {
+            crate::native_ui::take_for_front(wv, self.stage_front());
+            stage.makeFirstResponder(Some(wv));
+        }
+        // What this window shows around the page: the page reads its window's frame as if it were shown here.
+        let (frame, area) = (
+            self.window.frame(),
+            self.window
+                .convertRectToScreen(self.content.convertRect_toView(self.page_frame(tab), None)),
+        );
+        let edge = |outer: f64, inner: f64| (outer - inner).max(0.0);
+        crate::page::set_around(
+            wv,
+            crate::page::Around {
+                top: edge(
+                    frame.origin.y + frame.size.height,
+                    area.origin.y + area.size.height,
+                ),
+                left: edge(area.origin.x, frame.origin.x),
+                bottom: edge(area.origin.y, frame.origin.y),
+                right: edge(
+                    frame.origin.x + frame.size.width,
+                    area.origin.x + area.size.width,
+                ),
+            },
+        );
     }
 
     /// Spike shows `wv` (parked in the agent stage) through the stage, a child window over the page area that
     /// ignores the mouse; the other parked pages hide meanwhile.
     fn show_glass(&mut self, tab: TabId, wv: &WKWebView) {
         self.park(wv, tab);
-        let Some(stage) = self.agent_stage.get().cloned() else {
-            return;
-        };
+        let stage = self.stage_of(tab);
         if let Some(content) = stage.contentView() {
             // The watched page on top of the other parked ones, which stay shown: a hidden view's page counts as hidden
             // (blurred, and slowed down by WebKit while its agent works). Reordering costs it no focus.
@@ -5905,7 +5986,10 @@ impl BrowserWindow {
 
     /// The stage over the page area, and the shown page filling it.
     fn place_glass(&self) {
-        let (Some(tab), Some(stage)) = (self.glass_tab, self.agent_stage.get()) else {
+        let Some(tab) = self.glass_tab else {
+            return;
+        };
+        let Some(stage) = self.agent_stages.borrow().get(&tab).cloned() else {
             return;
         };
         let area = self.page_frame(tab);
@@ -5952,12 +6036,13 @@ impl BrowserWindow {
 
     /// Back behind the user's windows, invisible, every parked page shown in it again.
     pub fn hide_glass(&mut self) {
-        if self.glass_tab.take().is_none() {
-            return;
-        }
-        let Some(stage) = self.agent_stage.get() else {
+        let Some(tab) = self.glass_tab.take() else {
             return;
         };
+        let Some(stage) = self.agent_stages.borrow().get(&tab).cloned() else {
+            return;
+        };
+        let stage = &stage;
         self.window.removeChildWindow(stage);
         stage.setAlphaValue(0.0);
         stage.orderWindow_relativeTo(
@@ -6130,9 +6215,12 @@ impl BrowserWindow {
 
     /// Closes the agent stage with the window.
     pub fn close_agent_stage(&self) {
-        if let Some(stage) = self.agent_stage.get() {
+        for (_, stage) in self.agent_stages.borrow_mut().drain() {
             crate::app::unregister_agent_stage(stage.windowNumber());
             stage.orderOut(None);
+        }
+        if let Some(front) = self.stage_front.get() {
+            front.orderOut(None);
         }
     }
 

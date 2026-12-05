@@ -34,6 +34,8 @@ pub(crate) struct Shared {
     pub ca: Ca,
     /// Pooled, for requests that don't come through a tunnel (absolute form, replays).
     pub client: HttpClient,
+    /// The session's own requests may go out through the host's HTTP client (`Hooks::send`).
+    pub platform_client: bool,
     /// Upstream TLS: the platform verifier (plus test roots), offering h2 and HTTP/1.1…
     pub tls: Arc<rustls::ClientConfig>,
     /// …or HTTP/1.1 only, when the page offered nothing else (e.g. for a WebSocket).
@@ -1012,6 +1014,66 @@ async fn dispatch(
     body: ReqBody,
 ) -> Result<u64, String> {
     strip_hop_by_hop(&mut parts.headers, false);
+    // The host's HTTP client first, where it has one: a server then sees the browser's own connection, not ours.
+    let body = if s.platform_client {
+        let bytes = match body.collect().await {
+            Ok(b) => b.to_bytes(),
+            Err(e) => return Err(e.to_string()),
+        };
+        let outgoing = crate::Outgoing {
+            method: parts.method.as_str().to_string(),
+            url: parts.uri.to_string(),
+            headers: parts
+                .headers
+                .iter()
+                .map(|(k, v)| {
+                    (
+                        k.as_str().to_string(),
+                        String::from_utf8_lossy(v.as_bytes()).into_owned(),
+                    )
+                })
+                .collect(),
+            body: bytes.clone(),
+        };
+        let hooks = s.hooks.clone();
+        let sent = tokio::task::spawn_blocking(move || hooks.send(&outgoing))
+            .await
+            .map_err(|e| e.to_string())?;
+        match sent {
+            Some(Ok(resp)) => {
+                let size = resp.body.len() as u64;
+                let truncated = resp.body.len() > s.body_limit;
+                let kept = resp.body.slice(..resp.body.len().min(s.body_limit));
+                s.store.update(id, |r| {
+                    r.status = Some(resp.status);
+                    r.response_headers = resp
+                        .headers
+                        .iter()
+                        .map(|(k, v)| Header::new(k.as_str(), v.as_str()))
+                        .collect();
+                });
+                s.store.set_body(id, false, kept, size, truncated);
+                s.store.update(id, |r| {
+                    r.response_size = size;
+                    r.duration_ms = Some(r.started.elapsed().as_millis() as u64);
+                    r.state = ExchangeState::Done;
+                });
+                s.emit("net.response", id);
+                return Ok(id);
+            }
+            Some(Err(msg)) => {
+                s.store.update(id, |r| {
+                    r.state = ExchangeState::Failed;
+                    r.error = Some(msg.clone());
+                });
+                s.emit("net.response", id);
+                return Ok(id);
+            }
+            None => self::body(bytes),
+        }
+    } else {
+        body
+    };
     let resp = match s.client.request(Request::from_parts(parts, body)).await {
         Ok(r) => r,
         Err(e) => {

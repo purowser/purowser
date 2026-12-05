@@ -5923,6 +5923,207 @@ fn it370_trap_pages() {
     app.quit();
 }
 
+/// IT-390: what a page sees of an agent is what it sees of a person. The page of `/seen` records its window, its
+/// focus and every event of a hover, a click, typing, a list picked by key, the wheel over the page and over a list
+/// inside it, and a drag with the pointer; none of it may be what only a program produces:
+/// - the window has a frame, the page lies inside it, and events' screen points lie inside it too;
+/// - the page has the keyboard from its first script on, in a tab the user isn't looking at;
+/// - the pointer travels (moves before the first press, `:hover` applies), a press holds its button for a
+///   moment and reports it down, a key rests down for a moment, the wheel turns in steps;
+/// - every event is the engine's own (`isTrusted`), with a time of its own;
+/// - the user agent carries the installed Safari's version, and the interfaces Safari shows are there.
+#[test]
+#[ignore]
+fn it390_a_page_sees_a_person() {
+    use serde_json::json;
+    let fx = Fixtures::start();
+    let mut app = App::launch(&["--control", &fx.url("/page?title=Human")]);
+    app.wait(None, "finished", 0);
+    let mut a = Agent::connect(app.profile());
+    a.ok("hello", json!({"protocol": pw_protocol::PROTOCOL_VERSION}));
+    let p = a.ok("page.open", json!({"url": fx.url("/seen")}))["page"].clone();
+    let act = |a: &mut Agent, method: &str, mut params: Value| -> Value {
+        params["page"] = p.clone();
+        let r = a.ok(method, params);
+        assert_eq!(r["trusted"], true, "{method}: {r}");
+        r
+    };
+    act(&mut a, "act.hover", json!({"target": {"selector": "#h"}}));
+    act(&mut a, "act.click", json!({"target": {"selector": "#b"}}));
+    act(
+        &mut a,
+        "act.type",
+        json!({"target": {"selector": "#t"}, "text": "hi there"}),
+    );
+    act(
+        &mut a,
+        "act.select",
+        json!({"target": {"selector": "#s"}, "label": "Green"}),
+    );
+    act(
+        &mut a,
+        "act.scroll",
+        json!({"target": {"selector": "#list"}, "dy": 300}),
+    );
+    act(&mut a, "act.scroll", json!({"dy": 400}));
+    act(&mut a, "act.scroll", json!({"dy": -400}));
+    act(
+        &mut a,
+        "act.drag",
+        json!({"target": {"selector": "#knob"}, "to": {"selector": "#track"}}),
+    );
+    act(&mut a, "act.click", json!({"target": {"selector": "#r"}}));
+    let text = a.ok("tree.read", json!({"page": p}))["text"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let seen: Value = serde_json::from_str(
+        text.lines()
+            .find_map(|l| l.trim().strip_prefix("SEEN "))
+            .unwrap_or_else(|| panic!("no report in {text}")),
+    )
+    .unwrap();
+    let num = |v: &Value| v.as_f64().unwrap_or_else(|| panic!("a number: {v}"));
+    let log = seen["log"].as_array().unwrap();
+    let of = |ty: &str| -> Vec<&Value> { log.iter().filter(|e| e["type"] == ty).collect() };
+
+    // The window, and the events inside it.
+    let w = &seen["window"];
+    assert!(
+        num(&w["outerWidth"]) >= num(&w["innerWidth"]) && num(&w["innerWidth"]) > 0.0,
+        "{w}"
+    );
+    assert!(
+        num(&w["outerHeight"]) > num(&w["innerHeight"]),
+        "a window has more than its page: {w}"
+    );
+    for e in of("mousedown") {
+        assert!(
+            num(&e["sx"]) >= num(&w["screenX"])
+                && num(&e["sx"]) <= num(&w["screenX"]) + num(&w["outerWidth"])
+                && num(&e["sy"]) >= num(&w["screenY"])
+                && num(&e["sy"]) <= num(&w["screenY"]) + num(&w["outerHeight"]),
+            "a press outside its own window: {e} in {w}"
+        );
+    }
+
+    // The keyboard: the page has it, in a tab nobody looks at.
+    assert_eq!(seen["early"]["hasFocus"], true, "from the first script on");
+    assert!(
+        log.iter().all(|e| e["hasFocus"] == true),
+        "through every event"
+    );
+
+    // The pointer.
+    let first_press = log
+        .iter()
+        .position(|e| e["type"] == "mousedown")
+        .expect("a press");
+    let moves_before = log[..first_press]
+        .iter()
+        .filter(|e| e["type"] == "mousemove")
+        .count();
+    assert!(
+        moves_before >= 3,
+        "the pointer travels to its first press: {moves_before} moves"
+    );
+    assert!(
+        log.iter().any(|e| e["hover"] == true),
+        "`:hover` applies under it"
+    );
+    assert!(
+        of("mousedown").iter().all(|e| e["buttons"] == 1),
+        "a press reports its button down"
+    );
+    assert!(of("mouseup").iter().all(|e| e["buttons"] == 0));
+    let (downs, ups) = (of("mousedown"), of("mouseup"));
+    for (d, u) in downs.iter().zip(&ups) {
+        let held = num(&u["t"]) - num(&d["t"]);
+        assert!(held >= 15.0, "a press holds for a moment: {held} ms");
+    }
+
+    // Keys.
+    let (kd, ku) = (of("keydown"), of("keyup"));
+    assert!(
+        kd.len() >= 8 && kd.len() == ku.len(),
+        "{} down, {} up",
+        kd.len(),
+        ku.len()
+    );
+    for (d, u) in kd.iter().zip(&ku) {
+        let rest = num(&u["t"]) - num(&d["t"]);
+        assert!(rest >= 12.0, "a key rests down for a moment: {rest} ms");
+    }
+    for pair in kd.windows(2) {
+        let gap = num(&pair[1]["t"]) - num(&pair[0]["t"]);
+        assert!(
+            gap >= 25.0,
+            "keys follow each other no faster than a hand: {gap} ms"
+        );
+    }
+
+    // The wheel, over the page and over the list.
+    assert!(
+        of("wheel").len() >= 6,
+        "the wheel turns in steps: {}",
+        of("wheel").len()
+    );
+    assert!(
+        num(&seen["state"]["listTop"]) >= 290.0,
+        "the list scrolled: {}",
+        seen["state"]
+    );
+    assert!(
+        num(&seen["state"]["maxTop"]) >= 390.0,
+        "the page scrolled: {}",
+        seen["state"]
+    );
+
+    // What the actions did.
+    assert_eq!(seen["state"]["text"], "hi there");
+    assert_eq!(seen["state"]["colour"], "Green");
+    let knob = num(&seen["state"]["knob"]);
+    assert!(
+        (knob - 140.0).abs() <= 2.0,
+        "the knob followed the pointer to the track's middle: {knob}"
+    );
+
+    // Every event the engine's own, at a time of its own.
+    let untrusted: Vec<&Value> = log.iter().filter(|e| e["trusted"] != true).collect();
+    assert!(untrusted.is_empty(), "from script: {untrusted:?}");
+    for e in log {
+        let lag = num(&e["lag"]);
+        assert!(
+            (-50.0..2000.0).contains(&lag),
+            "an event from another time: {e}"
+        );
+    }
+
+    // Safari's version and interfaces.
+    assert_eq!(seen["webdriver"], false);
+    let safari = std::process::Command::new("/usr/libexec/PlistBuddy")
+        .args([
+            "-c",
+            "Print :CFBundleShortVersionString",
+            "/Applications/Safari.app/Contents/Info.plist",
+        ])
+        .output()
+        .ok()
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .filter(|v| !v.is_empty());
+    if let Some(version) = safari {
+        let ua = seen["ua"].as_str().unwrap();
+        assert!(
+            ua.contains(&format!("Version/{version} Safari/")),
+            "{ua} against Safari {version}"
+        );
+    }
+    for (name, kind) in seen["has"].as_object().unwrap() {
+        assert_eq!(kind, "function", "{name} is there, as in Safari");
+    }
+    app.quit();
+}
+
 /// IT-371: a scroll says what came of it (Paw scrolled a feed faster than it loaded and took a part for the
 /// whole). New items, still loading, at the end, didn't move.
 #[test]
@@ -9959,13 +10160,13 @@ fn it203_agent_actions_and_idempotency() {
     let tree = agent.ok("tree.view", json!({"page": p}));
 
     let hov = node(&tree, "button", "Hover me")["ref"].clone();
-    // Native hover can't reach a page outside the key window, so it is script-dispatched and reported as such.
+    // The page's pointer travels to the button: a trusted `mouseover`, as from a hand.
     assert_eq!(
         agent.ok("act.hover", json!({"page": p, "target": {"ref": hov}}))["trusted"],
-        false
+        true
     );
     let text = read(&mut agent);
-    assert!(text.contains("hovered false"), "{text}");
+    assert!(text.contains("hovered true"), "{text}");
 
     let agree = node(&tree, "checkbox", "Agree")["ref"].clone();
     agent.ok("act.check", json!({"page": p, "target": {"ref": agree}}));
@@ -12553,8 +12754,8 @@ fn it221_settle() {
     app.quit();
 }
 
-/// IT-222: `act.drag`: HTML5 drag and drop (data transferred) and pointer-based dragging (a slider), reported as
-/// script input.
+/// IT-222: `act.drag`: HTML5 drag and drop (data transferred, events from script) and dragging with the pointer
+/// itself (a slider: a press, the way with the button held, a release, all trusted).
 #[test]
 #[ignore]
 fn it222_drag() {
@@ -12578,10 +12779,11 @@ fn it222_drag() {
     };
     assert!(read(&mut a).contains("dropped card-1"), "{}", read(&mut a));
     // Dropped on the 300 px track's centre: the 20 px knob's left edge lands at 150 - 10.
-    a.ok(
+    let r = a.ok(
         "act.drag",
         json!({"page": p, "target": {"selector": "#knob"}, "to": {"selector": "#track"}}),
     );
+    assert_eq!(r["trusted"], true, "the pointer's own drag");
     let text = read(&mut a);
     assert!(
         text.contains("slider 140"),

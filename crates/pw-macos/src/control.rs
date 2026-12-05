@@ -5745,6 +5745,7 @@ fn action(
     // Read (and cleared) first: an early return mustn't leave it to the next action.
     let mark_in_act = MARK_IN_ACT.with(|m| m.replace(false));
     ACT_MARK.with(|m| m.set(None));
+    ACT_TRUSTED.with(|t| t.set(None));
     ACT_DESC.with(|d| *d.borrow_mut() = None);
     not_taken_over(agent, page)?;
     check_state(agent, page, expect)?;
@@ -5784,7 +5785,7 @@ fn action(
         action: id,
         state,
         settled_ms,
-        trusted,
+        trusted: ACT_TRUSTED.with(std::cell::Cell::take).unwrap_or(trusted),
         resolved: node.filter(|n| *n != 0).map(pw_protocol::types::NodeRef),
         effects,
         applied_notes: applied,
@@ -8131,9 +8132,14 @@ fn mouse(
             }))
         });
     }
-    let (a, pg) = (agent.clone(), page.clone());
-    on_main(move |_| mouse_at(&live_page(&a, &pg)?.0, at.x, at.y, kinds))?;
+    mouse_at(agent, page, at.x, at.y, Some(at.node), kinds)?;
     Ok(Some(at.node))
+}
+
+thread_local! {
+    /// Set by an action whose input turned out trusted or not, where that isn't known before it acts (a hover whose
+    /// pointer arrived, a scroll the wheel took all the way): what its result says, instead of the action's default.
+    static ACT_TRUSTED: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
 }
 
 thread_local! {
@@ -8543,7 +8549,9 @@ fn mime_by_extension(path: &std::path::Path) -> &'static str {
 }
 
 fn act_drag(agent: &AgentId, p: m::ActDragParams) -> Rpc<m::ActionResult> {
-    // Native drags need mouse moves, which WebKit only delivers to the active window: script events.
+    // A press on the target, the pointer's way to `to` with the button held, a release: what a slider, a sortable
+    // list or a canvas listens for. A draggable element, a link or an image starts the system's own drag instead,
+    // which follows the user's real pointer on their screen: those get HTML5 drag events from script.
     action(
         agent,
         &p.page,
@@ -8551,28 +8559,77 @@ fn act_drag(agent: &AgentId, p: m::ActDragParams) -> Rpc<m::ActionResult> {
         false,
         Some((NoteAction::Click, Some(&p.target))),
         || {
+            #[derive(serde::Deserialize)]
+            struct Plan {
+                #[serde(rename = "ref")]
+                node: u32,
+                x: f64,
+                y: f64,
+                tx: f64,
+                ty: f64,
+                pointer: bool,
+            }
             let arg = json!({ "target": target_json(&p.target), "to": target_json(&p.to) });
-            Ok(Some(helper::<Filled>(agent, &p.page, "drag", arg)?.node))
+            let plan: Plan = helper(agent, &p.page, "dragPlan", arg.clone())?;
+            if !plan.pointer {
+                return Ok(Some(helper::<Filled>(agent, &p.page, "drag", arg)?.node));
+            }
+            use crate::pointer::Step;
+            let pace = crate::pointer::pace();
+            point_at(agent, &p.page, plan.x, plan.y, false)?;
+            pointer_step(agent, &p.page, plan.x, plan.y, Step::Down(1))?;
+            std::thread::sleep(crate::pointer::between(pace.hold));
+            point_at(agent, &p.page, plan.tx, plan.ty, true)?;
+            std::thread::sleep(crate::pointer::between(pace.hold));
+            pointer_step(agent, &p.page, plan.tx, plan.ty, Step::Up(1))?;
+            ACT_TRUSTED.with(|t| t.set(Some(true)));
+            Ok(Some(plan.node))
         },
     )
 }
 
 fn act_hover(agent: &AgentId, p: m::ActTargetParams) -> Rpc<m::ActionResult> {
-    // WebKit only delivers mouse moves to pages in the active (key) window, and the agent stage never is one, so
-    // native hover can't reach the page. Pointer / mouse events are dispatched from script instead; CSS `:hover`
-    // doesn't apply.
+    // The page's pointer travels to the target: the page gets the moves, and its `:hover` rules apply. WebKit hands
+    // moves only to a page it counts active; one that isn't (the user watches the tab while another app is in
+    // front) gets the events from script instead, and the result says so.
     action(
         agent,
         &p.page,
         p.meta.expect_state.as_ref(),
-        false,
+        true,
         None,
         || {
+            let at: Located = helper(agent, &p.page, "locate", target_json(&p.target))?;
+            point_at(agent, &p.page, at.x, at.y, false)?;
+            if pointer_over(agent, &p.page, at.node) {
+                return Ok(Some(at.node));
+            }
+            ACT_TRUSTED.with(|t| t.set(Some(false)));
             Ok(Some(
                 helper::<Filled>(agent, &p.page, "hover", target_json(&p.target))?.node,
             ))
         },
     )
+}
+
+/// Whether the pointer that just arrived is over the element, as the engine sees it (its next frame says).
+fn pointer_over(agent: &AgentId, page: &PageId, node: u32) -> bool {
+    #[derive(serde::Deserialize)]
+    struct Over {
+        over: bool,
+    }
+    let deadline = Instant::now() + Duration::from_millis(250);
+    loop {
+        match helper::<Over>(agent, page, "pointerOver", json!({ "ref": node })) {
+            Ok(o) if o.over => return true,
+            Err(_) => return false,
+            Ok(_) => {}
+        }
+        if Instant::now() > deadline {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(15));
+    }
 }
 
 fn act_fill(agent: &AgentId, p: m::ActFillParams) -> Rpc<m::ActionResult> {
@@ -8911,7 +8968,63 @@ fn act_scroll(agent: &AgentId, p: m::ActScrollParams) -> Rpc<m::ActionResult> {
         || {
             let target = p.target.as_ref().map(target_json);
             let arg = json!({ "target": target, "dx": p.dx, "dy": p.dy });
-            Ok(Some(helper::<Filled>(agent, &p.page, "scroll", arg)?.node))
+            if p.dx == 0.0 && p.dy == 0.0 {
+                // An element into view.
+                return Ok(Some(helper::<Filled>(agent, &p.page, "scroll", arg)?.node));
+            }
+            // By a distance: the wheel, turned over the target (a list inside the page scrolls) or over the page.
+            #[derive(serde::Deserialize)]
+            struct Plan {
+                #[serde(default)]
+                ok: bool,
+                #[serde(default, rename = "ref")]
+                node: u32,
+                #[serde(default)]
+                x: f64,
+                #[serde(default)]
+                y: f64,
+            }
+            #[derive(serde::Deserialize)]
+            struct Left {
+                x: f64,
+                y: f64,
+            }
+            let plan: Plan = helper(agent, &p.page, "wheelPlan", arg.clone())?;
+            if !plan.ok {
+                // No place where the page itself takes the wheel: from script, as before.
+                let arg = json!({ "target": Value::Null, "dx": p.dx, "dy": p.dy });
+                return Ok(Some(helper::<Filled>(agent, &p.page, "scroll", arg)?.node));
+            }
+            wheel_at(agent, &p.page, plan.x, plan.y, p.dx, p.dy)?;
+            // The scroll travels over the next frames.
+            let started = Instant::now();
+            let far = |l: &Left| l.x.abs() > 2.0 || l.y.abs() > 2.0;
+            let mut arrived = false;
+            let mut last = (f64::MAX, Instant::now());
+            loop {
+                let left: Left = helper(agent, &p.page, "wheelLeft", Value::Null)?;
+                if !far(&left) {
+                    arrived = true;
+                    break;
+                }
+                // On its way while the distance left shrinks; a box that stopped short for a moment isn't.
+                let now = left.x.abs() + left.y.abs();
+                if now < last.0 {
+                    last = (now, Instant::now());
+                }
+                if started.elapsed() > Duration::from_millis(900)
+                    || last.1.elapsed() > Duration::from_millis(160)
+                {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            if arrived {
+                ACT_TRUSTED.with(|t| t.set(Some(true)));
+            } else {
+                helper::<Filled>(agent, &p.page, "wheelFinish", Value::Null)?;
+            }
+            Ok(Some(plan.node))
         },
     )?;
     // The page by `dy` (not an element into view): what it did, after it settled.
@@ -9055,9 +9168,61 @@ fn act_select(agent: &AgentId, p: m::ActSelectParams) -> Rpc<m::ActionResult> {
         || {
             let arg =
                 json!({ "target": target_json(&p.target), "value": p.value, "label": p.label });
+            if let Some(node) = select_by_key(agent, &p.page, &p.target, &arg)? {
+                ACT_TRUSTED.with(|t| t.set(Some(true)));
+                return Ok(Some(node));
+            }
             Ok(Some(helper::<Filled>(agent, &p.page, "select", arg)?.node))
         },
     )
+}
+
+/// Picks the option with the keyboard where one key does it: the list takes the focus and a letter typed at it
+/// goes to the next option starting with it, as for a person, with no menu and with the list's own `input` and
+/// `change`. `None`: not that kind of list or option, or the key didn't land on it (the caller sets it from script).
+fn select_by_key(agent: &AgentId, page: &PageId, target: &Target, arg: &Value) -> Rpc<Option<u32>> {
+    #[derive(serde::Deserialize)]
+    struct Plan {
+        #[serde(default, rename = "ref")]
+        node: u32,
+        #[serde(default)]
+        key: Option<String>,
+        #[serde(default)]
+        index: i64,
+    }
+    #[derive(serde::Deserialize)]
+    struct Is {
+        is: bool,
+    }
+    let plan: Plan = helper(agent, page, "selectPlan", arg.clone())?;
+    let Some(key) = plan.key else {
+        return Ok(None);
+    };
+    // The page must be the one its window types into; a tab the user is looking at isn't typed into.
+    if key_window(agent, page).is_err() {
+        return Ok(None);
+    }
+    if helper::<Filled>(agent, page, "focus", target_json(target)).is_err() {
+        return Ok(None);
+    }
+    type_strokes(
+        agent,
+        page,
+        None,
+        false,
+        crate::keys::strokes_for_text(&key),
+    )?;
+    let check = json!({ "target": target_json(target), "index": plan.index });
+    let deadline = Instant::now() + Duration::from_millis(300);
+    loop {
+        if helper::<Is>(agent, page, "selectedIs", check.clone())?.is {
+            return Ok(Some(plan.node));
+        }
+        if Instant::now() > deadline {
+            return Ok(None);
+        }
+        std::thread::sleep(Duration::from_millis(15));
+    }
 }
 
 /// How long `act.fill_form` looks for a field that isn't there yet: the reaction to an earlier field.
@@ -9343,8 +9508,7 @@ fn type_strokes(
     let mut resolved = None;
     if let Some(target) = target {
         let at: Located = helper(agent, page, "locate", target_json(target))?;
-        let (a, pg) = (agent.clone(), page.clone());
-        on_main(move |_| mouse_at(&live_page(&a, &pg)?.0, at.x, at.y, CLICK))?;
+        mouse_at(agent, page, at.x, at.y, Some(at.node), CLICK)?;
         // The click travels in the mouse event queue; poll until focus moves (or clearly won't).
         let deadline = Instant::now() + Duration::from_secs(1);
         while helper::<Filled>(agent, page, "focused", Value::Null)?.node != at.node {
@@ -9374,24 +9538,79 @@ fn type_strokes(
     struct Counts {
         keyup: u64,
         input: u64,
+        #[serde(default)]
+        keydown: u64,
     }
     let counts = |agent: &AgentId| helper::<Counts>(agent, page, "keyCounts", Value::Null);
     let mut seen = counts(agent)?;
-    for stroke in strokes {
+    // The modifier keys held: one goes down before the key that needs it and comes up after, as under a hand
+    // (`keys::modifier_steps`). Each is waited for, so the page hears the keys in their order.
+    let mut held = objc2_app_kit::NSEventModifierFlags::empty();
+    let modifiers =
+        |agent: &AgentId, held: &mut objc2_app_kit::NSEventModifierFlags, wants| -> Rpc<()> {
+            for (code, after) in crate::keys::modifier_steps(*held, wants) {
+                let before = counts(agent).ok();
+                let (a, pg) = (agent.clone(), page.clone());
+                on_main(move |_| {
+                    let page = live_page(&a, &pg)?;
+                    crate::keys::send_modifier(page.0.webview(), code, after)
+                        .map_err(|e| RpcError::new(ErrorKind::EngineCrashed, e))
+                })?;
+                *held = after;
+                let deadline = Instant::now() + Duration::from_millis(60);
+                while let (Some(b), Ok(now)) = (before, counts(agent)) {
+                    if now.keydown + now.keyup != b.keydown + b.keyup || Instant::now() > deadline {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(3));
+                }
+                let dwell = crate::pointer::pace().key_dwell;
+                std::thread::sleep(crate::pointer::between((dwell.0 / 2, dwell.1 / 2)));
+            }
+            Ok(())
+        };
+    let count = strokes.len();
+    for (i, stroke) in strokes.into_iter().enumerate() {
         let is_key = matches!(stroke, crate::keys::Stroke::Key(_));
-        let (a, pg) = (agent.clone(), page.clone());
-        on_main(move |_| {
-            let page = live_page(&a, &pg)?;
-            crate::keys::send(page.0.webview(), &stroke)
-                .map_err(|e| RpcError::new(ErrorKind::EngineCrashed, e))
-        })?;
+        let pace = crate::pointer::pace();
+        let wants = match &stroke {
+            crate::keys::Stroke::Key(k) => crate::keys::modifiers_of(k.flags),
+            crate::keys::Stroke::Insert(_) => objc2_app_kit::NSEventModifierFlags::empty(),
+        };
+        modifiers(agent, &mut held, wants)?;
+        if let Ok(now) = counts(agent) {
+            seen = now;
+        }
+        let sent = Instant::now();
+        // Down, the moment a finger rests on the key, up.
+        for half in [crate::keys::Half::Down, crate::keys::Half::Up] {
+            if half == crate::keys::Half::Up {
+                if !is_key {
+                    break;
+                }
+                std::thread::sleep(crate::pointer::between(pace.key_dwell));
+            }
+            let (a, pg, stroke) = (agent.clone(), page.clone(), stroke.clone());
+            on_main(move |_| {
+                let page = live_page(&a, &pg)?;
+                crate::keys::send(page.0.webview(), &stroke, half)
+                    .map_err(|e| RpcError::new(ErrorKind::EngineCrashed, e))
+            })?;
+        }
         // Wait until the page has handled this stroke (its keyup, or the input of inserted text) before the next:
         // WebKit queues key events, and out-of-order keys scramble text.
         let deadline = Instant::now() + KEY_ACK;
         loop {
             match counts(agent) {
                 // A key that opened a dialog (Enter on a form with `confirm`) ends the typing; it's in the effects.
-                Err(e) if is_dialog(&e) => return Ok((resolved, true)),
+                Err(e) if is_dialog(&e) => {
+                    let _ = modifiers(
+                        agent,
+                        &mut held,
+                        objc2_app_kit::NSEventModifierFlags::empty(),
+                    );
+                    return Ok((resolved, true));
+                }
                 // The key navigated (Enter submitted a form): a new document, nothing more to wait for here.
                 Err(_) => break,
                 Ok(now) => {
@@ -9409,6 +9628,17 @@ fn type_strokes(
                 }
             }
             std::thread::sleep(Duration::from_millis(5));
+        }
+        if i + 1 == count {
+            modifiers(
+                agent,
+                &mut held,
+                objc2_app_kit::NSEventModifierFlags::empty(),
+            )?;
+        } else if let Some(rest) = crate::pointer::between(pace.key_gap).checked_sub(sent.elapsed())
+        {
+            // The next key no sooner than a hand gets to it.
+            std::thread::sleep(rest);
         }
     }
     Ok((resolved, false))
@@ -9442,7 +9672,6 @@ fn target_json(t: &Target) -> Value {
 
 #[derive(Debug, Clone, Copy)]
 enum MouseKind {
-    Move,
     Down,
     Up,
     /// The second press of a double click (`clickCount` 2).
@@ -9450,62 +9679,138 @@ enum MouseKind {
     Up2,
 }
 
-const CLICK: &[MouseKind] = &[MouseKind::Move, MouseKind::Down, MouseKind::Up];
+const CLICK: &[MouseKind] = &[MouseKind::Down, MouseKind::Up];
 const DOUBLE_CLICK: &[MouseKind] = &[
-    MouseKind::Move,
     MouseKind::Down,
     MouseKind::Up,
     MouseKind::Down2,
     MouseKind::Up2,
 ];
 
-/// Trusted mouse input: native events sent straight to the web view, so no window becomes key and
-/// the user's focus is untouched. `x`, `y` are CSS pixels in the viewport.
-fn mouse_at(page: &Page, x: f64, y: f64, kinds: &[MouseKind]) -> Rpc<()> {
-    use objc2_app_kit::{NSEvent, NSEventModifierFlags, NSEventType};
-    let wv = page.webview();
-    let window = wv
-        .window()
-        .ok_or_else(|| RpcError::new(ErrorKind::NotActionable, "page is not in a window"))?;
-    let h = wv.bounds().size.height;
-    let local = if wv.isFlipped() { (x, y) } else { (x, h - y) };
-    let in_window = wv.convertPoint_toView(objc2_foundation::NSPoint::new(local.0, local.1), None);
-    crate::native_ui::agent_input();
-    for kind in kinds {
-        let ty = match kind {
-            MouseKind::Move => NSEventType::MouseMoved,
-            MouseKind::Down | MouseKind::Down2 => NSEventType::LeftMouseDown,
-            MouseKind::Up | MouseKind::Up2 => NSEventType::LeftMouseUp,
-        };
-        let ev = NSEvent::mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(
-            ty,
-            in_window,
-            NSEventModifierFlags::empty(),
-            objc2_foundation::NSProcessInfo::processInfo().systemUptime(),
-            window.windowNumber(),
-            None,
-            0,
-            match kind {
-                MouseKind::Move => 0,
-                MouseKind::Down | MouseKind::Up => 1,
-                MouseKind::Down2 | MouseKind::Up2 => 2,
-            },
-            if matches!(kind, MouseKind::Move) { 0.0 } else { 1.0 },
-        )
-        .ok_or_else(|| RpcError::new(ErrorKind::EngineCrashed, "could not create a mouse event"))?;
-        unsafe {
-            match kind {
-                MouseKind::Move => {
-                    let _: () = msg_send![wv, mouseMoved: &*ev];
-                }
-                MouseKind::Down | MouseKind::Down2 => {
-                    let _: () = msg_send![wv, mouseDown: &*ev];
-                }
-                MouseKind::Up | MouseKind::Up2 => {
-                    let _: () = msg_send![wv, mouseUp: &*ev];
-                }
-            }
+/// One step of the page's pointer (`pointer::step`), from the caller's thread.
+fn pointer_step(
+    agent: &AgentId,
+    page: &PageId,
+    x: f64,
+    y: f64,
+    step: crate::pointer::Step,
+) -> Rpc<()> {
+    let (a, pg) = (agent.clone(), page.clone());
+    on_main(move |mtm| {
+        crate::pointer::step(mtm, live_page(&a, &pg)?.0.webview(), x, y, step)
+            .map_err(|e| RpcError::new(ErrorKind::NotActionable, e))
+    })
+}
+
+/// The page's pointer travels from where it is to (`x`, `y`) (CSS pixels in the viewport), `held`: with the button
+/// down. The page sees it come: moves on the way, and what it passes over and arrives at (`pointer::path`).
+fn point_at(agent: &AgentId, page: &PageId, x: f64, y: f64, held: bool) -> Rpc<()> {
+    use crate::pointer::Step;
+    let pace = crate::pointer::pace();
+    let (a, pg) = (agent.clone(), page.clone());
+    let from = on_main(move |_| Ok(crate::pointer::at(live_page(&a, &pg)?.0.webview())))?;
+    let points = crate::pointer::path(from, (x, y), &pace, crate::pointer::vary() * 2.0 - 1.0);
+    let last = points.len().saturating_sub(1);
+    for (i, (px, py)) in points.into_iter().enumerate() {
+        pointer_step(
+            agent,
+            page,
+            px,
+            py,
+            if held { Step::Drag } else { Step::Move },
+        )?;
+        if i < last {
+            std::thread::sleep(pace.move_gap);
         }
+    }
+    Ok(())
+}
+
+/// Trusted mouse input: the pointer's way to (`x`, `y`), then the presses, as native events sent straight to the
+/// web view, so no window becomes key and the user's focus and pointer are untouched. A press holds its button
+/// for a moment, as a finger does.
+///
+/// `node`: the element the press is for. One that shows only under the pointer (a message's buttons, shown while
+/// the message is hovered) is gone when the pointer's way to it left what showed it: the pointer then goes back to
+/// where it was and comes to the target in one step, as a hand that knows the way does.
+fn mouse_at(
+    agent: &AgentId,
+    page: &PageId,
+    x: f64,
+    y: f64,
+    node: Option<u32>,
+    kinds: &[MouseKind],
+) -> Rpc<()> {
+    use crate::pointer::Step;
+    let (a, pg) = (agent.clone(), page.clone());
+    let from = on_main(move |_| Ok(crate::pointer::at(live_page(&a, &pg)?.0.webview())))?;
+    point_at(agent, page, x, y, false)?;
+    let pace = crate::pointer::pace();
+    if let Some(node) = node
+        && !pace.move_gap.is_zero()
+        && still_under(agent, page, node, x, y) == Some(false)
+    {
+        pointer_step(agent, page, from.0, from.1, Step::Move)?;
+        std::thread::sleep(pace.move_gap * 2);
+        pointer_step(agent, page, x, y, Step::Move)?;
+        std::thread::sleep(pace.move_gap * 2);
+    }
+    for (i, kind) in kinds.iter().enumerate() {
+        let step = match kind {
+            MouseKind::Down => Step::Down(1),
+            MouseKind::Up => Step::Up(1),
+            MouseKind::Down2 => Step::Down(2),
+            MouseKind::Up2 => Step::Up(2),
+        };
+        pointer_step(agent, page, x, y, step)?;
+        if i + 1 < kinds.len() {
+            std::thread::sleep(crate::pointer::between(pace.hold));
+        }
+    }
+    Ok(())
+}
+
+/// After the pointer's way to (`x`, `y`): whether the element it went for is still shown, once the page has seen the
+/// pointer arrive. `None`: the page never saw it (a page that takes no pointer moves, or a frame of another site).
+fn still_under(agent: &AgentId, page: &PageId, node: u32, x: f64, y: f64) -> Option<bool> {
+    #[derive(serde::Deserialize)]
+    struct Under {
+        seen: bool,
+        there: bool,
+    }
+    let deadline = Instant::now() + Duration::from_millis(80);
+    loop {
+        let u: Under = helper(agent, page, "under", json!({ "ref": node, "x": x, "y": y })).ok()?;
+        if u.seen {
+            return Some(u.there);
+        }
+        if Instant::now() > deadline {
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(4));
+    }
+}
+
+/// The wheel turned over (`x`, `y`) of the page by (`dx`, `dy`) CSS pixels: the pointer goes there first, then the
+/// steps a hand makes (`pointer::wheel_steps`). What lies under the point scrolls, the page or a box inside it.
+fn wheel_at(agent: &AgentId, page: &PageId, x: f64, y: f64, dx: f64, dy: f64) -> Rpc<()> {
+    point_at(agent, page, x, y, false)?;
+    let pace = crate::pointer::pace();
+    let steps = crate::pointer::wheel_steps(dy, &pace)
+        .into_iter()
+        .map(|s| (0.0, s))
+        .chain(
+            crate::pointer::wheel_steps(dx, &pace)
+                .into_iter()
+                .map(|s| (s, 0.0)),
+        );
+    for (sx, sy) in steps {
+        let (a, pg) = (agent.clone(), page.clone());
+        on_main(move |_| {
+            crate::pointer::wheel(live_page(&a, &pg)?.0.webview(), x, y, sx, sy)
+                .map_err(|e| RpcError::new(ErrorKind::NotActionable, e))
+        })?;
+        std::thread::sleep(pace.wheel_gap);
     }
     Ok(())
 }

@@ -375,6 +375,15 @@ fn serve(stream: TcpStream, log: &Mutex<Vec<String>>, net: &Mutex<Vec<String>>) 
     }
     // A shop page Paw acts on (IT-361): a link, buttons that change the page, a search field, a password field, and a
     // form that posts a comment (recorded here when it arrives).
+    // What a page sees of whoever acts in it (IT-390): its window, its focus, and every event of a few actions.
+    if path == "/seen" {
+        let mut stream = stream;
+        // The request's header names, in the order the browser sent them, for the page to report with the rest.
+        let names: Vec<String> = headers.iter().map(|(k, _)| format!("\"{k}\"")).collect();
+        let body = SEEN_PAGE.replace("/*HEADERS*/", &names.join(","));
+        let _ = stream.write_all(&plain(200, "text/html; charset=utf-8", body.as_bytes()));
+        return;
+    }
     if path == "/react-chat" {
         let mut stream = stream;
         let _ = stream.write_all(&plain(
@@ -2145,6 +2154,54 @@ for (const b of document.querySelectorAll('.picker button')) {
     document.querySelector('.picker').classList.remove('open');
   });
 }
+</script></body></html>"##;
+
+/// The page of `/seen` (IT-390): it records what a page can tell about its window and about whoever acts in it, and
+/// writes it out as JSON after `SEEN ` when its Report button is pressed.
+pub const SEEN_PAGE: &str = r##"<!doctype html><html><head><meta charset="utf-8"><title>Seen</title><style>
+body { font: 15px system-ui; margin: 20px; }
+#h { width: 220px; height: 50px; background: #ddd; }
+#h:hover { background: #9c9; }
+#list { height: 100px; width: 260px; overflow: auto; border: 1px solid #999; }
+#list div { height: 26px; }
+#track { position: relative; width: 300px; height: 20px; background: #ccc; margin: 14px 0; }
+#knob { position: absolute; left: 0; top: 0; width: 20px; height: 20px; background: #447; }
+</style></head><body>
+<div id="h">Hover box</div>
+<p><button id="b">Press</button> <input id="t" aria-label="Words"> <select id="s" aria-label="Colour"><option>Red</option><option>Green</option><option>Blue</option></select></p>
+<div id="list" aria-label="Rows"></div>
+<div id="track"><div id="knob"></div></div>
+<p><button id="r">Report</button></p>
+<pre id="out"></pre>
+<div style="height: 1800px"></div>
+<script>
+const list = document.getElementById('list');
+for (let i = 1; i <= 30; i++) { const d = document.createElement('div'); d.textContent = 'Row ' + i; list.append(d); }
+const knob = document.getElementById('knob');
+let held = false;
+knob.addEventListener('mousedown', (e) => { held = e.isTrusted; e.preventDefault(); });
+addEventListener('mousemove', (e) => { if (held) knob.style.left = Math.max(0, Math.min(280, e.clientX - document.getElementById('track').getBoundingClientRect().left - 10)) + 'px'; });
+addEventListener('mouseup', () => { held = false; });
+const log = [];
+const hover = document.getElementById('h');
+const early = { hasFocus: document.hasFocus() };
+let maxTop = 0;
+addEventListener('scroll', () => { maxTop = Math.max(maxTop, scrollY); });
+for (const type of ['mousemove', 'mouseover', 'mousedown', 'mouseup', 'click', 'keydown', 'keyup', 'input', 'change', 'wheel', 'scroll', 'focus', 'blur']) {
+  addEventListener(type, (e) => {
+    if ((type === 'mousemove' || type === 'wheel' || type === 'scroll') && log.filter((x) => x.type === type).length > 80) return;
+    log.push({ type, t: performance.now(), lag: performance.now() - e.timeStamp, trusted: e.isTrusted, on: e.target === window ? 'window' : (e.target.id || e.target.tagName),
+      x: e.clientX, y: e.clientY, sx: e.screenX, sy: e.screenY, buttons: e.buttons, code: e.code, dy: e.deltaY, hover: hover.matches(':hover'), hasFocus: document.hasFocus() });
+  }, true);
+}
+document.getElementById('r').addEventListener('click', () => {
+  document.getElementById('out').textContent = 'SEEN ' + JSON.stringify({
+    ua: navigator.userAgent, webdriver: navigator.webdriver, headers: [/*HEADERS*/],
+    window: { innerWidth, innerHeight, outerWidth, outerHeight, screenX, screenY }, early,
+    has: Object.fromEntries(['ApplePaySession', 'PaymentRequest', 'PushManager', 'DigitalCredential', 'MediaSessionCoordinator'].map((n) => [n, typeof window[n]])),
+    state: { text: document.getElementById('t').value, colour: document.getElementById('s').value, listTop: list.scrollTop, maxTop, knob: parseInt(knob.style.left || '0', 10) },
+    log });
+});
 </script></body></html>"##;
 
 /// The page of `/assistant/shop` (IT-361).

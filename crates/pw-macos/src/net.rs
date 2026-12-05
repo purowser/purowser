@@ -552,6 +552,10 @@ impl Hooks for HostHooks {
         attribute(r)
     }
 
+    fn send(&self, request: &pw_net::Outgoing) -> Option<Result<pw_net::Incoming, String>> {
+        Some(crate::own_client::send(request))
+    }
+
     /// Held requests and WebSockets go to the owning agent's events; finished exchanges of agent pages to its
     /// journal. Starts aren't recorded (`net.list` shows pending requests); a page load can make hundreds.
     fn event(&self, e: NetEvent) {

@@ -55,6 +55,27 @@ pub trait Hooks: Send + Sync + 'static {
     /// Which page (and agent, action) a request belongs to, as far as the host can tell.
     fn attribute(&self, request: &RequestMeta<'_>) -> Attribution;
     fn event(&self, event: NetEvent);
+    /// Sends a request of the session's own (`Proxy::send`, a replay) with the platform's HTTP client, where the
+    /// host has one that a server takes for the browser's (the same TLS hello and HTTP/2 preface as the engine's
+    /// pages). `None`: the host has none, and this crate's client sends it. Called off the async runtime; may block.
+    fn send(&self, _request: &Outgoing) -> Option<Result<Incoming, String>> {
+        None
+    }
+}
+
+/// A request of the session's own, whole (`Hooks::send`).
+pub struct Outgoing {
+    pub method: String,
+    pub url: String,
+    pub headers: Vec<(String, String)>,
+    pub body: bytes::Bytes,
+}
+
+/// Its response, whole, the body as the server meant it (any content coding undone).
+pub struct Incoming {
+    pub status: u16,
+    pub headers: Vec<(String, String)>,
+    pub body: bytes::Bytes,
 }
 
 pub struct Config {
@@ -111,6 +132,8 @@ impl Proxy {
             .thread_name("pw-net")
             .enable_all()
             .build()?;
+        // Made-up hosts and test servers' roots are known to this crate's client only.
+        let platform_client = config.host_overrides.is_empty() && config.extra_roots.is_empty();
         let overrides = Arc::new(config.host_overrides);
         let tls = upstream::tls_config(&config.extra_roots).map_err(std::io::Error::other)?;
         let listener = runtime.block_on(tokio::net::TcpListener::bind("127.0.0.1:0"))?;
@@ -125,6 +148,7 @@ impl Proxy {
                     overrides: overrides.clone(),
                     tls: tls.clone(),
                 }),
+                platform_client,
                 tls_h1: {
                     let mut c = (*tls).clone();
                     c.alpn_protocols = vec![b"http/1.1".to_vec()];

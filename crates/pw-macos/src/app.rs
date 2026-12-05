@@ -110,9 +110,8 @@ pub fn is_agent_stage(window_number: isize) -> bool {
     AGENT_STAGES.with(|s| s.borrow().contains(&window_number))
 }
 
-/// An agent's keyboard event coming back: addressed to an agent stage, or made by `keys::send` (it
-/// gives its events timestamp 0; a real one carries the time since boot) for a browser window showing an agent's
-/// tab, where the user watches it.
+/// An agent's keyboard event coming back: addressed to an agent stage, or made by `keys::send` (which
+/// remembers its events by their time) for a browser window showing an agent's tab, where the user watches it.
 fn is_agent_key_event(event: &NSEvent) -> bool {
     use objc2_app_kit::NSEventType;
     if !matches!(
@@ -124,7 +123,7 @@ fn is_agent_key_event(event: &NSEvent) -> bool {
     if AGENT_STAGES.with(|s| s.borrow().contains(&event.windowNumber())) {
         return true;
     }
-    event.timestamp() == 0.0
+    crate::keys::is_ours(event.timestamp())
         && window_for(event).is_some_and(|w| w.try_borrow().is_ok_and(|w| w.shows_agent_tab()))
 }
 
@@ -1326,6 +1325,25 @@ struct Args {
     remove_data: bool,
 }
 
+/// Pages' requests go out through the same HTTP loader as Safari's, where Safari uses the system's newer one.
+///
+/// WebKit gives that loader to Safari by name, and to any other app that asks with a default; without it a server
+/// sees another HTTP/2 preface and another order of request headers than Safari sends, from every web view. Safari
+/// gets it only while the system's own switch for it is on, so that switch decides here too: on a Mac where Safari
+/// keeps the older loader, so do we. A registered default: one the user set (`defaults write`) wins either way.
+fn safari_http_loader() {
+    if crate::own_client::safari_uses_newer_loader() != Some(true) {
+        return;
+    }
+    let key = NSString::from_str("WebKitExperimentalCFNetworkNetworkLoaderEnabled");
+    let yes = objc2_foundation::NSNumber::new_bool(true);
+    let dict = objc2_foundation::NSDictionary::from_slices(
+        &[&*key],
+        &[&*yes as &objc2::runtime::AnyObject],
+    );
+    unsafe { objc2_foundation::NSUserDefaults::standardUserDefaults().registerDefaults(&dict) };
+}
+
 fn parse_args() -> Result<Args, String> {
     let mut profile = None;
     let mut url = None;
@@ -1570,6 +1588,8 @@ pub fn run() -> ExitCode {
         });
     });
 
+    safari_http_loader();
+
     if cfg!(debug_assertions) {
         // Debug builds are for development (Web Inspector editing): no autocorrect, smart quotes / dashes, or text
         // replacement by default — they corrupt code. Registered defaults only; the Edit menu toggles still win.
@@ -1618,6 +1638,7 @@ pub fn run() -> ExitCode {
         app.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
         crate::menu::install(mtm, &app);
         crate::native_ui::install(mtm);
+        crate::pointer::install();
         crate::unseen::install(mtm);
         delegate
     });

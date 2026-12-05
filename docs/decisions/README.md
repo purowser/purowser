@@ -47,3 +47,4 @@ One record per decision. Change a decision in its record and in this table; a ne
 | [D-41](0041-signing-agents-in.md) | Signing agents in | Decided |
 | [D-42](0042-agent-approvals-are-the-users-settings.md) | Agent approvals are the user's settings | Decided |
 | [D-43](0043-private-windows.md) | Private windows | Decided |
+| [D-44](0044-what-a-page-can-tell.md) | What a page can tell about who acts in it | Decided |

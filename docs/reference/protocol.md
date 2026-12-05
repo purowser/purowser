@@ -92,7 +92,7 @@ Result: `ActionResult`
 
 #### `act.drag`
 
-Drags `target` onto `to` (HTML5 drag and drop, or pointer / mouse based dragging). Script-dispatched on macOS agent tabs (`trusted:false`): WebKit delivers mouse moves only to the active window.
+Drags `target` onto `to`: a press on the target, the pointer's way to `to` with the button held, a release (a slider, a sortable list, a canvas). A draggable element, a link or an image is dragged with HTML5 drag events from script instead (`trusted:false`): the system's own drag would follow the user's real pointer.
 
 Parameters:
 
@@ -186,7 +186,7 @@ Result: `ActionResult`
 
 #### `act.hover`
 
-Moves the pointer over the target. On macOS agent tabs this is script-dispatched (`trusted:false`, no CSS `:hover`): WebKit delivers mouse moves only to the active window.
+Moves the pointer over the target: the page gets its moves, and its `:hover` rules apply. Where the page can't take pointer moves (the user watches the tab while another app is in front), the events come from script (`trusted:false`).
 
 Parameters:
 
@@ -235,7 +235,7 @@ Result: `ActionResult`
 
 #### `act.scroll`
 
-Scrolls the target into view, or the page by `dx` / `dy` CSS pixels.
+Scrolls the target into view; or, with `dx` / `dy` (CSS pixels), turns the wheel by that distance over the page, or over the target when one is given (a list inside the page scrolls). `trusted:false` where the wheel couldn't take it all the way and the rest was scrolled from script.
 
 Parameters:
 
@@ -252,7 +252,7 @@ Result: `ActionResult`
 
 #### `act.select`
 
-Picks an option of a `<select>` by value or visible label.
+Picks an option of a `<select>` by value or visible label. With the keyboard where one key does it (the option is the next one that starts with its letter): the list's own `input` and `change`, no menu. Otherwise set from script (`trusted:false`).
 
 Parameters:
 

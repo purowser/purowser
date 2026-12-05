@@ -984,6 +984,31 @@ if (!globalThis.__pw) {
     return { ref: at.ref };
   };
 
+  // Whether the pointer is over the element (`act_hover`, after its pointer arrived): the engine's own `:hover`.
+  const pointerOver = ({ ref }) => {
+    const el = els.get(ref) && els.get(ref).deref();
+    return { over: !!el && el.matches(':hover') };
+  };
+
+  // A drag with the pointer itself (`act_drag`): where it starts and ends, and whether a press, moves and a
+  // release are all it takes. A draggable element, a link or an image starts the system's own drag instead, which
+  // follows the user's real pointer: those stay with `drag` below.
+  const dragPlan = ({ target, to }) => {
+    const from = locate(target);
+    if (from.error) return from;
+    const dest = find(to);
+    if (dest.error) return dest;
+    const src = els.get(from.ref).deref();
+    const r = dest.el.getBoundingClientRect();
+    const [ox, oy] = dest.point ? [0, 0] : frameOffset(dest.el);
+    const tx = dest.point ? dest.point[0] : r.left + r.width / 2 + ox;
+    const ty = dest.point ? dest.point[1] : r.top + r.height / 2 + oy;
+    // Selected text is dragged by the system too, when the press lands on it.
+    const picked = getSelection && getSelection();
+    const system = !!src.closest('[draggable=true], a[href], img') || (!!picked && !picked.isCollapsed);
+    return { ref: from.ref, x: from.x, y: from.y, tx, ty, pointer: !system };
+  };
+
   // Script drag (see `act_drag`): HTML5 drag and drop when the source is draggable, else a pointer / mouse
   // press, moves and release, as sortable lists and sliders listen for.
   const drag = ({ target, to }) => {
@@ -1332,6 +1357,73 @@ if (!globalThis.__pw) {
     }
   };
 
+  // What a wheel turned over `el` scrolls: the nearest box around it with room left that way, else the document.
+  const hasRoom = (box, dx, dy) =>
+    (dy > 0 && box.scrollTop + box.clientHeight < box.scrollHeight - 1) || (dy < 0 && box.scrollTop > 0) ||
+    (dx > 0 && box.scrollLeft + box.clientWidth < box.scrollWidth - 1) || (dx < 0 && box.scrollLeft > 0);
+  const scrollerOf = (el, dx, dy) => {
+    const doc = document.scrollingElement || document.documentElement;
+    for (let n = el; n && n !== doc && n !== document.body; n = n.parentElement || (n.getRootNode() && n.getRootNode().host)) {
+      if (!(n instanceof Element)) break;
+      const cs = getComputedStyle(n);
+      const scrolls = (v) => v === 'auto' || v === 'scroll' || v === 'overlay';
+      if (((dy && scrolls(cs.overflowY)) || (dx && scrolls(cs.overflowX))) && hasRoom(n, dx, dy)) return n;
+    }
+    return doc;
+  };
+  const room = (box, dx, dy) => [
+    dx > 0 ? Math.min(dx, box.scrollWidth - box.clientWidth - box.scrollLeft) : Math.max(dx, -box.scrollLeft),
+    dy > 0 ? Math.min(dy, box.scrollHeight - box.clientHeight - box.scrollTop) : Math.max(dy, -box.scrollTop),
+  ];
+  // A scroll by a distance with the wheel (`act_scroll`): where the pointer goes for it, and what is there to
+  // scroll. With a target, over the target (a list inside the page scrolls); without, over a part of the page
+  // where the page itself takes the wheel. `ok: false`: no such place (every candidate lies over a box of its own).
+  let wheeled = null;
+  const wheelPlan = ({ target, dx, dy }) => {
+    dx = dx || 0; dy = dy || 0;
+    const doc = document.scrollingElement || document.documentElement;
+    let x, y, box, ref = 0;
+    if (target) {
+      const f = find(target);
+      if (f.error) return f;
+      let r = f.el.getBoundingClientRect();
+      if (r.bottom <= 0 || r.top >= innerHeight || r.right <= 0 || r.left >= innerWidth) {
+        f.el.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'instant' });
+        r = f.el.getBoundingClientRect();
+      }
+      const left = Math.max(r.left, 0), right = Math.min(r.right, innerWidth);
+      const top = Math.max(r.top, 0), bottom = Math.min(r.bottom, innerHeight);
+      if (right <= left || bottom <= top) return { error: 'not_actionable', reason: 'invisible' };
+      const [ox, oy] = frameOffset(f.el);
+      x = (left + right) / 2 + ox; y = (top + bottom) / 2 + oy;
+      box = scrollerOf(f.el.ownerDocument.elementFromPoint((left + right) / 2, (top + bottom) / 2) || f.el, dx, dy);
+      ref = refOf(f.el);
+    } else {
+      const spots = [[0.5, 0.5], [0.5, 0.3], [0.3, 0.5], [0.7, 0.5], [0.5, 0.7], [0.15, 0.5], [0.85, 0.5], [0.5, 0.12]];
+      const free = spots.map(([fx, fy]) => [innerWidth * fx, innerHeight * fy])
+        .find(([px, py]) => { const el = document.elementFromPoint(px, py); return el && !(el instanceof HTMLIFrameElement) && scrollerOf(el, dx, dy) === doc; });
+      if (!free) return { ok: false };
+      [x, y] = free;
+      box = doc;
+    }
+    const [wx, wy] = room(box, dx, dy);
+    wheeled = { box: new WeakRef(box), left: box.scrollLeft, top: box.scrollTop, wx, wy };
+    return { ok: true, ref, x, y };
+  };
+  // How far the wheel's scroll still is from where it was to end (it travels over a few frames).
+  const wheelLeft = () => {
+    const box = wheeled && wheeled.box.deref();
+    if (!box) return { x: 0, y: 0 };
+    return { x: wheeled.wx - (box.scrollLeft - wheeled.left), y: wheeled.wy - (box.scrollTop - wheeled.top) };
+  };
+  // The rest of the way from script, where the wheel didn't take the box all of it.
+  const wheelFinish = () => {
+    const box = wheeled && wheeled.box.deref();
+    const left = wheelLeft();
+    if (box) box.scrollBy({ left: left.x, top: left.y, behavior: 'instant' });
+    return { ref: 0 };
+  };
+
   const scroll = ({ target, dx, dy }) => {
     if (target) {
       const f = find(target);
@@ -1488,6 +1580,40 @@ if (!globalThis.__pw) {
     if (f.error) return { names: [] };
     const input = fileInputOf(f.el);
     return { names: input && input.files ? [...input.files].map((x) => x.name) : [] };
+  };
+
+  // Picking an option with the keyboard (`act_select`), as a person at a closed list does: a letter typed at the
+  // focused list takes it to the next option that starts with it, with no menu. `key`: the letter, when that one
+  // press lands on the option asked for (the first with its letter after the one shown); `index`: where it must end.
+  const selectPlan = ({ target, value, label }) => {
+    const f = find(target);
+    if (f.error) return f;
+    const el = f.el;
+    if (el.tagName !== 'SELECT' || el.multiple || el.size > 1 || !enabled(el)) return { ref: refOf(el), key: null, index: -1 };
+    const options = [...el.options];
+    const index = options.findIndex((o) =>
+      value !== undefined && value !== null ? o.value === value : clean(o.textContent) === clean(label));
+    const shown = (o) => (o.label || o.text || '').trimStart().toLowerCase();
+    const off = (o) => o.disabled || (o.parentElement instanceof HTMLOptGroupElement && o.parentElement.disabled);
+    let key = null;
+    if (index >= 0 && index !== el.selectedIndex && !off(options[index])) {
+      const letter = shown(options[index])[0];
+      if (letter && /^[a-z0-9]$/.test(letter)) {
+        const from = Math.max(el.selectedIndex, 0);
+        for (let i = 1; i <= options.length; i++) {
+          const at = (from + i) % options.length;
+          if (!off(options[at]) && shown(options[at]).startsWith(letter)) {
+            if (at === index) key = letter;
+            break;
+          }
+        }
+      }
+    }
+    return { ref: refOf(el), key, index };
+  };
+  const selectedIs = ({ target, index }) => {
+    const f = find(target);
+    return { is: !f.error && f.el.selectedIndex === index };
   };
 
   const select = ({ target, value, label }) => {
@@ -1728,15 +1854,37 @@ if (!globalThis.__pw) {
       images: pending };
   };
 
+  // After the pointer travelled to an element (`mouse_at`): whether the page has seen it arrive at (x, y) yet
+  // (moves travel in a queue of their own, which a script call doesn't wait for), and whether the element is still
+  // shown there. One that shows only under the pointer (a message's buttons) goes when the way to it leaves what
+  // showed it.
+  let pointer = null;
+  const under = ({ ref, x, y }) => {
+    for (const f of deepQuery('iframe,frame')) {
+      const d = frameDoc(f);
+      if (d) countIn(d.defaultView);
+    }
+    const el = els.get(ref) && els.get(ref).deref();
+    const there = !!el && el.isConnected && el.getClientRects().length > 0;
+    const seen = !!pointer && Math.abs(pointer[0] - x) < 1.5 && Math.abs(pointer[1] - y) < 1.5;
+    return { seen, there };
+  };
+
   // Keyboard sync: counts `keyup` and `input` the page has dispatched, so the sender can wait for each stroke to be
   // handled before sending the next (WebKit queues key events; a script round trip doesn't wait for them).
-  const counts = { keyup: 0, input: 0 };
+  const counts = { keyup: 0, input: 0, keydown: 0 };
   const counted = new WeakSet();
   const countIn = (win) => {
     if (counted.has(win)) return;
     counted.add(win);
     win.addEventListener('keyup', () => counts.keyup++, true);
+    win.addEventListener('keydown', () => counts.keydown++, true);
     win.addEventListener('input', () => counts.input++, true);
+    // Where the pointer last was, in the top window's viewport (`under`).
+    win.addEventListener('mousemove', (e) => {
+      const [ox, oy] = e.target instanceof win.Element ? frameOffset(e.target) : [0, 0];
+      pointer = [e.clientX + ox, e.clientY + oy];
+    }, true);
   };
   countIn(window);
   // Same-origin frames too: their key events don't reach the top window.
@@ -2134,5 +2282,5 @@ if (!globalThis.__pw) {
     }, true);
   };
 
-  globalThis.__pw = { refsFrom, contentSince, uploadPlan, setFiles, heldFiles, extract, noteTarget, noteRefs, drag, hasText, activityMark, activitySince, quietness, describe, sendsVia, stepFacts, exists, markdown, links, keyCounts, view, locate, locateMarked, focusPopsUp, hover, fill, read, state, focused, selectContents, scroll, scrollMark, focus, checkedOf, select, imageOf, fileOf, pasteFile, readiness, challenge, record };
+  globalThis.__pw = { refsFrom, contentSince, uploadPlan, setFiles, heldFiles, extract, noteTarget, noteRefs, drag, hasText, activityMark, activitySince, quietness, describe, sendsVia, stepFacts, exists, markdown, links, keyCounts, view, locate, locateMarked, focusPopsUp, hover, pointerOver, under, dragPlan, wheelPlan, wheelLeft, wheelFinish, selectPlan, selectedIs, fill, read, state, focused, selectContents, scroll, scrollMark, focus, checkedOf, select, imageOf, fileOf, pasteFile, readiness, challenge, record };
 }

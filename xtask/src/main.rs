@@ -730,7 +730,7 @@ fn info_plist() -> String {
     <key>NSSupportsAutomaticGraphicsSwitching</key><true/>
     <key>NSAppTransportSecurity</key>
     <dict>
-        <key>NSAllowsArbitraryLoadsInWebContent</key><true/>
+        <key>NSAllowsArbitraryLoads</key><true/>
     </dict>
     <key>CFBundleURLTypes</key>
     <array>

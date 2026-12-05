@@ -212,39 +212,141 @@ pub fn parse_chord(chord: &str) -> Result<Key, String> {
 }
 
 /// Sends one stroke to the web view. The caller waits for the page to process it before sending the next.
-pub fn send(wv: &WKWebView, stroke: &Stroke) -> Result<(), String> {
+/// The modifier keys, in the order a hand puts them down for a chord, each with its (left) key's code.
+const MODIFIERS: [(NSEventModifierFlags, u16); 4] = [
+    (NSEventModifierFlags::Control, 59),
+    (NSEventModifierFlags::Option, 58),
+    (NSEventModifierFlags::Shift, 56),
+    (NSEventModifierFlags::Command, 55),
+];
+
+/// The modifier keys of `flags` (a key's flags may say more: the function-key bit of an arrow).
+pub fn modifiers_of(flags: NSEventModifierFlags) -> NSEventModifierFlags {
+    MODIFIERS
+        .iter()
+        .filter(|(m, _)| flags.contains(*m))
+        .fold(NSEventModifierFlags::empty(), |all, (m, _)| all | *m)
+}
+
+/// From the modifiers `held` to the ones a stroke `wants`: the keys that come up (last pressed first), then the
+/// ones that go down, each as (its key code, every modifier held after it). A capital letter is Shift down, the
+/// letter, Shift up: a page that listens to the keyboard hears the Shift key too, as from a hand.
+pub fn modifier_steps(
+    held: NSEventModifierFlags,
+    wants: NSEventModifierFlags,
+) -> Vec<(u16, NSEventModifierFlags)> {
+    let mut now = held;
+    let mut steps = Vec::new();
+    for (m, code) in MODIFIERS.iter().rev() {
+        if now.contains(*m) && !wants.contains(*m) {
+            now.remove(*m);
+            steps.push((*code, now));
+        }
+    }
+    for (m, code) in MODIFIERS {
+        if wants.contains(m) && !now.contains(m) {
+            now.insert(m);
+            steps.push((code, now));
+        }
+    }
+    steps
+}
+
+/// A modifier key goes down or comes up: `code` is its key, `flags` every modifier held once it has.
+pub fn send_modifier(wv: &WKWebView, code: u16, flags: NSEventModifierFlags) -> Result<(), String> {
+    crate::native_ui::agent_input();
+    let window = wv.window().ok_or("page is not in a window")?;
+    let timestamp = objc2_foundation::NSProcessInfo::processInfo().systemUptime();
+    remember(timestamp);
+    let ev = NSEvent::keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode(
+        NSEventType::FlagsChanged,
+        NSPoint::new(0.0, 0.0),
+        flags,
+        timestamp,
+        window.windowNumber(),
+        None,
+        &NSString::from_str(""),
+        &NSString::from_str(""),
+        false,
+        code,
+    )
+    .ok_or("could not create a key event")?;
+    unsafe {
+        let _: () = msg_send![wv, flagsChanged: &*ev];
+    }
+    Ok(())
+}
+
+fn remember(timestamp: f64) {
+    SENT.with(|s| {
+        let mut s = s.borrow_mut();
+        s.push_back(timestamp.to_bits());
+        while s.len() > 256 {
+            s.pop_front();
+        }
+    });
+}
+
+/// Which half of a key stroke.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Half {
+    /// The key goes down (an inserted text goes in whole here).
+    Down,
+    /// It comes up again, a moment later: a finger rests on a key (nothing for an inserted text).
+    Up,
+}
+
+thread_local! {
+    /// When the last key events of ours were made (their timestamps, bit for bit): how `is_ours` knows one again.
+    static SENT: std::cell::RefCell<std::collections::VecDeque<u64>> = const { std::cell::RefCell::new(std::collections::VecDeque::new()) };
+}
+
+/// Whether a key event with this timestamp is one `send` made. A page reads an event's time, so ours carry the real
+/// one, like a keyboard's; no two events of a real keyboard and of ours are made in the same instant.
+pub fn is_ours(timestamp: f64) -> bool {
+    SENT.with(|s| s.borrow().contains(&timestamp.to_bits()))
+}
+
+pub fn send(wv: &WKWebView, stroke: &Stroke, half: Half) -> Result<(), String> {
     crate::native_ui::agent_input();
     match stroke {
         Stroke::Insert(text) => {
-            unsafe {
-                let _: () = msg_send![wv, insertText: &*NSString::from_str(text)];
+            if half == Half::Down {
+                unsafe {
+                    let _: () = msg_send![wv, insertText: &*NSString::from_str(text)];
+                }
             }
             Ok(())
         }
         Stroke::Key(k) => {
             let window = wv.window().ok_or("page is not in a window")?;
-            for ty in [NSEventType::KeyDown, NSEventType::KeyUp] {
-                // Timestamp 0 marks an agent's key: one WebKit sends back unhandled is dropped in `sendEvent:` and
-                // never reaches the user's window (a real event carries the time since boot).
-                let ev = NSEvent::keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode(
-                    ty,
-                    NSPoint::new(0.0, 0.0),
-                    k.flags,
-                    0.0,
-                    window.windowNumber(),
-                    None,
-                    &NSString::from_str(&k.chars),
-                    &NSString::from_str(&k.base),
-                    false,
-                    k.code,
-                )
-                .ok_or("could not create a key event")?;
-                unsafe {
-                    if ty == NSEventType::KeyDown {
-                        let _: () = msg_send![wv, keyDown: &*ev];
-                    } else {
-                        let _: () = msg_send![wv, keyUp: &*ev];
-                    }
+            let ty = if half == Half::Down {
+                NSEventType::KeyDown
+            } else {
+                NSEventType::KeyUp
+            };
+            // Remembered by its time: one WebKit sends back unhandled is dropped in `sendEvent:` and never reaches
+            // the user's window.
+            let timestamp = objc2_foundation::NSProcessInfo::processInfo().systemUptime();
+            remember(timestamp);
+            let ev = NSEvent::keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode(
+                ty,
+                NSPoint::new(0.0, 0.0),
+                k.flags,
+                timestamp,
+                window.windowNumber(),
+                None,
+                &NSString::from_str(&k.chars),
+                &NSString::from_str(&k.base),
+                false,
+                k.code,
+            )
+            .ok_or("could not create a key event")?;
+            unsafe {
+                if half == Half::Down {
+                    let _: () = msg_send![wv, keyDown: &*ev];
+                } else {
+                    let _: () = msg_send![wv, keyUp: &*ev];
                 }
             }
             Ok(())
@@ -266,6 +368,27 @@ mod tests {
         assert!(matches!(&s[2], Stroke::Key(k) if k.code == 49));
         assert_eq!(s[3], Stroke::Insert("é✓".into()));
         assert!(matches!(&s[4], Stroke::Key(k) if k.base == "1" && k.code == 18));
+    }
+
+    #[test]
+    fn modifiers_go_down_before_a_key_and_come_up_after() {
+        use NSEventModifierFlags as F;
+        // A capital letter: Shift down.
+        assert_eq!(modifier_steps(F::empty(), F::Shift), vec![(56, F::Shift)]);
+        // The next letter is a small one: Shift up.
+        assert_eq!(modifier_steps(F::Shift, F::empty()), vec![(56, F::empty())]);
+        // Two capitals in a row: Shift stays down.
+        assert!(modifier_steps(F::Shift, F::Shift).is_empty());
+        // From Shift to Command+Shift: only Command goes down; back to nothing: Command up first, then Shift.
+        assert_eq!(
+            modifier_steps(F::Shift, F::Shift | F::Command),
+            vec![(55, F::Shift | F::Command)]
+        );
+        assert_eq!(
+            modifier_steps(F::Shift | F::Command, F::empty()),
+            vec![(55, F::Shift), (56, F::empty())]
+        );
+        assert_eq!(modifiers_of(F::Shift | F::Function), F::Shift);
     }
 
     #[test]

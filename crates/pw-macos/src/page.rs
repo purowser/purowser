@@ -132,6 +132,7 @@ impl PageConfig {
             let prefs = config.preferences();
             prefs.setElementFullscreenEnabled(true);
             prefs.setJavaScriptCanOpenWindowsAutomatically(false);
+            safari_features(&prefs);
             // WebKit's developer extras: "Inspect Element" in the page's context menu, and the Web Inspector opening
             // at all (View → Developer → Show Web Inspector, F12). `isInspectable` alone only allows attaching from
             // another app's developer tools.
@@ -151,14 +152,137 @@ impl PageConfig {
     }
 }
 
-/// WKWebView's default UA lacks "Version/x Safari/y", so some sites (e.g. Google) serve a legacy UI. Use the same
-/// version scheme as the system Safari: macOS 14 → 17, 15 → 18, 26+ → same number.
+/// WKWebView's default UA lacks "Version/x Safari/y", so some sites (e.g. Google) serve a legacy UI. The version is
+/// the installed Safari's, which ships with the engine the pages run in: a site then sees the same string from both.
+/// Without a Safari to read (it can't be removed, but a stripped system may lack it), the version that came with
+/// this macOS: 14 → 17.0, 15 → 18.0, 26+ → the same number.
 fn safari_ua_suffix() -> String {
-    let major = NSProcessInfo::processInfo()
-        .operatingSystemVersion()
-        .majorVersion;
-    let safari = if major >= 26 { major } else { major + 3 };
-    format!("Version/{safari}.0 Safari/605.1.15")
+    let version = installed_safari_version().unwrap_or_else(|| {
+        let major = NSProcessInfo::processInfo()
+            .operatingSystemVersion()
+            .majorVersion;
+        format!("{}.0", if major >= 26 { major } else { major + 3 })
+    });
+    format!("Version/{version} Safari/605.1.15")
+}
+
+/// The whole user agent a page of ours sends (the engine's fixed start, then `safari_ua_suffix`): for a request the
+/// browser sends itself, which must name the same browser.
+pub fn user_agent() -> String {
+    format!(
+        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) {}",
+        safari_ua_suffix()
+    )
+}
+
+/// The installed Safari's version as its user agent says it ("26.1", "18.3.1").
+fn installed_safari_version() -> Option<String> {
+    let bundle = objc2_foundation::NSBundle::bundleWithPath(&NSString::from_str(
+        "/Applications/Safari.app",
+    ))?;
+    let version = bundle
+        .objectForInfoDictionaryKey(&NSString::from_str("CFBundleShortVersionString"))?
+        .downcast::<NSString>()
+        .ok()?
+        .to_string();
+    safari_version(&version).then_some(version)
+}
+
+/// Whether `v` is a version as a user agent carries one: numbers with dots between, nothing else.
+fn safari_version(v: &str) -> bool {
+    !v.is_empty()
+        && v.len() <= 16
+        && v.split('.')
+            .all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// What a page's own window shows around the page, in points: the toolbar above it, the frame's edges beside and
+/// below.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Around {
+    pub top: f64,
+    pub left: f64,
+    pub bottom: f64,
+    pub right: f64,
+}
+
+thread_local! {
+    /// For a page parked outside its window (an agent's, on the stage): what its window shows around it there, by
+    /// the web view's address.
+    static AROUND: RefCell<std::collections::HashMap<usize, Around>> = RefCell::new(std::collections::HashMap::new());
+    /// WebKit's switches for the interfaces Safari shows and a web view doesn't (`safari_features`), looked up once.
+    static SAFARI_FEATURES: std::cell::OnceCell<Vec<Retained<AnyObject>>> = const { std::cell::OnceCell::new() };
+}
+
+/// `wv`'s page is parked outside its window: what that window shows around the page, so the page reads the same
+/// window frame there as when it is shown (`window_frame`).
+pub fn set_around(wv: &WKWebView, around: Around) {
+    AROUND.with(|a| {
+        a.borrow_mut()
+            .insert(std::ptr::from_ref(wv) as usize, around)
+    });
+}
+
+/// The frame of the window `wv`'s page is in, in screen points: what the page reads as `outerWidth`,
+/// `outerHeight`, `screenX` and `screenY`. A parked page gets the frame its own window would have around where
+/// it is now, so those and the screen points of its events agree, as they do in a window a person uses.
+fn window_frame(wv: &WKWebView) -> objc2_foundation::NSRect {
+    let Some(window) = wv.window() else {
+        return objc2_foundation::NSRect::ZERO;
+    };
+    let parked = window.isKindOfClass(<crate::native_ui::AgentStage as objc2::ClassType>::class());
+    let around = parked
+        .then(|| AROUND.with(|a| a.borrow().get(&(std::ptr::from_ref(wv) as usize)).copied()))
+        .flatten();
+    match around {
+        Some(a) => {
+            let r = window.convertRectToScreen(wv.convertRect_toView(wv.bounds(), None));
+            objc2_foundation::NSRect::new(
+                objc2_foundation::NSPoint::new(r.origin.x - a.left, r.origin.y - a.bottom),
+                objc2_foundation::NSSize::new(
+                    r.size.width + a.left + a.right,
+                    r.size.height + a.top + a.bottom,
+                ),
+            )
+        }
+        None => window.frame(),
+    }
+}
+
+/// Interfaces Safari shows to every page and a web view only when asked: Apple Pay and Payment Request, Push,
+/// Digital Credentials, the media session coordinator. A page that looks for them finds them, as in Safari. Each is
+/// one of WebKit's own feature switches (private; a WebKit without them leaves the page as it was).
+const SAFARI_FEATURE_KEYS: [&str; 4] = [
+    "ApplePayEnabled",
+    "PushAPIEnabled",
+    "DigitalCredentialsEnabled",
+    "MediaSessionCoordinatorEnabled",
+];
+
+fn safari_features(prefs: &objc2_web_kit::WKPreferences) {
+    let class = <objc2_web_kit::WKPreferences as objc2::ClassType>::class();
+    let (list, set) = (objc2::sel!(_features), objc2::sel!(_setEnabled:forFeature:));
+    if class.class_method(list).is_none() || !prefs.respondsToSelector(set) {
+        return;
+    }
+    SAFARI_FEATURES.with(|found| {
+        let found = found.get_or_init(|| {
+            let all: Option<Retained<objc2_foundation::NSArray<AnyObject>>> =
+                unsafe { msg_send![class, _features] };
+            all.map(|all| {
+                all.iter()
+                    .filter(|f| {
+                        let key: Option<Retained<NSString>> = unsafe { msg_send![&**f, key] };
+                        key.is_some_and(|k| SAFARI_FEATURE_KEYS.contains(&k.to_string().as_str()))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+        });
+        for feature in found {
+            let _: () = unsafe { msg_send![prefs, _setEnabled: true, forFeature: &**feature] };
+        }
+    });
 }
 
 /// Things that happen in a page.
@@ -712,6 +836,13 @@ define_class!(
                     .as_deref()
                     .map_or(std::ptr::null_mut(), |d| std::ptr::from_ref(d).cast_mut()),));
             });
+        }
+
+        /// WebKit's private UI delegate question behind `outerWidth`, `outerHeight`, `screenX` and `screenY`: the
+        /// frame of the page's window. Unanswered, a page reads 0 × 0, which no window a person uses has.
+        #[unsafe(method(_webView:getWindowFrameWithCompletionHandler:))]
+        fn get_window_frame(&self, wv: &WKWebView, done: &block2::DynBlock<dyn Fn(objc2_foundation::NSRect)>) {
+            done.call((window_frame(wv),));
         }
 
         /// WebKit's private UI delegate callback: the pointer moved over an element of the page. Its own hit test,
@@ -1640,6 +1771,12 @@ impl Page {
 
 impl Drop for Page {
     fn drop(&mut self) {
+        // A page dropped as the process ends finds this thread's storage gone already.
+        let _ = AROUND.try_with(|a| {
+            a.borrow_mut()
+                .remove(&(std::ptr::from_ref(&*self.webview) as usize))
+        });
+        crate::pointer::forget(&self.webview);
         // The content controller keeps the message handler (the delegate) alive otherwise.
         *self.scripts.borrow_mut() = Scripts::default();
         self.install_scripts();

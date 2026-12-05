@@ -67,6 +67,7 @@ mod notes_panel;
 #[cfg(target_os = "macos")]
 mod notifications;
 #[cfg(target_os = "macos")]
+mod own_client;
 mod page;
 #[cfg(target_os = "macos")]
 mod pages;
@@ -78,6 +79,7 @@ mod passwords_window;
 mod permissions;
 #[cfg(target_os = "macos")]
 mod persist;
+mod pointer;
 #[cfg(target_os = "macos")]
 mod private_mark;
 #[cfg(target_os = "macos")]
