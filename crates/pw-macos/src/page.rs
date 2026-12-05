@@ -1244,6 +1244,40 @@ impl Page {
         })
     }
 
+    /// Requests in flight that started between `oldest` and `youngest` ago (an action's input, and the end of the
+    /// wait for its first sign): whether there is one at all (the page is reacting, though nothing shows yet), and
+    /// whether one of them is the page's own site's and younger than `max_age` (its answer is worth waiting for; a
+    /// stream that never ends isn't). Neither where WebKit doesn't report loads.
+    pub fn loads_since(
+        &self,
+        oldest: std::time::Duration,
+        youngest: std::time::Duration,
+        max_age: std::time::Duration,
+    ) -> (bool, bool) {
+        let loads = self.delegate.ivars().loads.borrow();
+        if !loads.tracked {
+            return (false, false);
+        }
+        let here = unsafe { self.webview.URL() }
+            .and_then(|u| u.host())
+            .map(|h| h.to_string())
+            .unwrap_or_default();
+        let fresh = || {
+            loads.open.values().filter(|l| {
+                let age = l.started.elapsed();
+                age <= oldest && age >= youngest
+            })
+        };
+        (
+            fresh().next().is_some(),
+            fresh().any(|l| {
+                l.started.elapsed() < max_age
+                    && l.kind != 10
+                    && pw_core::site_notes::same_site(&l.host, &here)
+            }),
+        )
+    }
+
     /// The requests in flight, each as (WebKit's id, its resource type, host, not a GET, ms in flight): for
     /// recordings.
     pub fn loads_in_flight(&self) -> Vec<(u64, isize, String, bool, u64)> {

@@ -820,8 +820,11 @@ const NAV_TIMEOUT: Duration = Duration::from_secs(30);
 /// Longest wait for the page to report a key / text stroke handled before sending the next anyway.
 const KEY_ACK: Duration = Duration::from_millis(1000);
 const SETTLE_QUIET: Duration = Duration::from_millis(400);
-const SETTLE_GRACE: Duration = Duration::from_millis(1500);
+const SETTLE_GRACE: Duration = Duration::from_millis(600);
 const SETTLE_GRACE_TYPING: Duration = Duration::from_millis(600);
+/// How long a request the action started is waited for while in flight: as long as the first sign of anything was
+/// waited for before requests in flight were seen, so no click waits longer than it did.
+const SETTLE_REQUEST_WAIT: Duration = Duration::from_millis(1500);
 const SETTLE_MAX: Duration = Duration::from_secs(5);
 /// The longest one look at the page's activity is waited on while settling.
 const SETTLE_ASK_MAX: Duration = Duration::from_secs(1);
@@ -5520,10 +5523,12 @@ struct Before {
     mark: Mark,
     /// The baseline comes from the action itself (`locateMarked`), not from `activity_mark`.
     mark_in_act: bool,
-    grace: Duration,
+    grace: FirstSign,
 }
 
-fn before(agent: &AgentId, page: &PageId, grace: Duration, mark_in_act: bool) -> Rpc<Before> {
+fn before(agent: &AgentId, page: &PageId, grace: FirstSign, mark_in_act: bool) -> Rpc<Before> {
+    // An earlier action that failed after its input left its stamp: not this one's.
+    INPUT_AT.with(|at| at.set(None));
     let mark = if mark_in_act {
         Mark::default()
     } else {
@@ -5543,7 +5548,18 @@ fn before(agent: &AgentId, page: &PageId, grace: Duration, mark_in_act: bool) ->
     })
 }
 
-/// Waits for the page to settle (not loading, for a quiet moment), then reports what changed.
+thread_local! {
+    /// When the action running on this thread last sent the page an input event (a press, a key): what the page
+    /// does after it is its reaction; what it did before (under the pointer on its way, to an earlier field of a
+    /// form) is not. Taken by `settle`.
+    static INPUT_AT: std::cell::Cell<Option<Instant>> = const { std::cell::Cell::new(None) };
+}
+
+/// An input event goes to the page now (`INPUT_AT`).
+fn input_now() {
+    INPUT_AT.with(|at| at.set(Some(Instant::now())));
+}
+
 /// The settle quiet window: no navigation loading, no structural DOM change and no finished network
 /// resource for this long. `PUROWSER_SETTLE_QUIET_MS` overrides it (0 = loading only, the earlier rule).
 fn settle_quiet() -> Duration {
@@ -5554,9 +5570,10 @@ fn settle_quiet() -> Duration {
         .unwrap_or(SETTLE_QUIET)
 }
 
-/// How long to wait for the first sign of a reaction (a DOM change or a finished request) before counting
-/// quiet time: a click that starts a fetch changes nothing until the server answers. Override with
-/// `PUROWSER_SETTLE_GRACE_MS`.
+/// How long to wait for the first sign of a reaction (a DOM change, a request starting or finishing, a load)
+/// before calling the page quiet. Measured on public pages, a click's first sign came within 300 ms in 96 of 99
+/// (pages that answer over a socket to their server among them) and within 470 ms in all; a third of all clicks
+/// changed nothing, and each of those waits this long. Override with `PUROWSER_SETTLE_GRACE_MS`.
 fn grace_override() -> Option<Duration> {
     std::env::var("PUROWSER_SETTLE_GRACE_MS")
         .ok()
@@ -5564,20 +5581,40 @@ fn grace_override() -> Option<Duration> {
         .map(Duration::from_millis)
 }
 
-/// The first-reaction grace by action kind: actions that may start a request get the full grace, typing a
-/// short one (autocomplete debounces), focus / hover / scroll none.
-fn grace_for(kind: Option<NoteAction>) -> Duration {
+/// How an action waits for the first sign of a reaction.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FirstSign {
+    /// Not at all: focus, hover, scroll.
+    None,
+    /// Typing: a short wait from the first key (autocomplete debounces).
+    Typing,
+    /// A press, a key, a choice: the wait runs from the action's last input event.
+    Press,
+}
+
+impl FirstSign {
+    fn wait(self) -> Duration {
+        match self {
+            FirstSign::None => Duration::ZERO,
+            FirstSign::Typing => SETTLE_GRACE_TYPING,
+            FirstSign::Press => SETTLE_GRACE,
+        }
+    }
+}
+
+/// The first-sign wait by action kind.
+fn grace_for(kind: Option<NoteAction>) -> FirstSign {
     match kind {
         Some(
             NoteAction::Click
             | NoteAction::Press
             | NoteAction::Check
             | NoteAction::Select
-            | NoteAction::Upload,
-        ) => SETTLE_GRACE,
-        Some(NoteAction::Navigate) => SETTLE_GRACE,
-        Some(NoteAction::Type | NoteAction::Fill) => SETTLE_GRACE_TYPING,
-        None => Duration::ZERO,
+            | NoteAction::Upload
+            | NoteAction::Navigate,
+        ) => FirstSign::Press,
+        Some(NoteAction::Type | NoteAction::Fill) => FirstSign::Typing,
+        None => FirstSign::None,
     }
 }
 
@@ -5609,8 +5646,21 @@ fn settle(
     start: Instant,
 ) -> Rpc<(m::Effects, u64, Option<StateToken>)> {
     let mark = b.mark;
+    let grace = grace_override().unwrap_or(b.grace.wait());
+    // The wait for a first sign runs from here, the action's last event: the pointer's way and a press's length
+    // (the pace) don't eat into it. Typing keeps its own rule (from its first key): what a page does while it is
+    // typed into wasn't measured enough to change it.
+    let acted = Instant::now();
+    let typing = b.grace == FirstSign::Typing && grace_override().is_none();
     let quiet = settle_quiet();
-    let grace = grace_override().unwrap_or(b.grace);
+    // The action's last input event; without one (the action went by script), a moment before here.
+    let input_at = INPUT_AT
+        .with(|at| at.take())
+        .or_else(|| acted.checked_sub(Duration::from_millis(100)))
+        .unwrap_or(acted);
+    // The page has reacted: it changed after the last input, a new document came, or it asked the server for
+    // something (which shows only when the answer is there).
+    let mut reacted = false;
     let mut quiet_since: Option<Instant> = None;
     let mut state = None;
     // Whether the document changed since the mark: else nothing new can show, and that isn't asked.
@@ -5628,14 +5678,32 @@ fn settle(
                 doc: u64,
                 state: Option<StateToken>,
             }
-            let loading = {
+            // Loading, and the requests in flight that started since the action (WebKit's own account): whether
+            // there is one, and whether one is worth waiting for.
+            let (loading, asking, waiting) = {
                 let (a, p) = (agent.clone(), page.clone());
+                // The action's requests: started since its input (what the pointer brought on its way, a link's
+                // preload under it, isn't the reaction) and before the wait for a first sign was over (what a
+                // page asks for later is its own business: a poll, the next preload). Typing's aren't looked at.
+                let since = input_at.elapsed();
+                let (oldest, youngest) = (
+                    since + Duration::from_millis(30),
+                    since.saturating_sub(grace),
+                );
                 on_main(move |_| {
                     Ok(live_page(&a, &p)
-                        .map(|pg| pg.0.is_loading())
-                        .unwrap_or(false))
+                        .map(|pg| {
+                            let (any, own) = if typing {
+                                (false, false)
+                            } else {
+                                pg.0.loads_since(oldest, youngest, SETTLE_REQUEST_WAIT)
+                            };
+                            (pg.0.is_loading(), any, own)
+                        })
+                        .unwrap_or((false, false, false)))
                 })?
             };
+            reacted = reacted || asking;
             // Asked again rather than waited on: a call made as the document is replaced can answer only much later
             // (15 s, once in ~700 calls), past SETTLE_MAX. A late answer never counts as quiet.
             let wait = SETTLE_MAX
@@ -5646,16 +5714,29 @@ fn settle(
             state = since.as_ref().ok().and_then(|s| s.state.clone());
             if let Ok(s) = &since {
                 changed = changed || s.raw > mark.raw || s.doc != mark.doc;
+                // A change older than the last input isn't its reaction: the page changed under the pointer on its
+                // way, or for an earlier field, and what the last input brings may still be coming.
+                let after_input =
+                    typing || s.dom.min(s.net) <= input_at.elapsed().as_millis() as u64 + 30;
+                reacted = reacted
+                    || (mark.doc != 0 && s.doc != mark.doc)
+                    || (s.count > mark.count && after_input);
             }
             match since {
                 // Nothing has reacted yet: give the page its grace period before calling it quiet. A new document
                 // (the action navigated) has reacted, though its own count starts again from nothing; it settles
                 // as any load does, not loaded and quiet.
+                Ok(_) if !reacted && (if typing { start } else { acted }).elapsed() < grace => {}
+                // An answer the page is still waiting for will change it: not quiet yet. And quiet is counted from
+                // the input at the earliest: a page that was quiet before it hasn't been quiet since.
                 Ok(s)
-                    if s.count <= mark.count
-                        && (mark.doc == 0 || s.doc == mark.doc)
-                        && start.elapsed() < grace => {}
-                Ok(s) if !loading && s.dom.min(s.net) >= quiet.as_millis() as u64 => break,
+                    if !loading
+                        && !waiting
+                        && s.dom.min(s.net) >= quiet.as_millis() as u64
+                        && (typing || input_at.elapsed() >= quiet) =>
+                {
+                    break;
+                }
                 // Dialog open or a new document mid-navigation: nothing more to learn by waiting here.
                 Err(e) if is_dialog(&e) => break,
                 _ => {}
@@ -9354,11 +9435,13 @@ fn act_fill_form(agent: &AgentId, p: m::ActFillFormParams) -> Rpc<m::ActionResul
     if fills.iter().any(|f| matches!(f, Fill::Text(_))) {
         key_window(agent, &p.page)?;
     }
-    let grace = fills
-        .iter()
-        .map(|f| grace_for(Some(kind(f))))
-        .max()
-        .unwrap_or_default();
+    // A form of text fields waits as typing does; one with a list or a box in it as a click does (the longer of
+    // the two numbers would be typing's, whose wait runs from the first key and is over by the form's end).
+    let grace = if fills.iter().all(|f| matches!(f, Fill::Text(_))) {
+        FirstSign::Typing
+    } else {
+        FirstSign::Press
+    };
     let b = before(agent, &p.page, grace, false)?;
     let events_from = b.events_from;
     let start = Instant::now();
@@ -9540,7 +9623,7 @@ fn keyboard_strokes(
     agent: &AgentId,
     page: &PageId,
     target: Option<&Target>,
-    grace: Duration,
+    grace: FirstSign,
     clear: bool,
     strokes: Vec<crate::keys::Stroke>,
 ) -> Rpc<m::ActionResult> {
@@ -9663,6 +9746,7 @@ fn type_strokes(
             seen = now;
         }
         let sent = Instant::now();
+        input_now();
         // Down, the moment a finger rests on the key, up.
         for half in [crate::keys::Half::Down, crate::keys::Half::Up] {
             if half == crate::keys::Half::Up {
@@ -9853,6 +9937,10 @@ fn mouse_at(
             MouseKind::Down2 => Step::Down(2),
             MouseKind::Up2 => Step::Up(2),
         };
+        // The button going down is the input a page reacts to (a menu opens on it); what it does after is the reaction.
+        if matches!(step, Step::Down(_)) {
+            input_now();
+        }
         pointer_step(agent, page, x, y, step)?;
         if i + 1 < kinds.len() {
             std::thread::sleep(crate::pointer::between(pace.hold));

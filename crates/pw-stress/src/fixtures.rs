@@ -1064,7 +1064,9 @@ fn serve(stream: TcpStream, log: &Mutex<Vec<String>>, net: &Mutex<Vec<String>>) 
             let case = param("case").unwrap_or_else(|| "instant".into());
             let script = match case.as_str() {
                 "instant" => "out('done')".to_string(),
+                "nothing" => String::new(),
                 "chain" => "fetch('/slow?ms=300').then(() => { out('step 1'); return fetch('/slow?ms=300'); }).then(() => out('done'))".to_string(),
+                c if c.starts_with("timer") => format!("setTimeout(() => out('done'), {})", &c[5..]),
                 c if c.starts_with("fetch") => format!("fetch('/slow?ms={}').then(() => out('done'))", &c[5..]),
                 "ticker" | "anim" => "out('done')".to_string(),
                 "longpoll" => "fetch('/slow?ms=300').then(() => out('done'))".to_string(),

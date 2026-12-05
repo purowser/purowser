@@ -12883,8 +12883,10 @@ fn it220_journal() {
 }
 
 /// IT-221: an action's response waits for the page to settle: a click whose result arrives 600 ms later
-/// (or in two steps) is reported after the render; a page with a running clock still settles quickly; typing
-/// doesn't wait for a reaction that never comes.
+/// (or in two steps, or with an answer that takes its time: the request it started is seen in flight) is reported
+/// after the render, and so is one that comes by a timer; a click that changes nothing waits 0.6 s for a first
+/// sign, not longer; a page with a
+/// running clock still settles quickly; typing doesn't wait for a reaction that never comes.
 #[test]
 #[ignore]
 fn it221_settle() {
@@ -12894,7 +12896,7 @@ fn it221_settle() {
     app.wait(None, "finished", 0);
     let mut a = Agent::connect(app.profile());
     a.ok("hello", json!({"protocol": "0.1"}));
-    for case in ["fetch600", "chain", "longpoll"] {
+    for case in ["fetch600", "fetch1000", "timer400", "chain", "longpoll"] {
         let p = a.ok(
             "page.open",
             json!({"url": fx.url(&format!("/settle?case={case}"))}),
@@ -12913,7 +12915,18 @@ fn it221_settle() {
             "{case}: the response came before the result rendered: {text}"
         );
     }
-    // Longer than the grace: the agent waits for the outcome explicitly.
+    // Nothing happens: the wait for a first sign, and no more.
+    let p = a.ok("page.open", json!({"url": fx.url("/settle?case=nothing")}))["page"].clone();
+    let r = a.ok(
+        "act.click",
+        json!({"page": p, "target": {"selector": "#go"}}),
+    );
+    let ms = r["settled_ms"].as_u64().unwrap();
+    assert!(
+        (550..1200).contains(&ms),
+        "a click that changes nothing: {r}"
+    );
+    // An answer that takes longer than a request is waited for: the agent waits for the outcome explicitly.
     let p = a.ok(
         "page.open",
         json!({"url": fx.url("/settle?case=fetch2500")}),
