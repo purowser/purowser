@@ -1276,7 +1276,7 @@ pub fn exchange_line(e: &pw_protocol::net::ExchangeSummary) -> String {
         line.push_str(&format!(" ({r})"));
     }
     if !e.decrypted {
-        line.push_str(" (encrypted: `capture` the page to see inside)");
+        line.push_str(" (encrypted: `capture` the page to see what it loads)");
     }
     line
 }
@@ -2076,9 +2076,11 @@ const TOOLS: &[Tool] = &[
         name: "network",
         description: "The requests your pages made (URL, status, size, time), newest last; with `id`, one request \
             in full with headers and bodies. Use it to find the API behind a page, read JSON a page loaded, or see \
-            why something failed. HTTPS shows sealed, as one line per site; to read it, `capture` with the page: \
-            it reloads the page once and reads its requests from inside the browser (needs `contents` on in \
-            network_settings; nothing is decrypted, and sites see the browser as they always do). Cookies, tokens and other credentials show as \
+            why something failed. HTTPS shows sealed, as one line per site. To read what a page loads, `capture` \
+            with the page: it reloads the page once and reads that load's requests from inside the browser (needs \
+            `contents` on in network_settings; nothing is decrypted, and sites see the browser as they always \
+            do). Requests a page makes later (after a click, while you type) are read only with `decrypt` on, \
+            which changes the connection sites see: turn it on for that, and off again after. Cookies, tokens and other credentials show as \
             placeholders such as ⟦pw:cookie:example.com:sid⟧; you never see their values.",
         schema: schema_of::<NetworkArgs>,
         run: |c, a| {
