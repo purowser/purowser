@@ -12967,6 +12967,34 @@ fn it221_settle() {
     app.quit();
 }
 
+/// IT-392: a page that moves a button while the pointer is on its way to it (something comes in above it) gets the
+/// press on the button, where it is now, not on what took its place.
+#[test]
+#[ignore]
+fn it392_a_press_follows_a_target_that_moved() {
+    use serde_json::json;
+    let fx = Fixtures::start();
+    let mut app = App::launch(&["--control", &fx.url("/page?title=Human")]);
+    app.wait(None, "finished", 0);
+    let mut a = Agent::connect(app.profile());
+    a.ok("hello", json!({"protocol": "0.1"}));
+    let p = a.ok("page.open", json!({"url": fx.url("/moves")}))["page"].clone();
+    let r = a.ok(
+        "act.click",
+        json!({"page": p, "target": {"selector": "#go"}}),
+    );
+    assert_eq!(r["trusted"], true, "{r}");
+    let pages = a.ok("page.list", json!({}));
+    let title = pages["pages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|pg| pg["page"] == p || pg["id"] == p)
+        .map(|pg| pg["title"].clone());
+    assert_eq!(title, Some(json!("pressed")), "{r} {pages}");
+    app.quit();
+}
+
 /// IT-222: `act.drag`: HTML5 drag and drop (data transferred, events from script) and dragging with the pointer
 /// itself (a slider: a press, the way with the button held, a release, all trusted).
 #[test]

@@ -8216,8 +8216,27 @@ fn mouse(
             }))
         });
     }
-    mouse_at(agent, page, at.x, at.y, Some(at.node), kinds)?;
+    let at = pressed(agent, page, target, at, kinds)?;
     Ok(Some(at.node))
+}
+
+/// The presses on a located target. A page can move it while the pointer is on its way (something came in above
+/// it): it is then located again and the pointer goes on to where it is now, twice at most; a target that keeps
+/// moving is pressed where it was last seen.
+fn pressed(
+    agent: &AgentId,
+    page: &PageId,
+    target: &Target,
+    mut at: Located,
+    kinds: &[MouseKind],
+) -> Rpc<Located> {
+    for last in [false, false, true] {
+        if mouse_at(agent, page, at.x, at.y, Some(at.node), kinds, last)? {
+            break;
+        }
+        at = located(agent, page, "locate", target)?;
+    }
+    Ok(at)
 }
 
 thread_local! {
@@ -9570,7 +9589,7 @@ fn type_strokes(
     let mut resolved = None;
     if let Some(target) = target {
         let at = located(agent, page, "locate", target)?;
-        mouse_at(agent, page, at.x, at.y, Some(at.node), CLICK)?;
+        let at = pressed(agent, page, target, at, CLICK)?;
         // The click travels in the mouse event queue; poll until focus moves (or clearly won't).
         let deadline = Instant::now() + Duration::from_secs(1);
         while helper::<Filled>(agent, page, "focused", Value::Null)?.node != at.node {
@@ -9795,6 +9814,8 @@ fn point_at(agent: &AgentId, page: &PageId, x: f64, y: f64, held: bool) -> Rpc<(
 /// `node`: the element the press is for. One that shows only under the pointer (a message's buttons, shown while
 /// the message is hovered) is gone when the pointer's way to it left what showed it: the pointer then goes back to
 /// where it was and comes to the target in one step, as a hand that knows the way does.
+///
+/// `false`: nothing was pressed, because the element is no longer where it was located (never with `anyway`).
 fn mouse_at(
     agent: &AgentId,
     page: &PageId,
@@ -9802,7 +9823,8 @@ fn mouse_at(
     y: f64,
     node: Option<u32>,
     kinds: &[MouseKind],
-) -> Rpc<()> {
+    anyway: bool,
+) -> Rpc<bool> {
     use crate::pointer::Step;
     let (a, pg) = (agent.clone(), page.clone());
     let from = on_main(move |_| Ok(crate::pointer::at(live_page(&a, &pg)?.0.webview())))?;
@@ -9810,12 +9832,17 @@ fn mouse_at(
     let pace = crate::pointer::pace();
     if let Some(node) = node
         && !pace.move_gap.is_zero()
-        && still_under(agent, page, node, x, y) == Some(false)
     {
-        pointer_step(agent, page, from.0, from.1, Step::Move)?;
-        std::thread::sleep(pace.move_gap * 2);
-        pointer_step(agent, page, x, y, Step::Move)?;
-        std::thread::sleep(pace.move_gap * 2);
+        match still_under(agent, page, node, x, y) {
+            Some(Under { there: false, .. }) => {
+                pointer_step(agent, page, from.0, from.1, Step::Move)?;
+                std::thread::sleep(pace.move_gap * 2);
+                pointer_step(agent, page, x, y, Step::Move)?;
+                std::thread::sleep(pace.move_gap * 2);
+            }
+            Some(Under { moved: true, .. }) if !anyway => return Ok(false),
+            _ => {}
+        }
     }
     // Arrived: a moment's rest before the press.
     std::thread::sleep(crate::pointer::between(pace.aim));
@@ -9831,22 +9858,29 @@ fn mouse_at(
             std::thread::sleep(crate::pointer::between(pace.hold));
         }
     }
-    Ok(())
+    Ok(true)
 }
 
-/// After the pointer's way to (`x`, `y`): whether the element it went for is still shown, once the page has seen the
-/// pointer arrive. `None`: the page never saw it (a page that takes no pointer moves, or a frame of another site).
-fn still_under(agent: &AgentId, page: &PageId, node: u32, x: f64, y: f64) -> Option<bool> {
-    #[derive(serde::Deserialize)]
-    struct Under {
-        seen: bool,
-        there: bool,
-    }
+/// What became of the element the pointer went for (`still_under`).
+#[derive(serde::Deserialize)]
+struct Under {
+    seen: bool,
+    /// Still shown.
+    there: bool,
+    /// Shown, but not where it was located.
+    #[serde(default)]
+    moved: bool,
+}
+
+/// After the pointer's way to (`x`, `y`): whether the element it went for is still shown and still there, once the
+/// page has seen the pointer arrive. `None`: the page never saw it (a page that takes no pointer moves, or a frame
+/// of another site).
+fn still_under(agent: &AgentId, page: &PageId, node: u32, x: f64, y: f64) -> Option<Under> {
     let deadline = Instant::now() + Duration::from_millis(80);
     loop {
         let u: Under = helper(agent, page, "under", json!({ "ref": node, "x": x, "y": y })).ok()?;
         if u.seen {
-            return Some(u.there);
+            return Some(u);
         }
         if Instant::now() > deadline {
             return None;

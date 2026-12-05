@@ -871,6 +871,8 @@ if (!globalThis.__pw) {
   // uncovered in the viewport stays where it is (a hand doesn't scroll to what it sees); one that doesn't is scrolled
   // to the middle. With `target.wheel`, a target the wheel can bring is answered as `{ bring }` instead, for the
   // caller to turn the wheel and ask again.
+  // Where the element last located was then (`under` tells whether it has moved since).
+  let placed = null;
   const locate = (target) => {
     const f = find(target);
     if (f.error) return f;
@@ -908,7 +910,8 @@ if (!globalThis.__pw) {
       if (hit && (hit === el || el.contains(hit))) { x = hx; y = hy; }
     }
     const [ox, oy] = frameOffset(el);
-    return { ref: refOf(el), x: x + ox, y: y + oy };
+    placed = { ref: refOf(el), left: r.left + ox, top: r.top + oy };
+    return { ref: placed.ref, x: x + ox, y: y + oy };
   };
 
   // `locate` for a mouse action, with the settle baseline (`activityMark`) taken in the same call.
@@ -1906,7 +1909,8 @@ if (!globalThis.__pw) {
   // After the pointer travelled to an element (`mouse_at`): whether the page has seen it arrive at (x, y) yet
   // (moves travel in a queue of their own, which a script call doesn't wait for), and whether the element is still
   // shown there. One that shows only under the pointer (a message's buttons) goes when the way to it leaves what
-  // showed it.
+  // showed it. `moved`: it is shown, but no longer where it was located: the page moved it while the pointer was on
+  // its way (something came in above it), and a press where it was would land on something else.
   let pointer = null;
   const under = ({ ref, x, y }) => {
     for (const f of deepQuery('iframe,frame')) {
@@ -1916,7 +1920,13 @@ if (!globalThis.__pw) {
     const el = els.get(ref) && els.get(ref).deref();
     const there = !!el && el.isConnected && el.getClientRects().length > 0;
     const seen = !!pointer && Math.abs(pointer[0] - x) < 1.5 && Math.abs(pointer[1] - y) < 1.5;
-    return { seen, there };
+    let moved = false;
+    if (there && placed && placed.ref === ref) {
+      const r = el.getBoundingClientRect();
+      const [ox, oy] = frameOffset(el);
+      moved = Math.abs(r.left + ox - placed.left) > 2 || Math.abs(r.top + oy - placed.top) > 2;
+    }
+    return { seen, there, moved };
   };
 
   // Keyboard sync: counts `keyup` and `input` the page has dispatched, so the sender can wait for each stroke to be

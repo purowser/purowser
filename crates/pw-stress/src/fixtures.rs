@@ -1050,6 +1050,16 @@ fn serve(stream: TcpStream, log: &Mutex<Vec<String>>, net: &Mutex<Vec<String>>) 
             ),
         ),
         // what a click sets off, by `case`; `#out` reads "done" once the final render happened.
+        // A button that the page moves as soon as the pointer sets off: a block comes in above it.
+        "/moves" => (
+            200,
+            page(
+                "Moves",
+                r#"<p>Intro</p><div id=slot></div><button id=go onclick="document.title = 'pressed'">Go</button>
+                   <p id=below onclick="document.title = 'missed'" style="height:400px">Below</p>
+                   <script>addEventListener('mousemove', () => { document.getElementById('slot').style.height = '160px'; }, { once: true });</script>"#,
+            ),
+        ),
         "/settle" => {
             let case = param("case").unwrap_or_else(|| "instant".into());
             let script = match case.as_str() {
