@@ -29,6 +29,8 @@ Turn on **Purowser → Allow Agent Control** (remembered per profile), or start 
 
 Separate headless sessions (each with its own profile and an invisible engine host) come from the session daemon: run `Purowser.app/Contents/MacOS/purowserd`, then `session.create` / `session.attach` on `$TMPDIR/pw/daemon.sock`.
 
+A page an agent acts in gets what a page a person acts in gets: a window with a frame, the keyboard, a pointer that travels to its target, presses and keys that take a hand's time, the wheel, and the engine's own (trusted) events; its requests leave as Safari's do ([D-44](docs/decisions/0044-what-a-page-can-tell.md) says what, how, and what remains). `PUROWSER_PACE` sets how long an agent's input takes: `quick` (the default: a practised hand), `person`, or `instant` (nothing waits: for measuring the browser, and for sites of your own).
+
 From a terminal: `Purowser.app/Contents/MacOS/pw open https://example.com`, then `pw view <page>`, `pw type <page> <ref> "text" --enter`, `pw read <page>` (`pw help` for the rest; `--session <id>` for a daemon session).
 
 MCP clients connect through `purowser-mcp`:
