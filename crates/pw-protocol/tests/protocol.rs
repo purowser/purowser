@@ -27,6 +27,7 @@ fn values_round_trip() {
         }),
         token: None,
         features: vec![pw_protocol::features::SPECULATIVE_WORKFLOWS.into()],
+        pace: Some("instant".into()),
     });
     round_trip(PageInfo {
         page: page(),

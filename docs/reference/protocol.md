@@ -428,6 +428,7 @@ Parameters:
 |---|---|---|---|
 | `client` | `ClientInfo` |  |  |
 | `features` | [string] |  | Parts of the protocol that aren't there unless asked for, turned on for this connection: `speculative_workflows` (`workflow.spawn` and its run's methods). A name the server doesn't know is ignored. |
+| `pace` | string |  | How long this agent's input takes: `quick` (a practised hand: the pointer travels, presses and keys take a hand's time), `person` (a person's pace) or `instant` (nothing waits: for sites of one's own and for measuring). Holds for the agent, on all its connections, until its last one closes; without it, the browser's own (`quick` unless it was started with another). |
 | `protocol` | string | yes | The client's protocol version; the server answers with the version both will speak. |
 | `token` | string |  | Agent identity token; the server assigns `agent.id` from it. |
 

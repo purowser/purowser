@@ -158,9 +158,12 @@ class Browser:
     survive reconnects."""
 
     def __init__(self, agent: str = "python", profile: Optional[str] = None, socket_path: Optional[str] = None,
-                 timeout: float = 150.0, secret: bool = True, session: Optional[str] = None):
+                 timeout: float = 150.0, secret: bool = True, session: Optional[str] = None,
+                 pace: Optional[str] = None):
         """Connects to the user's browser (agent tabs next to theirs), or with ``session`` to a headless session of
-        the daemon ``purowserd`` (``socket_path`` then names the daemon's socket)."""
+        the daemon ``purowserd`` (``socket_path`` then names the daemon's socket). ``pace`` is how long this agent's
+        input takes: ``"quick"`` (a practised hand; the browser's default), ``"person"``, or ``"instant"`` (nothing
+        waits: for sites of your own and for measuring)."""
         if session is not None and socket_path is None:
             socket_path = os.path.join(tempfile.gettempdir(), "pw", "daemon.sock")
         if socket_path is None:
@@ -185,7 +188,8 @@ class Browser:
             self.session = self.call("session.attach", {"session": session})
         token = agent_token(agent) if secret else agent
         hello = self.call("hello", {"protocol": PROTOCOL_VERSION, "token": token,
-                                    "client": {"name": "purowser-python", "version": PROTOCOL_VERSION}})
+                                    "client": {"name": "purowser-python", "version": PROTOCOL_VERSION},
+                                    **({"pace": pace} if pace else {})})
         self.agent: str = hello["agent"]["id"]
         self.capabilities: dict = hello["capabilities"]
         # One cursor per filter: a page-filtered poll must not skip other pages' events.

@@ -304,6 +304,12 @@ pub struct HelloParams {
     /// `speculative_workflows` (`workflow.spawn` and its run's methods). A name the server doesn't know is ignored.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub features: Vec<String>,
+    /// How long this agent's input takes: `quick` (a practised hand: the pointer travels, presses and keys take a
+    /// hand's time), `person` (a person's pace) or `instant` (nothing waits: for sites of one's own and for
+    /// measuring). Holds for the agent, on all its connections, until its last one closes; without it, the
+    /// browser's own (`quick` unless it was started with another).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pace: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

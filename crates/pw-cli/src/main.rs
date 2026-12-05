@@ -2,7 +2,7 @@
 //! Allow Agent Control) or, with `--session`, to a headless session of `purowserd`.
 //!
 //! ```text
-//! pw [--agent <name>] [--session <id>] [--json] <command> [args]
+//! pw [--agent <name>] [--session <id>] [--json] [--pace instant|quick|person] <command> [args]
 //!   pages                         list your pages
 //!   open <url>                    open a page (prints its id)
 //!   view <page> [--all]           interactive elements with refs
@@ -53,7 +53,7 @@ use std::process::ExitCode;
 use pw_mcp::client::{Client, Endpoint, agent_token, default_daemon_socket, default_profile};
 use serde_json::{Value, json};
 
-const USAGE: &str = "usage: pw [--agent <name>] [--profile <dir> | --socket <path>] [--session <id>] [--json] [--speculative-workflows] <command> [args]";
+const USAGE: &str = "usage: pw [--agent <name>] [--profile <dir> | --socket <path>] [--session <id>] [--json] [--pace instant|quick|person] [--speculative-workflows] <command> [args]";
 
 struct Opts {
     agent: String,
@@ -66,6 +66,8 @@ struct Opts {
     /// Speculative workflows on for this call (`pw_protocol::features`): the browser is asked for the feature, and
     /// the `workflow-spawn` family of commands exists.
     speculative: bool,
+    /// The pace of this agent's input (`hello`'s `pace`): `instant`, `quick` or `person`.
+    pace: Option<String>,
     rest: Vec<String>,
 }
 
@@ -77,6 +79,7 @@ fn parse() -> Result<Opts, String> {
         session: None,
         json: false,
         speculative: false,
+        pace: None,
         rest: Vec::new(),
     };
     let mut it = std::env::args().skip(1);
@@ -85,6 +88,7 @@ fn parse() -> Result<Opts, String> {
             "--agent" => o.agent = it.next().ok_or("--agent needs a name")?,
             "--session" => o.session = Some(it.next().ok_or("--session needs an id")?),
             "--json" => o.json = true,
+            "--pace" => o.pace = Some(it.next().ok_or("--pace needs instant, quick or person")?),
             f if f == pw_protocol::features::SPECULATIVE_WORKFLOWS_FLAG => o.speculative = true,
             "--profile" => o.profile = Some(it.next().ok_or("--profile needs a directory")?.into()),
             "--socket" => o.socket = Some(it.next().ok_or("--socket needs a path")?.into()),
@@ -321,6 +325,9 @@ fn run(o: &Opts) -> Result<Value, String> {
     let mut c = Client::new(endpoint, token);
     if o.speculative {
         c = c.with_feature(pw_protocol::features::SPECULATIVE_WORKFLOWS);
+    }
+    if let Some(pace) = &o.pace {
+        c = c.with_pace(pace);
     }
     let r = &o.rest;
     if cmd == "events" {

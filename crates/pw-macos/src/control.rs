@@ -1207,6 +1207,7 @@ fn set_connected(agent: &str, delta: isize) {
         *n = n.saturating_add_signed(delta);
         if *n == 0 {
             c.remove(agent);
+            crate::pointer::set_agent(agent, None);
             // Nobody left to answer: its held requests would only wait out their timeout.
             if let Some(p) = crate::net::proxy() {
                 for r in p.rules(Some(agent)) {
@@ -2033,6 +2034,7 @@ struct Exec;
 
 impl Exec {
     fn run(&self, agent: &AgentId, name: &str, p: Value) -> Rpc<Value> {
+        let _pace = crate::pointer::for_call(&agent.0);
         if name == m::ScriptRun::NAME {
             let mut r = self.script_run(agent, params(p)?).and_then(out);
             report_commit(&mut r);
@@ -2050,6 +2052,8 @@ impl Exec {
     /// `request_id` returns its first result instead of acting twice (D-28, across restarts too), and an action is
     /// journaled before its response (G2-01).
     fn execute(&self, agent: &AgentId, name: &str, p: Value, script: Option<&str>) -> Rpc<Value> {
+        // Runs of a workflow and a script's calls come here on threads of their own.
+        let _pace = crate::pointer::for_call(&agent.0);
         calltrace::begin();
         let _awake = awake::Call::start();
         // One page's calls run in the order they came; other pages' run alongside. Closing doesn't queue: it ends
@@ -3228,6 +3232,15 @@ impl Conn {
     fn hello(&mut self, p: m::HelloParams) -> Rpc<m::HelloResult> {
         let major = |v: &str| v.split('.').next().map(str::to_owned);
         let _compatible = major(&p.protocol) == major(PROTOCOL_VERSION);
+        let pace = match p.pace.as_deref() {
+            None => None,
+            Some(name) => Some(crate::pointer::Pace::named(name).ok_or_else(|| {
+                RpcError::new(
+                    ErrorKind::InvalidRequest,
+                    format!("no pace `{name}`: instant, quick or person"),
+                )
+            })?),
+        };
         // A token names a stable agent identity (its tabs and notes survive reconnects); otherwise a fresh one.
         let id = match p.token.as_deref() {
             Some(token) => identity(token)?,
@@ -3238,6 +3251,9 @@ impl Conn {
             set_connected(&old.0, -1);
         }
         set_connected(&agent.0, 1);
+        if pace.is_some() {
+            crate::pointer::set_agent(&agent.0, pace);
+        }
         use pw_protocol::features as f;
         self.speculative =
             speculative_at_launch() || p.features.iter().any(|x| x == f::SPECULATIVE_WORKFLOWS);

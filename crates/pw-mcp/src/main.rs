@@ -24,6 +24,7 @@ fn main() -> ExitCode {
     let mut session: Option<String> = None;
     let mut groups = ToolGroups::default();
     let mut speculative = false;
+    let mut pace: Option<String> = None;
     let mut it = std::env::args().skip(1);
     while let Some(a) = it.next() {
         let value =
@@ -34,6 +35,7 @@ fn main() -> ExitCode {
             "--agent" => value(&mut it).map(|v| agent = v),
             "--session" => value(&mut it).map(|v| session = Some(v)),
             "--tools" => value(&mut it).and_then(|v| ToolGroups::parse(&v).map(|g| groups = g)),
+            "--pace" => value(&mut it).map(|v| pace = Some(v)),
             f if f == pw_protocol::features::SPECULATIVE_WORKFLOWS_FLAG => {
                 speculative = true;
                 Ok(())
@@ -41,7 +43,7 @@ fn main() -> ExitCode {
             "-h" | "--help" => {
                 eprintln!(
                     "usage: purowser-mcp [--profile <dir> | --socket <path>] [--agent <name>] [--session <id>] \
-                     [--tools all|core,<group>,…] [--speculative-workflows]"
+                     [--tools all|core,<group>,…] [--pace instant|quick|person] [--speculative-workflows]"
                 );
                 return ExitCode::SUCCESS;
             }
@@ -78,10 +80,15 @@ fn main() -> ExitCode {
     match pw_mcp::server::serve_with(
         stdin.lock(),
         std::io::stdout(),
-        if speculative {
-            Client::new(endpoint, token).with_feature(pw_protocol::features::SPECULATIVE_WORKFLOWS)
-        } else {
-            Client::new(endpoint, token)
+        {
+            let mut client = Client::new(endpoint, token);
+            if speculative {
+                client = client.with_feature(pw_protocol::features::SPECULATIVE_WORKFLOWS);
+            }
+            if let Some(pace) = &pace {
+                client = client.with_pace(pace);
+            }
+            client
         },
         groups,
     ) {

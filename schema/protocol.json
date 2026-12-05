@@ -2231,6 +2231,13 @@
           },
           "type": "array"
         },
+        "pace": {
+          "description": "How long this agent's input takes: `quick` (a practised hand: the pointer travels, presses and keys take a\nhand's time), `person` (a person's pace) or `instant` (nothing waits: for sites of one's own and for\nmeasuring). Holds for the agent, on all its connections, until its last one closes; without it, the\nbrowser's own (`quick` unless it was started with another).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "protocol": {
           "description": "The client's protocol version; the server answers with the version both will speak.",
           "type": "string"

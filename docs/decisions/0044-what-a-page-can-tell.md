@@ -1,6 +1,6 @@
 # D-44: What a page can tell about who acts in it
 
-- Status: Decided (the default pace, and what remains from script, are open)
+- Status: Decided (what remains from script is open)
 
 ## Context
 A site looks at whoever uses it: by script (the window, the focus, every event of a click or a key) and on its
@@ -61,9 +61,14 @@ user's screen, keyboard or pointer.**
 - **Into view.** A target that lies whole and uncovered in the viewport is acted on where it is (the page was
   scrolled to centre every target, seen or not). One outside it comes in by the wheel, in steps, as far as the
   page scrolls; never in one jump.
-- **Pace.** `PUROWSER_PACE`: `quick` (the default: every part of an action is there and takes a time a practised
-  hand takes, at its short end), `person` (a person's measured pace), `instant` (nothing waits; for runs that
-  measure the browser and for sites that are one's own).
+- **Pace.** `quick` is the default: every part of an action is there and takes a time a practised hand takes, at
+  its short end. `person` is a person's measured pace; `instant` waits for nothing (for runs that measure the
+  browser and for sites that are one's own). The cost of the default is known and taken: a click that changes the
+  page is about 140 ms slower than at `instant`, a typed character 99 ms instead of 20. An agent asks for a pace of
+  its own when it connects (`pace` in `hello`), for all its connections until the last one closes; the others keep
+  the browser's (`PUROWSER_PACE`). The browser decides the timing because an agent names an element, not events:
+  a tool that hands over raw events leaves the pace to its caller, and a caller that sends a press and its
+  release together gets a press of a millisecond.
 - **Honest results.** Where an action still falls back to script, its result says `trusted: false`.
 
 ## What remains from script, or differs

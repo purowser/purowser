@@ -179,6 +179,8 @@ pub struct Client {
     token: String,
     /// What it asks for in `hello` (`pw_protocol::features`).
     features: Vec<String>,
+    /// The pace it asks for in `hello` (`with_pace`).
+    pace: Option<String>,
     conn: Option<BufReader<UnixStream>>,
     next: i64,
     /// Notifications (`events.subscribe`) that arrived while waiting for a response.
@@ -216,6 +218,7 @@ impl Client {
             endpoint: endpoint.into(),
             token: token.into(),
             features: Vec::new(),
+            pace: None,
             conn: None,
             next: 1,
             pushed: Default::default(),
@@ -237,12 +240,19 @@ impl Client {
         self.features.iter().any(|f| f == feature)
     }
 
+    /// Asks for this pace of its input when it says hello (`instant`, `quick` or `person`): before the first call.
+    pub fn with_pace(mut self, pace: &str) -> Self {
+        self.pace = Some(pace.to_string());
+        self
+    }
+
     /// Another connection as the same agent (same endpoint, identity and features), for calls in parallel. It shares
     /// the last views.
     pub fn sibling(&self) -> Self {
         Self {
             last_view: self.last_view.clone(),
             features: self.features.clone(),
+            pace: self.pace.clone(),
             ..Self::new(self.endpoint.clone(), self.token.clone())
         }
     }
@@ -253,6 +263,7 @@ impl Client {
         Self {
             last_view: self.last_view.clone(),
             features: self.features.clone(),
+            pace: self.pace.clone(),
             ..Self::new(endpoint, self.token.clone())
         }
     }
@@ -381,6 +392,7 @@ impl Client {
             client: None,
             token: Some(self.token.clone()),
             features: self.features.clone(),
+            pace: self.pace.clone(),
         };
         // Saying hello has no side effects: any failure here is safe to retry.
         match self.exchange(

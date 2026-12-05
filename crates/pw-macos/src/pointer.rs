@@ -323,10 +323,10 @@ impl Pace {
     /// A quick hand: every part of an action is there and takes a time a practised hand takes, at its short end
     /// (measured on a person: a key held 39–200 ms, keys 89–424 ms apart, a press held 43–196 ms).
     pub const QUICK: Self = Self {
-        move_steps: (5, 22),
-        stride: 30.0,
+        move_steps: (3, 14),
+        stride: 40.0,
         move_gap: Duration::from_millis(7),
-        aim: (Duration::from_millis(25), Duration::from_millis(70)),
+        aim: (Duration::from_millis(12), Duration::from_millis(30)),
         hold: (Duration::from_millis(40), Duration::from_millis(68)),
         key_dwell: (Duration::from_millis(32), Duration::from_millis(55)),
         key_gap: (Duration::from_millis(62), Duration::from_millis(98)),
@@ -345,14 +345,69 @@ impl Pace {
     };
 }
 
-/// `PUROWSER_PACE`: `instant`, `quick` (the default) or `person`.
+impl Pace {
+    /// The pace of that name: `instant`, `quick` or `person`.
+    pub fn named(name: &str) -> Option<Self> {
+        match name {
+            "instant" => Some(Self::INSTANT),
+            "quick" => Some(Self::QUICK),
+            "person" => Some(Self::PERSON),
+            _ => None,
+        }
+    }
+}
+
+thread_local! {
+    /// The pace of the call this thread is running, where its agent asked for one (`for_call`).
+    static CALL: Cell<Option<Pace>> = const { Cell::new(None) };
+}
+
+/// Agents that asked for a pace of their own when they connected (`hello`), by id.
+static AGENTS: std::sync::Mutex<Option<std::collections::HashMap<String, Pace>>> =
+    std::sync::Mutex::new(None);
+
+/// An agent's own pace: set with `Some`, forgotten with `None` (its last connection closed).
+pub fn set_agent(agent: &str, pace: Option<Pace>) {
+    if let Ok(mut agents) = AGENTS.lock() {
+        let agents = agents.get_or_insert_with(Default::default);
+        match pace {
+            Some(pace) => agents.insert(agent.to_owned(), pace),
+            None => agents.remove(agent),
+        };
+    }
+}
+
+/// While the answer lives, `pace()` on this thread is `agent`'s own, if it asked for one: held for the length of
+/// one call of that agent.
+pub fn for_call(agent: &str) -> ForCall {
+    let own = AGENTS
+        .lock()
+        .ok()
+        .and_then(|agents| agents.as_ref().and_then(|a| a.get(agent).copied()));
+    ForCall(CALL.replace(own))
+}
+
+/// See `for_call`: puts back what was there before (a script's call runs inside its agent's).
+pub struct ForCall(Option<Pace>);
+
+impl Drop for ForCall {
+    fn drop(&mut self) {
+        CALL.set(self.0);
+    }
+}
+
+/// The pace of an agent's input: the one its agent asked for when it connected (`hello`'s `pace`), else the
+/// browser's (`PUROWSER_PACE`: `instant`, `quick` (the default) or `person`).
 pub fn pace() -> Pace {
-    static PACE: std::sync::LazyLock<Pace> =
-        std::sync::LazyLock::new(|| match std::env::var("PUROWSER_PACE").ok().as_deref() {
-            Some("instant") => Pace::INSTANT,
-            Some("person") => Pace::PERSON,
-            _ => Pace::QUICK,
-        });
+    static PACE: std::sync::LazyLock<Pace> = std::sync::LazyLock::new(|| {
+        std::env::var("PUROWSER_PACE")
+            .ok()
+            .and_then(|name| Pace::named(&name))
+            .unwrap_or(Pace::QUICK)
+    });
+    if let Some(own) = CALL.get() {
+        return own;
+    }
     *PACE
 }
 
@@ -505,6 +560,28 @@ mod tests {
             steps[0] < middle && *steps.last().unwrap() < middle,
             "{steps:?}"
         );
+    }
+
+    #[test]
+    fn an_agents_own_pace_holds_for_its_call() {
+        assert_eq!(Pace::named("instant"), Some(Pace::INSTANT));
+        assert_eq!(Pace::named("fast"), None);
+        let browsers = pace();
+        set_agent("pace-test-agent", Some(Pace::PERSON));
+        {
+            let _call = for_call("pace-test-agent");
+            assert_eq!(pace(), Pace::PERSON);
+            {
+                // Another agent's call on the same thread (a script's): the browser's pace, then back.
+                let _inner = for_call("pace-test-other");
+                assert_eq!(pace(), browsers);
+            }
+            assert_eq!(pace(), Pace::PERSON);
+        }
+        assert_eq!(pace(), browsers);
+        set_agent("pace-test-agent", None);
+        let _call = for_call("pace-test-agent");
+        assert_eq!(pace(), browsers);
     }
 
     #[test]

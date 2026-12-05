@@ -6009,6 +6009,98 @@ fn it390_a_page_sees_a_person() {
     app.quit();
 }
 
+/// IT-391: an agent's own pace. Two agents in one browser: one asks for `instant` when it says hello, the other
+/// says nothing and gets the browser's (`quick`). Each types into a page of its own, and the page's record of the
+/// keys says which is which. A name that is no pace is refused; an agent's pace goes with its last connection.
+#[test]
+#[ignore]
+fn it391_an_agents_own_pace() {
+    use serde_json::json;
+    let fx = Fixtures::start();
+    let mut app = App::launch(&["--control", &fx.url("/page?title=Human")]);
+    app.wait(None, "finished", 0);
+    // From one key going down to the next, as the page saw it (the events' own time): the median.
+    let key_gap = |a: &mut Agent| -> f64 {
+        let p = a.ok("page.open", json!({"url": fx.url("/seen")}))["page"].clone();
+        a.ok(
+            "act.type",
+            json!({"page": p, "target": {"selector": "#t"}, "text": "hi there, hand"}),
+        );
+        a.ok(
+            "act.click",
+            json!({"page": p, "target": {"selector": "#r"}}),
+        );
+        let text = a.ok("tree.read", json!({"page": p}))["text"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let seen: Value = serde_json::from_str(
+            text.lines()
+                .find_map(|l| l.trim().strip_prefix("SEEN "))
+                .unwrap_or_else(|| panic!("no report in {text}")),
+        )
+        .unwrap();
+        assert_eq!(seen["state"]["text"], "hi there, hand");
+        let downs: Vec<f64> = seen["log"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|e| e["type"] == "keydown" && e["code"] != "ShiftLeft")
+            .map(|e| e["t"].as_f64().unwrap() - e["lag"].as_f64().unwrap())
+            .collect();
+        let mut gaps: Vec<f64> = downs.windows(2).map(|w| w[1] - w[0]).collect();
+        gaps.sort_by(|a, b| a.total_cmp(b));
+        a.ok("page.close", json!({"page": p}));
+        gaps[gaps.len() / 2]
+    };
+    let hello = |a: &mut Agent, more: Value| {
+        let mut p = json!({"protocol": pw_protocol::PROTOCOL_VERSION});
+        for (k, v) in more.as_object().unwrap() {
+            p[k] = v.clone();
+        }
+        a.call("hello", p)
+    };
+    let mut plain = Agent::connect(app.profile());
+    hello(&mut plain, json!({})).unwrap();
+    let mut fast = Agent::connect(app.profile());
+    hello(&mut fast, json!({"token": "fast", "pace": "instant"})).unwrap();
+    let quick = key_gap(&mut plain);
+    let instant = key_gap(&mut fast);
+    assert!(
+        quick >= 45.0,
+        "the browser's pace is a hand's: keys {quick} ms apart"
+    );
+    assert!(
+        instant < 35.0,
+        "the agent asked for no waiting: keys {instant} ms apart"
+    );
+    // One agent's choice is its own: the other still types as before.
+    let quick = key_gap(&mut plain);
+    assert!(
+        quick >= 45.0,
+        "another agent's pace changed this one's: {quick} ms"
+    );
+
+    // A name that is no pace.
+    let mut odd = Agent::connect(app.profile());
+    assert_eq!(
+        hello(&mut odd, json!({"pace": "fastest"})),
+        Err("invalid_request".into())
+    );
+
+    // The pace goes with the agent's last connection: the same agent, back without one, types at the browser's.
+    drop(fast);
+    std::thread::sleep(Duration::from_millis(400));
+    let mut back = Agent::connect(app.profile());
+    hello(&mut back, json!({"token": "fast"})).unwrap();
+    let again = key_gap(&mut back);
+    assert!(
+        again >= 45.0,
+        "a pace outlived its agent's connection: {again} ms"
+    );
+    app.quit();
+}
+
 /// IT-390's checks on its page `p`, in `mode`. `opened_by_agent`: the agent opened the page itself (one the user
 /// opened had the keyboard or not as the user left it).
 fn seen_as_a_person(a: &mut Agent, mode: &str, p: &Value, opened_by_agent: bool) {
