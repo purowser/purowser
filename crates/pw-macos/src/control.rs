@@ -4727,6 +4727,8 @@ thread_local! {
     static ACT_FRAME: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
     /// Where that frame's own viewport begins in the page's.
     static FRAME_ORIGIN: std::cell::Cell<(f64, f64)> = const { std::cell::Cell::new((0.0, 0.0)) };
+    /// And how far that is from where its element's box says (`FramePlace::offset`).
+    static FRAME_OFFSET: std::cell::Cell<(f64, f64)> = const { std::cell::Cell::new((0.0, 0.0)) };
 }
 
 /// What is asked of the document an element is in (its place, its focus, its keys, its changes), and so goes to the
@@ -4747,6 +4749,7 @@ const FRAME_OPS: &[&str] = &[
     "noteTarget",
     "sendsVia",
     "frameSelf",
+    "pointerSeen",
     "view",
 ];
 
@@ -4762,6 +4765,9 @@ type RefRange = (u32, u32, u64);
 struct FramePlace {
     element: u32,
     site: String,
+    /// Where the frame's viewport really begins against where the element's box says, once the pointer has told
+    /// (a border, padding, a transform, or an element that only holds the frame).
+    offset: Option<(f64, f64)>,
 }
 static FRAME_PLACES: Mutex<Option<HashMap<(PageId, u64), FramePlace>>> = Mutex::new(None);
 
@@ -5447,7 +5453,13 @@ const FRAME_MIN_SIDE: f64 = 20.0;
 /// document can't read them, the browser can (a call into each frame's document). Each frame element is told from
 /// the others by what both sides know (its name, and the size of the viewport it gives); a frame that can't be told
 /// stays the closed node it was.
-fn view_into_frames(agent: &AgentId, page: &PageId, view: &mut m::TreeViewResult, budget: u64) {
+fn view_into_frames(
+    agent: &AgentId,
+    page: &PageId,
+    view: &mut m::TreeViewResult,
+    budget: u64,
+    full: bool,
+) {
     let elements: Vec<u32> = view
         .nodes
         .iter()
@@ -5455,7 +5467,9 @@ fn view_into_frames(agent: &AgentId, page: &PageId, view: &mut m::TreeViewResult
         .map(|n| n.node.0)
         .take(FRAMES_IN_VIEW)
         .collect();
-    if elements.is_empty() {
+    // A frame the page's document can't see leaves no node to start from: looked for in a whole view (an agent's
+    // first look at a page), not in a view of what changed since the last.
+    if elements.is_empty() && !full {
         return;
     }
     let Ok(frames) = frames_of(agent, page) else {
@@ -5497,6 +5511,52 @@ fn view_into_frames(agent: &AgentId, page: &PageId, view: &mut m::TreeViewResult
         0 => 0,
         b => ((b / 4).min(FRAME_VIEW_BUDGET) / elements.len().max(1) as u64).max(400),
     };
+    let place_frame =
+        |view: &mut m::TreeViewResult, element: u32, frame: u64, own: &Own, place: &FrameBox| {
+            let site = pw_core::site_notes::site_of(&own.href).unwrap_or_default();
+            let key = (page.clone(), frame);
+            let offset = {
+                let mut guard = FRAME_PLACES.lock().unwrap_or_else(|e| e.into_inner());
+                let places = guard.get_or_insert_with(HashMap::new);
+                // What the pointer told stays as long as the same element holds the frame.
+                let offset = places
+                    .get(&key)
+                    .filter(|p| p.element == element)
+                    .and_then(|p| p.offset);
+                places.insert(
+                    key,
+                    FramePlace {
+                        element,
+                        site: site.clone(),
+                        offset,
+                    },
+                );
+                offset
+            };
+            let (ox, oy) = offset.unwrap_or((0.0, 0.0));
+            let inner = in_frame(Some(frame), || {
+                helper::<m::TreeViewResult>(agent, page, "view", json!(each))
+            });
+            let Ok(inner) = inner else {
+                return;
+            };
+            let at = view
+                .nodes
+                .iter()
+                .position(|n| n.node.0 == element)
+                .map_or(view.nodes.len(), |i| i + 1);
+            let nodes = inner.nodes.into_iter().map(|mut n| {
+                n.bounds[0] += place.x + ox;
+                n.bounds[1] += place.y + oy;
+                // Its headings are its own document's: not this view's list.
+                n.heading = None;
+                n.within = n.within.or(Some(element));
+                n.frame = Some(site.clone());
+                n
+            });
+            view.nodes.splice(at..at, nodes);
+            view.truncated = view.truncated || inner.truncated;
+        };
     for element in elements {
         let Ok(place) = helper::<FrameBox>(agent, page, "frameBox", json!({ "ref": element }))
         else {
@@ -5512,43 +5572,51 @@ fn view_into_frames(agent: &AgentId, page: &PageId, view: &mut m::TreeViewResult
                     && (!named || (!place.name.is_empty() && own.name == place.name))
             })
         };
-        let Some((frame, own)) = pick(true).or_else(|| pick(false)) else {
-            continue;
-        };
-        used.push(*frame);
-        let site = pw_core::site_notes::site_of(&own.href).unwrap_or_default();
-        FRAME_PLACES
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get_or_insert_with(HashMap::new)
-            .insert(
-                (page.clone(), *frame),
-                FramePlace {
-                    element,
-                    site: site.clone(),
-                },
-            );
-        let Ok(inner) = in_frame(Some(*frame), || {
-            helper::<m::TreeViewResult>(agent, page, "view", json!(each))
+        if let Some((frame, own)) = pick(true).or_else(|| pick(false)) {
+            let frame = *frame;
+            used.push(frame);
+            place_frame(view, element, frame, own, &place);
+        }
+    }
+    // Frames the page's document doesn't show (inside a closed shadow root): the element that holds one, by its
+    // size, listed as the frame.
+    let hidden: Vec<&(u64, Own)> = inside.iter().filter(|(id, _)| !used.contains(id)).collect();
+    let mut placed = used.len();
+    for (frame, own) in hidden {
+        if placed >= FRAMES_IN_VIEW {
+            break;
+        }
+        let Ok(Some(host)) = in_frame(None, || {
+            helper::<Option<m::Node>>(
+                agent,
+                page,
+                "frameHost",
+                json!({ "w": own.inner[0], "h": own.inner[1] }),
+            )
         }) else {
             continue;
         };
+        let element = host.node.0;
+        if view.nodes.iter().any(|n| n.node.0 == element) {
+            continue;
+        }
+        let Ok(place) = helper::<FrameBox>(agent, page, "frameBox", json!({ "ref": element }))
+        else {
+            continue;
+        };
+        let mut host = host;
+        host.name = pw_core::site_notes::site_of(&own.href).unwrap_or_default();
+        // In the page's order, by where it is.
         let at = view
             .nodes
             .iter()
-            .position(|n| n.node.0 == element)
-            .map_or(view.nodes.len(), |i| i + 1);
-        let nodes = inner.nodes.into_iter().map(|mut n| {
-            n.bounds[0] += place.x;
-            n.bounds[1] += place.y;
-            // Its headings are its own document's: not this view's list.
-            n.heading = None;
-            n.within = n.within.or(Some(element));
-            n.frame = Some(site.clone());
-            n
-        });
-        view.nodes.splice(at..at, nodes);
-        view.truncated = view.truncated || inner.truncated;
+            .position(|n| {
+                n.within.is_none() && (n.bounds[1], n.bounds[0]) > (host.bounds[1], host.bounds[0])
+            })
+            .unwrap_or(view.nodes.len());
+        view.nodes.insert(at, host);
+        place_frame(view, element, *frame, own, &place);
+        placed += 1;
     }
 }
 
@@ -5563,7 +5631,7 @@ fn tree_view(agent: &AgentId, p: m::TreeViewParams) -> Rpc<m::TreeViewResult> {
     calltrace::mark("young");
     let mut view: m::TreeViewResult = helper(agent, &p.page, "view", arg)?;
     calltrace::mark("view");
-    view_into_frames(agent, &p.page, &mut view, budget);
+    view_into_frames(agent, &p.page, &mut view, budget, p.since.is_none());
     calltrace::mark("frames");
     view.still_changing = still_changing;
     view.notes = crate::notes::list(&agent.0, Some(&page_info(agent, &p.page)?.url));
@@ -5799,6 +5867,29 @@ fn located_in_frame(
     agent: &AgentId,
     page: &PageId,
     how: &'static str,
+    plain: Value,
+    frame: u64,
+) -> Rpc<Located> {
+    // A page can move the frame as the pointer comes (something comes in above it): asked again, twice at most.
+    let mut last = None;
+    for _ in 0..3 {
+        match located_in_frame_once(agent, page, how, plain.clone(), frame) {
+            Err(e)
+                if e.data.detail.get("reason").and_then(Value::as_str)
+                    == Some("frame_not_found") =>
+            {
+                last = Some(e)
+            }
+            other => return other,
+        }
+    }
+    Err(last.expect("tried"))
+}
+
+fn located_in_frame_once(
+    agent: &AgentId,
+    page: &PageId,
+    how: &'static str,
     mut plain: Value,
     frame: u64,
 ) -> Rpc<Located> {
@@ -5816,18 +5907,92 @@ fn located_in_frame(
     let mut at: Located = helper(agent, page, how, plain)?;
     // Asked again with the point: the frame's own scrolling may have moved the page too.
     let shown = top(json!({ "ref": place.element, "x": at.x, "y": at.y }))?;
-    FRAME_ORIGIN.with(|o| o.set((shown.x, shown.y)));
     // Told to watch, and to forget where it last saw the pointer: an earlier press at the same point isn't this
     // one's arrival.
-    let _ = helper::<Value>(
-        agent,
-        page,
-        "under",
-        json!({ "ref": at.node, "x": at.x, "y": at.y, "arm": true }),
-    );
-    at.x += shown.x;
-    at.y += shown.y;
+    let (node, fx, fy) = (at.node, at.x, at.y);
+    let arm = || {
+        helper::<Value>(
+            agent,
+            page,
+            "under",
+            json!({ "ref": node, "x": fx, "y": fy, "arm": true }),
+        )
+    };
+    let (ox, oy) = match place.offset {
+        Some(offset) => offset,
+        // Not told yet: the pointer goes to where the element should be, and the frame says where it saw it. The
+        // difference is the frame's true place, whatever its border, padding or holder.
+        None => {
+            let (px, py) = (shown.x + at.x, shown.y + at.y);
+            arm()?;
+            point_at(agent, page, px, py, false)?;
+            // The frame sees the pointer come in on its way: its last place, once it holds still, is the one.
+            let seen = (|| {
+                #[derive(serde::Deserialize)]
+                struct Seen {
+                    at: Option<[f64; 2]>,
+                }
+                let deadline = Instant::now() + Duration::from_millis(200);
+                let (mut last, mut still) = (None::<[f64; 2]>, 0);
+                loop {
+                    let now = helper::<Seen>(agent, page, "pointerSeen", Value::Null)
+                        .ok()
+                        .and_then(|s| s.at);
+                    if now.is_some() && now == last {
+                        still += 1;
+                        if still >= 2 {
+                            return now;
+                        }
+                    } else {
+                        still = 0;
+                    }
+                    last = now;
+                    if Instant::now() > deadline {
+                        return last;
+                    }
+                    std::thread::sleep(Duration::from_millis(8));
+                }
+            })();
+            let Some([fx, fy]) = seen else {
+                return Err(frame_not_found());
+            };
+            // The page moved the frame meanwhile: what the pointer told isn't the frame's place now.
+            let now = top(json!({ "ref": place.element }))?;
+            if (now.x - shown.x).abs() > 1.0 || (now.y - shown.y).abs() > 1.0 {
+                return Err(frame_not_found());
+            }
+            let offset = (px - fx - shown.x, py - fy - shown.y);
+            if let Some(p) = FRAME_PLACES
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .as_mut()
+                .and_then(|places| places.get_mut(&(page.clone(), frame)))
+            {
+                p.offset = Some(offset);
+            }
+            offset
+        }
+    };
+    FRAME_ORIGIN.with(|o| o.set((shown.x + ox, shown.y + oy)));
+    FRAME_OFFSET.with(|o| o.set((ox, oy)));
+    at.x += shown.x + ox;
+    at.y += shown.y + oy;
+    // The pointer is to arrive afresh: what the frame saw before isn't this press's arrival. Where it already is
+    // (no move will be sent), what the frame saw last is.
+    let (a, pg) = (agent.clone(), page.clone());
+    let from = on_main(move |_| Ok(crate::pointer::at(live_page(&a, &pg)?.0.webview())))?;
+    if (from.0 - at.x).hypot(from.1 - at.y) >= 0.5 {
+        arm()?;
+    }
     Ok(at)
+}
+
+fn frame_not_found() -> RpcError {
+    RpcError::new(
+        ErrorKind::NotActionable,
+        "the frame didn't see the pointer where the page shows it: look at the page again and retry",
+    )
+    .with("reason", "frame_not_found")
 }
 
 /// Where a target is, for the pointer (`locate` or `locateMarked` in control.js): the element's middle, a few
@@ -10301,6 +10466,10 @@ fn point_at(agent: &AgentId, page: &PageId, x: f64, y: f64, held: bool) -> Rpc<(
     let pace = crate::pointer::pace();
     let (a, pg) = (agent.clone(), page.clone());
     let from = on_main(move |_| Ok(crate::pointer::at(live_page(&a, &pg)?.0.webview())))?;
+    // There already: a mouse sends no move that goes nowhere.
+    if (from.0 - x).hypot(from.1 - y) < 0.5 {
+        return Ok(());
+    }
     let points = crate::pointer::path(from, (x, y), &pace, crate::pointer::vary() * 2.0 - 1.0);
     let last = points.len().saturating_sub(1);
     for (i, (px, py)) in points.into_iter().enumerate() {
@@ -10398,10 +10567,11 @@ fn frame_moved(agent: &AgentId, page: &PageId) -> bool {
         return false;
     };
     let (x, y) = FRAME_ORIGIN.with(|o| o.get());
+    let (ox, oy) = FRAME_OFFSET.with(|o| o.get());
     match in_frame(None, || {
         helper::<FrameBox>(agent, page, "frameBox", json!({ "ref": place.element }))
     }) {
-        Ok(now) => (now.x - x).abs() > 1.0 || (now.y - y).abs() > 1.0,
+        Ok(now) => (now.x + ox - x).abs() > 1.0 || (now.y + oy - y).abs() > 1.0,
         Err(_) => true,
     }
 }

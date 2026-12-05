@@ -290,7 +290,7 @@ if (!globalThis.__pw) {
   // in this viewport, nothing over it).
   const frameBox = ({ ref, bring, x, y }) => {
     const el = els.get(ref) && els.get(ref).deref();
-    if (!el || !el.isConnected || !FRAMES.has(el.tagName)) return { error: 'ref_not_found', reason: 'the frame is gone' };
+    if (!el || !el.isConnected) return { error: 'ref_not_found', reason: 'the frame is gone' };
     let r = el.getBoundingClientRect();
     const view = el.ownerDocument.defaultView;
     if (bring && (r.top < 0 || r.left < 0 || r.bottom > view.innerHeight || r.right > view.innerWidth)) {
@@ -315,13 +315,44 @@ if (!globalThis.__pw) {
     return box;
   };
 
+  // The element of this document that holds a frame it can't see (one inside a closed shadow root): the visible
+  // element whose box is the frame's size, give or take a border and padding; of equal ones, the innermost. Only a
+  // first aim: the pointer tells where the frame really is before anything is pressed in it. Listed as a frame.
+  const frameHost = ({ w, h }) => {
+    let best = null;
+    for (const el of document.querySelectorAll('body *')) {
+      if (FRAMES.has(el.tagName)) continue;
+      const r = el.getBoundingClientRect();
+      const dw = r.width - w;
+      const dh = r.height - h;
+      if (dw < -1.5 || dh < -1.5 || dw > 40 || dh > 40 || !visible(el, r)) continue;
+      const d = dw + dh;
+      if (!best || d < best.d || (d === best.d && best.el.contains(el))) best = { el, d };
+    }
+    if (!best) return null;
+    const n = node(best.el);
+    n.role = 'frame';
+    n.name = '';
+    n.ops = [];
+    return n;
+  };
+
+  // Where this document last saw the pointer, in its own viewport (`under` starts the watch).
+  const pointerSeen = () => ({ at: pointer });
+
   // This document's own account of itself, for the frame element that holds it to be told from the others.
   const frameSelf = () => ({ href: location.href, name: window.name || '', inner: [innerWidth, innerHeight], doc: DOC });
 
   const visible = (el, r) => {
     if (r.width <= 0 || r.height <= 0) return false;
     const s = cs(el);
-    return s.visibility !== 'hidden' && s.display !== 'none' && Number(s.opacity) > 0;
+    if (s.visibility === 'hidden' || s.display === 'none') return false;
+    if (Number(s.opacity) > 0) return true;
+    // A check box or radio button made see-through over a box drawn for it is still what a press there hits.
+    if (!el.matches('input[type=checkbox], input[type=radio]') || r.width < 8 || r.height < 8) return false;
+    const root = el.getRootNode();
+    const hit = (root.elementFromPoint ? root : document).elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+    return hit === el;
   };
 
   // Whether something else is on top of the element at viewport point (x, y).
@@ -508,6 +539,12 @@ if (!globalThis.__pw) {
   // Elements matching `selector` in document order, including inside open shadow roots (in place of their host).
   // Fast path: one native query per root; shadow hosts are found with a walk only where shadow roots exist.
   const SHADOW_SCAN_LIMIT = 50000;
+  // The elements a page can give a shadow root (and custom elements). This world reaches into closed roots too, and
+  // would into the engine's own inside form controls and media (the parts of a text field): those aren't the
+  // page's, and every field would cost a walk. Only the page's own roots are asked for.
+  const HOSTS = new Set(['ARTICLE', 'ASIDE', 'BLOCKQUOTE', 'BODY', 'DIV', 'FOOTER', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6',
+    'HEADER', 'MAIN', 'NAV', 'P', 'SECTION', 'SPAN']);
+  const shadowOf = (el) => (HOSTS.has(el.tagName) || el.localName.includes('-') ? el.shadowRoot : null);
   const FRAMES = new Set(['IFRAME', 'FRAME']);
   // Matches of `selector` inside `root` (a document, a shadow root or an element) and in the open shadow roots
   // and same-origin frames within it, in document order (a host's shadow content follows the host).
@@ -519,14 +556,14 @@ if (!globalThis.__pw) {
     const w = (root.ownerDocument || root).createTreeWalker(root, NodeFilter.SHOW_ELEMENT);
     let n = 0;
     for (let el = w.nextNode(); el && n < SHADOW_SCAN_LIMIT; el = w.nextNode(), n++) {
-      if (el.shadowRoot || (FRAMES.has(el.tagName) && frameDoc(el))) local.push(el);
+      if (shadowOf(el) || (FRAMES.has(el.tagName) && frameDoc(el))) local.push(el);
     }
     let i = 0;
     for (const host of local) {
       // Matches up to and including the host keep their order; the host's shadow content follows it.
       while (i < matches.length && (matches[i] === host ||
         host.compareDocumentPosition(matches[i]) & Node.DOCUMENT_POSITION_PRECEDING)) out.push(matches[i++]);
-      out.push(...deepIn(host.shadowRoot || frameDoc(host), selector));
+      out.push(...deepIn(shadowOf(host) || frameDoc(host), selector));
     }
     while (i < matches.length) out.push(matches[i++]);
     return out;
@@ -537,12 +574,12 @@ if (!globalThis.__pw) {
       const w = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT);
       let n = 0;
       for (let el = w.nextNode(); el && n < SHADOW_SCAN_LIMIT; el = w.nextNode(), n++) {
-        if (el.shadowRoot || (FRAMES.has(el.tagName) && frameDoc(el))) hosts.push(el);
+        if (shadowOf(el) || (FRAMES.has(el.tagName) && frameDoc(el))) hosts.push(el);
       }
     };
     findHosts(document.documentElement);
     // Their changes count for the state token from now on.
-    for (const host of hosts) watch(host.shadowRoot || frameDoc(host));
+    for (const host of hosts) watch(shadowOf(host) || frameDoc(host));
     if (!hosts.length) return Array.from(document.querySelectorAll(selector));
     return deepIn(document, selector);
   };
@@ -558,7 +595,7 @@ if (!globalThis.__pw) {
       const w = (root.ownerDocument || root).createTreeWalker(root, NodeFilter.SHOW_ELEMENT);
       let n = 0;
       for (let el = w.nextNode(); el && n < SHADOW_SCAN_LIMIT; el = w.nextNode(), n++) {
-        const inner = el.shadowRoot || (FRAMES.has(el.tagName) && frameDoc(el));
+        const inner = shadowOf(el) || (FRAMES.has(el.tagName) && frameDoc(el));
         if (!inner) continue;
         const top = inner.nodeType === Node.DOCUMENT_NODE ? [inner.body].filter(Boolean) : Array.from(inner.children);
         const t = top.map((c) => c.innerText || '').filter(Boolean).join('\n');
@@ -572,7 +609,8 @@ if (!globalThis.__pw) {
 
   // Child nodes as rendered: a shadow host's shadow tree, a slot's assigned nodes.
   const rendered = (el) => {
-    if (el.shadowRoot) return el.shadowRoot.childNodes;
+    const shadow = shadowOf(el);
+    if (shadow) return shadow.childNodes;
     if (el.tagName === 'SLOT') {
       const assigned = el.assignedNodes({ flatten: true });
       return assigned.length ? assigned : el.childNodes;
@@ -1167,7 +1205,8 @@ if (!globalThis.__pw) {
   const activeElement = () => {
     let el = document.activeElement;
     for (;;) {
-      if (el && el.shadowRoot && el.shadowRoot.activeElement) el = el.shadowRoot.activeElement;
+      const shadow = el && shadowOf(el);
+      if (shadow && shadow.activeElement) el = shadow.activeElement;
       else if (el && FRAMES.has(el.tagName) && frameDoc(el)) el = frameDoc(el).activeElement;
       else break;
     }
@@ -2378,5 +2417,5 @@ if (!globalThis.__pw) {
     }, true);
   };
 
-  globalThis.__pw = { frameBox, frameSelf, refsFrom, contentSince, uploadPlan, setFiles, heldFiles, extract, noteTarget, noteRefs, drag, hasText, activityMark, activitySince, quietness, describe, sendsVia, stepFacts, exists, markdown, links, keyCounts, view, locate, locateMarked, focusPopsUp, hover, pointerOver, under, dragPlan, wheelPlan, wheelLeft, wheelFinish, selectPlan, selectedIs, fill, read, state, focused, selectContents, scroll, scrollMark, focus, checkedOf, select, imageOf, fileOf, pasteFile, readiness, challenge, record };
+  globalThis.__pw = { frameBox, frameHost, frameSelf, pointerSeen, refsFrom, contentSince, uploadPlan, setFiles, heldFiles, extract, noteTarget, noteRefs, drag, hasText, activityMark, activitySince, quietness, describe, sendsVia, stepFacts, exists, markdown, links, keyCounts, view, locate, locateMarked, focusPopsUp, hover, pointerOver, under, dragPlan, wheelPlan, wheelLeft, wheelFinish, selectPlan, selectedIs, fill, read, state, focused, selectContents, scroll, scrollMark, focus, checkedOf, select, imageOf, fileOf, pasteFile, readiness, challenge, record };
 }

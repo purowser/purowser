@@ -1099,9 +1099,25 @@ fn serve(stream: TcpStream, log: &Mutex<Vec<String>>, net: &Mutex<Vec<String>>) 
                    <label>Card number <input id=c name=card autocomplete=cc-number></label>
                    <button id=go type=button onclick="document.getElementById('sent').textContent = 'sent:' + document.getElementById('e').value + ':' + document.getElementById('p').value.length + '#' + (window.n = (window.n || 0) + 1)">Continue</button>
                    <button id=pay type=button onclick="document.getElementById('sent').textContent = 'paid'">Pay now</button>
+                   <label style="position:relative;display:inline-block;width:140px;height:26px;background:#eee">Remember me<input id=r type=checkbox style="position:absolute;inset:0;opacity:0;margin:0;width:100%;height:100%"></label>
                    </form><p><a id=next href="/frames/inner2">Next step</a></p>
                    <p id=sent role=alert></p><p id=idle role=alert></p>
                    <script>setTimeout(() => { document.getElementById('idle').textContent = 'idle:' + navigator.userActivation.hasBeenActive + '/' + navigator.userActivation.isActive; }, 600);</script>"#,
+            ),
+        ),
+        // The same form in a frame the page's document can't see: inside a closed shadow root, with a border and
+        // padding the holder's box doesn't tell.
+        "/frames/hidden" => (
+            200,
+            page(
+                "Hidden",
+                r#"<p>Some text above.</p><div id=holder style="margin:40px 0 0 90px;width:440px;height:270px"></div>
+                   <script>const root = document.getElementById('holder').attachShadow({ mode: 'closed' });
+                   const f = document.createElement('iframe');
+                   f.title = 'Sign in';
+                   f.style.cssText = 'width:420px;height:240px;border:4px solid #888;padding:6px;margin:0;display:block';
+                   f.src = 'http://localhost:' + location.port + '/frames/inner';
+                   root.append(f);</script>"#,
             ),
         ),
         "/frames/inner2" => (

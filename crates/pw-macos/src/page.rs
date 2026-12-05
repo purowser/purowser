@@ -2178,11 +2178,35 @@ fn purowser_world(mtm: MainThreadMarker) -> Option<Retained<objc2_web_kit::WKCon
         static WORLD: std::cell::OnceCell<Retained<objc2_web_kit::WKContentWorld>> = const { std::cell::OnceCell::new() };
     }
     WORLD
-        .try_with(|w| {
-            w.get_or_init(|| unsafe {
-                objc2_web_kit::WKContentWorld::worldWithName(&NSString::from_str("purowser"), mtm)
-            })
-            .clone()
-        })
+        .try_with(|w| w.get_or_init(|| make_world(mtm)).clone())
         .ok()
+}
+
+/// The browser's own world: its scripts see the page as a person does, closed shadow roots included (a sign-in box
+/// or a human check drawn inside one is still on the screen). WebKit's own setting for a world, which its
+/// autofill uses (private; checked to exist): without it, a plain named world, which stops at a closed root. Pages
+/// can't tell: nothing of this world is visible from theirs.
+fn make_world(mtm: MainThreadMarker) -> Retained<objc2_web_kit::WKContentWorld> {
+    let name = NSString::from_str("purowser");
+    let configured = (|| {
+        let config_class = objc2::runtime::AnyClass::get(c"_WKContentWorldConfiguration")?;
+        let world_class = <objc2_web_kit::WKContentWorld as objc2::ClassType>::class();
+        world_class.class_method(objc2::sel!(_worldWithConfiguration:))?;
+        let config: Retained<AnyObject> = unsafe { msg_send![config_class, new] };
+        let can: bool = unsafe {
+            msg_send![&*config, respondsToSelector: objc2::sel!(setAllowAccessToClosedShadowRoots:)]
+        };
+        if !can {
+            return None;
+        }
+        unsafe {
+            let _: () = msg_send![&*config, setName: &*name];
+            let _: () = msg_send![&*config, setAllowAccessToClosedShadowRoots: true];
+        }
+        let world: Option<Retained<objc2_web_kit::WKContentWorld>> =
+            unsafe { msg_send![world_class, _worldWithConfiguration: &*config] };
+        world
+    })();
+    configured
+        .unwrap_or_else(|| unsafe { objc2_web_kit::WKContentWorld::worldWithName(&name, mtm) })
 }

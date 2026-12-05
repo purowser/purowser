@@ -15,6 +15,15 @@ view, and an agent could press it by a point and nothing else.
 - **Which frame element holds which frame** is told by what both sides know: the element's name, and the size of
   the viewport it gives against the size the frame's document has. A frame that can't be told stays the closed
   node it was.
+- **Closed shadow roots.** The browser's own world reaches into them (WebKit's setting for a world, which its
+  autofill uses; checked to exist): a frame, a field or a box drawn inside one is on the screen, so it is in the
+  view. Where the engine lacks the setting, a frame the page's document can't see is stood for by the element that
+  holds it, found by its size; a whole view looks for such frames.
+- **Where a frame really is** is told by the pointer before the first press in it: the frame's document says where
+  it saw the pointer arrive, and the difference from where the page's element says is kept (a border, padding, a
+  transform, a holder). Taken while the page moved the frame, it is thrown away and asked again.
+- **A see-through check box** (a radio button likewise) over a box drawn for it counts as shown where a press at
+  its middle hits it: that is what a person's press hits.
 - **The view** shows what is in such a frame under the frame's node, each element with the frame's site
   (`frame`). Refs are the tab's own numbering, so an element of a frame is named like any other, and a ref names
   its frame.
@@ -42,8 +51,8 @@ view, and an agent could press it by a point and nothing else.
 - Advertisements in frames now show in a view, with their site.
 - A frame that navigates is followed: its new document's elements get new refs, the old ones name nothing.
 - Private WebKit entry: the frame tree (`_frames:`), checked to exist; without it such frames stay closed nodes.
-- Not yet: a frame the page's document doesn't show (one inside a closed shadow root, as some human checks are);
-  selectors and names that reach into such frames (`wait.*`, `fill_form`, a selector target); `act.select`,
+- Not yet: selectors and names that reach into such frames (`wait.*`, `fill_form`, a selector target); `act.select`,
   `check`, `hover`, `scroll`, `fill` there; frames inside frames of another site; a saved sign-in for the frame's
   own site; reading a frame's text (`tree.read`).
-- IT-394 holds all of the above on a form served by the same server under its other name.
+- IT-394 holds all of the above on a form served by the same server under its other name; IT-395 a frame inside a
+  closed shadow root with a border and padding, and a see-through check box.

@@ -13206,6 +13206,70 @@ fn it394_a_frame_of_another_site() {
     app.quit();
 }
 
+/// IT-395: a frame of another site inside a closed shadow root, with a border and padding: listed as a frame with
+/// what is in it (the browser's world reaches into closed roots; where the engine can't, the element that holds
+/// the frame stands for it), and typed into and pressed where it really is, which the pointer tells before the
+/// first press. A check box made see-through over a box drawn for it is listed and pressed.
+#[test]
+#[ignore]
+fn it395_a_frame_the_page_hides() {
+    use serde_json::json;
+    let fx = Fixtures::start();
+    let mut app = App::launch(&["--control", &fx.url("/page?title=Human")]);
+    app.wait(None, "finished", 0);
+    let mut a = Agent::connect(app.profile());
+    a.ok("hello", json!({"protocol": "0.1"}));
+    let p = a.ok("page.open", json!({"url": fx.url("/frames/hidden")}))["page"].clone();
+    let inside = |v: &Value, role: &str, name: &str| -> Option<Value> {
+        v["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|n| {
+                n["role"] == role
+                    && n["name"].as_str().is_some_and(|s| s.starts_with(name))
+                    && !n["frame"].is_null()
+            })
+            .cloned()
+    };
+    let mut view = a.ok("tree.view", json!({"page": p}));
+    let deadline = Instant::now() + Duration::from_secs(8);
+    while inside(&view, "button", "Continue").is_none() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(150));
+        view = a.ok("tree.view", json!({"page": p}));
+    }
+    let email = inside(&view, "textbox", "Email").expect("the hidden frame's field");
+    assert_eq!(email["frame"], "localhost", "{email}");
+    let typed = a.ok(
+        "act.type",
+        json!({"page": p, "target": {"ref": email["ref"]}, "text": "lin@example.org"}),
+    );
+    assert_eq!(typed["trusted"], true, "{typed}");
+    let go = inside(&view, "button", "Continue").unwrap();
+    a.ok(
+        "act.click",
+        json!({"page": p, "target": {"ref": go["ref"]}}),
+    );
+    // A check box made see-through over a box drawn for it is listed and pressed where it is.
+    let remember = inside(&view, "checkbox", "Remember me").expect("the see-through check box");
+    a.ok(
+        "act.click",
+        json!({"page": p, "target": {"ref": remember["ref"]}}),
+    );
+    let view = a.ok("tree.view", json!({"page": p}));
+    assert_eq!(
+        inside(&view, "alert", "sent:").expect("the press landed")["name"],
+        "sent:lin@example.org:0#1",
+        "{view}"
+    );
+    assert_eq!(
+        inside(&view, "checkbox", "Remember me").unwrap()["state"]["checked"],
+        true,
+        "{view}"
+    );
+    app.quit();
+}
+
 /// IT-393: reading a page gives it no user activation. The browser's own calls into a page run without a gesture:
 /// after an agent opened it, looked at it and read it, the page still counts as untouched; an agent's press is a
 /// gesture, as a person's is.
