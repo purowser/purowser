@@ -156,8 +156,10 @@ methods! {
     ActClick = "act.click" (ActTargetParams) -> ActionResult;
     ActDblclick = "act.dblclick" (ActTargetParams) -> ActionResult;
     /// Drags `target` onto `to`: a press on the target, the pointer's way to `to` with the button held, a release
-    /// (a slider, a sortable list, a canvas). A draggable element, a link or an image is dragged with HTML5 drag
-    /// events from script instead (`trusted:false`): the system's own drag would follow the user's real pointer.
+    /// (a slider, a sortable list, a canvas). For a draggable element, a link, a picture or selected text, the drag
+    /// the page starts is run by the browser, not the system (whose drag follows the user's real pointer): the page
+    /// gets a person's drag events. From script (`trusted:false`) only while the user's own button is down, or where
+    /// the page started no drag.
     ActDrag = "act.drag" (ActDragParams) -> ActionResult;
     /// Clicks a file input (or a control that opens a file chooser) and answers the chooser with `files`
     /// (absolute paths; empty = cancel).
@@ -182,15 +184,18 @@ methods! {
     /// script (`trusted:false`).
     ActHover = "act.hover" (ActTargetParams) -> ActionResult;
     ActFocus = "act.focus" (ActTargetParams) -> ActionResult;
-    /// Scrolls the target into view; or, with `dx` / `dy` (CSS pixels), turns the wheel by that distance over the
-    /// page, or over the target when one is given (a list inside the page scrolls). `trusted:false` where the
-    /// wheel couldn't take it all the way and the rest was scrolled from script.
+    /// Scrolls the target into view by the wheel (the page, then the box it is in, a frame of another site's
+    /// document); or, with `dx` / `dy` (CSS pixels), turns the wheel by that distance over the page, or over the
+    /// target when one is given (a list inside the page scrolls), as far as the page goes and 6,000 px at most (the
+    /// answer says how far it went). `trusted:false` where the wheel couldn't take it all the way and the rest was
+    /// scrolled from script.
     ActScroll = "act.scroll" (ActScrollParams) -> ActionResult;
     /// Sets a checkbox / radio / switch to `checked` with a trusted click (no-op if it already is).
     ActCheck = "act.check" (ActCheckParams) -> ActionResult;
-    /// Picks an option of a `<select>` by value or visible label. With the keyboard where one key does it (the
-    /// option is the next one that starts with its letter): the list's own `input` and `change`, no menu. Otherwise
-    /// set from script (`trusted:false`).
+    /// Picks an option of a `<select>` by value or visible label. A pop-up list is pressed with the pointer and its
+    /// menu answered by the browser without being shown, after a hand's moment over it: the list's own `input` and
+    /// `change`, no key, nothing on the user's screen. A list shown open (`size` above one, `multiple`) is set from
+    /// script (`trusted:false`).
     ActSelect = "act.select" (ActSelectParams) -> ActionResult;
     /// Fills several fields of a form as one action: text typed with trusted key events (replacing what a field
     /// holds), `<select>` options by label or value, checkboxes / radios / switches set. The page settles once, at
