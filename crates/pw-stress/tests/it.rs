@@ -5624,14 +5624,17 @@ fn it368_text_is_found_and_hovered() {
         read.contains("Heart on: zqxwv kettle"),
         "on that message: {read}"
     );
-    // A row's button 300 px from its text: the pointer's way to it stays on the row, crossing the gap in one step,
-    // so the row never loses the pointer and its button stays shown.
+    // A row's button 300 px from its text: gone when the first way crossed the gap, it is reached on a second way
+    // that stays on the row and crosses the gap in one step; the press lands, trusted.
     let opened = tool("open_page", json!({"url": fx.url("/hover-gap")}));
     let rows = opened.split_whitespace().nth(1).unwrap().to_string();
     tool("hover", json!({"page": rows, "selector": "#text"}));
     tool("click", json!({"page": rows, "selector": "#act"}));
     let out = tool("read", json!({"page": rows, "format": "text"}));
-    assert!(out.contains("acted:true:0"), "{out}");
+    assert!(
+        out.contains("acted:true:0") || out.contains("acted:true:1"),
+        "{out}"
+    );
     app.quit();
 }
 
@@ -23629,11 +23632,12 @@ fn it399_html5_drags_as_a_hand_makes_them() {
     assert_eq!(r["trusted"], true, "{r}");
     let got = eval(&mut app, &p, "JSON.stringify(window.__got)");
     assert!(got.contains("slow-1"), "slow: {got}");
-    // One that starts it only after the hand has let go (busy 1.6 s): never handed to the system (whose drag would
-    // follow the user's pointer); ended, and dragged from script instead, honestly.
+    // One busy 1.6 s at its start: run here once it comes (the hand waits over the drop while the page is busy), or
+    // ended and dragged from script; never handed to the system, whose drag would follow the user's pointer.
     eval(&mut app, &p, "window.__got = null; 'ok'");
-    let r = drag(&mut a, "#late");
-    assert_eq!(r["trusted"], false, "{r}");
+    drag(&mut a, "#late");
+    let got = eval(&mut app, &p, "JSON.stringify(window.__got)");
+    assert!(got.contains("late-1"), "late: {got}");
     let shared = app.call(Command::DragPasteboardTypes).to_string();
     assert!(
         !shared.contains("public.utf8-plain-text"),
@@ -23645,6 +23649,25 @@ fn it399_html5_drags_as_a_hand_makes_them() {
         json!({"page": p, "target": {"selector": "#after"}}),
     );
     assert!(t.elapsed() < Duration::from_secs(5), "{:?}", t.elapsed());
+    // A drag no one asked for (the page makes an element draggable as it is pressed, during a pointer drag): ended
+    // with no drop, never the system's; the page hears its end, the shared pasteboard keeps nothing.
+    eval(&mut app, &p, "window.__ev = []; 'ok'");
+    let _ = a.call(
+        "act.drag",
+        json!({"page": p, "target": {"selector": "#sneaky"}, "to": {"selector": "#zone"}}),
+    );
+    let ev = eval(
+        &mut app,
+        &p,
+        "JSON.stringify(window.__ev.filter((e) => e.on === 'sneaky' && e.type.startsWith('drag') && e.type !== 'drag').map((e) => e.type + ':' + e.trusted))",
+    );
+    assert!(
+        ev.contains("dragstart:true") && ev.contains("dragend:true"),
+        "{ev}"
+    );
+    let shared = app.call(Command::DragPasteboardTypes).to_string();
+    assert!(!shared.contains("public.utf8-plain-text"), "{shared}");
+
     // The drop sees the operations the system would offer for a drag within the browser (WebKit's own answer as the
     // drag's source: copy and move), not every operation.
     let _ = a.call(
@@ -23929,5 +23952,58 @@ fn it401_a_local_pages_requests_are_read_from_inside() {
         assert_eq!(listed, 1, "{host}");
         assert_eq!(pings() - before, 1, "{host}: the request went out once");
     }
+    // A replay leaves the captured languages to the loader (which writes the same), and sends a changed one as set.
+    a.ok("net.config", json!({"bodies": true}));
+    let p = a.ok("page.open", json!({"url": fx.url("/page?title=Lang")}))["page"].clone();
+    a.ok("net.watch", json!({"page": p}));
+    let tab: u64 = p
+        .as_str()
+        .unwrap()
+        .rsplit('.')
+        .next()
+        .unwrap()
+        .parse()
+        .unwrap();
+    app.call(Command::Eval {
+        tab: Some(tab),
+        js: "fetch('/net/api/lang'); 'ok'".into(),
+    });
+    let t = Instant::now();
+    let (id, asked) = loop {
+        let list = a.ok("net.list", json!({"page": p}));
+        if let Some(e) = list["exchanges"].as_array().unwrap().iter().find(|e| {
+            e["url"]
+                .as_str()
+                .is_some_and(|u| u.contains("/net/api/lang"))
+                && e["status"] == 200
+        }) {
+            let got = a.ok("net.get", json!({"id": e["id"]}));
+            let text = got["response_body"]["text"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string();
+            break (
+                e["id"].clone(),
+                text.rsplit("al=").next().unwrap_or_default().to_string(),
+            );
+        }
+        assert!(t.elapsed() < Duration::from_secs(5), "never listed: {list}");
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    assert!(
+        asked != "-" && !asked.is_empty(),
+        "the page's request asked for languages: {asked}"
+    );
+    let plain = a.ok("net.replay", json!({"id": id}));
+    let echoed = plain["response_body"]["text"].as_str().unwrap_or_default();
+    assert!(echoed.ends_with(&format!("al={asked}")), "{echoed}");
+    let changed = a.ok(
+        "net.replay",
+        json!({"id": id, "modify": {"set_headers": [{"name": "Accept-Language", "value": "fr-FR"}]}}),
+    );
+    let echoed = changed["response_body"]["text"]
+        .as_str()
+        .unwrap_or_default();
+    assert!(echoed.ends_with("al=fr-FR"), "{echoed}");
     app.quit();
 }

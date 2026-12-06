@@ -937,10 +937,12 @@ pub(crate) async fn replay(
     }
     let mut builder = Request::builder().method(method.as_str()).uri(url.as_str());
     for h in &headers {
-        if !matches!(
-            h.name.to_ascii_lowercase().as_str(),
-            "host" | "content-length"
-        ) {
+        let name = h.name.to_ascii_lowercase();
+        // The host's client writes the captured `Accept-Language` itself, in the place the engine's request had it
+        // (one set by hand lands elsewhere and moves others with it); a modification's own value still goes.
+        let loaders = matches!(name.as_str(), "host" | "content-length")
+            || (name == "accept-language" && s.platform_client);
+        if !loaders {
             builder = builder.header(h.name.as_str(), h.value.as_str());
         }
     }

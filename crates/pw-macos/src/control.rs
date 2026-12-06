@@ -10157,11 +10157,28 @@ fn html5_drag(
         point_at(agent, page, to.0, to.1, true)?;
         // The page starts its drag once the pointer has gone a few pixels (forty for a link), a busy page late: the
         // hand stays over the drop until it has (a while at most).
+        #[derive(serde::Deserialize, Default)]
+        struct Told {
+            #[serde(default)]
+            started: bool,
+            #[serde(default)]
+            refused: bool,
+        }
+        let told = || -> Told { helper(agent, page, "dragTold", Value::Null).unwrap_or_default() };
         let deadline = Instant::now() + Duration::from_secs(1);
+        let mut asked = Instant::now();
         let started = loop {
             let s = state(agent, page)?;
             if s.started || Instant::now() > deadline {
                 break s.started && !s.refused;
+            }
+            // A page that turned its drag down (`dragstart` cancelled) won't start it: no need to wait it out.
+            if asked.elapsed() >= Duration::from_millis(50) {
+                asked = Instant::now();
+                let t = told();
+                if t.started && t.refused {
+                    break false;
+                }
             }
             std::thread::sleep(Duration::from_millis(10));
         };
@@ -10174,15 +10191,8 @@ fn html5_drag(
         if !started {
             // A page that turned its drag down (`dragstart` cancelled) drags by the pointer itself: the hand's press,
             // way and release were the drag, and nothing more is done. One that never started it drags from script.
-            #[derive(serde::Deserialize, Default)]
-            struct Told {
-                #[serde(default)]
-                started: bool,
-                #[serde(default)]
-                refused: bool,
-            }
-            let told: Told = helper(agent, page, "dragTold", Value::Null).unwrap_or_default();
-            return Ok((told.started && told.refused).then_some(false));
+            let t = told();
+            return Ok((t.started && t.refused).then_some(false));
         }
         // The drop ends the drag on the next turns, the page handles it after (WebKit sends it the drop then), and
         // the release follows.
@@ -11448,7 +11458,6 @@ fn pointer_step(
 /// The page's pointer travels from where it is to (`x`, `y`) (CSS pixels in the viewport), `held`: with the button
 /// down. The page sees it come: moves on the way, and what it passes over and arrives at (`pointer::path`).
 fn point_at(agent: &AgentId, page: &PageId, x: f64, y: f64, held: bool) -> Rpc<()> {
-    use crate::pointer::Step;
     let pace = crate::pointer::pace();
     let (a, pg) = (agent.clone(), page.clone());
     let from = on_main(move |_| Ok(crate::pointer::at(live_page(&a, &pg)?.0.webview())))?;
@@ -11456,21 +11465,19 @@ fn point_at(agent: &AgentId, page: &PageId, x: f64, y: f64, held: bool) -> Rpc<(
     if (from.0 - x).hypot(from.1 - y) < 0.5 {
         return Ok(());
     }
-    let mut points = crate::pointer::path(from, (x, y), &pace, crate::pointer::vary() * 2.0 - 1.0);
-    // Within one box (a message and its own buttons): no point of the way outside it (`gapless`).
-    if !held && points.len() > 1 && ACT_FRAME.with(|f| f.get()).is_none() {
-        #[derive(serde::Deserialize)]
-        struct Keep {
-            keep: Option<Vec<bool>>,
-        }
-        let arg = json!({ "from": [from.0, from.1], "points": points.iter().map(|p| [p.0, p.1]).collect::<Vec<_>>() });
-        if let Ok(Keep { keep: Some(keep) }) = helper::<Keep>(agent, page, "gapless", arg)
-            && keep.len() == points.len()
-        {
-            let mut k = keep.into_iter();
-            points.retain(|_| k.next().unwrap_or(true));
-        }
-    }
+    let points = crate::pointer::path(from, (x, y), &pace, crate::pointer::vary() * 2.0 - 1.0);
+    walk(agent, page, points, held, pace.move_gap)
+}
+
+/// The pointer's way over `points`, a step every `gap`.
+fn walk(
+    agent: &AgentId,
+    page: &PageId,
+    points: Vec<(f64, f64)>,
+    held: bool,
+    gap: Duration,
+) -> Rpc<()> {
+    use crate::pointer::Step;
     let last = points.len().saturating_sub(1);
     for (i, (px, py)) in points.into_iter().enumerate() {
         pointer_step(
@@ -11481,10 +11488,31 @@ fn point_at(agent: &AgentId, page: &PageId, x: f64, y: f64, held: bool) -> Rpc<(
             if held { Step::Drag } else { Step::Move },
         )?;
         if i < last {
-            std::thread::sleep(pace.move_gap);
+            std::thread::sleep(gap);
         }
     }
     Ok(())
+}
+
+/// The way from where the pointer was to an element that went from under it on the first way (a message's buttons,
+/// shown only while the message is under the pointer): over the box they share, across a gap in one step, as a hand
+/// that knows the way does (`gapless`); without a box they share, in one step.
+fn second_approach(agent: &AgentId, page: &PageId, from: (f64, f64), to: (f64, f64)) -> Rpc<()> {
+    #[derive(serde::Deserialize)]
+    struct Keep {
+        keep: Option<Vec<bool>>,
+    }
+    let pace = crate::pointer::pace();
+    let mut points = crate::pointer::path(from, to, &pace, 0.0);
+    let arg = json!({ "from": [from.0, from.1], "points": points.iter().map(|p| [p.0, p.1]).collect::<Vec<_>>() });
+    match helper::<Keep>(agent, page, "gapless", arg) {
+        Ok(Keep { keep: Some(keep) }) if keep.len() == points.len() => {
+            let mut k = keep.into_iter();
+            points.retain(|_| k.next().unwrap_or(true));
+        }
+        _ => points = vec![to],
+    }
+    walk(agent, page, points, false, pace.move_gap * 2)
 }
 
 /// Trusted mouse input: the pointer's way to (`x`, `y`), then the presses, as native events sent straight to the
@@ -11530,7 +11558,7 @@ fn mouse_at(
             Some(Under { there: false, .. }) => {
                 pointer_step(agent, page, from.0, from.1, Step::Move)?;
                 std::thread::sleep(pace.move_gap * 2);
-                pointer_step(agent, page, x, y, Step::Move)?;
+                second_approach(agent, page, from, (x, y))?;
                 std::thread::sleep(pace.move_gap * 2);
             }
             Some(Under { moved: true, .. }) if !anyway => return Ok(false),

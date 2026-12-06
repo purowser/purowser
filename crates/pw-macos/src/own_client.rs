@@ -235,9 +235,8 @@ fn incoming(http: &NSHTTPURLResponse, data: Option<&NSData>) -> pw_net::Incoming
 /// browser's own navigation does (found by trying them all). A page's request (a replay) comes with its names in no
 /// useful order: they are set in `SHAPED`'s, which leaves as the engine's own does for a navigation, a fetch, an XHR,
 /// a fetch's post, a fetch with credentials and a form's submission alike (found against a local server, every order
-/// of each kind's names tried); a page's own names follow as given, as the engine adds them after its own. Its
-/// `Accept-Language` is the loader's (the engine's is too), and is left to the loader, which writes it in its own
-/// place.
+/// of each kind's names tried); a page's own names follow as given, as the engine adds them after its own. A
+/// captured `Accept-Language` never comes here (the loader writes it, as for the engine's requests: `pw-net`).
 fn outgoing(given: &[(String, String)]) -> Vec<(String, String)> {
     const SHAPED: [&str; 10] = [
         "accept",
@@ -292,9 +291,7 @@ fn outgoing(given: &[(String, String)]) -> Vec<(String, String)> {
         out.push(("User-Agent".into(), crate::page::user_agent()));
     }
     for (n, v) in given {
-        if !n.eq_ignore_ascii_case("accept-language")
-            && !out.iter().any(|(have, _)| have.eq_ignore_ascii_case(n))
-        {
+        if !out.iter().any(|(have, _)| have.eq_ignore_ascii_case(n)) {
             out.push((n.clone(), v.clone()));
         }
     }
@@ -447,7 +444,6 @@ mod tests {
             names(&[
                 ("accept", "*/*"),
                 ("accept-encoding", "gzip, deflate, br"),
-                ("accept-language", "en-GB,en;q=0.9"),
                 ("connection", "keep-alive"),
                 ("priority", "u=3, i"),
                 ("referer", "https://a.test/"),
