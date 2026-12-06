@@ -3499,6 +3499,8 @@ const DND_PAGE: &str = r#"<p style="margin:40px"><span id=src draggable=true sty
 <span id=late draggable=true style="margin-left:40px;padding:6px;background:#eed">Late</span>
 <span id=mover draggable=true style="margin-left:40px;padding:6px;background:#dee">Mover</span>
 <span id=copyzone style="display:inline-block;margin-left:40px;width:120px;height:40px;border:2px dotted #888">Copies</span></p>
+<p style="margin:20px 40px"><a id=card href="https://example.test/card" style="padding:6px;background:#eef">A card</a>
+<span id=cardzone style="display:inline-block;margin-left:120px;width:120px;height:40px;border:2px dotted #888">Cards</span></p>
 <div id=zone style="margin:40px 0 0 300px;width:220px;height:90px;border:2px dashed #888">Drop here</div>
 <p><button id=after>After</button></p>
 <script>
@@ -3520,6 +3522,17 @@ const busy = (ms) => { const t = performance.now(); while (performance.now() - t
 document.getElementById('slow').addEventListener('dragstart', (e) => { busy(400); e.dataTransfer.setData('text/plain', 'slow-1'); });
 document.getElementById('late').addEventListener('dragstart', (e) => { busy(1600); e.dataTransfer.setData('text/plain', 'late-1'); });
 document.getElementById('mover').addEventListener('dragstart', (e) => { e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', 'mover-1'); });
+// A card that drags by the pointer itself: its own drag turned down.
+const card = document.getElementById('card');
+card.addEventListener('dragstart', (e) => e.preventDefault());
+let carrying = false;
+card.addEventListener('pointerdown', () => { carrying = true; });
+addEventListener('pointerup', (e) => {
+  if (!carrying) return;
+  carrying = false;
+  const over = document.elementFromPoint(e.clientX, e.clientY);
+  window.__carried = { to: over && over.id, trusted: e.isTrusted };
+});
 const copies = document.getElementById('copyzone');
 copies.addEventListener('dragover', (e) => { e.preventDefault(); window.__allowed = e.dataTransfer.effectAllowed; e.dataTransfer.dropEffect = 'copy'; });
 copies.addEventListener('drop', (e) => { e.preventDefault(); window.__copied = true; });

@@ -50,8 +50,9 @@ user's screen, keyboard or pointer.**
   A request that says nothing of how it is made leaves as an address typed into the browser does, header for header
   (the same names, values and order as Safari's navigation); the user agent is the pages'. A request shaped as a
   page's own (a replay) keeps its headers, spelled as written (a captured request's names, which the proxy's own
-  map keeps only in lower case), set in the one order found to leave as Safari's fetch, XHR, form post and
-  navigation do; its `Accept-Language` is left to the loader, as the engine leaves it. The loader writes
+  map keeps only in lower case), set in one order found to leave as the engine's own fetch, XHR, fetch post, fetch
+  with credentials, form submission and navigation do; its `Accept-Language` is left to the loader, as the engine
+  leaves it. The loader writes
   `Priority` from the urgency it names. The app's transport
   security setting allows arbitrary loads for the whole app (a browser loads what it is given), which is also what
   gives this client the hello the pages have.
@@ -98,7 +99,9 @@ user's screen, keyboard or pointer.**
   after the hand has let go, and one a page starts through the session entry (an attachment's, whose data is not
   on the drag pasteboard): ended with no drop, then from script. Drags of a link, a picture and selected text, and
   the release handed on after a drop, are built on WebKit's own behaviour and not yet compared with Safari's events
-  (a draggable element's are).
+  (a draggable element's are); so is what a drop sees of the source's allowed operations (WebKit's own copy and
+  move, whatever the page's `effectAllowed`). A page that turns its drag down and drags by the pointer gets the
+  hand's press, way and release, and nothing more.
 - A list shown open (`size` above one, or `multiple`): its option is still set from script. A pop-up list on a macOS
   without the menu entry used here is picked by one key where one key does it, else from script.
 - A scroll the wheel can't take all the way; and bringing a target into view where the wheel isn't the way to it
@@ -125,10 +128,11 @@ user's screen, keyboard or pointer.**
 - Decryption mode: the proxy opens the connection to the server itself, with another TLS hello and HTTP/2
   preface than the engine's. Reading a page's requests doesn't need it: the engine shows them (D-40, D-47), the
   ones a page makes after its load included. Holding, changing or mocking an HTTPS request still does.
-- A replayed request leaves header for header as Safari's request of its kind does (fetch, XHR, form post,
-  navigation, measured); a header of the page's own (an API's token) goes after those, where Safari's place for it
-  is not measured. A replay's response headers come as the system keeps them: one value per name (cookies taken
-  apart again), names in lower case, no order.
+- A replayed request leaves header for header as the engine's own request of its kind did (fetch, XHR, fetch post,
+  fetch with an `Authorization` and a header of the page's own, form submission; measured over HTTP/1.1), but for
+  `Cookie`: the engine's loader adds it from its store near the end, a replay sets it among the others. HTTP/2 is
+  not measured. A replay's response headers come as the system keeps them: one value per name (cookies taken apart
+  again), names in lower case, no order.
 - Observe mode and the loop guard change the page's world by design. Both keep the engine's own functions to look
   at (name, length, prototype, source); a frame's own `Function.prototype.toString` asked about the top window's
   functions still tells.

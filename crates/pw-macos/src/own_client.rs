@@ -233,21 +233,23 @@ fn incoming(http: &NSHTTPURLResponse, data: Option<&NSData>) -> pw_net::Incoming
 /// The order matters: the loader sends headers in the order of a table of its own, where names that fall together
 /// leave in an order that depends on which was set first. `TYPED` is an order of setting that leaves as the
 /// browser's own navigation does (found by trying them all). A page's request (a replay) comes with its names in no
-/// useful order: they are set in `SHAPED`'s, which leaves as the engine's own does for a navigation, a fetch, an XHR
-/// and a form's post alike (of the 362,880 orders of these nine names, the ones that do so for all four were found
-/// against a local server); others follow as given. Its `Accept-Language` is the loader's (the engine's is too), and
-/// is left to the loader, which writes it in its own place.
+/// useful order: they are set in `SHAPED`'s, which leaves as the engine's own does for a navigation, a fetch, an XHR,
+/// a fetch's post, a fetch with credentials and a form's submission alike (found against a local server, every order
+/// of each kind's names tried); a page's own names follow as given, as the engine adds them after its own. Its
+/// `Accept-Language` is the loader's (the engine's is too), and is left to the loader, which writes it in its own
+/// place.
 fn outgoing(given: &[(String, String)]) -> Vec<(String, String)> {
-    const SHAPED: [&str; 9] = [
+    const SHAPED: [&str; 10] = [
+        "accept",
+        "authorization",
         "content-type",
         "origin",
         "referer",
         "sec-fetch-dest",
         "upgrade-insecure-requests",
-        "user-agent",
-        "accept",
-        "sec-fetch-site",
         "sec-fetch-mode",
+        "sec-fetch-site",
+        "user-agent",
     ];
     const TYPED: [(&str, &str); 6] = [
         ("Sec-Fetch-Dest", "document"),
@@ -424,11 +426,11 @@ mod tests {
                 ("Priority", "u=3, i"),
                 ("Host", "h")
             ]),
-            ["user-agent", "Sec-Fetch-Mode"]
+            ["Sec-Fetch-Mode", "user-agent"]
         );
         assert_eq!(
             names(&[("sec-fetch-site", "same-origin")]),
-            ["User-Agent", "sec-fetch-site"]
+            ["sec-fetch-site", "User-Agent"]
         );
     }
 
@@ -456,12 +458,12 @@ mod tests {
                 ("x-token", "t"),
             ]),
             [
+                "accept",
                 "referer",
                 "sec-fetch-dest",
-                "user-agent",
-                "accept",
-                "sec-fetch-site",
                 "sec-fetch-mode",
+                "sec-fetch-site",
+                "user-agent",
                 "x-token"
             ]
         );
@@ -479,14 +481,14 @@ mod tests {
                 ("User-Agent", "x"),
             ]),
             [
+                "Accept",
                 "Content-Type",
                 "Origin",
                 "Referer",
                 "Sec-Fetch-Dest",
-                "User-Agent",
-                "Accept",
+                "Sec-Fetch-Mode",
                 "Sec-Fetch-Site",
-                "Sec-Fetch-Mode"
+                "User-Agent"
             ]
         );
     }

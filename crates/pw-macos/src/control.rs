@@ -10172,7 +10172,17 @@ fn html5_drag(
         std::thread::sleep(crate::pointer::between(pace.hold) + crate::pointer::between(pace.aim));
         pointer_step(agent, page, to.0, to.1, Step::Up(1))?;
         if !started {
-            return Ok(None);
+            // A page that turned its drag down (`dragstart` cancelled) drags by the pointer itself: the hand's press,
+            // way and release were the drag, and nothing more is done. One that never started it drags from script.
+            #[derive(serde::Deserialize, Default)]
+            struct Told {
+                #[serde(default)]
+                started: bool,
+                #[serde(default)]
+                refused: bool,
+            }
+            let told: Told = helper(agent, page, "dragTold", Value::Null).unwrap_or_default();
+            return Ok((told.started && told.refused).then_some(false));
         }
         // The drop ends the drag on the next turns, the page handles it after (WebKit sends it the drop then), and
         // the release follows.
@@ -10685,6 +10695,19 @@ fn scroll_words(before: &ScrollMark, after: &ScrollMark, dy: f64) -> String {
         } else {
             "didn't move: at the top".to_string()
         });
+    }
+    // Short of the distance asked, with page left that way: a scroll turns three strokes of the fingers at most.
+    let moved = (after.y - before.y).abs() as f64;
+    let room_left = if dy > 0.0 {
+        after.y + after.view < after.h - 4
+    } else {
+        after.y > 0
+    };
+    if moved > 0.0 && moved < dy.abs() - 4.0 && room_left {
+        words.push(format!(
+            "went {moved:.0} of the {:.0} px asked (one scroll goes at most 6000: scroll again for more)",
+            dy.abs()
+        ));
     }
     let new_items = after.items - before.items;
     if new_items > 0 {

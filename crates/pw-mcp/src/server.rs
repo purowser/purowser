@@ -1504,7 +1504,8 @@ fn yes() -> bool {
 #[derive(Deserialize, JsonSchema)]
 struct ScrollArgs {
     page: String,
-    /// Pixels to scroll down (negative = up). Ignored when a ref / selector is given.
+    /// Pixels to scroll down (negative = up), 6000 at most in one call (the answer says how far it went). Ignored
+    /// when a ref / selector is given.
     #[serde(default)]
     dy: f64,
     /// Keep scrolling down until no more comes (a list that loads as you scroll), in one call.

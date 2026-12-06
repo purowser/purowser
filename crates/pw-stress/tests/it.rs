@@ -23641,6 +23641,21 @@ fn it399_html5_drags_as_a_hand_makes_them() {
     );
     assert_eq!(eval(&mut app, &p, "String(window.__allowed)"), "copyMove");
 
+    // A card whose page turns its drag down and drags by the pointer: the hand's press, way and release were the
+    // drag (trusted), and nothing is dragged a second time from script.
+    let r = a.ok(
+        "act.drag",
+        json!({"page": p, "target": {"selector": "#card"}, "to": {"selector": "#cardzone"}}),
+    );
+    assert_eq!(r["trusted"], true, "{r}");
+    let carried: Value = serde_json::from_str(&eval(
+        &mut app,
+        &p,
+        "JSON.stringify(window.__carried || null)",
+    ))
+    .unwrap();
+    assert_eq!(carried, json!({"to": "cardzone", "trusted": true}));
+
     // The next click is an ordinary one.
     eval(&mut app, &p, "window.__ev = []; 'ok'");
     a.ok(

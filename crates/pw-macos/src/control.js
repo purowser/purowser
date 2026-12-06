@@ -1219,8 +1219,17 @@ if (!globalThis.__pw) {
     // Selected text is dragged by the system too, when the press lands on it.
     const picked = getSelection && getSelection();
     const system = !!src.closest('[draggable=true], a[href], img') || (!!picked && !picked.isCollapsed);
+    if (system) {
+      // Whether the page starts its drag, or turns it down and drags by the pointer itself (`dragTold`).
+      dragSeen = { started: false, refused: false };
+      const seen = dragSeen;
+      addEventListener('dragstart', (e) => { seen.started = true; setTimeout(() => { seen.refused = e.defaultPrevented; }, 0); },
+        { once: true });
+    }
     return { ref: from.ref, x: from.x, y: from.y, tx, ty, pointer: !system, system };
   };
+  let dragSeen = null;
+  const dragTold = () => ({ started: !!(dragSeen && dragSeen.started), refused: !!(dragSeen && dragSeen.refused) });
 
   // Script drag (see `act_drag`): HTML5 drag and drop when the source is draggable, else a pointer / mouse
   // press, moves and release, as sortable lists and sliders listen for.
@@ -2532,5 +2541,5 @@ if (!globalThis.__pw) {
     }, true);
   };
 
-  globalThis.__pw = { frameBox, frameHost, frameSelf, pointerSeen, refsFrom, contentSince, uploadPlan, setFiles, heldFiles, extract, noteTarget, noteRefs, drag, hasText, activityMark, activitySince, quietness, describe, sendsVia, stepFacts, exists, markdown, links, keyCounts, view, locate, locateMarked, focusPopsUp, hover, pointerOver, under, dragPlan, wheelPlan, wheelLeft, wheelFinish, selectPlan, selectedIs, fill, read, state, focused, selectContents, scroll, scrollMark, focus, checkedOf, select, imageOf, fileOf, pasteFile, readiness, challenge, record };
+  globalThis.__pw = { frameBox, frameHost, frameSelf, pointerSeen, refsFrom, contentSince, uploadPlan, setFiles, heldFiles, extract, noteTarget, noteRefs, drag, hasText, activityMark, activitySince, quietness, describe, sendsVia, stepFacts, exists, markdown, links, keyCounts, view, locate, locateMarked, focusPopsUp, hover, pointerOver, under, dragPlan, dragTold, wheelPlan, wheelLeft, wheelFinish, selectPlan, selectedIs, fill, read, state, focused, selectContents, scroll, scrollMark, focus, checkedOf, select, imageOf, fileOf, pasteFile, readiness, challenge, record };
 }
