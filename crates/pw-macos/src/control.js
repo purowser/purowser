@@ -307,6 +307,13 @@ if (!globalThis.__pw) {
       h: el.clientHeight - pad('Top') - pad('Bottom'), name: el.getAttribute('name') || '', src: el.src || '' };
     if (x !== undefined) {
       if (x < 0 || y < 0 || x > box.w || y > box.h) return { error: 'not_actionable', reason: 'outside the frame' };
+      // A frame taller or wider than the viewport, its point out of sight: the page comes to the point (as with the
+      // keyboard), once the wheel hasn't brought it.
+      if (bring && (top + y < 0 || top + y > view.innerHeight || left + x < 0 || left + x > view.innerWidth)) {
+        const doc = el.ownerDocument.scrollingElement || el.ownerDocument.documentElement;
+        doc.scrollBy({ left: left + x - view.innerWidth / 2, top: top + y - view.innerHeight / 2, behavior: 'instant' });
+        return frameBox({ ref, x, y });
+      }
       const px = left + x;
       const py = top + y;
       if (px < 0 || py < 0 || px > view.innerWidth || py > view.innerHeight) return { error: 'not_actionable', reason: 'outside the viewport' };

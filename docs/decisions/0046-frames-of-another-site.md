@@ -52,7 +52,8 @@ view, and an agent could press it by a point and nothing else.
 - A frame that navigates is followed: its new document's elements get new refs, the old ones name nothing.
 - Private WebKit entry: the frame tree (`_frames:`), checked to exist; without it such frames stay closed nodes.
 - An element of such a frame out of sight comes into view by the wheel: the page until the frame shows, then the
-  frame's own document (D-44).
+  frame's own document (D-44); in a frame larger than the viewport, the page turns on until the element's point
+  shows (from script where the wheel didn't bring it).
 - Not yet: selectors and names that reach into such frames (`wait.*`, `fill_form`, a selector target); `act.select`,
   `check`, `hover`, `scroll`, `fill` there; frames inside frames of another site; a saved sign-in for the frame's
   own site; reading a frame's text (`tree.read`).

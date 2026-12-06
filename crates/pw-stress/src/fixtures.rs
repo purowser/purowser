@@ -1133,6 +1133,19 @@ fn serve(stream: TcpStream, log: &Mutex<Vec<String>>, net: &Mutex<Vec<String>>) 
                    document.getElementById('f').src = 'http://localhost:' + location.port + '/frames/long';</script>"#,
             ),
         ),
+        // IT-400: a frame of another site taller than the viewport, its document not scrolling on its own: the page
+        // has to come to the frame's button.
+        "/frames/tall" => (
+            200,
+            page(
+                "Tall frame",
+                r#"<p>Above</p>
+                   <iframe id=f title="Tall frame" style="width:1000px;height:1500px;border:0"></iframe>
+                   <div style="height:600px"></div>
+                   <script>window.topWheels = 0; addEventListener('wheel', (e) => { if (e.isTrusted) topWheels++; }, { passive: true });
+                   document.getElementById('f').src = 'http://localhost:' + location.port + '/frames/long';</script>"#,
+            ),
+        ),
         "/frames/long" => (
             200,
             page(

@@ -6081,8 +6081,39 @@ fn located_in_frame_once(
         Some(at) => at,
         None => helper(agent, page, how, plain)?,
     };
-    // Asked again with the point: the frame's own scrolling may have moved the page too.
-    let shown = top(json!({ "ref": place.element, "x": at.x, "y": at.y }))?;
+    // Asked again with the point: the frame's own scrolling may have moved the page too. A point of a frame larger
+    // than the viewport may lie out of sight: the page comes to it first.
+    if wheel {
+        let (ox, oy) = place.offset.unwrap_or((0.0, 0.0));
+        let probe = top(json!({ "ref": place.element }))?;
+        let (px, py) = (probe.x + ox + at.x, probe.y + oy + at.y);
+        let (a, pg) = (agent.clone(), page.clone());
+        let size = on_main(move |_| Ok(live_page(&a, &pg)?.0.webview().bounds().size))?;
+        let dy = if py < 0.0 || py > size.height {
+            py - size.height / 2.0
+        } else {
+            0.0
+        };
+        let dx = if px < 0.0 || px > size.width {
+            px - size.width / 2.0
+        } else {
+            0.0
+        };
+        if dx != 0.0 || dy != 0.0 {
+            // Over the page beside the frame where there is room, else over the frame (a frame that can't scroll
+            // that way hands the wheel on to the page).
+            let spot = if probe.x > 40.0 {
+                (probe.x / 2.0, size.height / 2.0)
+            } else if probe.x + probe.w < size.width - 40.0 {
+                ((probe.x + probe.w + size.width) / 2.0, size.height / 2.0)
+            } else {
+                (size.width / 2.0, size.height / 2.0)
+            };
+            let _ = in_frame(None, || wheel_at(agent, page, spot.0, spot.1, dx, dy));
+            std::thread::sleep(Duration::from_millis(120));
+        }
+    }
+    let shown = top(json!({ "ref": place.element, "x": at.x, "y": at.y, "bring": true }))?;
     // Told to watch, and to forget where it last saw the pointer: an earlier press at the same point isn't this
     // one's arrival.
     let (node, fx, fy) = (at.node, at.x, at.y);
