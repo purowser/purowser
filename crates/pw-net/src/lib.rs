@@ -294,6 +294,23 @@ impl Proxy {
         id
     }
 
+    /// The answer's body of an exchange recorded from the engine before its body was in (`record_engine`): kept as
+    /// `record_engine` keeps one.
+    pub fn engine_body(&self, id: u64, body: Vec<u8>) {
+        if !self.bodies() {
+            return;
+        }
+        let n = body.len();
+        let keep = n.min(self.shared.body_limit);
+        self.shared.store.set_body(
+            id,
+            false,
+            bytes::Bytes::from(body[..keep].to_vec()),
+            n as u64,
+            keep < n,
+        );
+    }
+
     /// Hosts whose pages refused the session's certificate, now tunnelled without decryption (their traffic is
     /// still recorded: host, timing, sizes).
     pub fn undecryptable(&self) -> Vec<String> {

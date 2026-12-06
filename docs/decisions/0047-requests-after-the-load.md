@@ -28,8 +28,10 @@ decryption.**
   the request body, and the response body when it is text up to 1 MiB (kept as any other body, so only with
   `bodies` on). A request to a host the proxy reads itself is left to the proxy, so nothing is recorded twice. They
   are taken from the frontend when the agent looks: `net.list`, and the end of every action on the page, whose
-  `requests` then list what it sent (a request sent during the action, or in its 1.5 s tail, is the action's). The
-  frontend holds at most 500 not yet taken.
+  `requests` then list what it sent (a request sent during the action, or in its 1.5 s tail, is the action's). A
+  request is taken as soon as it has finished; its response body, which the frontend asks the page's process for,
+  joins it when it comes, so neither a list nor an action waits for it. The frontend holds at most 500 not yet
+  taken.
 - **Secrets.** As every exchange (D-39): cookies and credential headers become placeholders. A value an agent puts
   into a password field is masked like a given secret (`act.fill_secret`, a saved sign-in), and such a value is
   found in the forms a request sends it in too: as it is, percent-encoded as a form or a URL sends it, and escaped in
@@ -56,7 +58,8 @@ decryption.**
   changing. Decryption is needed only to hold, change or mock HTTPS requests.
 - A watched page costs a frontend of its own, about 150 MB, for as long as the watch lasts.
 - A document a cross-site navigation loads in its new process is recorded without its body (the engine no longer
-  has it when asked).
+  has it when asked). So is, at times, a request a page sends as it leaves for another site: it is listed with its
+  status, but its body went with the page's process before the frontend's question reached it.
 - `net.capture` used to detach after reading; it now leaves the page watched. A workflow run that captures to learn
   its page's tokens again stops the watch at once.
 - A page on this Mac's own address is watched the same way, HTTP or HTTPS (the proxy never sees it); before, the

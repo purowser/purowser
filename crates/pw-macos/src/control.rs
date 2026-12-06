@@ -7067,6 +7067,27 @@ fn net_list(agent: &AgentId, p: m::NetListParams) -> Rpc<m::NetListResult> {
 
 fn net_get(agent: &AgentId, p: m::NetGetParams) -> Rpc<pw_protocol::net::Exchange> {
     visible_exchange(agent, p.id)?;
+    // A request read from inside the browser whose body is on its way: it is waited for a moment (lists and actions
+    // never wait for bodies; a body is what this call is for).
+    if p.bodies.unwrap_or(true) {
+        let awaited = |id: u64| {
+            with_watches(|w| {
+                w.iter()
+                    .find(|(_, x)| x.awaiting.iter().any(|(_, e)| *e == id))
+                    .map(|(pg, _)| pg.clone())
+            })
+        };
+        let deadline = Instant::now() + BODY_WAIT;
+        while let Some(page) = awaited(p.id) {
+            if Instant::now() > deadline {
+                break;
+            }
+            let _ = watch_pull(agent, &page);
+            if awaited(p.id).is_some() {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        }
+    }
     net()?
         .get(p.id, p.bodies.unwrap_or(true), pw_net::View::Agent)
         .ok_or_else(|| RpcError::new(ErrorKind::InvalidRequest, format!("no exchange {}", p.id)))
@@ -7530,7 +7551,7 @@ const INSPECTOR_PRELUDE: &str = r#"(() => {
   for (const t of [WI.backendTarget, ...(WI.targets || [])]) {
     if (t && t.hasCommand && t.hasCommand('Target.setPauseOnStart')) t.TargetAgent.setPauseOnStart(false);
   }
-  const net = window.__pwNet = {q: [], dropped: 0, seen: 0};
+  const net = window.__pwNet = {q: [], bodies: [], dropped: 0, seen: 0, next: 0, out: 0};
   WI.dispatchMessageFromBackend = function (message) { InspectorBackend.dispatch(message); };
   const wanted = /document|fetch|xhr/;
   WI.Resource.addEventListener(WI.Resource.Event.LoadingDidFinish, (event) => {
@@ -7540,30 +7561,54 @@ const INSPECTOR_PRELUDE: &str = r#"(() => {
     const e = {method: r.requestMethod || 'GET', url: r.url, type: String(r.type).replace('resource-type-', ''),
       status: r.statusCode || null, sent: r.requestSentWalltime || Date.now() / 1000,
       request_headers: r.requestHeaders || {}, response_headers: r.responseHeaders || {},
-      request_body: typeof r.requestData === 'string' ? r.requestData : null, body: null, done: false, at: Date.now()};
+      request_body: typeof r.requestData === 'string' ? r.requestData : null, body: null, done: false,
+      id: ++net.next};
     net.q.push(e);
     if (net.q.length > 500) { net.q.shift(); net.dropped += 1; }
     const agent = r.target && r.target.NetworkAgent;
     if (!agent) { e.done = true; return; }
-    agent.getResponseBody(r.requestIdentifier).then((b) => {
-      if (b && !b.base64Encoded && typeof b.body === 'string' && b.body.length <= 1048576) e.body = b.body;
+    // Its body comes when it comes (its page process may already be gone: a request sent as the page left): the
+    // request is taken without it, and the body follows by its id.
+    const fetchBody = () => agent.getResponseBody(r.requestIdentifier).then((b) => {
+      const body = b && !b.base64Encoded && typeof b.body === 'string' && b.body.length <= 1048576 ? b.body : null;
+      if (e.taken) { net.out -= 1; if (body !== null) net.bodies.push({id: e.id, body}); } else e.body = body;
       e.done = true;
-    }, () => { e.done = true; });
+    }, () => { if (e.taken) net.out -= 1; e.done = true; });
+    const delay = window.__pwBodyDelay || 0;
+    if (delay) setTimeout(fetchBody, delay); else fetchBody();
   });
   return 'ready';
 })()"#;
 
-/// Takes the queued requests whose bodies are in (or have been waited for 3 s).
+/// `INSPECTOR_PRELUDE`; in a test build, with a body that takes `PUROWSER_TEST_BODY_DELAY_MS` to come (a page process
+/// that answers late or not at all).
+fn prelude() -> String {
+    #[cfg(feature = "test-hooks")]
+    if let Some(ms) = std::env::var("PUROWSER_TEST_BODY_DELAY_MS")
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok())
+    {
+        return format!("window.__pwBodyDelay = {ms};\n{INSPECTOR_PRELUDE}");
+    }
+    INSPECTOR_PRELUDE.to_string()
+}
+
+/// Takes the requests finished since the last look, their bodies or not (`pending`: the body follows), and the bodies
+/// that came for requests taken before.
 const INSPECTOR_DRAIN: &str = r#"(() => {
   const net = window.__pwNet;
   if (!net || window.__pwClosed) return 'none';
-  const now = Date.now();
-  const out = [];
-  net.q = net.q.filter((e) => { if (e.done || now - e.at > 3000) { out.push(e); return false; } return true; });
+  const out = net.q.map((e) => { e.taken = true; if (!e.done) net.out += 1; return {...e, pending: !e.done}; });
+  net.q = [];
+  const bodies = net.bodies;
+  net.bodies = [];
   const dropped = net.dropped;
   net.dropped = 0;
-  return JSON.stringify({entries: out, dropped});
+  return JSON.stringify({entries: out, bodies, dropped});
 })()"#;
+
+/// How long `net.get` waits for a body still on its way from the page's process.
+const BODY_WAIT: Duration = Duration::from_millis(1500);
 
 /// A page whose requests are read from inside the browser (D-47).
 struct Watch {
@@ -7572,6 +7617,8 @@ struct Watch {
     /// The page's recent actions with when they started and ended, in seconds since the epoch (as the engine dates a
     /// request): a request sent within one, or in its tail, is that action's.
     actions: std::collections::VecDeque<(ActionId, f64, Option<f64>)>,
+    /// Requests recorded before their bodies were in: the frontend's id, the exchange's (the newest few hundred).
+    awaiting: std::collections::VecDeque<(u64, u64)>,
 }
 
 static WATCHES: Mutex<Option<HashMap<PageId, Watch>>> = Mutex::new(None);
@@ -7844,7 +7891,7 @@ fn watch_begin(agent: &AgentId, page: &PageId) -> Rpc<bool> {
     on_main(move |mtm| inspector_attach(mtm, &live_page(&a, &pg)?))?;
     let deadline = Instant::now() + Duration::from_secs(20);
     let ready = loop {
-        match inspector_eval(agent, page, INSPECTOR_PRELUDE.into()) {
+        match inspector_eval(agent, page, prelude()) {
             Ok(Some(v)) if v == "ready" => break Ok(()),
             Ok(Some(v)) if v == "unknown" => {
                 break Err(RpcError::new(
@@ -7880,6 +7927,7 @@ fn watch_begin(agent: &AgentId, page: &PageId) -> Rpc<bool> {
                 agent: agent.0.clone(),
                 last_read: Instant::now(),
                 actions: Default::default(),
+                awaiting: Default::default(),
             },
         )
     });
@@ -8001,10 +8049,22 @@ fn watch_pull(agent: &AgentId, page: &PageId) -> Rpc<usize> {
         response_headers: std::collections::BTreeMap<String, Value>,
         request_body: Option<String>,
         body: Option<String>,
+        /// The frontend's id for it, and whether its body is still to come (`bodies` brings it).
+        #[serde(default)]
+        id: u64,
+        #[serde(default)]
+        pending: bool,
+    }
+    #[derive(serde::Deserialize)]
+    struct Body {
+        id: u64,
+        body: String,
     }
     #[derive(serde::Deserialize)]
     struct Drained {
         entries: Vec<Seen>,
+        #[serde(default)]
+        bodies: Vec<Body>,
         #[serde(default)]
         dropped: usize,
     }
@@ -8043,7 +8103,8 @@ fn watch_pull(agent: &AgentId, page: &PageId) -> Rpc<usize> {
                 s.sent >= start - 0.05 && end.is_none_or(|e| s.sent <= e + tail)
             })
             .map(|(id, _, _)| id.clone());
-        proxy.record_engine(
+        let (frontend_id, pending) = (s.id, s.pending);
+        let id = proxy.record_engine(
             pw_net::EngineExchange {
                 method: s.method,
                 url: s.url,
@@ -8060,7 +8121,28 @@ fn watch_pull(agent: &AgentId, page: &PageId) -> Rpc<usize> {
                 action,
             },
         );
+        if pending && frontend_id > 0 {
+            with_watches(|w| {
+                if let Some(x) = w.get_mut(page) {
+                    x.awaiting.push_back((frontend_id, id));
+                    while x.awaiting.len() > 500 {
+                        x.awaiting.pop_front();
+                    }
+                }
+            });
+        }
         n += 1;
+    }
+    // Bodies that came for requests recorded without them.
+    for b in drained.bodies {
+        let exchange = with_watches(|w| {
+            let x = w.get_mut(page)?;
+            let at = x.awaiting.iter().position(|(f, _)| *f == b.id)?;
+            x.awaiting.remove(at).map(|(_, e)| e)
+        });
+        if let Some(exchange) = exchange {
+            proxy.engine_body(exchange, b.body.into_bytes());
+        }
     }
     Ok(n)
 }
@@ -8224,9 +8306,9 @@ fn capture_through_engine(agent: &AgentId, page: &PageId, keep: bool) -> Rpc<usi
                 (last, steady) = (now, 0);
             }
         }
-        // Bodies still being fetched are waited for (up to 3 s), then taken without.
+        // Bodies still being fetched are waited for (up to 3 s); the requests are recorded already.
         let mut n = watch_pull(agent, page)?;
-        let waiting = "String(window.__pwNet ? window.__pwNet.q.length : 0)";
+        let waiting = "String(window.__pwNet ? window.__pwNet.q.length + window.__pwNet.out : 0)";
         let deadline = Instant::now() + Duration::from_secs(4);
         while Instant::now() < deadline
             && inspector_eval(agent, page, waiting.into())?.is_some_and(|q| q != "0")

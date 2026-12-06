@@ -22872,8 +22872,9 @@ fn it396_requests_after_the_load() {
     assert_eq!(found["rule"], "inspector", "{found}");
 
     // A frontend nobody has asked anything for a while still hears everything as it comes: a search sent just
-    // before a cross-site navigation is recorded with its answer (hidden, it used to be put to sleep, and the answer
-    // was lost with the page). Nothing here asks the frontend until the list.
+    // before a cross-site navigation is recorded at once (hidden, it used to be put to sleep, and the request was
+    // lost with the page), and with its answer when the page's process could still give it. Nothing here asks the
+    // frontend until the list.
     std::thread::sleep(Duration::from_secs(6));
     app.call(Command::Eval {
         tab: Some(tab_of(&p)),
@@ -22888,8 +22889,11 @@ fn it396_requests_after_the_load() {
         four.is_object(),
         "q=four (sent as the page left) not listed: {listed}"
     );
+    assert_eq!(four["status"], 200, "{four}");
     let full = a.ok("net.get", json!({"id": four["id"]}));
-    assert!(full.to_string().contains("found four"), "{four} {full}");
+    if let Some(text) = full["response_body"]["text"].as_str() {
+        assert!(text.contains("found four"), "{full}");
+    }
     a.ok(
         "page.navigate",
         json!({"page": p, "url": "https://fixture.test/app"}),
@@ -22936,12 +22940,12 @@ fn it396_requests_after_the_load() {
         json!({"page": p, "target": {"selector": "#pw"}, "text": typed}),
     );
     let signed = sign_in(&mut a, &p);
-    assert!(
-        signed["effects"]["requests"]
-            .to_string()
-            .contains("POST https://fixture.test/api/login 200"),
-        "{signed}"
-    );
+    if !signed["effects"]["requests"]
+        .to_string()
+        .contains("POST https://fixture.test/api/login 200")
+    {
+        panic!("sign-in: {signed}");
+    }
     assert!(
         last_raw("/api/login").contains("Typed&Pässwort 1"),
         "the page sent it as typed"
@@ -23086,12 +23090,12 @@ fn it396_requests_after_the_load() {
     );
     quiet(&mut app, &p, "after a cross-site navigation");
     let r = search(&mut a, "three");
-    assert!(
-        r["effects"]["requests"]
-            .to_string()
-            .contains("GET https://other.test/api/search?q=three 200"),
-        "{r}"
-    );
+    if !r["effects"]["requests"]
+        .to_string()
+        .contains("GET https://other.test/api/search?q=three 200")
+    {
+        panic!("three: {r}");
+    }
     // The back-forward cache still restores the page.
     a.ok("page.back", json!({"page": p}));
     until_page(&mut a, &p, "https://fixture.test/app", "app restored");
@@ -24174,6 +24178,85 @@ fn it404_keys_roll_over_as_under_a_quick_hand() {
         "[1, 2, 3, 4].map((i) => document.getElementById('c' + i).value).join('')",
     );
     assert_eq!(code, "4821");
+    app.quit();
+}
+
+/// IT-405 (D-47): a watched page's request is listed once it has finished, its body following when it comes (a page
+/// process that answers late, or is gone: a request sent as the page left): the action that sent it lists it, and
+/// nothing waits for the body. The test build's frontend takes 2 s to fetch each body.
+#[test]
+#[ignore]
+fn it405_requests_are_listed_before_their_bodies() {
+    use serde_json::json;
+    let fx = Fixtures::start();
+    let profile = tempfile::tempdir().unwrap();
+    std::fs::write(profile.path().join("network-contents"), b"").unwrap();
+    let mut app = App::launch_env_in(
+        profile,
+        &["--control", &fx.url("/page?title=Human")],
+        &[("PUROWSER_TEST_BODY_DELAY_MS", "2000")],
+    );
+    app.wait(None, "finished", 0);
+    let mut a = Agent::connect(app.profile());
+    a.ok("hello", json!({"protocol": "0.1", "token": "late"}));
+    a.ok("net.config", json!({"bodies": true}));
+    let p = a.ok("page.open", json!({"url": fx.url("/page?title=Late")}))["page"].clone();
+    assert_eq!(a.ok("net.watch", json!({"page": p}))["watching"], true);
+    let eval = |app: &mut App, js: &str| {
+        app.call(Command::Eval {
+            tab: Some(page_tab(&p)),
+            js: js.into(),
+        })
+    };
+    // Listed at once, its body later.
+    eval(&mut app, "fetch('/net/api/ping?late=1'); 'ok'");
+    let start = Instant::now();
+    let found = loop {
+        let list = a.ok(
+            "net.list",
+            json!({"page": p, "url": "/net/api/ping?late=1"}),
+        );
+        if let Some(e) = list["exchanges"].as_array().and_then(|x| x.first()) {
+            break e.clone();
+        }
+        assert!(
+            start.elapsed() < Duration::from_millis(1000),
+            "not listed before its body: {list}"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    assert_eq!(found["status"], 200, "{found}");
+    std::thread::sleep(Duration::from_millis(2600));
+    a.ok("net.list", json!({"page": p}));
+    let full = a.ok("net.get", json!({"id": found["id"]}));
+    assert!(
+        full["response_body"]["text"]
+            .as_str()
+            .is_some_and(|t| t.starts_with("GET /net/api/ping")),
+        "the body came after: {full}"
+    );
+    // The action that sent it lists it, without waiting for the body.
+    eval(
+        &mut app,
+        "const b = document.createElement('button'); b.id = 'go'; b.textContent = 'Go'; \
+         b.onclick = () => fetch('/net/api/ping?act=1'); document.body.append(b); 'ok'",
+    );
+    let started = Instant::now();
+    let r = a.ok(
+        "act.click",
+        json!({"page": p, "target": {"selector": "#go"}}),
+    );
+    assert!(
+        r["effects"]["requests"]
+            .to_string()
+            .contains("/net/api/ping?act=1 200"),
+        "{r}"
+    );
+    assert!(
+        started.elapsed() < Duration::from_millis(1900),
+        "the action waited for the body: {:?}",
+        started.elapsed()
+    );
     app.quit();
 }
 
