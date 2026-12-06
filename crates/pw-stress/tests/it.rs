@@ -24235,6 +24235,28 @@ fn it405_requests_are_listed_before_their_bodies() {
             .is_some_and(|t| t.starts_with("GET /net/api/ping")),
         "the body came after: {full}"
     );
+    // A body that can't be kept (a picture's bytes) is said once it is known: nothing waits for it after.
+    eval(&mut app, "fetch('/swatch.png'); 'ok'");
+    let start = Instant::now();
+    let pic = loop {
+        let list = a.ok("net.list", json!({"page": p, "url": "/swatch.png"}));
+        if let Some(e) = list["exchanges"].as_array().and_then(|x| x.first()) {
+            break e.clone();
+        }
+        assert!(start.elapsed() < Duration::from_secs(2), "{list}");
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    std::thread::sleep(Duration::from_millis(2600));
+    a.ok("net.list", json!({"page": p}));
+    for _ in 0..2 {
+        let t = Instant::now();
+        a.ok("net.get", json!({"id": pic["id"]}));
+        assert!(
+            t.elapsed() < Duration::from_millis(400),
+            "waited for a body that won't come: {:?}",
+            t.elapsed()
+        );
+    }
     // The action that sent it lists it, without waiting for the body.
     eval(
         &mut app,

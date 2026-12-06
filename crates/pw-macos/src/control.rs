@@ -7073,7 +7073,7 @@ fn net_get(agent: &AgentId, p: m::NetGetParams) -> Rpc<pw_protocol::net::Exchang
         let awaited = |id: u64| {
             with_watches(|w| {
                 w.iter()
-                    .find(|(_, x)| x.awaiting.iter().any(|(_, e)| *e == id))
+                    .find(|(_, x)| x.awaiting.iter().any(|(_, e, _)| *e == id))
                     .map(|(pg, _)| pg.clone())
             })
         };
@@ -7571,9 +7571,10 @@ const INSPECTOR_PRELUDE: &str = r#"(() => {
     // request is taken without it, and the body follows by its id.
     const fetchBody = () => agent.getResponseBody(r.requestIdentifier).then((b) => {
       const body = b && !b.base64Encoded && typeof b.body === 'string' && b.body.length <= 1048576 ? b.body : null;
-      if (e.taken) { net.out -= 1; if (body !== null) net.bodies.push({id: e.id, body}); } else e.body = body;
+      // A body that can't be kept (not text, over 1 MiB) is said too: nobody waits for it then.
+      if (e.taken) { net.out -= 1; net.bodies.push({id: e.id, body}); } else e.body = body;
       e.done = true;
-    }, () => { if (e.taken) net.out -= 1; e.done = true; });
+    }, () => { if (e.taken) { net.out -= 1; net.bodies.push({id: e.id, body: null}); } e.done = true; });
     const delay = window.__pwBodyDelay || 0;
     if (delay) setTimeout(fetchBody, delay); else fetchBody();
   });
@@ -7609,6 +7610,8 @@ const INSPECTOR_DRAIN: &str = r#"(() => {
 
 /// How long `net.get` waits for a body still on its way from the page's process.
 const BODY_WAIT: Duration = Duration::from_millis(1500);
+/// A body still not come after this long never will (its page's process went before answering).
+const BODY_FORGOTTEN: Duration = Duration::from_secs(5);
 
 /// A page whose requests are read from inside the browser (D-47).
 struct Watch {
@@ -7617,8 +7620,9 @@ struct Watch {
     /// The page's recent actions with when they started and ended, in seconds since the epoch (as the engine dates a
     /// request): a request sent within one, or in its tail, is that action's.
     actions: std::collections::VecDeque<(ActionId, f64, Option<f64>)>,
-    /// Requests recorded before their bodies were in: the frontend's id, the exchange's (the newest few hundred).
-    awaiting: std::collections::VecDeque<(u64, u64)>,
+    /// Requests recorded before their bodies were in: the frontend's id, the exchange's, since when (the newest few
+    /// hundred).
+    awaiting: std::collections::VecDeque<(u64, u64, Instant)>,
 }
 
 static WATCHES: Mutex<Option<HashMap<PageId, Watch>>> = Mutex::new(None);
@@ -8058,7 +8062,8 @@ fn watch_pull(agent: &AgentId, page: &PageId) -> Rpc<usize> {
     #[derive(serde::Deserialize)]
     struct Body {
         id: u64,
-        body: String,
+        /// `None`: there is none to keep (not text, too long, or the page's process refused).
+        body: Option<String>,
     }
     #[derive(serde::Deserialize)]
     struct Drained {
@@ -8124,7 +8129,7 @@ fn watch_pull(agent: &AgentId, page: &PageId) -> Rpc<usize> {
         if pending && frontend_id > 0 {
             with_watches(|w| {
                 if let Some(x) = w.get_mut(page) {
-                    x.awaiting.push_back((frontend_id, id));
+                    x.awaiting.push_back((frontend_id, id, Instant::now()));
                     while x.awaiting.len() > 500 {
                         x.awaiting.pop_front();
                     }
@@ -8137,13 +8142,21 @@ fn watch_pull(agent: &AgentId, page: &PageId) -> Rpc<usize> {
     for b in drained.bodies {
         let exchange = with_watches(|w| {
             let x = w.get_mut(page)?;
-            let at = x.awaiting.iter().position(|(f, _)| *f == b.id)?;
-            x.awaiting.remove(at).map(|(_, e)| e)
+            let at = x.awaiting.iter().position(|(f, _, _)| *f == b.id)?;
+            x.awaiting.remove(at).map(|(_, e, _)| e)
         });
-        if let Some(exchange) = exchange {
-            proxy.engine_body(exchange, b.body.into_bytes());
+        if let (Some(exchange), Some(body)) = (exchange, b.body) {
+            proxy.engine_body(exchange, body.into_bytes());
         }
     }
+    // A body never told about (its page's process went before it answered) isn't waited for after a while.
+    with_watches(|w| {
+        if let Some(x) = w.get_mut(page) {
+            let now = Instant::now();
+            x.awaiting
+                .retain(|(_, _, since)| now.duration_since(*since) < BODY_FORGOTTEN);
+        }
+    });
     Ok(n)
 }
 
