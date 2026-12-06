@@ -23406,6 +23406,56 @@ fn it398_a_pop_up_list_picked_as_a_hand_does() {
         ["mousedown", "pointerup", "mouseup", "click"],
         "{seen:?}"
     );
+    // A list shown open: its option's row clicked, as a person's click gives it (the press on the option, the list's
+    // focus, the release, `input`, `change`, the click), after the list turned under the wheel to show a row out of
+    // sight; a list that takes many takes a plain click's one.
+    for (list, label, wheel) in [
+        ("box", "Fig", true),
+        ("box", "Banana", true),
+        ("multi", "Four", false),
+    ] {
+        let before = events(&mut app, &p).len();
+        let r = a.ok(
+            "act.select",
+            json!({"page": p, "target": {"selector": format!("#{list}")}, "label": label}),
+        );
+        assert_eq!(r["trusted"], true, "{list} {label}: {r}");
+        let seen: Vec<Value> = events(&mut app, &p).split_off(before);
+        assert!(seen.iter().all(|e| e["trusted"] == true), "{seen:?}");
+        let kinds: Vec<String> = seen
+            .iter()
+            .filter(|e| !matches!(e["type"].as_str(), Some("pointermove" | "wheel")))
+            .map(|e| {
+                format!(
+                    "{}:{}",
+                    e["type"].as_str().unwrap(),
+                    e["on"].as_str().unwrap_or("")
+                )
+            })
+            .collect();
+        for want in [
+            "mousedown:OPTION".to_string(),
+            "mouseup:OPTION".to_string(),
+            format!("input:{list}"),
+            format!("change:{list}"),
+            "click:OPTION".to_string(),
+        ] {
+            assert!(kinds.contains(&want), "{list} {label}: {want} in {kinds:?}");
+        }
+        if wheel && label == "Fig" {
+            assert!(
+                seen.iter()
+                    .any(|e| e["type"] == "wheel" && (e["on"] == list || e["on"] == "OPTION")),
+                "the list turned under the wheel: {seen:?}"
+            );
+        }
+        let chosen = app.call(Command::Eval {
+            tab: Some(tab_of(&p)),
+            js: format!("[...document.getElementById('{list}').selectedOptions].map((o) => o.text).join(',')"),
+        });
+        assert_eq!(chosen, label, "{list}");
+    }
+
     // A press on the list that isn't a pick (`act.click`) is refused before any menu (the hook would close one
     // unchanged anyway): the list stays as it was.
     let was = value(&mut app, &p);
@@ -23615,7 +23665,21 @@ fn it399_html5_drags_as_a_hand_makes_them() {
     eval(&mut app, &p, "window.__got = null; 'ok'");
     drag(&mut a, "#pic");
     let got = eval(&mut app, &p, "JSON.stringify(window.__got)");
-    assert!(got != "null", "picture: {got}");
+    // What a person's drag of a picture carries in Safari: the picture as a file, its address, its HTML.
+    let pic: Value = serde_json::from_str(&got).unwrap();
+    assert_eq!(pic["Files"], 1, "picture: {got}");
+    assert!(
+        pic["text/uri-list"]
+            .as_str()
+            .is_some_and(|u| u.starts_with("data:image/svg")),
+        "{got}"
+    );
+    assert!(
+        pic["text/html"]
+            .as_str()
+            .is_some_and(|h| h.contains("<img")),
+        "{got}"
+    );
     eval(
         &mut app,
         &p,

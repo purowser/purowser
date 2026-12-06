@@ -10807,6 +10807,10 @@ fn act_select(agent: &AgentId, p: m::ActSelectParams) -> Rpc<m::ActionResult> {
                 ACT_TRUSTED.with(|t| t.set(Some(true)));
                 return Ok(Some(node));
             }
+            if let Some(node) = select_in_list(agent, &p.page, &p.target, &arg)? {
+                ACT_TRUSTED.with(|t| t.set(Some(true)));
+                return Ok(Some(node));
+            }
             if let Some(node) = select_by_key(agent, &p.page, &p.target, &arg)? {
                 ACT_TRUSTED.with(|t| t.set(Some(true)));
                 return Ok(Some(node));
@@ -10921,6 +10925,92 @@ fn select_by_pointer(
     let y = (at.y + rows * MENU_ROW).clamp(2.0, (height - 2.0).max(2.0));
     let _ = pointer_step(agent, page, at.x, y, crate::pointer::Step::Move);
     Ok(Some(plan.node))
+}
+
+/// Picks an option of a list shown open (`size` above one, or `multiple`) as a hand does: the list comes into view,
+/// turns under the wheel until the option's row shows, and the row is clicked. The page gets what a person's click
+/// gives it (the press on the option, the list's focus, then the release, `input`, `change` and the click). As a plain
+/// click does, it makes the option the list's only choice. `None`: not such a list, or the click didn't pick it.
+fn select_in_list(
+    agent: &AgentId,
+    page: &PageId,
+    target: &Target,
+    arg: &Value,
+) -> Rpc<Option<u32>> {
+    #[derive(serde::Deserialize)]
+    struct Bring {
+        x: f64,
+        y: f64,
+        dy: f64,
+    }
+    #[derive(serde::Deserialize)]
+    #[serde(untagged)]
+    enum Pick {
+        Bring {
+            bring: Bring,
+        },
+        At {
+            #[serde(rename = "ref")]
+            node: u32,
+            index: i64,
+            x: f64,
+            y: f64,
+        },
+        Not {
+            #[allow(dead_code)]
+            index: i64,
+        },
+    }
+    #[derive(serde::Deserialize)]
+    struct Is {
+        is: bool,
+    }
+    if crate::pointer::pace().wheel_gap.is_zero() {
+        return Ok(None);
+    }
+    // Only a list shown open (a pop-up list is `select_by_pointer`'s, or the keyboard's).
+    if matches!(
+        helper::<Pick>(agent, page, "listPick", arg.clone()),
+        Ok(Pick::Not { .. }) | Err(_)
+    ) {
+        return Ok(None);
+    }
+    let _ = located(agent, page, "locate", target)?;
+    for _ in 0..6 {
+        match helper::<Pick>(agent, page, "listPick", arg.clone())? {
+            Pick::Not { .. } => return Ok(None),
+            Pick::Bring { bring } => {
+                if wheel_at(agent, page, bring.x, bring.y, 0.0, bring.dy).is_err()
+                    || !wheel_arrives(agent, page).unwrap_or(false)
+                {
+                    return Ok(None);
+                }
+            }
+            Pick::At { node, index, x, y } => {
+                if !mouse_at(
+                    agent,
+                    page,
+                    x,
+                    y,
+                    Some(node),
+                    &[MouseKind::Down, MouseKind::Up],
+                    false,
+                )? {
+                    return Ok(None);
+                }
+                let check = json!({ "target": target_json(target), "index": index });
+                let deadline = Instant::now() + Duration::from_millis(500);
+                while !helper::<Is>(agent, page, "selectedIs", check.clone())?.is {
+                    if Instant::now() > deadline {
+                        return Ok(None);
+                    }
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                return Ok(Some(node));
+            }
+        }
+    }
+    Ok(None)
 }
 
 /// Picks the option with the keyboard where one key does it: the list takes the focus and a letter typed at it

@@ -6600,7 +6600,7 @@
       }
     },
     "act.select": {
-      "doc": "Picks an option of a `<select>` by value or visible label. A pop-up list is pressed with the pointer and its menu answered by the browser without being shown, after a hand's moment over it: the list's own `input` and `change`, no key, nothing on the user's screen. A list shown open (`size` above one, `multiple`) is set from script (`trusted:false`).",
+      "doc": "Picks an option of a `<select>` by value or visible label. A pop-up list is pressed with the pointer and its menu answered by the browser without being shown, after a hand's moment over it: the list's own `input` and `change`, no key, nothing on the user's screen. A list shown open (`size` above one, `multiple`): a click on the option's row, after the list turned under the wheel to show it (the option becomes its only choice).",
       "params": {
         "$ref": "#/$defs/ActSelectParams"
       },

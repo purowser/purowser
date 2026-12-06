@@ -3484,10 +3484,14 @@ const SELECT_PAGE: &str = r#"<label>Fruit <select id=fruit aria-label=Fruit><opt
 <optgroup label="Fruit"><option disabled>Kiwi gone</option><option>Kiwi</option></optgroup>
 <option>Kumquat</option></select></label>
 <p><button id=other>Other</button> <input id=notes aria-label=Notes></p>
+<p><select id=box size=3 aria-label=Box><option>Apple</option><option>Banana</option><option>Cherry</option>
+<option>Date</option><option>Elder</option><option>Fig</option></select>
+<select id=multi multiple size=4 aria-label=Multi><option>One</option><option>Two</option><option>Three</option>
+<option>Four</option></select></p>
 <script>
 window.__ev = [];
 for (const type of ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click', 'keydown', 'keyup', 'input', 'change',
-    'focus', 'pointermove']) {
+    'focus', 'pointermove', 'wheel']) {
   addEventListener(type, (e) => {
     const t = e.target;
     __ev.push({ type, trusted: e.isTrusted, on: t && (t.id || t.tagName || 'window'), buttons: e.buttons });

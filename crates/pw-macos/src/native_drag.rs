@@ -197,8 +197,8 @@ thread_local! {
 }
 
 /// AppKit asks the destination about a drag every few milliseconds while it lasts, the pointer moving or not (a
-/// person's drag gave about 200 `dragover` a second).
-const UPDATE_EVERY: Duration = Duration::from_millis(5);
+/// person's drag in Safari gave 200 to 310 `dragover` a second).
+const UPDATE_EVERY: Duration = Duration::from_millis(3);
 /// Copy, generic and move (`NSDragOperation`): what WebKit offers for a drag within the app.
 const COPY_MOVE_GENERIC: usize = 1 | 2 | 16;
 /// A drag the agent never drops ends (with no drop) after this.
@@ -381,11 +381,13 @@ pub fn begin(view: &NSView, image: Option<Retained<NSImage>>, image_at: NSPoint,
     let block = RcBlock::new(move |_t: std::ptr::NonNull<NSTimer>| tick(k));
     let timer = unsafe {
         NSTimer::scheduledTimerWithTimeInterval_repeats_block(
-            UPDATE_EVERY.as_secs_f64(),
+            UPDATE_EVERY.as_secs_f64() / 2.0,
             true,
             &block,
         )
     };
+    // On time: the system may otherwise gather a repeating timer's firings with others.
+    timer.setTolerance(0.0);
     SESSIONS.with(|s| {
         if let Some(x) = s.borrow_mut().get_mut(&k) {
             x.started = true;

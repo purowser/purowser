@@ -194,8 +194,8 @@ methods! {
     ActCheck = "act.check" (ActCheckParams) -> ActionResult;
     /// Picks an option of a `<select>` by value or visible label. A pop-up list is pressed with the pointer and its
     /// menu answered by the browser without being shown, after a hand's moment over it: the list's own `input` and
-    /// `change`, no key, nothing on the user's screen. A list shown open (`size` above one, `multiple`) is set from
-    /// script (`trusted:false`).
+    /// `change`, no key, nothing on the user's screen. A list shown open (`size` above one, `multiple`): a click on
+    /// the option's row, after the list turned under the wheel to show it (the option becomes its only choice).
     ActSelect = "act.select" (ActSelectParams) -> ActionResult;
     /// Fills several fields of a form as one action: text typed with trusted key events (replacing what a field
     /// holds), `<select>` options by label or value, checkboxes / radios / switches set. The page settles once, at

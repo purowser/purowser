@@ -1880,6 +1880,48 @@ if (!globalThis.__pw) {
     }
     return { ref: refOf(el), key, index, item, off: index >= 0 && off(options[index]), current: el.selectedIndex };
   };
+  // An option of a list shown open (`size` above one, or `multiple`) as a hand picks it: where its row is in the list
+  // (the list draws its rows itself: they have no box of their own), after the list has turned under the wheel to
+  // show it (`{ bring }`, one turn at a time). `{ index: -1 }`: not such a list, or no such option to pick.
+  const listPick = ({ target, value, label }) => {
+    const f = find(target);
+    if (f.error) return f;
+    const el = f.el;
+    if (el.tagName !== 'SELECT' || !(el.multiple || el.size > 1) || !enabled(el)) return { index: -1 };
+    const options = [...el.options];
+    const index = options.findIndex((o) =>
+      value !== undefined && value !== null ? o.value === value : clean(o.textContent) === clean(label));
+    const off = (o) => o.disabled || (o.parentElement instanceof HTMLOptGroupElement && o.parentElement.disabled);
+    if (index < 0 || off(options[index])) return { index: -1 };
+    // The list's rows: its options, and a group's label before the group's options.
+    const rows = [];
+    for (const child of el.children) {
+      if (child instanceof HTMLOptGroupElement) {
+        rows.push(child);
+        for (const o of child.children) if (o instanceof HTMLOptionElement) rows.push(o);
+      } else if (child instanceof HTMLOptionElement) {
+        rows.push(child);
+      }
+    }
+    const row = rows.indexOf(options[index]);
+    if (row < 0 || !rows.length) return { index: -1 };
+    const cs = getComputedStyle(el);
+    const padTop = parseFloat(cs.paddingTop) || 0, padBottom = parseFloat(cs.paddingBottom) || 0;
+    const height = (el.scrollHeight - padTop - padBottom) / rows.length;
+    const r = el.getBoundingClientRect();
+    const top = r.top + el.clientTop;
+    const rowTop = padTop + row * height - el.scrollTop;
+    const [ox, oy] = frameOffset(el);
+    if (rowTop < -1 || rowTop + height > el.clientHeight + 1) {
+      const dy = rowTop + height / 2 - el.clientHeight / 2;
+      const [, wy] = room(el, 0, dy);
+      if (Math.abs(wy) < 1) return { index: -1 };
+      wheeled = { box: new WeakRef(el), left: el.scrollLeft, top: el.scrollTop, wx: 0, wy };
+      return { bring: { x: r.left + r.width / 2 + ox, y: top + el.clientHeight / 2 + oy, dx: 0, dy: wy } };
+    }
+    const left = r.left + el.clientLeft;
+    return { ref: refOf(el), index, x: left + el.clientWidth / 2 + ox, y: top + rowTop + height / 2 + oy };
+  };
   const selectedIs = ({ target, index }) => {
     const f = find(target);
     return { is: !f.error && f.el.selectedIndex === index };
@@ -2561,5 +2603,5 @@ if (!globalThis.__pw) {
     }, true);
   };
 
-  globalThis.__pw = { frameBox, frameHost, frameSelf, pointerSeen, refsFrom, contentSince, uploadPlan, setFiles, heldFiles, extract, noteTarget, noteRefs, drag, hasText, activityMark, activitySince, quietness, describe, sendsVia, stepFacts, exists, markdown, links, keyCounts, view, locate, locateMarked, focusPopsUp, hover, pointerOver, under, dragPlan, dragTold, gapless, wheelPlan, wheelLeft, wheelFinish, selectPlan, selectedIs, fill, read, state, focused, selectContents, scroll, scrollMark, focus, checkedOf, select, imageOf, fileOf, pasteFile, readiness, challenge, record };
+  globalThis.__pw = { frameBox, frameHost, frameSelf, pointerSeen, refsFrom, contentSince, uploadPlan, setFiles, heldFiles, extract, noteTarget, noteRefs, drag, hasText, activityMark, activitySince, quietness, describe, sendsVia, stepFacts, exists, markdown, links, keyCounts, view, locate, locateMarked, focusPopsUp, hover, pointerOver, under, dragPlan, dragTold, gapless, wheelPlan, wheelLeft, wheelFinish, selectPlan, listPick, selectedIs, fill, read, state, focused, selectContents, scroll, scrollMark, focus, checkedOf, select, imageOf, fileOf, pasteFile, readiness, challenge, record };
 }

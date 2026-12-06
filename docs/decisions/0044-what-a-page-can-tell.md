@@ -70,10 +70,13 @@ user's screen, keyboard or pointer.**
   moment a hand takes over a menu; it takes the button's release as a shown menu does, and the page gets the press,
   the list's focus, `input` and `change`, and no key (the next press then has no `pointerdown`, as in Safari after a
   menu). A menu an agent's page asks for any other way closes unchanged; the user's own lists show theirs as ever.
+  A list shown open (`size` above one, or `multiple`) is picked by a click on the option's row, after the list has
+  turned under the wheel to show it, as a person picks: the press on the option, the list's focus, the release,
+  `input`, `change`, the click (measured in Safari).
   An HTML5 drag (a draggable element, a link, a picture, selected text) is a press, a hold, the way to the drop with
   the button held, and a release; the drag the page then starts is run by the browser instead of the system (whose
   drag follows the user's real pointer): its moves are the agent's pointer, its release the drop, and the page gets
-  a person's drag events and no `mouseup` while it lasts; once the page has taken the drop, the release reaches
+  a person's drag events (about 200 `dragover` a second, as in Safari) and no `mouseup` while it lasts; once the page has taken the drop, the release reaches
   it where it was let go (`pointerup`, `mouseup`, no click), as Safari often hands it on. Its data leaves the
   system's shared drag pasteboard at once for one of its own, and it never starts while the user's button is down.
 - **A target that shows only under the pointer.** A message's own buttons, shown only while the message is under
@@ -101,13 +104,14 @@ user's screen, keyboard or pointer.**
 ## What remains from script, or differs
 - An HTML5 drag while the user holds their own button down (their drag is the system's), one a page starts only
   after the hand has let go, and one a page starts through the session entry (an attachment's, whose data is not
-  on the drag pasteboard): ended with no drop, then from script. Drags of a link, a picture and selected text, and
-  the release handed on after a drop, are built on WebKit's own behaviour and not yet compared with Safari's events
-  (a draggable element's are); so is what a drop sees of the source's allowed operations (WebKit's own copy and
-  move, whatever the page's `effectAllowed`). A page that turns its drag down and drags by the pointer gets the
-  hand's press, way and release, and nothing more.
-- A list shown open (`size` above one, or `multiple`): its option is still set from script. A pop-up list on a macOS
-  without the menu entry used here is picked by one key where one key does it, else from script.
+  on the drag pasteboard): ended with no drop, then from script. Compared with a person's drags in Safari: a link,
+  a picture and selected text carry what Safari's do (a picture as a file, its address and its HTML); a drop sees
+  copy and move allowed whatever the page's `effectAllowed`, as in Safari. After a drop Safari hands the release on
+  to the page in some drags and not in others (2 of 6 measured); the browser always does, so a page's pointer is up
+  again for its next press. A page that turns its drag down and drags by the pointer gets the hand's press, way
+  and release, and nothing more.
+- A pop-up list on a macOS without the menu entry used here is picked by one key where one key does it, else from
+  script.
 - A scroll the wheel can't take all the way; and bringing a target into view where the wheel isn't the way to it
   (a fixed box, a box with no place the wheel reaches, a target more than a few strokes away): a scroll with no
   wheel, as from the keyboard.
@@ -147,8 +151,11 @@ user's screen, keyboard or pointer.**
   a site showed a button that never worked. An interface that isn't there is the lesser difference. To switch on
   again with the entitlement; whether an agent's page may then bring up the sheet is decided then.
 - On a secure page the interfaces switched on answer as Safari's do (24 of 27 answers the same; the others are
-  the platform authenticator, conditional mediation with it, and `window.safari`). Not measured: whether Push and
-  Digital Credentials work when a page uses them, or are refused by the system as Apple Pay was.
+  the platform authenticator, conditional mediation with it, and `window.safari`). Used by a person in both: Digital
+  Credentials answers as Safari's does. **Push**: the permission is asked and given as in Safari, but a
+  subscription fails ("no connection to push daemon") where Safari's succeeds: the system's push daemon takes only
+  apps with a private entitlement of Apple's own. Kept on, by decision: a page that looks for the interface finds
+  it, as in Safari; only a subscription after a granted permission tells, which an agent's page never has.
 
 ## Consequences
 - An action takes longer than back-to-back events did: a click by the pointer's way and its hold (tens of
