@@ -3327,7 +3327,10 @@ for (const type of ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click',
 }
 </script>"#;
 
-const NESTED_PAGE: &str = r#"<div style="height:1400px">Top</div>
+const NESTED_PAGE: &str = r#"<p><span style="overflow:hidden">Inline <button id=inside>Inside</button></span>
+<label style="margin-left:40px;padding:4px;border:1px solid #999"><input id=tiny type=checkbox aria-label=Tiny
+style="position:absolute;width:1px;height:1px;margin:-1px;overflow:hidden;clip:rect(0 0 0 0)"> Tiny</label></p>
+<div style="height:1400px">Top</div>
 <div id=outer style="width:360px;height:180px;overflow:auto;border:1px solid #999">
 <div style="height:500px">Above</div><button id=deep>Deep</button><div style="height:500px">Below</div></div>
 <div id=strip style="width:320px;overflow-x:auto;white-space:nowrap;border:1px solid #999;margin-top:20px">
@@ -3339,7 +3342,7 @@ addEventListener('wheel', (e) => {
   const box = e.target.closest && (e.target.closest('#outer') || e.target.closest('#strip'));
   __ev.push({ type: 'wheel', trusted: e.isTrusted, box: box ? box.id : 'page', dx: e.deltaX, dy: e.deltaY });
 }, { capture: true, passive: true });
-for (const id of ['deep', 'far']) {
+for (const id of ['deep', 'far', 'inside']) {
   document.getElementById(id).addEventListener('click', (e) => __ev.push({ type: 'click', on: id, trusted: e.isTrusted }));
 }
 </script>"#;
@@ -3348,6 +3351,10 @@ const DND_PAGE: &str = r#"<p style="margin:40px"><span id=src draggable=true sty
 <a id=lnk href="https://example.test/linked" style="margin-left:60px">a link</a>
 <img id=pic alt=Picture width=40 height=40 style="margin-left:60px" src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='40' height='40'%3E%3Crect width='40' height='40' fill='%2348a'/%3E%3C/svg%3E">
 <span id=words style="margin-left:60px">quiet blue river</span></p>
+<p style="margin:20px 40px"><span id=slow draggable=true style="padding:6px;background:#ede">Slow</span>
+<span id=late draggable=true style="margin-left:40px;padding:6px;background:#eed">Late</span>
+<span id=mover draggable=true style="margin-left:40px;padding:6px;background:#dee">Mover</span>
+<span id=copyzone style="display:inline-block;margin-left:40px;width:120px;height:40px;border:2px dotted #888">Copies</span></p>
 <div id=zone style="margin:40px 0 0 300px;width:220px;height:90px;border:2px dashed #888">Drop here</div>
 <p><button id=after>After</button></p>
 <script>
@@ -3365,6 +3372,13 @@ document.getElementById('src').addEventListener('dragstart', (e) => {
   e.dataTransfer.setData('text/html', '<b>bold-1</b>');
   e.dataTransfer.setData('application/x-custom', 'custom-1');
 });
+const busy = (ms) => { const t = performance.now(); while (performance.now() - t < ms); };
+document.getElementById('slow').addEventListener('dragstart', (e) => { busy(400); e.dataTransfer.setData('text/plain', 'slow-1'); });
+document.getElementById('late').addEventListener('dragstart', (e) => { busy(1600); e.dataTransfer.setData('text/plain', 'late-1'); });
+document.getElementById('mover').addEventListener('dragstart', (e) => { e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', 'mover-1'); });
+const copies = document.getElementById('copyzone');
+copies.addEventListener('dragover', (e) => { e.preventDefault(); window.__allowed = e.dataTransfer.effectAllowed; e.dataTransfer.dropEffect = 'copy'; });
+copies.addEventListener('drop', (e) => { e.preventDefault(); window.__copied = true; });
 const zone = document.getElementById('zone');
 zone.addEventListener('dragover', (e) => e.preventDefault());
 zone.addEventListener('drop', (e) => {

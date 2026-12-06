@@ -88,7 +88,11 @@ user's screen, keyboard or pointer.**
 - **Honest results.** Where an action still falls back to script, its result says `trusted: false`.
 
 ## What remains from script, or differs
-- An HTML5 drag while the user holds their own button down (their drag is the system's): from script.
+- An HTML5 drag while the user holds their own button down (their drag is the system's), one a page starts only
+  after the hand has let go, and one a page starts through the session entry (an attachment's, whose data is not
+  on the drag pasteboard): ended with no drop, then from script. Drags of a link, a picture and selected text, and
+  the release handed on after a drop, are built on WebKit's own behaviour and not yet compared with Safari's events
+  (a draggable element's are).
 - A list shown open (`size` above one, or `multiple`): its option is still set from script. A pop-up list on a macOS
   without the menu entry used here is picked by one key where one key does it, else from script.
 - A scroll the wheel can't take all the way; and bringing a target into view where the wheel isn't the way to it

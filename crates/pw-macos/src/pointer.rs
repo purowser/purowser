@@ -584,6 +584,32 @@ fn wheel_shape(distance: f64, pace: &Pace, rnd: &mut dyn FnMut() -> f64) -> Vec<
         .collect()
 }
 
+/// The farthest one stroke of the fingers goes with no step faster than a quick flick's (40 steps).
+pub const STROKE: f64 = 2000.0;
+
+/// A scroll by (`dx`, `dy`) as strokes of the fingers, each at most `STROKE` long (a long scroll is a few strokes,
+/// the fingers lifting and coming back between them), each stroke's steps as `wheel_gesture` makes them.
+pub fn wheel_strokes(dx: f64, dy: f64, pace: &Pace) -> Vec<Vec<(f64, f64)>> {
+    let longest = dx.abs().max(dy.abs()).round();
+    let n = if pace.wheel_gap.is_zero() || longest <= STROKE {
+        1
+    } else {
+        (longest / STROKE).ceil() as usize
+    };
+    let piece = |total: f64, i: usize| -> f64 {
+        let each = (total / n as f64).trunc();
+        if i + 1 == n {
+            total.round() - each * (n - 1) as f64
+        } else {
+            each
+        }
+    };
+    (0..n)
+        .map(|i| wheel_gesture(piece(dx, i), piece(dy, i), pace))
+        .filter(|g| !g.is_empty())
+        .collect()
+}
+
 /// The steps of a scroll by (`dx`, `dy`): both ways at once when both are asked for; otherwise the other way drifts
 /// by a pixel now and then early on, as fingers do (at most two in all, which nothing waits for).
 pub fn wheel_gesture(dx: f64, dy: f64, pace: &Pace) -> Vec<(f64, f64)> {
@@ -719,6 +745,36 @@ mod tests {
         assert_eq!(
             wheel_gesture(0.0, 640.0, &Pace::INSTANT),
             vec![(0.0, 640.0)]
+        );
+    }
+
+    #[test]
+    fn a_long_scroll_is_a_few_strokes_none_faster_than_a_flick() {
+        for (dx, dy) in [
+            (0.0, 3000.0),
+            (0.0, -6000.0),
+            (2500.0, 900.0),
+            (0.0, 2000.0),
+        ] {
+            let strokes = wheel_strokes(dx, dy, &Pace::QUICK);
+            let sum = |f: fn(&(f64, f64)) -> f64| -> f64 { strokes.iter().flatten().map(f).sum() };
+            assert!((sum(|s| s.1) - dy).abs() <= 2.0, "{dy}: {strokes:?}");
+            assert!((sum(|s| s.0) - dx).abs() <= 2.0, "{dx}: {strokes:?}");
+            assert!(
+                strokes
+                    .iter()
+                    .flatten()
+                    .all(|s| s.0.abs() <= 170.0 && s.1.abs() <= 170.0),
+                "{strokes:?}"
+            );
+            assert_eq!(
+                strokes.len(),
+                (dx.abs().max(dy.abs()) / STROKE).ceil() as usize
+            );
+        }
+        assert_eq!(
+            wheel_strokes(0.0, 9000.0, &Pace::INSTANT),
+            vec![vec![(0.0, 9000.0)]]
         );
     }
 

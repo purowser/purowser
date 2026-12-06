@@ -102,10 +102,17 @@ define_class!(
             slide: bool,
         ) {
             let view: &objc2_app_kit::NSView = self;
-            if crate::native_drag::keeps(view) {
-                let start = event.map(|e| e.locationInWindow()).unwrap_or(at);
-                crate::native_drag::begin(view, image.map(|i| i.retain()), at, start);
-                return;
+            match crate::native_drag::handover(view) {
+                crate::native_drag::Handover::Run => {
+                    let start = event.map(|e| e.locationInWindow()).unwrap_or(at);
+                    crate::native_drag::begin(view, image.map(|i| i.retain()), at, start);
+                    return;
+                }
+                crate::native_drag::Handover::Refuse => {
+                    crate::native_drag::refuse(view, true);
+                    return;
+                }
+                crate::native_drag::Handover::System => {}
             }
             unsafe {
                 let _: () = msg_send![
@@ -139,7 +146,7 @@ define_class!(
             crate::native_drag::dropped(self);
         }
 
-        /// The same for a drag WebKit starts as a session (an attachment's): an agent's is kept.
+        /// The same for a drag WebKit starts as a session (an attachment's): an agent's is ended, never the system's.
         #[unsafe(method_id(beginDraggingSessionWithItems:event:source:))]
         fn begin_dragging(
             &self,
@@ -147,10 +154,13 @@ define_class!(
             event: &NSEvent,
             source: &objc2::runtime::AnyObject,
         ) -> Option<Retained<objc2::runtime::AnyObject>> {
+            // Its data is in the items, not on the drag pasteboard: an agent's isn't run here, only ended.
             let view: &objc2_app_kit::NSView = self;
-            if crate::native_drag::keeps(view) {
-                let start = event.locationInWindow();
-                crate::native_drag::begin(view, None, start, start);
+            if !matches!(
+                crate::native_drag::handover(view),
+                crate::native_drag::Handover::System
+            ) {
+                crate::native_drag::refuse(view, false);
                 None
             } else {
                 unsafe { msg_send![super(self), beginDraggingSessionWithItems: items, event: event, source: source] }

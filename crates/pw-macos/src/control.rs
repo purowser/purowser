@@ -9277,7 +9277,9 @@ fn act_drag(agent: &AgentId, p: m::ActDragParams) -> Rpc<m::ActionResult> {
             }
             let arg = json!({ "target": target_json(&p.target), "to": target_json(&p.to) });
             let plan: Plan = helper(agent, &p.page, "dragPlan", arg.clone())?;
-            if plan.system && html5_drag(agent, &p.page, (plan.x, plan.y), (plan.tx, plan.ty))? {
+            if plan.system
+                && html5_drag(agent, &p.page, (plan.x, plan.y), (plan.tx, plan.ty))?.is_some()
+            {
                 ACT_TRUSTED.with(|t| t.set(Some(true)));
                 return Ok(Some(plan.node));
             }
@@ -9303,26 +9305,38 @@ fn act_drag(agent: &AgentId, p: m::ActDragParams) -> Rpc<m::ActionResult> {
 }
 
 /// An HTML5 drag (a draggable element, a link, a picture, selected text) as a hand makes it: a press, a moment's
-/// hold, the way to the drop with the button held, a release. The drag the page starts is run by the browser instead
-/// of the system (`native_drag`): the page gets a person's drag events and no mouse events meanwhile. `false`: the
-/// user's own button stays down (their drag is the system's, and the drag pasteboard theirs), and the caller drags
-/// from script.
-fn html5_drag(agent: &AgentId, page: &PageId, from: (f64, f64), to: (f64, f64)) -> Rpc<bool> {
+/// hold, the way to the drop with the button held, a release. The drag the page
+/// starts is run by the browser instead of the system (`native_drag`): the page gets a person's drag events and no
+/// mouse events meanwhile. `Some(dropped)`: the drag ran (`dropped`: the page took the drop). `None`: no drag was
+/// run (the page started none in time, or started it another way; or the user's own button stays down, their drag
+/// being the system's and the drag pasteboard theirs): the caller drags from script.
+fn html5_drag(
+    agent: &AgentId,
+    page: &PageId,
+    from: (f64, f64),
+    to: (f64, f64),
+) -> Rpc<Option<bool>> {
     use crate::pointer::Step;
     let deadline = Instant::now() + Duration::from_secs(3);
     while on_main(|_| Ok(objc2_app_kit::NSEvent::pressedMouseButtons() != 0))? {
         if Instant::now() > deadline {
-            return Ok(false);
+            return Ok(None);
         }
         std::thread::sleep(Duration::from_millis(50));
     }
+    let state = |agent: &AgentId, page: &PageId| -> Rpc<crate::native_drag::State> {
+        let (a, pg) = (agent.clone(), page.clone());
+        on_main(move |_| {
+            Ok(crate::native_drag::state(live_page(&a, &pg)?.0.webview()).unwrap_or_default())
+        })
+    };
     let (a, pg) = (agent.clone(), page.clone());
     on_main(move |_| {
         crate::native_drag::expect(live_page(&a, &pg)?.0.webview());
         Ok(())
     })?;
     let pace = crate::pointer::pace();
-    let result = (|| {
+    let result = (|| -> Rpc<Option<bool>> {
         point_at(agent, page, from.0, from.1, false)?;
         std::thread::sleep(crate::pointer::between(pace.aim));
         input_now();
@@ -9330,28 +9344,42 @@ fn html5_drag(agent: &AgentId, page: &PageId, from: (f64, f64), to: (f64, f64)) 
         // Selected text drags only after a press held a moment (WebKit waits 150 ms); a hand holds that long anyway.
         std::thread::sleep(crate::pointer::between(pace.hold).max(Duration::from_millis(170)));
         point_at(agent, page, to.0, to.1, true)?;
-        std::thread::sleep(crate::pointer::between(pace.hold) + crate::pointer::between(pace.aim));
-        pointer_step(agent, page, to.0, to.1, Step::Up(1))
-    })();
-    // The drop ends the drag on the next turns, and the page handles it after (WebKit sends it the drop then).
-    let deadline = Instant::now() + Duration::from_secs(3);
-    loop {
-        let (a, pg) = (agent.clone(), page.clone());
-        let state =
-            on_main(move |_| Ok(crate::native_drag::state(live_page(&a, &pg)?.0.webview())))?;
-        match state {
-            Some((true, false)) if Instant::now() < deadline => {
-                std::thread::sleep(Duration::from_millis(10));
+        // The page starts its drag once the pointer has gone a few pixels (forty for a link), a busy page late: the
+        // hand stays over the drop until it has (a while at most).
+        let deadline = Instant::now() + Duration::from_secs(1);
+        let started = loop {
+            let s = state(agent, page)?;
+            if s.started || Instant::now() > deadline {
+                break s.started && !s.refused;
             }
-            _ => break,
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        if started {
+            // The drag knows where the hand is now, however late it started.
+            pointer_step(agent, page, to.0, to.1, Step::Drag)?;
         }
-    }
+        std::thread::sleep(crate::pointer::between(pace.hold) + crate::pointer::between(pace.aim));
+        pointer_step(agent, page, to.0, to.1, Step::Up(1))?;
+        if !started {
+            return Ok(None);
+        }
+        // The drop ends the drag on the next turns, the page handles it after (WebKit sends it the drop then), and
+        // the release follows.
+        let deadline = Instant::now() + Duration::from_secs(3);
+        loop {
+            let s = state(agent, page)?;
+            if s.over || Instant::now() > deadline {
+                return Ok(Some(s.dropped));
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    })();
     let (a, pg) = (agent.clone(), page.clone());
     let _ = on_main(move |_| {
         crate::native_drag::forget(live_page(&a, &pg)?.0.webview());
         Ok(())
     });
-    result.map(|()| true)
+    result
 }
 
 fn act_hover(agent: &AgentId, p: m::ActTargetParams) -> Rpc<m::ActionResult> {
@@ -10674,13 +10702,22 @@ fn still_under(agent: &AgentId, page: &PageId, node: u32, x: f64, y: f64) -> Opt
 fn wheel_at(agent: &AgentId, page: &PageId, x: f64, y: f64, dx: f64, dy: f64) -> Rpc<()> {
     point_at(agent, page, x, y, false)?;
     let pace = crate::pointer::pace();
-    for (sx, sy) in crate::pointer::wheel_gesture(dx, dy, &pace) {
-        let (a, pg) = (agent.clone(), page.clone());
-        on_main(move |_| {
-            crate::pointer::wheel(live_page(&a, &pg)?.0.webview(), x, y, sx, sy)
-                .map_err(|e| RpcError::new(ErrorKind::NotActionable, e))
-        })?;
-        std::thread::sleep(pace.wheel_gap);
+    for (i, stroke) in crate::pointer::wheel_strokes(dx, dy, &pace)
+        .into_iter()
+        .enumerate()
+    {
+        if i > 0 {
+            // The fingers lift and come back for the next stroke.
+            std::thread::sleep(pace.wheel_gap * 8);
+        }
+        for (sx, sy) in stroke {
+            let (a, pg) = (agent.clone(), page.clone());
+            on_main(move |_| {
+                crate::pointer::wheel(live_page(&a, &pg)?.0.webview(), x, y, sx, sy)
+                    .map_err(|e| RpcError::new(ErrorKind::NotActionable, e))
+            })?;
+            std::thread::sleep(pace.wheel_gap);
+        }
     }
     Ok(())
 }

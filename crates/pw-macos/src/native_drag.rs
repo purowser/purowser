@@ -146,6 +146,8 @@ enum Move {
 struct Running {
     view: Retained<NSView>,
     info: Retained<DraggingInfo>,
+    /// The destination has been told the drag entered (on the first turn, never inside WebKit's own call).
+    entered: bool,
     op: usize,
     timer: Retained<NSTimer>,
     last_update: Instant,
@@ -160,8 +162,32 @@ struct Session {
     ended: Option<usize>,
     /// The page has handled the drop (WebKit sends it the drop after the drag ended).
     handled: bool,
-    /// The release has reached the page (`released`).
+    /// The release is on its way to the page (`released`), and has reached it.
     up: bool,
+    delivered: bool,
+    /// The drag came another way than the one run here, and was ended with no drop.
+    refused: bool,
+}
+
+/// What a web view does with a drag its page starts.
+pub enum Handover {
+    /// The agent's drag: run here (`begin`).
+    Run,
+    /// An agent's page with no drag of the agent's expected, or one that came another way: ended with no drop
+    /// (`refuse`). Never the system's: its drag would follow the user's real pointer.
+    Refuse,
+    /// The user's: the system's drag as ever.
+    System,
+}
+
+/// What became of the agent's drag, as far as it has gone.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct State {
+    pub started: bool,
+    /// Over for the page: ended with no drop, or its drop handled, and the release handed on.
+    pub over: bool,
+    pub dropped: bool,
+    pub refused: bool,
 }
 
 thread_local! {
@@ -173,6 +199,8 @@ thread_local! {
 /// AppKit asks the destination about a drag every few milliseconds while it lasts, the pointer moving or not (a
 /// person's drag gave about 200 `dragover` a second).
 const UPDATE_EVERY: Duration = Duration::from_millis(5);
+/// Copy, generic and move (`NSDragOperation`): what WebKit offers for a drag within the app.
+const COPY_MOVE_GENERIC: usize = 1 | 2 | 16;
 /// A drag the agent never drops ends (with no drop) after this.
 const LONGEST: Duration = Duration::from_secs(20);
 
@@ -192,6 +220,8 @@ pub fn expect(view: &NSView) {
                 ended: None,
                 handled: false,
                 up: false,
+                delivered: false,
+                refused: false,
             },
         )
     });
@@ -205,21 +235,22 @@ pub fn forget(view: &NSView) {
     if let Some(r) = x.running {
         finish(r, false);
         released(view);
-    } else if x.ended.is_some() && !x.up {
+    } else if x.ended.is_some() && !x.up && !x.refused {
         // A drop the page never reported handled.
         released(view);
     }
 }
 
-/// Whether the page started the drag the agent expected on `view` (`.0`), and whether it is over for the page
-/// (`.1`): ended with no drop, or its drop handled.
-pub fn state(view: &NSView) -> Option<(bool, bool)> {
+/// What became of the agent's drag on `view`.
+pub fn state(view: &NSView) -> Option<State> {
     SESSIONS.with(|s| {
-        s.borrow().get(&key(view)).map(|x| {
-            (
-                x.started,
-                matches!(x.ended, Some(0)) || (x.ended.is_some() && x.handled),
-            )
+        s.borrow().get(&key(view)).map(|x| State {
+            started: x.started,
+            over: x.refused
+                || (x.delivered
+                    && (matches!(x.ended, Some(0)) || (x.ended.is_some() && x.handled))),
+            dropped: x.handled && x.ended.is_some_and(|op| op != 0),
+            refused: x.refused,
         })
     })
 }
@@ -252,9 +283,58 @@ pub fn pointer(view: &NSView, at: NSPoint, drop: bool) -> bool {
     })
 }
 
-/// Whether `view` keeps the drag it is starting (an agent's), rather than handing it to the system.
-pub fn keeps(view: &NSView) -> bool {
-    SESSIONS.with(|s| s.borrow().get(&key(view)).is_some_and(|x| !x.started))
+/// What `view` does with the drag its page is starting.
+pub fn handover(view: &NSView) -> Handover {
+    if SESSIONS.with(|s| s.borrow().get(&key(view)).is_some_and(|x| !x.started)) {
+        Handover::Run
+    } else if crate::net::agent_view(key(view)) {
+        Handover::Refuse
+    } else {
+        Handover::System
+    }
+}
+
+/// Ends the drag `view`'s page started with no drop, on the next turn (never inside WebKit's own call), as a drag
+/// let go where nothing takes it ends. `clear`: the page's data is on the shared drag pasteboard (the deprecated
+/// entry), and leaves it unless the user's button is down.
+pub fn refuse(view: &NSView, clear: bool) {
+    if clear && objc2_app_kit::NSEvent::pressedMouseButtons() == 0 {
+        NSPasteboard::pasteboardWithName(unsafe { objc2_app_kit::NSPasteboardNameDrag })
+            .clearContents();
+    }
+    SESSIONS.with(|s| {
+        if let Some(x) = s.borrow_mut().get_mut(&key(view)) {
+            x.started = true;
+            x.refused = true;
+            x.ended = Some(0);
+        }
+    });
+    let view = view.retain();
+    next_turn(move || {
+        let at = view
+            .window()
+            .map(|w| w.convertPointToScreen(w.mouseLocationOutsideOfEventStream()))
+            .unwrap_or_default();
+        let ends: bool = unsafe {
+            msg_send![&*view, respondsToSelector: objc2::sel!(draggedImage:endedAt:operation:)]
+        };
+        if ends {
+            let none: Option<&NSImage> = None;
+            let _: () =
+                unsafe { msg_send![&*view, draggedImage: none, endedAt: at, operation: 0usize] };
+        }
+    });
+}
+
+/// `f` on the main thread's next turn.
+fn next_turn(f: impl FnOnce() + 'static) {
+    let f = Cell::new(Some(f));
+    let block = RcBlock::new(move |_t: std::ptr::NonNull<NSTimer>| {
+        if let Some(f) = f.take() {
+            f();
+        }
+    });
+    let _ = unsafe { NSTimer::scheduledTimerWithTimeInterval_repeats_block(0.0, false, &block) };
 }
 
 /// Starts the agent's drag that `view` is starting: the page has put its data on the shared drag pasteboard; `start`
@@ -269,13 +349,17 @@ pub fn begin(view: &NSView, image: Option<Retained<NSImage>>, image_at: NSPoint,
     // then: `act.drag` waits for it; this is the last guard).
     let user_drags = objc2_app_kit::NSEvent::pressedMouseButtons() != 0;
     move_contents(&shared, &own, !user_drags);
+    // What the system asks the source for in a drag within the app (WebKit's own answer: copy, move, generic).
     let mask: usize = unsafe {
-        let has: bool =
-            msg_send![view, respondsToSelector: objc2::sel!(draggingSourceOperationMaskForLocal:)];
-        if has {
+        let session = objc2::sel!(draggingSession:sourceOperationMaskForDraggingContext:);
+        let legacy = objc2::sel!(draggingSourceOperationMaskForLocal:);
+        let none: Option<&AnyObject> = None;
+        if msg_send![view, respondsToSelector: session] {
+            msg_send![view, draggingSession: none, sourceOperationMaskForDraggingContext: 1isize]
+        } else if msg_send![view, respondsToSelector: legacy] {
             msg_send![view, draggingSourceOperationMaskForLocal: true]
         } else {
-            usize::MAX
+            COPY_MOVE_GENERIC
         }
     };
     let sequence = SEQUENCE.with(|n| n.replace(n.get() + 1));
@@ -293,7 +377,6 @@ pub fn begin(view: &NSView, image: Option<Retained<NSImage>>, image_at: NSPoint,
         });
         unsafe { msg_send![super(this), init] }
     };
-    let op: usize = unsafe { msg_send![view, draggingEntered: &*info] };
     let k = key(view);
     let block = RcBlock::new(move |_t: std::ptr::NonNull<NSTimer>| tick(k));
     let timer = unsafe {
@@ -309,7 +392,8 @@ pub fn begin(view: &NSView, image: Option<Retained<NSImage>>, image_at: NSPoint,
             x.running = Some(Running {
                 view: view.retain(),
                 info,
-                op,
+                entered: false,
+                op: 0,
                 timer,
                 last_update: Instant::now(),
                 deadline: Instant::now() + LONGEST,
@@ -326,7 +410,8 @@ fn tick(k: usize) {
             let mut s = s.borrow_mut();
             let x = s.get_mut(&k)?;
             let r = x.running.as_ref()?;
-            let next = x.moves.pop_front();
+            // Nothing is taken before the destination knows the drag entered.
+            let next = if r.entered { x.moves.pop_front() } else { None };
             let due = r.last_update.elapsed() >= UPDATE_EVERY;
             let late = Instant::now() > r.deadline;
             Some((next, due, late))
@@ -350,6 +435,21 @@ fn tick(k: usize) {
         let Some((view, info)) = view_info else {
             return;
         };
+        let entered = SESSIONS.with(|s| {
+            s.borrow()
+                .get(&k)
+                .and_then(|x| x.running.as_ref())
+                .is_some_and(|r| r.entered)
+        });
+        if !entered {
+            let op: usize = unsafe { msg_send![&*view, draggingEntered: &*info] };
+            with(&|r| {
+                r.entered = true;
+                r.op = op;
+                r.last_update = Instant::now();
+            });
+            continue;
+        }
         match next {
             Some(Move::To(p)) => {
                 info.ivars().location.set(p);
@@ -407,16 +507,25 @@ fn end(k: usize, dropped: bool) {
 }
 
 /// The release that ended the drag reaches the page where it was let go, as Safari often hands it on: `pointerup`
-/// and `mouseup` (no click), and the page's pointer is up again (its next press starts with `pointerdown`).
+/// and `mouseup` (no click), and the page's pointer is up again (its next press starts with `pointerdown`). On the
+/// next turn: never input into WebKit from inside its own call.
 fn released(view: &NSView) {
-    let Some(mtm) = MainThreadMarker::new() else {
-        return;
-    };
-    // SAFETY: drags run here only for `PWWebView`, a web view.
-    let wv: &objc2_web_kit::WKWebView =
-        unsafe { &*std::ptr::from_ref(view).cast::<objc2_web_kit::WKWebView>() };
-    let (x, y) = crate::pointer::at(wv);
-    let _ = crate::pointer::step(mtm, wv, x, y, crate::pointer::Step::Up(1));
+    let view = view.retain();
+    next_turn(move || {
+        let Some(mtm) = MainThreadMarker::new() else {
+            return;
+        };
+        // SAFETY: drags run here only for `PWWebView`, a web view.
+        let wv: &objc2_web_kit::WKWebView =
+            unsafe { &*std::ptr::from_ref::<NSView>(&view).cast::<objc2_web_kit::WKWebView>() };
+        let (x, y) = crate::pointer::at(wv);
+        let _ = crate::pointer::step(mtm, wv, x, y, crate::pointer::Step::Up(1));
+        SESSIONS.with(|s| {
+            if let Some(x) = s.borrow_mut().get_mut(&key(&view)) {
+                x.delivered = true;
+            }
+        });
+    });
 }
 
 /// The drop (or not) and the drag's end at its source, as the system ends one. Returns the operation done.

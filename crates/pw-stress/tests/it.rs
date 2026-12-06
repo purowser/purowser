@@ -23327,6 +23327,36 @@ fn it399_html5_drags_as_a_hand_makes_them() {
     let got = eval(&mut app, &p, "JSON.stringify(window.__got)");
     assert!(got.contains("quiet blue river"), "words: {got}");
 
+    // A page slow to start its drag (its `dragstart` busy 400 ms): the way on waits for it, and the drag is ours.
+    eval(&mut app, &p, "window.__got = null; 'ok'");
+    let r = drag(&mut a, "#slow");
+    assert_eq!(r["trusted"], true, "{r}");
+    let got = eval(&mut app, &p, "JSON.stringify(window.__got)");
+    assert!(got.contains("slow-1"), "slow: {got}");
+    // One that starts it only after the hand has let go (busy 1.6 s): never handed to the system (whose drag would
+    // follow the user's pointer); ended, and dragged from script instead, honestly.
+    eval(&mut app, &p, "window.__got = null; 'ok'");
+    let r = drag(&mut a, "#late");
+    assert_eq!(r["trusted"], false, "{r}");
+    let shared = app.call(Command::DragPasteboardTypes).to_string();
+    assert!(
+        !shared.contains("public.utf8-plain-text"),
+        "the late drag's data left on the shared pasteboard: {shared}"
+    );
+    let t = Instant::now();
+    a.ok(
+        "act.click",
+        json!({"page": p, "target": {"selector": "#after"}}),
+    );
+    assert!(t.elapsed() < Duration::from_secs(5), "{:?}", t.elapsed());
+    // The drop sees the operations the system would offer for a drag within the browser (WebKit's own answer as the
+    // drag's source: copy and move), not every operation.
+    let _ = a.call(
+        "act.drag",
+        json!({"page": p, "target": {"selector": "#mover"}, "to": {"selector": "#copyzone"}}),
+    );
+    assert_eq!(eval(&mut app, &p, "String(window.__allowed)"), "copyMove");
+
     // The next click is an ordinary one.
     eval(&mut app, &p, "window.__ev = []; 'ok'");
     a.ok(
@@ -23347,7 +23377,8 @@ fn it399_html5_drags_as_a_hand_makes_them() {
 
 /// IT-400 (D-44): a target out of sight comes into view under the wheel, as a hand brings it: the page first, until
 /// the box it is in shows, then that box; sideways for a strip. Every wheel event is trusted and lands over what has
-/// to scroll, and the target is pressed where it then is.
+/// to scroll, and the target is pressed where it then is. A box that doesn't clip (an inline one) hides nothing, and
+/// a one-pixel box is still pressed.
 #[test]
 #[ignore]
 fn it400_out_of_sight_comes_by_the_wheel() {
@@ -23374,6 +23405,29 @@ fn it400_out_of_sight_comes_by_the_wheel() {
         });
         serde_json::from_str(raw.as_str().unwrap_or("[]")).unwrap_or_default()
     };
+    // A box of none of its own clips nothing; a one-pixel box hidden by its clip is pressed through its label.
+    a.ok(
+        "act.click",
+        json!({"page": p, "target": {"selector": "#inside"}}),
+    );
+    assert!(
+        events(&mut app)
+            .iter()
+            .any(|e| e["type"] == "click" && e["on"] == "inside"),
+        "inside an inline box"
+    );
+    a.ok(
+        "act.check",
+        json!({"page": p, "target": {"selector": "#tiny"}}),
+    );
+    assert_eq!(
+        app.call(Command::Eval {
+            tab: Some(tab_of(&p)),
+            js: "String(document.getElementById('tiny').checked)".into(),
+        }),
+        "true"
+    );
+    events(&mut app);
     let r = a.ok(
         "act.click",
         json!({"page": p, "target": {"selector": "#deep"}}),

@@ -317,6 +317,8 @@ if (!globalThis.__pw) {
         /paint|layout|strict|content/.test(cs.contain || '');
       if (loose && !places) continue;
       loose = cs.position === 'absolute';
+      // A box of none of its own (an inline element, `display: contents`) clips nothing.
+      if (cs.display === 'inline' || cs.display === 'contents') continue;
       const clipsX = cs.overflowX !== 'visible', clipsY = cs.overflowY !== 'visible';
       if (!clipsX && !clipsY) continue;
       const b = n.getBoundingClientRect();
@@ -953,7 +955,7 @@ if (!globalThis.__pw) {
     let r = el.getBoundingClientRect();
     const inView = el.ownerDocument === document && r.width > 0 && r.height > 0 && r.top >= 0 && r.left >= 0 &&
       r.bottom <= innerHeight && r.right <= innerWidth && !covered(el, r.left + r.width / 2, r.top + r.height / 2) &&
-      (({ left, top, right, bottom }) => right - left >= 2 && bottom - top >= 2)(shownPart(el, r));
+      (({ left, top, right, bottom }) => right > left && bottom > top)(shownPart(el, r));
     if (!inView) {
       const bring = target.wheel ? bringPlan(el, r) : null;
       if (bring) return { bring };
@@ -964,7 +966,7 @@ if (!globalThis.__pw) {
     if (!enabled(el)) return { error: 'not_actionable', reason: 'disabled' };
     // The middle of what shows of it (all of it, unless a box it is in cuts it).
     const part = shownPart(el, r);
-    const shows = part.right - part.left >= 2 && part.bottom - part.top >= 2;
+    const shows = part.right > part.left && part.bottom > part.top;
     let x = shows ? (part.left + part.right) / 2 : r.left + r.width / 2;
     let y = shows ? (part.top + part.bottom) / 2 : r.top + r.height / 2;
     if (!shows || covered(el, x, y)) return { error: 'not_actionable', reason: 'covered' };
