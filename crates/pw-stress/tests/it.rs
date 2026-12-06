@@ -24152,3 +24152,38 @@ fn it401_a_local_pages_requests_are_read_from_inside() {
     assert!(echoed.ends_with("al=fr-FR"), "{echoed}");
     app.quit();
 }
+
+/// IT-403: a pick whose `change` takes the page to another document, then the next pick, ten times. WebKit never
+/// answers a question sent as the page leaves its document (about one pick in four was asked so): the call is asked
+/// again of the new document and the pick counts as taken, never a 15 s wait.
+#[test]
+#[ignore]
+fn it403_a_pick_that_reloads_the_page_never_stalls() {
+    use serde_json::json;
+    let fx = Fixtures::start();
+    let mut app = App::launch(&["--control", &fx.url("/page?title=Human")]);
+    app.wait(None, "finished", 0);
+    let mut a = Agent::connect(app.profile());
+    a.ok("hello", json!({"protocol": "0.1"}));
+    for i in 0..10 {
+        let k = a.ok("page.open", json!({"url": fx.url("/reload-pick")}))["page"].clone();
+        let t = Instant::now();
+        let r = a.ok(
+            "script.run",
+            json!({"source": "const p = browser.page(args.page); const y = await p.find('combobox', 'Year'); \
+                const k = await p.find('combobox', 'Kind'); await p.select(y, '2027'); await p.waitForSelector('#year'); \
+                await p.select(k, 'All'); result(await p.read());", "args": {"page": k}}),
+        );
+        let took = t.elapsed();
+        assert!(
+            r["result"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("year 2027 kind All"),
+            "{i}: {r}"
+        );
+        assert!(took < Duration::from_secs(8), "{i}: took {took:?}");
+        a.ok("page.close", json!({"page": k}));
+    }
+    app.quit();
+}

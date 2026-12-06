@@ -3458,6 +3458,55 @@ fn busy() -> RpcError {
     RpcError::new(ErrorKind::Timeout, "the browser did not respond")
 }
 
+/// A call into a document that went while it was asked: WebKit never answers a script sent as the page leaves its
+/// document (a pick whose `change` navigates, seen in about one call in four there).
+fn document_went() -> RpcError {
+    RpcError::new(
+        ErrorKind::RefStale,
+        "the page went to another document while it was asked (a navigation): look at it again",
+    )
+    .with("reason", "navigated")
+}
+
+fn is_document_went(e: &RpcError) -> bool {
+    e.data.detail.get("reason").and_then(Value::as_str) == Some("navigated")
+}
+
+/// How long a call may still answer once its page has committed a new document.
+const WENT_GRACE: Duration = Duration::from_millis(300);
+
+/// [`on_main_async`] that stops waiting `WENT_GRACE` after `went` turns true (`document_went`).
+fn on_main_async_until<T: Send + 'static>(
+    timeout: Duration,
+    went: impl Fn() -> bool,
+    f: impl FnOnce(MainThreadMarker, mpsc::Sender<Rpc<T>>) + Send + 'static,
+) -> Rpc<T> {
+    wait_launched();
+    let (tx, rx) = mpsc::channel();
+    dispatch2::DispatchQueue::main()
+        .exec_async(move || f(MainThreadMarker::new().expect("main thread"), tx));
+    let deadline = Instant::now() + timeout;
+    let mut went_at: Option<Instant> = None;
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(busy());
+        }
+        match rx.recv_timeout(left.min(Duration::from_millis(50))) {
+            Ok(r) => return r,
+            Err(mpsc::RecvTimeoutError::Disconnected) => return Err(busy()),
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                if went_at.is_none() && went() {
+                    went_at = Some(Instant::now());
+                }
+                if went_at.is_some_and(|t| t.elapsed() > WENT_GRACE) {
+                    return Err(document_went());
+                }
+            }
+        }
+    }
+}
+
 /// Runs `f` on the main thread and waits for its result.
 /// The socket listens before the app has finished launching (and opened its first window); work queued to the main
 /// thread earlier could run first and find no window.
@@ -4782,8 +4831,8 @@ fn helper_for<T: DeserializeOwned + Send + 'static>(
     arg: Value,
     timeout: Duration,
 ) -> Rpc<T> {
-    // A call that takes long says so in the diagnostic log, with whether a document committed meanwhile: the rare
-    // 15 s stall (PL-009) looked like a look that never answered, likely racing a navigation.
+    // A call that takes long says so in the diagnostic log, with whether a document committed meanwhile (a call
+    // racing a navigation is asked again: `on_main_async_until`).
     let start = Instant::now();
     let commits = commits_of(page);
     let out = helper_call(agent, page, op, arg, timeout);
@@ -5067,13 +5116,22 @@ fn helper_call<T: DeserializeOwned + Send + 'static>(
     // cost ~1 ms each, several times per action (T2-ACT). A document that hasn't got them yet (new, or after a
     // navigation) says so, and the call is made once more with them.
     let deadline = Instant::now() + timeout;
-    let text = isolated_at(
-        agent,
-        page,
-        frame,
-        format!("if (!globalThis.__pw) return '{HELPERS_MISSING}';\n{call}"),
-        timeout,
-    )?;
+    let ask = |left: Duration| {
+        isolated_at(
+            agent,
+            page,
+            frame,
+            format!("if (!globalThis.__pw) return '{HELPERS_MISSING}';\n{call}"),
+            left,
+        )
+    };
+    // A document that went under the call: asked once more, of the one that came.
+    let text = match ask(timeout) {
+        Err(e) if is_document_went(&e) => ask(deadline
+            .saturating_duration_since(Instant::now())
+            .max(MIN_CALL))?,
+        other => other?,
+    };
     let text = if text == HELPERS_MISSING {
         let left = deadline.saturating_duration_since(Instant::now());
         isolated_at(
@@ -5182,7 +5240,9 @@ fn isolated_at(
     timeout: Duration,
 ) -> Rpc<String> {
     let (a, p) = (agent.clone(), page.clone());
-    on_main_async(timeout, move |_, tx| {
+    let commits = commits_of(page);
+    let watched = page.clone();
+    on_main_async_until(timeout, move || commits_of(&watched) != commits, move |_, tx| {
         // A JS dialog blocks the page's scripts until answered: fail fast instead of timing out.
         let page = match dialog_open(&a, &p).and_then(|_| live_page(&a, &p)) {
             Ok(page) => page,
@@ -10879,6 +10939,7 @@ fn select_by_pointer(
             Ok(())
         });
     };
+    let commits = commits_of(page);
     if !mouse_at(
         agent,
         page,
@@ -10912,11 +10973,21 @@ fn select_by_pointer(
     }
     let check = json!({ "target": target_json(target), "index": plan.index });
     let deadline = Instant::now() + Duration::from_millis(500);
-    while !helper::<Is>(agent, page, "selectedIs", check.clone())?.is {
+    loop {
+        match helper::<Is>(agent, page, "selectedIs", check.clone()) {
+            Ok(Is { is: true }) => break,
+            Ok(_) => {}
+            // The pick's `change` took the page to another document: the pick was taken.
+            Err(_) if commits_of(page) != commits => return Ok(Some(at.node)),
+            Err(e) => return Err(e),
+        }
         if Instant::now() > deadline {
             return Ok(None);
         }
         std::thread::sleep(Duration::from_millis(10));
+    }
+    if commits_of(page) != commits {
+        return Ok(Some(at.node));
     }
     // Back from the menu: the hand is over the item it picked, which the menu laid over the list.
     let rows = (plan.item - answered.was as i64) as f64;
@@ -10987,6 +11058,7 @@ fn select_in_list(
                 }
             }
             Pick::At { node, index, x, y } => {
+                let commits = commits_of(page);
                 if !mouse_at(
                     agent,
                     page,
@@ -11000,13 +11072,19 @@ fn select_in_list(
                 }
                 let check = json!({ "target": target_json(target), "index": index });
                 let deadline = Instant::now() + Duration::from_millis(500);
-                while !helper::<Is>(agent, page, "selectedIs", check.clone())?.is {
+                loop {
+                    match helper::<Is>(agent, page, "selectedIs", check.clone()) {
+                        Ok(Is { is: true }) => return Ok(Some(node)),
+                        Ok(_) => {}
+                        // The click's `change` took the page to another document: the pick was taken.
+                        Err(_) if commits_of(page) != commits => return Ok(Some(node)),
+                        Err(e) => return Err(e),
+                    }
                     if Instant::now() > deadline {
                         return Ok(None);
                     }
                     std::thread::sleep(Duration::from_millis(10));
                 }
-                return Ok(Some(node));
             }
         }
     }
