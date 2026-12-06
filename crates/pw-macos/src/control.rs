@@ -1,7 +1,7 @@
 //! Agent control server: the `pw-protocol` JSON-RPC API on a Unix socket, served by the browser itself.
 //!
 //! Shared-browser mode: agents open their own tabs in the user's window. Agent tabs open in the
-//! background, never take focus, and are the only tabs an agent may touch (G2-18). Off unless the user turns on
+//! background, never take focus, and are the only tabs an agent may touch. Off unless the user turns on
 //! Purowser → Allow Agent Control (saved per profile), or for one run with `--control` / `PUROWSER_CONTROL=1`.
 //!
 //! Each connection is served on its own thread; every engine call hops to the main thread.
@@ -1244,7 +1244,7 @@ fn set_connected(agent: &str, delta: isize) {
 
 /// `<profile>/agent-identities.json`: agent name → SHA-256 of its secret. A name is claimed by the first `hello`
 /// that brings a secret (`"name:secret"`); afterwards only that secret opens it, so one agent can't impersonate
-/// another to reach its tabs and notes (G2-18 / G2-22). Unclaimed names (`hello` with a bare name) stay usable
+/// another to reach its tabs and notes. Unclaimed names (`hello` with a bare name) stay usable
 /// without a secret, unprotected.
 const IDENTITY_FILE: &str = "agent-identities.json";
 const MIN_SECRET: usize = 16;
@@ -1458,7 +1458,7 @@ fn serve(stream: UnixStream) {
     }
 }
 
-/// Calls that change something: journaled, and committed before their response (G2-01).
+/// Calls that change something: journaled, and committed before their response.
 fn is_action(method: &str) -> bool {
     method.starts_with("act.")
         || matches!(
@@ -1477,7 +1477,7 @@ fn is_action(method: &str) -> bool {
 }
 
 /// What may be stored of an action's parameters: typed text, field values and prompt answers become their
-/// length only (G2-07); uploaded files keep only their names.
+/// length only; uploaded files keep only their names.
 fn redact(method: &str, params: &Value) -> Value {
     // Typed text, in a call's own fields or in each of a form's: kept as its length only.
     fn typed(o: &mut serde_json::Map<String, Value>) {
@@ -1744,7 +1744,7 @@ fn result_holding(
         })
 }
 
-/// Typed text is never stored (G2-07). What is kept, in memory only, is a keyed digest per action (the key is
+/// Typed text is never stored. What is kept, in memory only, is a keyed digest per action (the key is
 /// random per process), so that `workflow.learn` can tell which of the caller's inputs went into a field, and
 /// nothing can recover the text.
 struct Typed {
@@ -1782,7 +1782,7 @@ fn typed_was(agent: &AgentId, action: &ActionId, value: &str) -> bool {
         .is_some_and(|(_, tag)| ring::hmac::verify(&t.key, value.as_bytes(), tag.as_ref()).is_ok())
 }
 
-/// Journals an action; false if the journal couldn't write it (G2-01). `script`: the run the action came from
+/// Journals an action; false if the journal couldn't write it. `script`: the run the action came from
 /// (`script.run`); its actions carry its id.
 fn journal_action_in(
     agent: &AgentId,
@@ -2190,7 +2190,7 @@ impl Exec {
 
     /// Runs one call of an agent, from a connection or a script (`script`), the one way both take: a repeated
     /// `request_id` returns its first result instead of acting twice (D-28, across restarts too), and an action is
-    /// journaled before its response (G2-01).
+    /// journaled before its response.
     fn execute(&self, agent: &AgentId, name: &str, p: Value, script: Option<&str>) -> Rpc<Value> {
         // An element of a frame of another site: only by the calls that are asked of frames.
         if !FRAME_METHODS.contains(&name)
@@ -2763,7 +2763,7 @@ impl Exec {
         .ok_or_else(|| no_workflow(&p.name))?;
         let state = match p.resume {
             Some(mut s) => {
-                // What the browser kept of the run (on disk, so it holds across a restart, G2-28), checked and
+                // What the browser kept of the run (on disk, so it holds across a restart), checked and
                 // claimed in one step: two connections resuming the same state can't both run it.
                 let marked = std::cell::RefCell::new(vec![]);
                 // Side effects that started but weren't seen to finish: reported, not run again or called done,
@@ -3015,7 +3015,7 @@ impl Exec {
             o.extend(d.clone());
         }
         crate::journal::record(&agent.0, page.as_ref(), kind, None, &data);
-        // In the history before the caller hears of it, like actions (G2-01).
+        // In the history before the caller hears of it, like actions.
         note_commit(crate::journal::commit());
 
         Ok(outcome)
@@ -3558,7 +3558,7 @@ fn existing(page: &PageId) -> Rpc<crate::pages::PageRef> {
         .ok_or_else(|| not_found(page))
 }
 
-/// Resolves a page the agent may act on; anything else is `forbidden` (G2-18). Main thread.
+/// Resolves a page the agent may act on; anything else is `forbidden`. Main thread.
 fn owned(agent: &AgentId, page: &PageId) -> Rpc<crate::pages::PageRef> {
     let found = existing(page)?;
     let owner = found.owner().map_err(|_| busy())?;
@@ -5284,7 +5284,7 @@ fn isolated_at(
     })
 }
 
-/// `paused_by_user` while the user has taken the tab over (G2-21); reading stays allowed.
+/// `paused_by_user` while the user has taken the tab over; reading stays allowed.
 fn not_taken_over(agent: &AgentId, page: &PageId) -> Rpc<()> {
     let (a, p) = (agent.clone(), page.clone());
     on_main(move |_| {
@@ -9429,7 +9429,7 @@ fn check_spec(agent: &AgentId, spec: &pw_protocol::workflow::WorkflowSpec) -> Rp
     Ok(())
 }
 
-/// Saves a workflow after checking it holds no secret (G2-26): credential headers only as D-39 placeholders, and no
+/// Saves a workflow after checking it holds no secret: credential headers only as D-39 placeholders, and no
 /// value the session knows to be secret anywhere in it.
 fn workflow_save(
     agent: &AgentId,

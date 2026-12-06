@@ -258,7 +258,7 @@ impl PageRef {
         self.read(|w, t| w.is_shown(t))
     }
 
-    /// The user took it over from its agent (G2-21).
+    /// The user took it over from its agent.
     pub fn is_taken_over(&self) -> Result<bool, Busy> {
         self.read(|w, t| w.is_taken_over(t))
     }

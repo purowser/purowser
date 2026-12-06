@@ -1,7 +1,7 @@
 //! Journal: what happened in the agents' pages and every action they took, in
 //! `<profile>/journal.db` (SQLite WAL). One writer thread takes entries from a channel and commits them in
 //! batches (256 entries or 50 ms), so the main thread never waits on disk. Actions are committed before their
-//! response is sent (G2-01). Typed text and field values are never stored (G2-07; redacted by the caller).
+//! response is sent. Typed text and field values are never stored (redacted by the caller).
 //!
 //! Limits: a size cap (default 256 MB; oldest 10% dropped past it) and an age limit (7 days). A full disk pauses
 //! journaling instead of failing; it resumes when writing works again.
@@ -207,7 +207,7 @@ pub fn request(agent: &str, id: &str) -> Result<Option<(String, Option<Value>)>,
     }
 }
 
-/// Waits until everything queued so far is durable (G2-01). False if there is no journal, it didn't answer, or
+/// Waits until everything queued so far is durable. False if there is no journal, it didn't answer, or
 /// what was queued couldn't be written (a write error, or a full disk: journaling pauses then, and entries are
 /// dropped).
 pub fn commit() -> bool {
@@ -518,7 +518,7 @@ mod tests {
         }
     }
 
-    /// G2-01: a commit says whether the entries were written; a failed write isn't acknowledged as durable.
+    /// A commit says whether the entries were written; a failed write isn't acknowledged as durable.
     #[test]
     fn a_commit_reports_a_failed_write() {
         let dir = std::env::temp_dir().join(format!("pw-journal-ack-{}", std::process::id()));

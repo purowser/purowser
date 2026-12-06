@@ -318,7 +318,7 @@ fn schema_lists_every_method() {
     }
 }
 
-/// G2-06: no CDP / Web Inspector vocabulary on the wire.
+/// No CDP / Web Inspector vocabulary on the wire.
 #[test]
 fn no_cdp_vocabulary() {
     const BANNED: &[&str] = &[

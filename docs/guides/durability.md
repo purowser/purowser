@@ -6,10 +6,10 @@ Purowser keeps different kinds of state in different places. This page says, for
 
 | State | Browser crash | Power loss | How |
 |---|---|---|---|
-| Journal: actions and events | Every action whose response arrived | Same, by default | SQLite (WAL) in `journal.db`, committed before each response (G2-01). Synced on every commit by default; see below |
+| Journal: actions and events | Every action whose response arrived | Same, by default | SQLite (WAL) in `journal.db`, committed before each response. Synced on every commit by default; see below |
 | Completed `request_id`s | Kept a day | Same as the journal | Stored with the action's commit. A retry returns the first result without acting (D-28) |
 | Workflow definitions | Yes | Yes | `agent-workflows.json`: changed in memory only after the file is synced |
-| Workflow runs and their side effects | Yes | Yes | `workflow-runs.json`, kept a week. A side-effect step is synced as done *before* it runs: after a crash it never runs again (G2-28) |
+| Workflow runs and their side effects | Yes | Yes | `workflow-runs.json`, kept a week. A side-effect step is synced as done *before* it runs: after a crash it never runs again |
 | The user's session (windows, tabs) | Up to the last second | Up to the last second | `session.json`, saved every second when it changed, synced |
 | Agent identities, notes, credential grants | Yes | Yes | Synced files; identities and grants readable by their owner only |
 | Passwords | Yes | Yes | Sealed in `passwords.json` and `credentials.json`, synced, the previous copy kept as `.bak`; their key in the macOS Keychain |

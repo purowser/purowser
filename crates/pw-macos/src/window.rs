@@ -116,7 +116,7 @@ enum Overlay {
         message: String,
     },
     Crashed,
-    /// The memory guard stopped the page (PL-004).
+    /// The memory guard stopped the page.
     MemoryLimit,
 }
 
@@ -170,7 +170,7 @@ struct TabEntry {
     media_progress: bool,
     /// Muted from the tab menu; re-applied when the page is recreated (restore after suspension).
     muted: bool,
-    /// Agent tab only: the user took over; the agent's actions pause until they give it back (G2-21).
+    /// Agent tab only: the user took over; the agent's actions pause until they give it back.
     taken_over: bool,
     /// Agent tab only, while locked: the drag types its web view took before the lock (key: that web view),
     /// put back when the user takes over. Drags never pass `sendEvent:`.
@@ -3006,7 +3006,7 @@ impl BrowserWindow {
         }
     }
 
-    /// Memory guard (PL-004): kills the WebContent process of any tab above `limit` bytes. Returns how many.
+    /// Memory guard: kills the WebContent process of any tab above `limit` bytes. Returns how many.
     /// `limit` for most tabs, `in_use` for one being worked on: the tab the user is looking at, or an agent's tab its
     /// agent called on within `IN_USE_SECS` (a heavy app mid-task: stopping it costs the task a reload and its
     /// state).

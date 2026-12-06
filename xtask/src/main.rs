@@ -593,7 +593,7 @@ fn lint() -> Result<(), String> {
     agent_facing_words()
 }
 
-/// G2-06: agents never read CDP / Web Inspector vocabulary: not in error messages (the string literals of an
+/// Agents never read CDP / Web Inspector vocabulary: not in error messages (the string literals of an
 /// `RpcError::new` and the lines after it) of the browser, the daemon and the MCP server.
 fn agent_facing_words() -> Result<(), String> {
     const BANNED: &[&str] = &[
@@ -644,7 +644,7 @@ fn agent_facing_words() -> Result<(), String> {
         problems.sort();
         problems.dedup();
         Err(format!(
-            "G2-06: CDP / Inspector vocabulary in an agent-facing error:\n{}",
+            "CDP / Inspector vocabulary in an agent-facing error:\n{}",
             problems.join("\n")
         ))
     }

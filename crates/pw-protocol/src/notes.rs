@@ -128,7 +128,7 @@ const MAX_ROLE: usize = 40;
 const MAX_NAME: usize = 120;
 const MAX_SCOPE: usize = 300;
 
-/// Rejects anything outside the typed limits, and values that look like secrets (G2-23 / G2-07).
+/// Rejects anything outside the typed limits, and values that look like secrets.
 pub fn validate(spec: &NoteSpec) -> Result<(), String> {
     let scope = match &spec.scope {
         NoteScope::Page(s) | NoteScope::Prefix(s) | NoteScope::Origin(s) => s,

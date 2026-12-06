@@ -438,7 +438,7 @@ Result: `HelloResult`
 
 #### `host.health`
 
-How the engine host is doing: main-thread stalls (G2-16), memory, uptime.
+How the engine host is doing: main-thread stalls, memory, uptime.
 
 Parameters: none.
 
@@ -1203,7 +1203,7 @@ Result: `WorkflowListResult`
 
 #### `workflow.mark`
 
-Used by the workflow runner: step `step` of run `run` (a side effect) is about to be done. Recorded on disk first, so it never runs twice, even after a crash (G2-28).
+Used by the workflow runner: step `step` of run `run` (a side effect) is about to be done. Recorded on disk first, so it never runs twice, even after a crash.
 
 Parameters:
 

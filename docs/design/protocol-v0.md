@@ -15,12 +15,12 @@ The control protocol's wire shape: the schema crate (`pw-protocol`) is written d
 
 ## Identity and ownership
 - `hello` returns `{protocol: "0.1", capabilities: {...}, agent: {id}}`. The client presents an agent identity (token); the daemon assigns `agent_id`.
-- Every page has `owner: "human" | {"agent": id}` (D-29). Any method targeting a page the caller doesn't own and has no consent for returns `forbidden` (G2-18).
+- Every page has `owner: "human" | {"agent": id}` (D-29). Any method targeting a page the caller doesn't own and has no consent for returns `forbidden`.
 
 ## Error model
 `{"code": <int>, "message": <english>, "data": {"kind": "<snake_case>", ...}}`, `kind` ∈
 `unsupported, forbidden, paused_by_user, stale_state, ref_not_found, ref_stale, not_actionable, timeout, nav_failed, engine_crashed, limit_exceeded, session_locked, invalid_request`.
-`stale_state` includes a tree delta; `unsupported` names the missing capability (G2-05).
+`stale_state` includes a tree delta; `unsupported` names the missing capability.
 
 ## Method families (v0)
 | Family | Methods |
@@ -61,7 +61,7 @@ Large payloads (full trees, Markdown, network bodies, screenshots) are returned 
 ## Versioning
 - `protocol` is `major.minor`; minor additions only add optional fields / methods. Clients ignore unknown fields.
 - The JSON Schema is generated from the Rust types (`schemars`, D-07) and committed under `schema/`; `xtask check` fails if it is stale.
-- No CDP / Inspector vocabulary anywhere on the wire (G2-06).
+- No CDP / Inspector vocabulary anywhere on the wire.
 
 ## Open questions (resolved by spikes)
 - Host ↔ daemon socket ownership and reattach handshake.

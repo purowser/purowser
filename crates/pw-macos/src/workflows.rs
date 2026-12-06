@@ -28,8 +28,8 @@ struct Store {
 
 static STORE: Mutex<Option<Store>> = Mutex::new(None);
 
-/// Runs in progress (paused, diverged or running), kept on disk so a restart can't make a side effect run twice
-/// (G2-28). Variables aren't kept: the caller holds them in the run's state.
+/// Runs in progress (paused, diverged or running), kept on disk so a restart can't make a side effect run twice.
+/// Variables aren't kept: the caller holds them in the run's state.
 const RUNS_FILE: &str = "workflow-runs.json";
 /// Records older than this are forgotten.
 const RUN_MAX_AGE_MS: u64 = 7 * 24 * 3600 * 1000;

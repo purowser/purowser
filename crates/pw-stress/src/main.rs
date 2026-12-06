@@ -1109,7 +1109,7 @@ fn sk01(run: &mut Run) -> Result<(), String> {
             run.app().call(Command::Navigate { text: url });
             std::thread::sleep(Duration::from_millis(40));
         }
-        // Realistic churn (PL-005): one tab per ~21 s cycle ≈ 170 web views per hour. WebKit keeps a few KB per web view
+        // Realistic churn: one tab per ~21 s cycle ≈ 170 web views per hour. WebKit keeps a few KB per web view
         // ever created; extreme churn measures that WebKit cost, not our leaks.
         let ids: Vec<u64> = (0..1)
             .map(|i| open(run, &format!("/heavy?n=2000&c={cycle}&i={i}"), true))

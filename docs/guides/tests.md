@@ -9,7 +9,7 @@ code = browser.call("journal.export", {"page": page.id, "format": "pytest", "nam
 ```
 - `format`: `js`, a program for `script.run` / `pw script` (`args` overrides parameters); or `pytest`, a test that uses the Python SDK's `purowser_session` fixture.
 - **Elements** are found again by role, name and link, inside the post or list item they were in, with an exact name first. Never by refs, which don't survive a reload.
-- **Typed text** is never in the journal (G2-07). Values that equal one of `inputs` become those parameters, with those values as defaults. Other typed text becomes a parameter with no value, given when the test runs (`args` in JS, `PW_PARAM_<NAME>` for pytest); the notes list them.
+- **Typed text** is never in the journal. Values that equal one of `inputs` become those parameters, with those values as defaults. Other typed text becomes a parameter with no value, given when the test runs (`args` in JS, `PW_PARAM_<NAME>` for pytest); the notes list them.
 - **The end** is checked: the page's main heading, as it showed when exporting.
 
 ## From a person: recording

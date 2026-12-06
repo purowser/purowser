@@ -1387,7 +1387,7 @@ fn serve(stream: TcpStream, log: &Mutex<Vec<String>>, net: &Mutex<Vec<String>>) 
                    </script>"#,
             ),
         ),
-        // G2-04: a detector page. "Run checks" fingerprints the page's JS world the ways sites look for
+        // A detector page. "Run checks" fingerprints the page's JS world the ways sites look for
         // instrumentation and writes it to #out as JSON; comparing it across modes shows what gives a mode away.
         "/detect" => (200, page("Detector", DETECTOR)),
         // IT-398: a pop-up list whose options share their first letter, with a group and a disabled option; every
@@ -2311,7 +2311,7 @@ audio.play().then(() => document.title = 'Sound playing', e => document.title = 
     let _ = stream.write_all(response.as_bytes());
 }
 
-/// Writes every kind of site data (G2-12): a script cookie, an HttpOnly cookie (set by the server),
+/// Writes every kind of site data: a script cookie, an HttpOnly cookie (set by the server),
 /// localStorage, sessionStorage, IndexedDB, and in a secure context Cache Storage and a service worker. Title
 /// `written` when done.
 const STORE_WRITE: &str = "<!doctype html><title>writing</title><script>(async () => {\
@@ -2922,7 +2922,7 @@ fn store_route(path: &str, cookie: &str) -> Vec<u8> {
     }
 }
 
-/// The G2-24 page: one of every request type a page makes. Its title becomes `Net done` once the fetch, XHR,
+/// The page of requests: one of every request type a page makes. Its title becomes `Net done` once the fetch, XHR,
 /// event stream and WebSocket have answered; leaving it sends a beacon.
 const NET_PAGE: &str = "<!doctype html><html><head><meta charset=utf-8><title>Net</title>\
 <link rel=stylesheet href=/net/style.css></head><body><h1>Net</h1><img src=/net/img.png><script src=/net/script.js></script>\
@@ -3359,7 +3359,7 @@ drop.addEventListener('drop', (e) => { e.preventDefault(); const f = e.dataTrans
                 Some(plain(403, "text/plain", b"no cookie"))
             }
         }
-        // One element per kind of effect, for the effect report's golden tests (G2-17).
+        // One element per kind of effect, for the effect report's golden tests.
         "/net/effects" => Some(plain(
             200,
             "text/html; charset=utf-8",
@@ -3525,7 +3525,7 @@ fn html_escape(s: &str) -> String {
         .replace('>', "&gt;")
 }
 
-/// The / G2-04 detector (see the `/detect` route).
+/// The detector (see the `/detect` route).
 const SELECT_PAGE: &str = r#"<label>Fruit <select id=fruit aria-label=Fruit><option>Choose</option>
 <optgroup label="Leaves"><option>Kale</option><option>Kelp</option></optgroup>
 <optgroup label="Fruit"><option disabled>Kiwi gone</option><option>Kiwi</option></optgroup>

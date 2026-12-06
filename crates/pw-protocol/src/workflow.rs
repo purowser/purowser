@@ -614,7 +614,7 @@ fn long_text(v: &Value) -> bool {
 pub struct RunState {
     pub version: u32,
     /// Identifies the run: it can be resumed from where it stopped, never from a step it already went past, so a
-    /// step (a side effect) never runs twice (G2-28).
+    /// step (a side effect) never runs twice.
     #[serde(default)]
     pub run: String,
     /// The step to run next (0-based).

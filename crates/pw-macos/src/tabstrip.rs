@@ -56,7 +56,7 @@ pub enum TabAction {
     CloseOthers(TabId),
     CloseRight(TabId),
     ReopenClosed,
-    /// Give a connected agent its own copy of this (human) tab: same history and sign-ins (G2-20).
+    /// Give a connected agent its own copy of this (human) tab: same history and sign-ins.
     ShareWithAgent(TabId, String),
     /// The pointer came onto a tab (`Some`), or left it or clicked (`None`): the hover card.
     Hover(Option<TabId>),

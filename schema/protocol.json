@@ -1446,12 +1446,12 @@
         },
         {
           "const": "unsupported",
-          "description": "The method or an option isn't available on this platform / mode; `data.capability` names it (G2-05).",
+          "description": "The method or an option isn't available on this platform / mode; `data.capability` names it.",
           "type": "string"
         },
         {
           "const": "forbidden",
-          "description": "The page belongs to someone else and no consent was given (G2-18).",
+          "description": "The page belongs to someone else and no consent was given.",
           "type": "string"
         },
         {
@@ -4436,7 +4436,7 @@
         },
         "run": {
           "default": "",
-          "description": "Identifies the run: it can be resumed from where it stopped, never from a step it already went past, so a\nstep (a side effect) never runs twice (G2-28).",
+          "description": "Identifies the run: it can be resumed from where it stopped, never from a step it already went past, so a\nstep (a side effect) never runs twice.",
           "type": "string"
         },
         "side_effects": {
@@ -6717,7 +6717,7 @@
       }
     },
     "host.health": {
-      "doc": "How the engine host is doing: main-thread stalls (G2-16), memory, uptime.",
+      "doc": "How the engine host is doing: main-thread stalls, memory, uptime.",
       "params": {
         "$ref": "#/$defs/Empty"
       },
@@ -7239,7 +7239,7 @@
       }
     },
     "workflow.mark": {
-      "doc": "Used by the workflow runner: step `step` of run `run` (a side effect) is about to be done. Recorded on disk first, so it never runs twice, even after a crash (G2-28).",
+      "doc": "Used by the workflow runner: step `step` of run `run` (a side effect) is about to be done. Recorded on disk first, so it never runs twice, even after a crash.",
       "params": {
         "$ref": "#/$defs/WorkflowMarkParams"
       },

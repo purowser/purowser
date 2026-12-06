@@ -8,7 +8,7 @@ Concurrency safety. Options considered: state token / none.
 ## Decision
 Every write may carry `expect_state`; stale writes are rejected with the current tree delta
 
-## Refined 2026-11-15 (T2-ACT, PL-007)
+## Refined 2026-11-15 (T2-ACT)
 The token was a hash of the whole semantic tree, boxes included, computed after every action: 10–60 ms per action on
 a 5k-node page, and scrolling changed it. It now counts, as they happen, the changes that matter to an agent's next
 action (an element that can be acted on, a heading or an alert came, went or changed; an attribute change around

@@ -63,7 +63,7 @@ pub trait Visit {
 methods! {
     /// Version and capability negotiation; must be the first call on a connection.
     Hello = "hello" (HelloParams) -> HelloResult;
-    /// How the engine host is doing: main-thread stalls (G2-16), memory, uptime.
+    /// How the engine host is doing: main-thread stalls, memory, uptime.
     HostHealth = "host.health" (Empty) -> HostHealthResult;
     /// Daemon (`purowserd`): a new session (its own profile and headless engine host).
     SessionCreate = "session.create" (SessionCreateParams) -> SessionInfo;
@@ -269,7 +269,7 @@ methods! {
     /// that diverged or failed (that item is handed back, `skipped`).
     WorkflowResume = "workflow.resume" (WorkflowRunRef) -> crate::workflow::BatchStatus;
     /// Used by the workflow runner: step `step` of run `run` (a side effect) is about to be done. Recorded on disk
-    /// first, so it never runs twice, even after a crash (G2-28).
+    /// first, so it never runs twice, even after a crash.
     WorkflowMark = "workflow.mark" (WorkflowMarkParams) -> Empty;
     /// Become (or stop being) the profile's challenge handler: CAPTCHA and 2FA checks found on agents' pages are
     /// handed to it (`challenge.detected` event and access to the page) until it calls `challenge.done`.

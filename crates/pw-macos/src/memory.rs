@@ -341,7 +341,7 @@ pub fn answer(answer: Answer) {
     }
 }
 
-/// Memory guard (PL-004): a single tab may use at most this share of physical memory before it is stopped (25%).
+/// Memory guard: a single tab may use at most this share of physical memory before it is stopped (25%).
 const GUARD_PERCENT: u64 = 25;
 /// The same for a tab being worked on (the one the user looks at, an agent's tab in use), unless the system is
 /// critical (40%): a heavy web app mid-task (a chat app reaches 2.3 GB on its way to a conversation) isn't a

@@ -25,7 +25,7 @@ Signing agents in. Options considered: the user signs in for them / agents get p
 - **Bound to its owner.** The owner is part of the sealed value's associated data. A record whose owner is
   edited in `credentials.json` doesn't open: no record moves to another agent, or from shared to own (skipping the
   grant).
-- **The boundary.** Agents are told apart by their claimed identities (`name:secret`, G2-18). The secrets are files
+- **The boundary.** Agents are told apart by their claimed identities (`name:secret`). The secrets are files
   of the same macOS user (`~/Library/Application Support/Purowser/agents`). So the vaults separate agents that use
   Purowser's protocol; they don't stop a program that runs as the user and reads another agent's secret.
 

@@ -7,9 +7,9 @@ use serde_json::{Map, Value};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ErrorKind {
-    /// The method or an option isn't available on this platform / mode; `data.capability` names it (G2-05).
+    /// The method or an option isn't available on this platform / mode; `data.capability` names it.
     Unsupported,
-    /// The page belongs to someone else and no consent was given (G2-18).
+    /// The page belongs to someone else and no consent was given.
     Forbidden,
     /// The human took over this page; actions resume when they hand it back.
     PausedByUser,
