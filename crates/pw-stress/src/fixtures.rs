@@ -7,13 +7,24 @@ use std::sync::{Arc, Mutex};
 
 pub struct Fixtures {
     port: u16,
+    /// The host of its addresses: `127.0.0.1`, or `[::1]` for one on IPv6 (`start_ipv6`).
+    host: &'static str,
     log: Arc<Mutex<Vec<String>>>,
     net: Arc<Mutex<Vec<String>>>,
 }
 
 impl Fixtures {
     pub fn start() -> Self {
-        let listener = TcpListener::bind("127.0.0.1:0").expect("bind fixture server");
+        Self::start_at("127.0.0.1:0", "127.0.0.1")
+    }
+
+    /// The same pages on this Mac's IPv6 address (`http://[::1]:…`).
+    pub fn start_ipv6() -> Self {
+        Self::start_at("[::1]:0", "[::1]")
+    }
+
+    fn start_at(bind: &str, host: &'static str) -> Self {
+        let listener = TcpListener::bind(bind).expect("bind fixture server");
         let port = listener.local_addr().unwrap().port();
         let log = Arc::new(Mutex::new(Vec::new()));
         let net = Arc::new(Mutex::new(Vec::new()));
@@ -24,7 +35,12 @@ impl Fixtures {
                 std::thread::spawn(move || serve(stream, &log, &net));
             }
         });
-        Self { port, log, net }
+        Self {
+            port,
+            host,
+            log,
+            net,
+        }
     }
 
     /// Requests under `/net` as `METHOD path[ x-test=…][ body=…]` (the server-side truth for network capture tests).
@@ -37,7 +53,7 @@ impl Fixtures {
     }
 
     pub fn url(&self, path: &str) -> String {
-        format!("http://127.0.0.1:{}{path}", self.port)
+        format!("http://{}:{}{path}", self.host, self.port)
     }
 
     /// Paths requested so far (without query strings for favicon noise filtering, see `requests_matching`).

@@ -24036,8 +24036,8 @@ fn it402_the_keyboard_comes_as_in_safari() {
     app.quit();
 }
 
-/// IT-401 (D-47): a page on this Mac's own address (a local development server): the engine goes there past the
-/// proxy, so its requests are read from inside the browser once the page is watched, as a tunnelled site's are.
+/// IT-401 (D-47): a page on this Mac's own address (a local development server; `127.0.0.1`, `localhost`, `[::1]`):
+/// the engine goes there past the proxy, so its requests are read from inside the browser once the page is watched, as a tunnelled site's are.
 #[test]
 #[ignore]
 fn it401_a_local_pages_requests_are_read_from_inside() {
@@ -24049,15 +24049,16 @@ fn it401_a_local_pages_requests_are_read_from_inside() {
     app.wait(None, "finished", 0);
     let mut a = Agent::connect(app.profile());
     a.ok("hello", json!({"protocol": "0.1", "token": "local"}));
-    let pings = || {
+    let fx6 = Fixtures::start_ipv6();
+    let pings = |fx: &Fixtures| {
         fx.net_requests()
             .iter()
             .filter(|l| l.starts_with("GET /net/api/ping"))
             .count()
     };
-    for host in ["127.0.0.1", "localhost"] {
-        let before = pings();
-        let url = fx.url("/page?title=Local").replace("127.0.0.1", host);
+    for (server, host) in [(&fx, "127.0.0.1"), (&fx, "localhost"), (&fx6, "[::1]")] {
+        let before = pings(server);
+        let url = server.url("/page?title=Local").replace("127.0.0.1", host);
         let p = a.ok("page.open", json!({"url": url}))["page"].clone();
         let w = a.ok("net.watch", json!({"page": p}));
         assert_eq!(w["watching"], true, "{w}");
@@ -24100,7 +24101,11 @@ fn it401_a_local_pages_requests_are_read_from_inside() {
             })
             .count();
         assert_eq!(listed, 1, "{host}");
-        assert_eq!(pings() - before, 1, "{host}: the request went out once");
+        assert_eq!(
+            pings(server) - before,
+            1,
+            "{host}: the request went out once"
+        );
     }
     // A replay leaves the captured languages to the loader (which writes the same), and sends a changed one as set.
     a.ok("net.config", json!({"bodies": true}));
