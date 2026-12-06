@@ -5909,7 +5909,13 @@ impl BrowserWindow {
         wv.setHidden(false);
         if !in_stage {
             crate::native_ui::take_for_front(wv, self.stage_front());
-            stage.makeFirstResponder(Some(wv));
+            // A page opened as an address typed in has no keyboard until its first load has finished (or its first
+            // press, if sooner), as in Safari: it gets it then (`agent_focus`). A loaded one has it at once.
+            if agent_focused(wv) {
+                stage.makeFirstResponder(Some(wv));
+            } else {
+                stage.makeFirstResponder(None);
+            }
         }
         // What this window shows around the page: the page reads its window's frame as if it were shown here.
         let (frame, area) = (
@@ -8305,4 +8311,49 @@ pub fn select_tab_number(window: &Shared, n: usize) {
 pub fn select_tab_relative(window: &Shared, offset: isize) {
     let weak = Rc::downgrade(window);
     with(&weak, move |w| w.select_relative(offset));
+}
+
+thread_local! {
+    /// Web views that may hold the keyboard on a stage: their first load has finished (anywhere: a tab of the user's
+    /// lent to an agent was loaded in their window), or an agent's press or key reached them first.
+    static AGENT_FOCUSED: std::cell::RefCell<Vec<objc2::rc::Weak<WKWebView>>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Whether a page may hold the keyboard on a stage (`AGENT_FOCUSED`).
+pub fn agent_focused(wv: &WKWebView) -> bool {
+    AGENT_FOCUSED.with(|f| {
+        f.borrow()
+            .iter()
+            .any(|w| w.load().is_some_and(|v| std::ptr::eq(&*v, wv)))
+    })
+}
+
+/// A page on an agent's stage gets the keyboard: once its first load has finished, as a page opened by an address
+/// typed into Safari does, or at an agent's press or key if that comes first. The window's `focus` comes then. Not
+/// in a window of the user's (watched there, the page keeps out of their keyboard): there it is only noted, so that
+/// on a stage it has the keyboard at once, as a tab a person switches to does.
+pub fn agent_focus(wv: &WKWebView) {
+    if !agent_focused(wv) {
+        AGENT_FOCUSED.with(|f| {
+            let mut f = f.borrow_mut();
+            f.retain(|w| w.load().is_some());
+            f.push(objc2::rc::Weak::from(wv));
+        });
+    }
+    let Some(window) = wv.window() else {
+        return;
+    };
+    if !crate::app::is_agent_stage(window.windowNumber()) {
+        return;
+    }
+    let already = window.firstResponder().is_some_and(|r| {
+        std::ptr::eq(
+            std::ptr::from_ref(&*r).cast::<u8>(),
+            std::ptr::from_ref(wv).cast::<u8>(),
+        )
+    });
+    if !already {
+        window.makeFirstResponder(Some(wv));
+    }
 }

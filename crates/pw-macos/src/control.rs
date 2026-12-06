@@ -11325,7 +11325,7 @@ fn key_window(agent: &AgentId, page: &PageId) -> Rpc<()> {
             .window()
             .ok_or_else(|| RpcError::new(ErrorKind::NotActionable, "page is not in a window"))?;
         if crate::app::is_agent_stage(window.windowNumber()) {
-            window.makeFirstResponder(Some(wv));
+            crate::window::agent_focus(wv);
             return Ok(());
         }
         if crate::app::watched_locked(&window, wv) {

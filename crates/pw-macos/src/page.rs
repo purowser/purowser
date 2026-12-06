@@ -688,7 +688,11 @@ define_class!(
         }
 
         #[unsafe(method(webView:didFinishNavigation:))]
-        fn did_finish(&self, _wv: &WKWebView, _nav: Option<&WKNavigation>) {
+        fn did_finish(&self, wv: &WKWebView, _nav: Option<&WKNavigation>) {
+            // An agent's page gets the keyboard once its load has finished, as a page opened by an address typed into
+            // Safari does: not at its first script, and with no click needed (later, out of this callback).
+            let view = wv.retain();
+            crate::window::defer(move || crate::window::agent_focus(&view));
             (self.ivars().sink)(PageEvent::Finished);
         }
 

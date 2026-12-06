@@ -39,9 +39,12 @@ user's screen, keyboard or pointer.**
 - **Safari's HTTP loader.** WebKit gives the system's newer loader to Safari by name, and to another app that asks
   with a default. We ask exactly when Safari gets it (the system's own switch says), so the preface and the header
   order are Safari's where Safari's are the newer loader's, and the older one's where Safari keeps that.
-- **The keyboard.** Each parked page has a stage window of its own, where it holds the keyboard; and the page is
+- **The keyboard.** Each parked page has a stage window of its own, where it can hold the keyboard; and the page is
   told (by WebKit's entry for a view about to move to another window) that its window is one that answers "I am the
-  front window". So every agent's page is focused and active at once, each as in a window of its own. The stage
+  front window". So every agent's page is active at once, each as in a window of its own. A page an agent opens is
+  as one opened by an address typed into Safari: without the keyboard at its first script (`document.hasFocus()`
+  false), then its window's `focus` once its load has finished, with no click (measured in Safari: 0.1 to 1.1 s after
+  the page started, no press near it), or at the agent's first press or key if that comes sooner. The stage
   itself never claims to be the front window: for a password field focused in a front window WebKit turns on the
   system's secure keyboard entry, which would stay on, for every app, while an agent's sign-in page sat in the
   background. Asked of the real window, that never happens.

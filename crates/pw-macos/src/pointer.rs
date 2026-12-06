@@ -220,6 +220,9 @@ pub fn step(
                 let _: () = msg_send![wv, mouseDragged: &*ev];
             }
             Step::Down(_) => {
+                // A press into an agent's page before its load has finished gives it the keyboard, as a person's
+                // click does.
+                crate::window::agent_focus(wv);
                 let _: () = msg_send![wv, mouseDown: &*ev];
             }
             Step::Up(_) => {

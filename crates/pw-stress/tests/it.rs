@@ -6173,9 +6173,10 @@ fn seen_as_a_person(a: &mut Agent, mode: &str, p: &Value, opened_by_agent: bool)
         );
     }
 
-    // The keyboard: the page has it, in a tab nobody looks at.
+    // The keyboard: a page opened as an address typed in has none at its first script and has it once loaded, as in
+    // Safari, through every event, in a tab nobody looks at.
     if opened_by_agent {
-        assert_eq!(seen["early"]["hasFocus"], true, "from the first script on");
+        assert_eq!(seen["early"]["hasFocus"], false, "none at the first script");
     }
     assert!(
         log.iter().all(|e| e["hasFocus"] == true),
