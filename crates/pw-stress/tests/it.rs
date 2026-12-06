@@ -22866,6 +22866,7 @@ fn it396_requests_after_the_load() {
     let list = a.ok("net.list", json!({"page": p, "url": "/api/search?q=two"}));
     assert_eq!(list["watching"], json!([p]), "{list}");
     let found = &list["exchanges"][0];
+    assert!(found.is_object(), "q=two not listed: {list}");
     let full = a.ok("net.get", json!({"id": found["id"]}));
     assert!(full.to_string().contains("found two"), "{full}");
     assert_eq!(found["rule"], "inspector", "{found}");
@@ -22881,8 +22882,12 @@ fn it396_requests_after_the_load() {
             .into(),
     });
     until_page(&mut a, &p, "https://other.test/app", "app");
-    let four =
-        a.ok("net.list", json!({"page": p, "url": "/api/search?q=four"}))["exchanges"][0].clone();
+    let listed = a.ok("net.list", json!({"page": p, "url": "/api/search?q=four"}));
+    let four = listed["exchanges"][0].clone();
+    assert!(
+        four.is_object(),
+        "q=four (sent as the page left) not listed: {listed}"
+    );
     let full = a.ok("net.get", json!({"id": four["id"]}));
     assert!(full.to_string().contains("found four"), "{four} {full}");
     a.ok(
