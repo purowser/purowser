@@ -1459,6 +1459,11 @@ fn tunnels_outlive_upstreams_that_close_after_each_response() {
         tokio::spawn(conn);
         let mut out = vec![];
         for p in ["/one", "/two", "/three"] {
+            // The connection takes the next request once it has finished with the last one.
+            tokio::time::timeout(Duration::from_secs(5), send.ready())
+                .await
+                .unwrap_or_else(|_| panic!("{p}: the kept tunnel never got ready"))
+                .unwrap();
             let req = Request::builder()
                 .uri(p)
                 .header("host", "closing.test")
