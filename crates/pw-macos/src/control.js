@@ -1228,6 +1228,26 @@ if (!globalThis.__pw) {
     }
     return { ref: from.ref, x: from.x, y: from.y, tx, ty, pointer: !system, system };
   };
+  // The pointer's way from one element to another inside the same box (a message and its own buttons, shown only
+  // while the message is under the pointer): the points of it that fall outside that box are left out, so the
+  // pointer crosses a gap in one step, as a hand that knows the way does, and what the box shows stays shown.
+  // `keep: null`: nothing to leave out (the two share no box but the page's).
+  const gapless = ({ from, points }) => {
+    const end = points[points.length - 1];
+    const a = document.elementFromPoint(from[0], from[1]);
+    const b = document.elementFromPoint(end[0], end[1]);
+    if (!a || !b) return { keep: null };
+    let box = a;
+    while (box && !box.contains(b)) box = box.parentElement;
+    if (!box || box === document.body || box === document.documentElement) return { keep: null };
+    return {
+      keep: points.map(([x, y], i) => {
+        if (i === points.length - 1) return true;
+        const at = document.elementFromPoint(x, y);
+        return !!at && box.contains(at);
+      }),
+    };
+  };
   let dragSeen = null;
   const dragTold = () => ({ started: !!(dragSeen && dragSeen.started), refused: !!(dragSeen && dragSeen.refused) });
 
@@ -2541,5 +2561,5 @@ if (!globalThis.__pw) {
     }, true);
   };
 
-  globalThis.__pw = { frameBox, frameHost, frameSelf, pointerSeen, refsFrom, contentSince, uploadPlan, setFiles, heldFiles, extract, noteTarget, noteRefs, drag, hasText, activityMark, activitySince, quietness, describe, sendsVia, stepFacts, exists, markdown, links, keyCounts, view, locate, locateMarked, focusPopsUp, hover, pointerOver, under, dragPlan, dragTold, wheelPlan, wheelLeft, wheelFinish, selectPlan, selectedIs, fill, read, state, focused, selectContents, scroll, scrollMark, focus, checkedOf, select, imageOf, fileOf, pasteFile, readiness, challenge, record };
+  globalThis.__pw = { frameBox, frameHost, frameSelf, pointerSeen, refsFrom, contentSince, uploadPlan, setFiles, heldFiles, extract, noteTarget, noteRefs, drag, hasText, activityMark, activitySince, quietness, describe, sendsVia, stepFacts, exists, markdown, links, keyCounts, view, locate, locateMarked, focusPopsUp, hover, pointerOver, under, dragPlan, dragTold, gapless, wheelPlan, wheelLeft, wheelFinish, selectPlan, selectedIs, fill, read, state, focused, selectContents, scroll, scrollMark, focus, checkedOf, select, imageOf, fileOf, pasteFile, readiness, challenge, record };
 }

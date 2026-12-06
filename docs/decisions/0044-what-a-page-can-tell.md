@@ -51,8 +51,9 @@ user's screen, keyboard or pointer.**
   (the same names, values and order as Safari's navigation); the user agent is the pages'. A request shaped as a
   page's own (a replay) keeps its headers, spelled as written (a captured request's names, which the proxy's own
   map keeps only in lower case), set in one order found to leave as the engine's own fetch, XHR, fetch post, fetch
-  with credentials, form submission and navigation do; its `Accept-Language` is left to the loader, as the engine
-  leaves it. The loader writes
+  with credentials, form submission and navigation do. `Accept-Language` is left to the loader, as the engine leaves
+  it, for a replay and a bare request alike (one set by hand lands elsewhere and moves others with it; a bare
+  request used to get the pages' value set by hand once a page had been read). The loader writes
   `Priority` from the urgency it names. The app's transport
   security setting allows arbitrary loads for the whole app (a browser loads what it is given), which is also what
   gives this client the hello the pages have.
@@ -75,6 +76,9 @@ user's screen, keyboard or pointer.**
   a person's drag events and no `mouseup` while it lasts; once the page has taken the drop, the release reaches
   it where it was let go (`pointerup`, `mouseup`, no click), as Safari often hands it on. Its data leaves the
   system's shared drag pasteboard at once for one of its own, and it never starts while the user's button is down.
+- **The way within a box.** The pointer's way from an element to another in the same box (a message and its own
+  buttons, shown only while the message is under the pointer) leaves out the points that fall outside the box: it
+  crosses a gap in one step, as a hand that knows the way does, and what the box shows stays shown.
 - **Into view.** A target that lies whole and uncovered in the viewport, and that the boxes it is in show, is acted
   on where it is (the page was scrolled to centre every target, seen or not). One out of sight comes in by the
   wheel, in steps, over what has to scroll: the page until the box the target is in shows, then that box, up and

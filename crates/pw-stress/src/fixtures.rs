@@ -1346,6 +1346,21 @@ fn serve(stream: TcpStream, log: &Mutex<Vec<String>>, net: &Mutex<Vec<String>>) 
         // IT-398: a pop-up list whose options share their first letter, with a group and a disabled option; every
         // event it and the page get, in `window.__ev`.
         "/select" => (200, page("Lists", SELECT_PAGE)),
+        // IT-368: a row whose button shows only while the row is under the pointer, 300 px away from its text; every
+        // time the pointer leaves the row is counted.
+        "/hover-gap" => (
+            200,
+            page(
+                "Rows",
+                r#"<style>.row { position: relative; width: 200px; margin: 40px; padding: 8px; background: #eee; }
+                   .row .tools { display: none; position: absolute; left: 520px; top: 4px; }
+                   .row:hover .tools { display: block; }</style>
+                   <div class=row id=row><span id=text>A row</span><div class=tools><button id=act aria-label="Act">Act</button></div></div>
+                   <p id=out>idle</p>
+                   <script>window.left = 0; document.getElementById('row').addEventListener('mouseleave', () => left++);
+                   document.getElementById('act').addEventListener('click', (e) => { document.getElementById('out').textContent = 'acted:' + e.isTrusted + ':' + left; });</script>"#,
+            ),
+        ),
         // IT-399: HTML5 drags (a draggable element with four kinds of data, a link, a picture, selected words) onto a
         // drop zone that keeps what it got; every event in `window.__ev`.
         "/dnd" => (200, page("Drags", DND_PAGE)),

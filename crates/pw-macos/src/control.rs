@@ -11456,7 +11456,21 @@ fn point_at(agent: &AgentId, page: &PageId, x: f64, y: f64, held: bool) -> Rpc<(
     if (from.0 - x).hypot(from.1 - y) < 0.5 {
         return Ok(());
     }
-    let points = crate::pointer::path(from, (x, y), &pace, crate::pointer::vary() * 2.0 - 1.0);
+    let mut points = crate::pointer::path(from, (x, y), &pace, crate::pointer::vary() * 2.0 - 1.0);
+    // Within one box (a message and its own buttons): no point of the way outside it (`gapless`).
+    if !held && points.len() > 1 && ACT_FRAME.with(|f| f.get()).is_none() {
+        #[derive(serde::Deserialize)]
+        struct Keep {
+            keep: Option<Vec<bool>>,
+        }
+        let arg = json!({ "from": [from.0, from.1], "points": points.iter().map(|p| [p.0, p.1]).collect::<Vec<_>>() });
+        if let Ok(Keep { keep: Some(keep) }) = helper::<Keep>(agent, page, "gapless", arg)
+            && keep.len() == points.len()
+        {
+            let mut k = keep.into_iter();
+            points.retain(|_| k.next().unwrap_or(true));
+        }
+    }
     let last = points.len().saturating_sub(1);
     for (i, (px, py)) in points.into_iter().enumerate() {
         pointer_step(

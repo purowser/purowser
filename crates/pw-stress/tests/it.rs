@@ -5610,16 +5610,28 @@ fn it368_text_is_found_and_hovered() {
         "button \"React\"",
     );
     tool("click", json!({"page": page, "ref": react}));
-    let heart = ref_of(
-        &tool("view", json!({"page": page, "find": "Heart"})),
-        "button \"Heart\"",
-    );
+    // The picker renders on the click's next turns: looked for a moment.
+    let mut picker = tool("view", json!({"page": page, "find": "Heart"}));
+    let t = Instant::now();
+    while !picker.contains("button \"Heart\"") && t.elapsed() < Duration::from_secs(3) {
+        std::thread::sleep(Duration::from_millis(150));
+        picker = tool("view", json!({"page": page, "find": "Heart"}));
+    }
+    let heart = ref_of(&picker, "button \"Heart\"");
     tool("click", json!({"page": page, "ref": heart}));
     let read = tool("read", json!({"page": page, "format": "text"}));
     assert!(
         read.contains("Heart on: zqxwv kettle"),
         "on that message: {read}"
     );
+    // A row's button 300 px from its text: the pointer's way to it stays on the row, crossing the gap in one step,
+    // so the row never loses the pointer and its button stays shown.
+    let opened = tool("open_page", json!({"url": fx.url("/hover-gap")}));
+    let rows = opened.split_whitespace().nth(1).unwrap().to_string();
+    tool("hover", json!({"page": rows, "selector": "#text"}));
+    tool("click", json!({"page": rows, "selector": "#act"}));
+    let out = tool("read", json!({"page": rows, "format": "text"}));
+    assert!(out.contains("acted:true:0"), "{out}");
     app.quit();
 }
 

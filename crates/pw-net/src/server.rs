@@ -999,8 +999,13 @@ pub(crate) async fn send(
             builder = builder.header(h.name.as_str(), h.value.as_str());
         }
     }
-    // Like the session's pages: some APIs refuse requests without a browser's User-Agent (crates.io).
+    // Like the session's pages: some APIs refuse requests without a browser's User-Agent (crates.io). The host's
+    // client writes `Accept-Language` itself, in the place the engine's requests have it (one set by hand goes
+    // elsewhere, and moves others with it).
     for name in ["user-agent", "accept-language"] {
+        if name == "accept-language" && s.platform_client {
+            continue;
+        }
         if !headers.iter().any(|h| h.name.eq_ignore_ascii_case(name))
             && let Some(v) = s.store.latest_header(name)
         {
