@@ -3472,6 +3472,43 @@ fn is_document_went(e: &RpcError) -> bool {
     e.data.detail.get("reason").and_then(Value::as_str) == Some("navigated")
 }
 
+/// Helper questions that only read the page: asked again of a new document that came while they were asked.
+const READ_ONLY_OPS: [&str; 33] = [
+    "locate",
+    "locateMarked",
+    "selectedIs",
+    "keyCounts",
+    "focused",
+    "keysMayOverlap",
+    "view",
+    "read",
+    "state",
+    "exists",
+    "hasText",
+    "describe",
+    "markdown",
+    "links",
+    "under",
+    "pointerOver",
+    "pointerSeen",
+    "frameBox",
+    "frameHost",
+    "frameSelf",
+    "selectPlan",
+    "readiness",
+    "quietness",
+    "activitySince",
+    "contentSince",
+    "extract",
+    "checkedOf",
+    "sendsVia",
+    "stepFacts",
+    "challenge",
+    "heldFiles",
+    "focusPopsUp",
+    "dragTold",
+];
+
 /// How long a call may still answer once its page has committed a new document.
 const WENT_GRACE: Duration = Duration::from_millis(300);
 
@@ -5125,9 +5162,10 @@ fn helper_call<T: DeserializeOwned + Send + 'static>(
             left,
         )
     };
-    // A document that went under the call: asked once more, of the one that came.
+    // A document that went under the call: a question that only reads is asked once more, of the one that came; one
+    // that changes the page (fill, select, scroll, files) is not done in a document the agent never saw.
     let text = match ask(timeout) {
-        Err(e) if is_document_went(&e) => ask(deadline
+        Err(e) if is_document_went(&e) && READ_ONLY_OPS.contains(&op) => ask(deadline
             .saturating_duration_since(Instant::now())
             .max(MIN_CALL))?,
         other => other?,
