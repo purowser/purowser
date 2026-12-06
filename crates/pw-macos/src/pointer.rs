@@ -314,6 +314,9 @@ pub struct Pace {
     pub key_dwell: (Duration, Duration),
     /// From one key going down to the next going down.
     pub key_gap: (Duration, Duration),
+    /// Whether a key held longer than the way to the next may still be down when the next goes down (two at most),
+    /// as under a quick hand: holds as long as a person's without typing slower.
+    pub rollover: bool,
     /// Between two wheel steps.
     pub wheel_gap: Duration,
     /// From the press that opens a list's menu to the pick: a hand going down the menu to its item.
@@ -331,6 +334,7 @@ impl Pace {
         hold: (Duration::ZERO, Duration::ZERO),
         key_dwell: (Duration::ZERO, Duration::ZERO),
         key_gap: (Duration::ZERO, Duration::ZERO),
+        rollover: false,
         wheel_gap: Duration::ZERO,
         menu: (Duration::ZERO, Duration::ZERO),
     };
@@ -341,8 +345,11 @@ impl Pace {
         move_gap: Duration::from_millis(7),
         aim: (Duration::from_millis(12), Duration::from_millis(30)),
         hold: (Duration::from_millis(40), Duration::from_millis(68)),
-        key_dwell: (Duration::from_millis(32), Duration::from_millis(55)),
+        // As long as a person's in Safari (median 80 to 100 ms, from 40 to 180): longer than the way to the next
+        // key at this pace, so the keys overlap (`rollover`) rather than slow down.
+        key_dwell: (Duration::from_millis(55), Duration::from_millis(115)),
         key_gap: (Duration::from_millis(62), Duration::from_millis(98)),
+        rollover: true,
         wheel_gap: Duration::from_millis(9),
         menu: (Duration::from_millis(320), Duration::from_millis(560)),
     };
@@ -355,6 +362,7 @@ impl Pace {
         hold: (Duration::from_millis(70), Duration::from_millis(150)),
         key_dwell: (Duration::from_millis(60), Duration::from_millis(120)),
         key_gap: (Duration::from_millis(70), Duration::from_millis(210)),
+        rollover: false,
         wheel_gap: Duration::from_millis(14),
         menu: (Duration::from_millis(700), Duration::from_millis(1600)),
     };

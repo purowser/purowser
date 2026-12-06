@@ -1336,6 +1336,13 @@ if (!globalThis.__pw) {
     const el = activeElement();
     return { ref: el && el !== document.body ? refOf(el) : 0 };
   };
+  // Whether keys typed into the focused field may overlap (the next going down before the last comes up, as under a
+  // quick hand): not into a field that takes a character or few (a code's boxes move on as a key comes up).
+  const keysMayOverlap = () => {
+    const el = activeElement();
+    const max = el && typeof el.maxLength === 'number' ? el.maxLength : -1;
+    return { may: !(max > 0 && max <= 4) };
+  };
 
   // Selects all of the focused field's content, so the next key replaces it. `empty`: nothing to delete.
   const selectContents = () => {
@@ -2603,5 +2610,5 @@ if (!globalThis.__pw) {
     }, true);
   };
 
-  globalThis.__pw = { frameBox, frameHost, frameSelf, pointerSeen, refsFrom, contentSince, uploadPlan, setFiles, heldFiles, extract, noteTarget, noteRefs, drag, hasText, activityMark, activitySince, quietness, describe, sendsVia, stepFacts, exists, markdown, links, keyCounts, view, locate, locateMarked, focusPopsUp, hover, pointerOver, under, dragPlan, dragTold, gapless, wheelPlan, wheelLeft, wheelFinish, selectPlan, listPick, selectedIs, fill, read, state, focused, selectContents, scroll, scrollMark, focus, checkedOf, select, imageOf, fileOf, pasteFile, readiness, challenge, record };
+  globalThis.__pw = { frameBox, frameHost, frameSelf, pointerSeen, refsFrom, contentSince, uploadPlan, setFiles, heldFiles, extract, noteTarget, noteRefs, drag, hasText, activityMark, activitySince, quietness, describe, sendsVia, stepFacts, exists, markdown, links, keyCounts, view, locate, locateMarked, focusPopsUp, hover, pointerOver, under, dragPlan, dragTold, gapless, wheelPlan, wheelLeft, wheelFinish, selectPlan, listPick, selectedIs, fill, read, state, focused, keysMayOverlap, selectContents, scroll, scrollMark, focus, checkedOf, select, imageOf, fileOf, pasteFile, readiness, challenge, record };
 }

@@ -1027,7 +1027,27 @@ fn serve(stream: TcpStream, log: &Mutex<Vec<String>>, net: &Mutex<Vec<String>>) 
             page(
                 "Focus",
                 r#"<script>window.__early = document.hasFocus();</script>
-                   <button id=open onclick="window.open('/focus?opened=1')">open</button>"#,
+                   <button id=open onclick="window.open('/focus?opened=1')">open</button>
+                   <a id=same href="/focus?same=1">same tab</a>"#,
+            ),
+        ),
+        // Keys as a page hears them: a text field that logs each key's down and up, and a code's four boxes that move
+        // on as a key comes up (IT-404).
+        "/rollover" => (
+            200,
+            page(
+                "Keys",
+                r#"<input id=text aria-label=Text>
+                   <p><input id=c1 maxlength=1 aria-label="Digit 1"><input id=c2 maxlength=1 aria-label="Digit 2">
+                   <input id=c3 maxlength=1 aria-label="Digit 3"><input id=c4 maxlength=1 aria-label="Digit 4"></p>
+                   <script>
+                     window.__keys = [];
+                     const t = document.getElementById('text');
+                     for (const type of ['keydown', 'keyup']) t.addEventListener(type, (e) => __keys.push([type, e.code, performance.now()]));
+                     for (const i of [1, 2, 3]) document.getElementById('c' + i).addEventListener('keyup', (e) => {
+                       if (e.target.value.length === 1) document.getElementById('c' + (i + 1)).focus();
+                     });
+                   </script>"#,
             ),
         ),
         "/opened" => (

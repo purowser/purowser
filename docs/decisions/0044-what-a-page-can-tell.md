@@ -71,8 +71,12 @@ user's screen, keyboard or pointer.**
 - **The pointer** (`pointer.rs`). Each page has one. It travels to a target on a slightly bowed path of moves, the page
   sees it come, and `:hover` applies. It rests there a moment, then presses: a few pixels off the middle of its target,
   another point each time (the exact middle where the place of a press is its meaning: a slider, a picture, a canvas, a
-  field that holds text), holding the button for a moment and reporting it down. A key rests down for a moment, with
-  its modifier keys going down before and coming up after (a capital letter is Shift, the letter, Shift). A scroll by a
+  field that holds text), holding the button for a moment and reporting it down. A key rests down as long as a
+  person's in Safari (at `quick`, 55 to 115 ms; a person's median was 80 to 100), with its modifier keys going down
+  before and coming up after (a capital letter is Shift, the letter, Shift). At `quick` a key held longer than the
+  way to the next is still down when the next goes down, as under a quick hand (two at most; not the same key twice,
+  a key that does something, a modifier, inserted text, or into a field that takes a few characters, where a code's
+  boxes move on as a key comes up): holds as long as a person's without typing slower. A scroll by a
   distance is a run of wheel steps over the page or over the list it is meant for, shaped as two fingers on a
   trackpad make them: a pixel or two, a fast rise, a long coast down to a pixel a step, now and then a pixel
   sideways, and no step faster than a quick flick's (a long scroll takes more steps). `act.hover`, `act.scroll` and

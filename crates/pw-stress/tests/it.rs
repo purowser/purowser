@@ -24002,6 +24002,32 @@ fn it402_the_keyboard_comes_as_in_safari() {
         );
         std::thread::sleep(Duration::from_millis(20));
     }
+    // A link followed in the same tab: the page keeps the keyboard, from its next document's first script on.
+    a.ok(
+        "act.click",
+        json!({"page": p, "target": {"selector": "#same"}}),
+    );
+    let start = Instant::now();
+    while !eval(&mut app, &p, "location.search").contains("same=1") {
+        assert!(
+            start.elapsed() < Duration::from_secs(5),
+            "the link is followed"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let start = Instant::now();
+    while eval(&mut app, &p, "String(window.__early)") == "undefined" {
+        assert!(
+            start.elapsed() < Duration::from_secs(5),
+            "the next document runs"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(
+        eval(&mut app, &p, "String(window.__early)"),
+        "true",
+        "a link followed keeps the keyboard"
+    );
     a.ok(
         "act.click",
         json!({"page": p, "target": {"selector": "#open"}}),
@@ -24033,6 +24059,78 @@ fn it402_the_keyboard_comes_as_in_safari() {
         "true",
         "a tab a page opens has it from its start"
     );
+    app.quit();
+}
+
+/// IT-404 (D-44): keys as a quick hand types them. Each key is held as long as a person's (median 80 to 100 ms in
+/// Safari) without typing slower: a key held longer than the way to the next is still down when the next goes down
+/// (two at most), and the text comes out exact. Into a code's boxes that move on as a key comes up, no key overlaps
+/// and no digit is lost.
+#[test]
+#[ignore]
+fn it404_keys_roll_over_as_under_a_quick_hand() {
+    use serde_json::json;
+    let fx = Fixtures::start();
+    let mut app = App::launch(&["--control", &fx.url("/page?title=Human")]);
+    app.wait(None, "finished", 0);
+    let mut a = Agent::connect(app.profile());
+    a.ok("hello", json!({"protocol": "0.1", "token": "keys"}));
+    let p = a.ok("page.open", json!({"url": fx.url("/rollover")}))["page"].clone();
+    let eval = |app: &mut App, js: &str| -> String {
+        app.call(Command::Eval {
+            tab: Some(page_tab(&p)),
+            js: js.into(),
+        })
+        .as_str()
+        .unwrap_or_default()
+        .to_string()
+    };
+    let text = "the quick brown fox jumps over a lazy dog";
+    let started = Instant::now();
+    a.ok(
+        "act.type",
+        json!({"page": p, "target": {"selector": "#text"}, "text": text}),
+    );
+    let took = started.elapsed();
+    assert_eq!(
+        eval(&mut app, "document.getElementById('text').value"),
+        text
+    );
+    let keys: Vec<(String, String, f64)> =
+        serde_json::from_str(&eval(&mut app, "JSON.stringify(__keys)")).unwrap();
+    let (mut holds, mut overlaps, mut most) = (Vec::new(), 0, 0);
+    let mut down: Vec<(String, f64)> = Vec::new();
+    for (kind, code, t) in &keys {
+        if kind == "keydown" {
+            if !down.is_empty() {
+                overlaps += 1;
+            }
+            down.push((code.clone(), *t));
+            most = most.max(down.len());
+        } else if let Some(i) = down.iter().position(|(c, _)| c == code) {
+            holds.push(t - down.remove(i).1);
+        }
+    }
+    holds.sort_by(f64::total_cmp);
+    let median = holds[holds.len() / 2];
+    eprintln!(
+        "IT-404: {} keys in {took:?}, hold median {median:.0} ms, {overlaps} went down before the last came up",
+        holds.len()
+    );
+    assert_eq!(holds.len(), text.len(), "every key down and up: {keys:?}");
+    assert!((60.0..=110.0).contains(&median), "hold median {median}");
+    assert!(overlaps > 0, "no key rolled over: {keys:?}");
+    assert!(most <= 2, "{most} keys down at once");
+    // A code's boxes: each digit in its box.
+    a.ok(
+        "act.type",
+        json!({"page": p, "target": {"selector": "#c1"}, "text": "4821"}),
+    );
+    let code = eval(
+        &mut app,
+        "[1, 2, 3, 4].map((i) => document.getElementById('c' + i).value).join('')",
+    );
+    assert_eq!(code, "4821");
     app.quit();
 }
 

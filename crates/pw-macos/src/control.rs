@@ -11489,77 +11489,165 @@ fn type_strokes(
             }
             Ok(())
         };
-    let count = strokes.len();
-    for (i, stroke) in strokes.into_iter().enumerate() {
-        let is_key = matches!(stroke, crate::keys::Stroke::Key(_));
-        let pace = crate::pointer::pace();
-        let wants = match &stroke {
-            crate::keys::Stroke::Key(k) => crate::keys::modifiers_of(k.flags),
-            crate::keys::Stroke::Insert(_) => objc2_app_kit::NSEventModifierFlags::empty(),
-        };
-        modifiers(agent, &mut held, wants)?;
-        if let Ok(now) = counts(agent) {
-            seen = now;
-        }
-        let sent = Instant::now();
-        input_now();
-        // Down, the moment a finger rests on the key, up.
-        for half in [crate::keys::Half::Down, crate::keys::Half::Up] {
-            if half == crate::keys::Half::Up {
-                if !is_key {
-                    break;
+    // A key held longer than the way to the next stays down while the next goes down (`Pace::rollover`), for keys
+    // that a hand rolls over: plain characters, each a different key, into a field that takes more than a few.
+    let may_overlap = crate::pointer::pace().rollover
+        && helper::<MayOverlap>(agent, page, "keysMayOverlap", Value::Null).is_ok_and(|m| m.may);
+    #[derive(serde::Deserialize)]
+    struct MayOverlap {
+        may: bool,
+    }
+    let rolls = |k: &crate::keys::Key| {
+        k.flags.is_empty()
+            && k.chars.chars().count() == 1
+            && k.chars.chars().all(|c| !c.is_control())
+    };
+    // Waits until the page has handled a stroke's half: a key's `keydown` (its text goes in then) or `keyup`, an
+    // inserted text's `input`. WebKit queues key events, and out-of-order keys scramble text. `Some(true)`: a
+    // dialog opened (the typing ends); `Some(false)`: a new document (nothing more to wait for).
+    let acked = |agent: &AgentId, seen: &mut Counts, what: u8| -> Option<bool> {
+        let deadline = Instant::now() + KEY_ACK;
+        loop {
+            match counts(agent) {
+                Err(e) if is_dialog(&e) => return Some(true),
+                Err(_) => return Some(false),
+                Ok(now) => {
+                    let handled = match what {
+                        0 => now.keydown > seen.keydown,
+                        1 => now.keyup > seen.keyup,
+                        _ => now.input > seen.input,
+                    };
+                    // Counters going back means a new document.
+                    let reset = now.keyup < seen.keyup
+                        || now.input < seen.input
+                        || now.keydown < seen.keydown;
+                    if handled || reset || Instant::now() > deadline {
+                        *seen = now;
+                        return None;
+                    }
                 }
-                std::thread::sleep(crate::pointer::between(pace.key_dwell));
             }
+            std::thread::sleep(Duration::from_millis(3));
+        }
+    };
+    let send =
+        |agent: &AgentId, stroke: &crate::keys::Stroke, half: crate::keys::Half| -> Rpc<()> {
             let (a, pg, stroke) = (agent.clone(), page.clone(), stroke.clone());
             on_main(move |_| {
                 let page = live_page(&a, &pg)?;
                 crate::keys::send(page.0.webview(), &stroke, half)
                     .map_err(|e| RpcError::new(ErrorKind::EngineCrashed, e))
-            })?;
+            })
+        };
+    // The key still down: its stroke, and when it comes up.
+    let mut down: Option<(crate::keys::Stroke, Instant)> = None;
+    // Lets the key still down come up (at its time), and waits for the page to hear it.
+    let lift = |agent: &AgentId,
+                down: &mut Option<(crate::keys::Stroke, Instant)>,
+                seen: &mut Counts|
+     -> Rpc<Option<bool>> {
+        let Some((stroke, at)) = down.take() else {
+            return Ok(None);
+        };
+        if let Some(rest) = at.checked_duration_since(Instant::now()) {
+            std::thread::sleep(rest);
         }
-        // Wait until the page has handled this stroke (its keyup, or the input of inserted text) before the next:
-        // WebKit queues key events, and out-of-order keys scramble text.
-        let deadline = Instant::now() + KEY_ACK;
-        loop {
-            match counts(agent) {
-                // A key that opened a dialog (Enter on a form with `confirm`) ends the typing; it's in the effects.
-                Err(e) if is_dialog(&e) => {
-                    let _ = modifiers(
-                        agent,
-                        &mut held,
-                        objc2_app_kit::NSEventModifierFlags::empty(),
-                    );
-                    return Ok((resolved, true));
-                }
-                // The key navigated (Enter submitted a form): a new document, nothing more to wait for here.
-                Err(_) => break,
-                Ok(now) => {
-                    let handled = if is_key {
-                        now.keyup > seen.keyup
-                    } else {
-                        now.input > seen.input
-                    };
-                    // Counters going back means a new document.
-                    let reset = now.keyup < seen.keyup || now.input < seen.input;
-                    if handled || reset || Instant::now() > deadline {
-                        seen = now;
-                        break;
-                    }
-                }
+        input_now();
+        send(agent, &stroke, crate::keys::Half::Up)?;
+        Ok(acked(agent, seen, 1))
+    };
+    let mut next_at = Instant::now();
+    let mut last_key: Option<u16> = None;
+    let count = strokes.len();
+    for (i, stroke) in strokes.into_iter().enumerate() {
+        let key = match &stroke {
+            crate::keys::Stroke::Key(k) => Some(k.clone()),
+            crate::keys::Stroke::Insert(_) => None,
+        };
+        let pace = crate::pointer::pace();
+        let wants = key
+            .as_ref()
+            .map_or(objc2_app_kit::NSEventModifierFlags::empty(), |k| {
+                crate::keys::modifiers_of(k.flags)
+            });
+        // The key still down comes up first unless both roll: a modifier, a key that does something (Enter, Tab,
+        // Backspace), the same key again, inserted text.
+        let overlaps = may_overlap
+            && down.is_some()
+            && key
+                .as_ref()
+                .is_some_and(|k| rolls(k) && last_key != Some(k.code));
+        if (!overlaps || down.as_ref().is_some_and(|(_, at)| *at <= next_at))
+            && lift(agent, &mut down, &mut seen)? == Some(true)
+        {
+            let _ = modifiers(
+                agent,
+                &mut held,
+                objc2_app_kit::NSEventModifierFlags::empty(),
+            );
+            return Ok((resolved, true));
+        }
+        modifiers(agent, &mut held, wants)?;
+        // The next key no sooner than a hand gets to it.
+        if let Some(rest) = next_at.checked_duration_since(Instant::now()) {
+            std::thread::sleep(rest);
+        }
+        if let Ok(now) = counts(agent) {
+            seen = now;
+        }
+        let sent = Instant::now();
+        input_now();
+        send(agent, &stroke, crate::keys::Half::Down)?;
+        match acked(agent, &mut seen, if key.is_some() { 0 } else { 2 }) {
+            Some(true) => {
+                let _ = modifiers(
+                    agent,
+                    &mut held,
+                    objc2_app_kit::NSEventModifierFlags::empty(),
+                );
+                return Ok((resolved, true));
             }
-            std::thread::sleep(Duration::from_millis(5));
+            // The key navigated (Enter submitted a form): a new document; its key still comes up.
+            Some(false) => {}
+            None => {}
+        }
+        // The key that was still down comes up now, at its time (before the next goes down: two at most).
+        if lift(agent, &mut down, &mut seen)? == Some(true) {
+            let _ = modifiers(
+                agent,
+                &mut held,
+                objc2_app_kit::NSEventModifierFlags::empty(),
+            );
+            return Ok((resolved, true));
+        }
+        last_key = key.as_ref().map(|k| k.code);
+        next_at = sent + crate::pointer::between(pace.key_gap);
+        if key.is_some() {
+            // A key that can't roll into the next comes up before the way to the next is over.
+            let mut hold = crate::pointer::between(pace.key_dwell);
+            if !(may_overlap && key.as_ref().is_some_and(&rolls)) {
+                hold = hold.min(
+                    next_at
+                        .saturating_duration_since(sent)
+                        .saturating_sub(Duration::from_millis(8)),
+                );
+            }
+            down = Some((stroke, sent + hold));
         }
         if i + 1 == count {
+            if lift(agent, &mut down, &mut seen)? == Some(true) {
+                let _ = modifiers(
+                    agent,
+                    &mut held,
+                    objc2_app_kit::NSEventModifierFlags::empty(),
+                );
+                return Ok((resolved, true));
+            }
             modifiers(
                 agent,
                 &mut held,
                 objc2_app_kit::NSEventModifierFlags::empty(),
             )?;
-        } else if let Some(rest) = crate::pointer::between(pace.key_gap).checked_sub(sent.elapsed())
-        {
-            // The next key no sooner than a hand gets to it.
-            std::thread::sleep(rest);
         }
     }
     Ok((resolved, false))
