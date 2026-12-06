@@ -1120,6 +1120,29 @@ fn serve(stream: TcpStream, log: &Mutex<Vec<String>>, net: &Mutex<Vec<String>>) 
                    root.append(f);</script>"#,
             ),
         ),
+        // IT-400: a frame of another site below the page's fold, its button far down its own document: the trusted
+        // wheel events each document gets are counted.
+        "/frames/far" => (
+            200,
+            page(
+                "Far frame",
+                r#"<div style="height:1500px">Far above</div>
+                   <iframe id=f title="Long frame" style="width:420px;height:240px;border:2px solid #888"></iframe>
+                   <div style="height:800px"></div>
+                   <script>window.topWheels = 0; addEventListener('wheel', (e) => { if (e.isTrusted) topWheels++; }, { passive: true });
+                   document.getElementById('f').src = 'http://localhost:' + location.port + '/frames/long';</script>"#,
+            ),
+        ),
+        "/frames/long" => (
+            200,
+            page(
+                "Long",
+                r#"<div style="height:900px">Long</div>
+                   <button id=deepin onclick="document.getElementById('st').textContent = 'pressed:' + event.isTrusted + ':' + wheels">Deep inside</button>
+                   <p id=st role=alert>waiting</p><div style="height:400px"></div>
+                   <script>let wheels = 0; addEventListener('wheel', (e) => { if (e.isTrusted) wheels++; }, { passive: true });</script>"#,
+            ),
+        ),
         "/frames/inner2" => (
             200,
             page(

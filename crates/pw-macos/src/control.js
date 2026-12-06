@@ -997,7 +997,11 @@ if (!globalThis.__pw) {
         tx < area.left || tx > area.right || (i + 1 === levels.length && (r.left < area.left || r.right > area.right)) ? tx - (area.left + area.right) / 2 : 0,
         ty < area.top || ty > area.bottom || (i + 1 === levels.length && (r.top < area.top || r.bottom > area.bottom)) ? ty - (area.top + area.bottom) / 2 : 0,
       ];
-      const [dx, dy] = room(box, want[0], want[1]);
+      // A stroke of the fingers at a time (`pointer::STROKE`); a target farther than a few strokes is scrolled to
+      // from script, as with the keyboard.
+      if (Math.abs(want[0]) > 6 * STROKE || Math.abs(want[1]) > 6 * STROKE) return null;
+      const stroke = (v) => Math.max(-STROKE, Math.min(STROKE, v));
+      const [dx, dy] = room(box, stroke(want[0]), stroke(want[1]));
       if (Math.abs(dx) < 2 && Math.abs(dy) < 2) return null;
       // A place in what shows of this box where the wheel goes to it (not to a box inside, not into a frame).
       const spots = [[0.5, 0.5], [0.5, 0.3], [0.3, 0.5], [0.7, 0.5], [0.5, 0.7], [0.15, 0.5], [0.85, 0.5], [0.5, 0.12], [0.5, 0.88]];
@@ -1574,6 +1578,9 @@ if (!globalThis.__pw) {
     }
     return doc;
   };
+  // The farthest one stroke of the fingers on a trackpad goes (`pointer::STROKE`), and the most one scroll turns.
+  const STROKE = 2000;
+  const MOST_SCROLL = 3 * STROKE;
   const room = (box, dx, dy) => [
     dx > 0 ? Math.min(dx, box.scrollWidth - box.clientWidth - box.scrollLeft) : Math.max(dx, -box.scrollLeft),
     dy > 0 ? Math.min(dy, box.scrollHeight - box.clientHeight - box.scrollTop) : Math.max(dy, -box.scrollTop),
@@ -1609,9 +1616,12 @@ if (!globalThis.__pw) {
       [x, y] = free;
       box = doc;
     }
-    const [wx, wy] = room(box, dx, dy);
+    // As far as there is to go, a few strokes at most: a scroll asked for farther goes that far (its answer says
+    // where it got), never a run of strokes past the end of the page.
+    const most = (v) => Math.max(-MOST_SCROLL, Math.min(MOST_SCROLL, v));
+    const [wx, wy] = room(box, most(dx), most(dy));
     wheeled = { box: new WeakRef(box), left: box.scrollLeft, top: box.scrollTop, wx, wy };
-    return { ok: true, ref, x, y };
+    return { ok: true, ref, x, y, wx, wy };
   };
   // How far the wheel's scroll still is from where it was to end (it travels over a few frames).
   const wheelLeft = () => {

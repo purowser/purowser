@@ -5931,11 +5931,32 @@ fn located_in_frame_once(
         )
     })?;
     let top = |arg: Value| in_frame(None, || helper::<FrameBox>(agent, page, "frameBox", arg));
+    let wheel = !crate::pointer::pace().wheel_gap.is_zero();
+    // The frame comes into the page's view by the wheel, as any element does (from script where the wheel isn't
+    // the way), then the target into the frame's.
+    if wheel {
+        let frame_el = json!({ "ref": place.element });
+        let _ = in_frame(None, || {
+            by_wheel(agent, page, "locate", &frame_el, |x, y| Ok((x, y)))
+        });
+    }
     top(json!({ "ref": place.element, "bring": true }))?;
-    if plain.is_object() && !crate::pointer::pace().wheel_gap.is_zero() {
+    if plain.is_object() && wheel {
         plain["hand"] = json!([crate::pointer::vary(), crate::pointer::vary()]);
     }
-    let mut at: Located = helper(agent, page, how, plain)?;
+    let found = if plain.is_object() && wheel {
+        let (ox, oy) = place.offset.unwrap_or((0.0, 0.0));
+        by_wheel(agent, page, how, &plain, |x, y| {
+            let shown = top(json!({ "ref": place.element }))?;
+            Ok((shown.x + ox + x, shown.y + oy + y))
+        })?
+    } else {
+        None
+    };
+    let mut at: Located = match found {
+        Some(at) => at,
+        None => helper(agent, page, how, plain)?,
+    };
     // Asked again with the point: the frame's own scrolling may have moved the page too.
     let shown = top(json!({ "ref": place.element, "x": at.x, "y": at.y }))?;
     // Told to watch, and to forget where it last saw the pointer: an earlier press at the same point isn't this
@@ -6034,6 +6055,32 @@ fn frame_not_found() -> RpcError {
 /// each turn. Where the wheel isn't the way (a frame of another site, a fixed box, a scroll that didn't follow), the
 /// target is scrolled to from script, as before.
 fn located(agent: &AgentId, page: &PageId, how: &'static str, target: &Target) -> Rpc<Located> {
+    let mut plain = target_json(target);
+    if let Some(frame) = ACT_FRAME.with(|f| f.get()) {
+        return located_in_frame(agent, page, how, plain, frame);
+    }
+    if crate::pointer::pace().wheel_gap.is_zero() || !plain.is_object() {
+        return helper(agent, page, how, plain);
+    }
+    // Where in the element the pointer lands: not its exact middle each time (`locate`).
+    plain["hand"] = json!([crate::pointer::vary(), crate::pointer::vary()]);
+    if let Some(at) = by_wheel(agent, page, how, &plain, |x, y| Ok((x, y)))? {
+        return Ok(at);
+    }
+    helper(agent, page, how, plain)
+}
+
+/// Brings the target `plain` names into view by the wheel, a box at a time (`bringPlan`), a few turns at most, and
+/// says where it is then (`None`: the wheel didn't get it there; the plain call scrolls the rest from script).
+/// `place`: where a point of the document asked turns up in the page's viewport (itself for the page; offset by the
+/// frame's place for a frame), for the pointer over what has to scroll.
+fn by_wheel(
+    agent: &AgentId,
+    page: &PageId,
+    how: &'static str,
+    plain: &Value,
+    place: impl Fn(f64, f64) -> Rpc<(f64, f64)>,
+) -> Rpc<Option<Located>> {
     #[derive(serde::Deserialize)]
     struct Bring {
         x: f64,
@@ -6048,23 +6095,14 @@ fn located(agent: &AgentId, page: &PageId, how: &'static str, target: &Target) -
         Bring { bring: Bring },
         At(Located),
     }
-    let mut plain = target_json(target);
-    if let Some(frame) = ACT_FRAME.with(|f| f.get()) {
-        return located_in_frame(agent, page, how, plain, frame);
-    }
-    if crate::pointer::pace().wheel_gap.is_zero() || !plain.is_object() {
-        return helper(agent, page, how, plain);
-    }
-    // Where in the element the pointer lands: not its exact middle each time (`locate`).
-    plain["hand"] = json!([crate::pointer::vary(), crate::pointer::vary()]);
     let mut asking = plain.clone();
     asking["wheel"] = json!(true);
-    // A box at a time, a few turns at most; a wheel that didn't get there leaves the rest to the plain call.
     for _ in 0..6 {
         match helper::<Answer>(agent, page, how, asking.clone())? {
-            Answer::At(at) => return Ok(at),
+            Answer::At(at) => return Ok(Some(at)),
             Answer::Bring { bring } => {
-                if wheel_at(agent, page, bring.x, bring.y, bring.dx, bring.dy).is_err()
+                let (x, y) = place(bring.x, bring.y)?;
+                if wheel_at(agent, page, x, y, bring.dx, bring.dy).is_err()
                     || !wheel_arrives(agent, page).unwrap_or(false)
                 {
                     break;
@@ -6072,7 +6110,7 @@ fn located(agent: &AgentId, page: &PageId, how: &'static str, target: &Target) -
             }
         }
     }
-    helper(agent, page, how, plain)
+    Ok(None)
 }
 
 /// After `wheel_at`: waits while the scroll travels (it takes the next frames), and says whether it got all the way
@@ -10360,6 +10398,11 @@ fn act_scroll(agent: &AgentId, p: m::ActScrollParams) -> Rpc<m::ActionResult> {
                 x: f64,
                 #[serde(default)]
                 y: f64,
+                /// How far the wheel turns: as far as there is to go, a few strokes at most.
+                #[serde(default)]
+                wx: f64,
+                #[serde(default)]
+                wy: f64,
             }
             let plan: Plan = helper(agent, &p.page, "wheelPlan", arg.clone())?;
             if !plan.ok {
@@ -10367,7 +10410,22 @@ fn act_scroll(agent: &AgentId, p: m::ActScrollParams) -> Rpc<m::ActionResult> {
                 let arg = json!({ "target": Value::Null, "dx": p.dx, "dy": p.dy });
                 return Ok(Some(helper::<Filled>(agent, &p.page, "scroll", arg)?.node));
             }
-            wheel_at(agent, &p.page, plan.x, plan.y, p.dx, p.dy)?;
+            // At the end already, the fingers still flick (the page's wheel listeners hear it; nothing moves).
+            let turn = |room: f64, asked: f64| {
+                if room.abs() < 2.0 {
+                    asked.clamp(-300.0, 300.0)
+                } else {
+                    room
+                }
+            };
+            wheel_at(
+                agent,
+                &p.page,
+                plan.x,
+                plan.y,
+                turn(plan.wx, p.dx),
+                turn(plan.wy, p.dy),
+            )?;
             // The scroll travels over the next frames.
             let arrived = wheel_arrives(agent, &p.page)?;
             if arrived {

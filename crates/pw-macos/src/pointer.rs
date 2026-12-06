@@ -605,7 +605,22 @@ pub fn wheel_strokes(dx: f64, dy: f64, pace: &Pace) -> Vec<Vec<(f64, f64)>> {
         }
     };
     (0..n)
-        .map(|i| wheel_gesture(piece(dx, i), piece(dy, i), pace))
+        .map(|i| {
+            let (px, py) = (piece(dx, i), piece(dy, i));
+            let mut g = wheel_gesture(px, py, pace);
+            // The fingers drift sideways on the first stroke only: two pixels in all, which nothing waits for.
+            if i > 0 {
+                for step in &mut g {
+                    if px == 0.0 {
+                        step.0 = 0.0;
+                    }
+                    if py == 0.0 {
+                        step.1 = 0.0;
+                    }
+                }
+            }
+            g
+        })
         .filter(|g| !g.is_empty())
         .collect()
 }

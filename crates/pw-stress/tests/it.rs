@@ -23750,5 +23750,58 @@ fn it400_out_of_sight_comes_by_the_wheel() {
         .filter_map(|e| e["dx"].as_f64())
         .sum();
     assert!(strip_dx > 300.0, "the strip turned sideways: {ev:?}");
+    // A frame of another site below the fold, its button far down its own document: the page turns until the frame
+    // shows, then the frame until the button does, and the press lands.
+    let q = a.ok("page.open", json!({"url": fx.url("/frames/far")}))["page"].clone();
+    let deep = |v: &Value| -> Option<Value> {
+        v["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|n| n["name"] == "Deep inside" && !n["frame"].is_null())
+            .cloned()
+    };
+    let deadline = Instant::now() + Duration::from_secs(8);
+    let mut view = a.ok("tree.view", json!({"page": q}));
+    while deep(&view).is_none() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(150));
+        view = a.ok("tree.view", json!({"page": q}));
+    }
+    let button = deep(&view).expect("the frame's button in the view");
+    let r = a.ok(
+        "act.click",
+        json!({"page": q, "target": {"ref": button["ref"]}}),
+    );
+    assert_eq!(r["trusted"], true, "{r}");
+    let status = |a: &mut Agent| -> String {
+        a.ok("tree.view", json!({"page": q}))["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|n| n["role"] == "alert" && !n["frame"].is_null())
+            .map(|n| n["name"].as_str().unwrap_or_default().to_string())
+            .unwrap_or_default()
+    };
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut got = status(&mut a);
+    while !got.starts_with("pressed") && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(150));
+        got = status(&mut a);
+    }
+    let inner: u32 = got
+        .strip_prefix("pressed:true:")
+        .and_then(|n| n.parse().ok())
+        .unwrap_or_else(|| panic!("the frame's button pressed, trusted: {got}"));
+    assert!(inner > 0, "the frame turned by the wheel: {got}");
+    let top = app.call(Command::Eval {
+        tab: Some(tab_of(&q)),
+        js: "String(topWheels) + '/' + scrollY".into(),
+    });
+    let top = top.as_str().unwrap_or_default().to_string();
+    let (wheels, scrolled) = top.split_once('/').unwrap();
+    assert!(
+        wheels.parse::<u32>().unwrap() > 0 && scrolled.parse::<f64>().unwrap() > 500.0,
+        "the page turned by the wheel to the frame: {top}"
+    );
     app.quit();
 }

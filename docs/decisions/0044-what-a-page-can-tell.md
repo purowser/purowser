@@ -74,7 +74,10 @@ user's screen, keyboard or pointer.**
 - **Into view.** A target that lies whole and uncovered in the viewport, and that the boxes it is in show, is acted
   on where it is (the page was scrolled to centre every target, seen or not). One out of sight comes in by the
   wheel, in steps, over what has to scroll: the page until the box the target is in shows, then that box, up and
-  down or sideways; never in one jump. A target a box cuts is pressed in the part that shows.
+  down or sideways; a frame of another site the same way, the page until the frame shows, then the frame's own
+  document. A stroke of the fingers at a time; a target more than a few strokes away is scrolled to as with the
+  keyboard, and a scroll by a distance goes as far as the page goes, three strokes at most. A target a box cuts is
+  pressed in the part that shows.
 - **Pace.** `quick` is the default: every part of an action is there and takes a time a practised hand takes, at
   its short end. `person` is a person's pace; `instant` waits for nothing (for runs that measure the
   browser and for sites that are one's own). The cost of the default is known and taken: a click that changes the
@@ -96,8 +99,8 @@ user's screen, keyboard or pointer.**
 - A list shown open (`size` above one, or `multiple`): its option is still set from script. A pop-up list on a macOS
   without the menu entry used here is picked by one key where one key does it, else from script.
 - A scroll the wheel can't take all the way; and bringing a target into view where the wheel isn't the way to it
-  (a target in a frame of another site, in a fixed box, or in a box with no place the wheel reaches): a scroll with
-  no wheel, as from the keyboard.
+  (a fixed box, a box with no place the wheel reaches, a target more than a few strokes away): a scroll with no
+  wheel, as from the keyboard.
 - **`window.safari`**, which sites ask for to tell Safari from a browser that only names it in its user agent (its
   `pushNotification` is a native object of Safari's own). Left out, by decision. Safari makes it with code of its own
   in the page's process. We built the same (a plug-in the pool names) and measured it: the object came out exactly as
