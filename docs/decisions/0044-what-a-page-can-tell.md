@@ -43,9 +43,12 @@ user's screen, keyboard or pointer.**
   told (by WebKit's entry for a view about to move to another window) that its window is one that answers "I am the
   front window". So every agent's page is active at once, each as in a window of its own. A page an agent opens is
   as one opened by an address typed into Safari: without the keyboard at its first script (`document.hasFocus()`
-  false), then its window's `focus` once its load has finished, with no click (measured in Safari: 0.1 to 1.1 s after
-  the page started, no press near it), or at the agent's first press or key if that comes sooner. A page that
-  follows a link keeps the keyboard, and a tab or window a page opens has it from its start, as in Safari. The stage
+  false), then its window's `focus` a moment (0.12 to 0.4 s) after its document is parsed or its load has finished,
+  whichever comes first (a page whose load never ends gets it too), with no click (measured in Safari: 0.1 to 1.1 s
+  after the page started, no press near it), or at the agent's first press or key if that comes sooner. An address
+  given to a page that has the keyboard (`page.navigate`) is as one typed into the field: the new document starts
+  without it. A page that follows a link keeps the keyboard, and a tab or window a page opens has it from its start,
+  as in Safari. The stage
   itself never claims to be the front window: for a password field focused in a front window WebKit turns on the
   system's secure keyboard entry, which would stay on, for every app, while an agent's sign-in page sat in the
   background. Asked of the real window, that never happens.

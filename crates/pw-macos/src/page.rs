@@ -494,8 +494,12 @@ define_class!(
         /// (`control::wait_loaded`). Without it (a WebKit that dropped it), `parsed` stays false and the load wait
         /// asks the page instead.
         #[unsafe(method(_webView:navigationDidFinishDocumentLoad:))]
-        fn did_finish_document(&self, _wv: &WKWebView, _nav: Option<&WKNavigation>) {
+        fn did_finish_document(&self, wv: &WKWebView, _nav: Option<&WKNavigation>) {
             self.ivars().parsed.set(true);
+            // An agent's page gets the keyboard once its document is parsed, or its load finished, whichever
+            // comes first: a page whose load never ends (pictures, trackers) has it too (later, out of this
+            // callback).
+            crate::window::agent_focus_when_ready(wv);
         }
 
         /// WebKit's private `_WKResourceLoadDelegate`: a request of the page went out. It comes from the network
@@ -689,10 +693,10 @@ define_class!(
 
         #[unsafe(method(webView:didFinishNavigation:))]
         fn did_finish(&self, wv: &WKWebView, _nav: Option<&WKNavigation>) {
-            // An agent's page gets the keyboard once its load has finished, as a page opened by an address typed into
-            // Safari does: not at its first script, and with no click needed (later, out of this callback).
-            let view = wv.retain();
-            crate::window::defer(move || crate::window::agent_focus(&view));
+            // An agent's page gets the keyboard once its load has finished (if its document's parse didn't give it
+            // already), as a page opened by an address typed into Safari does: not at its first script, and with no
+            // click needed (later, out of this callback).
+            crate::window::agent_focus_when_ready(wv);
             (self.ivars().sink)(PageEvent::Finished);
         }
 

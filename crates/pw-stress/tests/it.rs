@@ -24009,6 +24009,37 @@ fn it402_the_keyboard_comes_as_in_safari() {
         );
         std::thread::sleep(Duration::from_millis(20));
     }
+    // An address given to a page that has the keyboard: as one typed into the field, the new document starts without
+    // it and gets it once ready.
+    a.ok(
+        "page.navigate",
+        json!({"page": p, "url": fx.url("/focus?nav=1")}),
+    );
+    assert_eq!(
+        eval(&mut app, &p, "String(window.__early)"),
+        "false",
+        "an address given: none at the first script"
+    );
+    let start = Instant::now();
+    while eval(&mut app, &p, "String(document.hasFocus())") != "true" {
+        assert!(
+            start.elapsed() < Duration::from_secs(3),
+            "then the keyboard"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    // A page whose load doesn't end (a picture that takes long): the keyboard comes once its document is parsed.
+    let h = a.ok("page.open", json!({"url": fx.url("/focus?hang=1")}))["page"].clone();
+    assert_eq!(eval(&mut app, &h, "String(window.__early)"), "false");
+    let start = Instant::now();
+    while eval(&mut app, &h, "String(document.hasFocus())") != "true" {
+        assert!(
+            start.elapsed() < Duration::from_secs(3),
+            "a page still loading has the keyboard once parsed"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    a.ok("page.close", json!({"page": h}));
     // A link followed in the same tab: the page keeps the keyboard, from its next document's first script on.
     a.ok(
         "act.click",

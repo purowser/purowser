@@ -1026,9 +1026,17 @@ fn serve(stream: TcpStream, log: &Mutex<Vec<String>>, net: &Mutex<Vec<String>>) 
             200,
             page(
                 "Focus",
-                r#"<script>window.__early = document.hasFocus();</script>
+                &format!(
+                    r#"<script>window.__early = document.hasFocus();</script>
                    <button id=open onclick="window.open('/focus?opened=1')">open</button>
-                   <a id=same href="/focus?same=1">same tab</a>"#,
+                   <a id=same href="/focus?same=1">same tab</a>{}"#,
+                    // A picture that takes long (a page whose load never seems to end).
+                    if param("hang").is_some() {
+                        r#"<img src="/slow?ms=8000" alt="">"#
+                    } else {
+                        ""
+                    }
+                ),
             ),
         ),
         // Keys as a page hears them: a text field that logs each key's down and up, and a code's four boxes that move

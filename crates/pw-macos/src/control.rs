@@ -4116,6 +4116,13 @@ fn page_navigate(agent: &AgentId, p: m::PageNavigateParams) -> Rpc<m::NavResult>
     check_state(agent, &p.page, p.meta.expect_state.as_ref())?;
     let url = agent_url(&p.url)?;
     sent_to(agent, &p.page, &url);
+    // As an address typed in: the page leaves the keyboard to the field while it goes, and its new document gets it
+    // once ready.
+    let (a, pg) = (agent.clone(), p.page.clone());
+    on_main(move |_| {
+        crate::window::agent_blur(live_page(&a, &pg)?.0.webview());
+        Ok(())
+    })?;
     load_url(agent, &p.page, &url)?;
     let readiness = settle_load(agent, &p.page, &url)?;
     let info = page_info(agent, &p.page)?;

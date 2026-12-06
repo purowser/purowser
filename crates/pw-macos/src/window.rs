@@ -7,7 +7,7 @@
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, VecDeque};
 use std::rc::{Rc, Weak};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use block2::RcBlock;
 use objc2::rc::Retained;
@@ -8327,6 +8327,25 @@ pub fn agent_focused(wv: &WKWebView) -> bool {
             .iter()
             .any(|w| w.load().is_some_and(|v| std::ptr::eq(&*v, wv)))
     })
+}
+
+/// An agent's page whose document is ready (parsed, or loaded) takes the keyboard a moment later, as one opened by an
+/// address typed into Safari does: there the window's `focus` came 0.1 to 1.1 s after the page started, never right
+/// at its first script. Main thread; out of WebKit's callbacks.
+pub fn agent_focus_when_ready(wv: &WKWebView) {
+    let view = wv.retain();
+    let wait = crate::pointer::between((Duration::from_millis(120), Duration::from_millis(400)));
+    after(wait.as_secs_f64(), move || agent_focus(&view));
+}
+
+/// An agent's page about to go to an address it was given loses the keyboard, as a page does while an address is
+/// typed into Safari's field: the new document starts without it (`agent_focus_when_ready`). Only on its stage.
+pub fn agent_blur(wv: &WKWebView) {
+    if let Some(window) = wv.window()
+        && crate::app::is_agent_stage(window.windowNumber())
+    {
+        window.makeFirstResponder(None);
+    }
 }
 
 /// Notes that a page may hold the keyboard on a stage (it takes it there at once), changing no window.
