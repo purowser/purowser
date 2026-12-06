@@ -8334,16 +8334,48 @@ pub fn agent_focused(wv: &WKWebView) -> bool {
 /// at its first script. Main thread; out of WebKit's callbacks.
 pub fn agent_focus_when_ready(wv: &WKWebView) {
     // Noted at once (a tab of the user's lent to an agent right after its load has the keyboard on its stage at once);
-    // only the keyboard itself comes a moment later.
+    // only the keyboard itself comes a moment later, unless the page was given another address meanwhile.
     note_focusable(wv);
     let view = wv.retain();
+    let blurred = blurs_of(wv);
     let wait = crate::pointer::between((Duration::from_millis(120), Duration::from_millis(400)));
-    after(wait.as_secs_f64(), move || agent_focus(&view));
+    after(wait.as_secs_f64(), move || {
+        if blurs_of(&view) == blurred {
+            agent_focus(&view);
+        }
+    });
+}
+
+thread_local! {
+    /// How often each agent's page was given an address (`agent_blur`): a keyboard on its way for the document
+    /// before (`agent_focus_when_ready`) doesn't come to the next one.
+    static BLURS: std::cell::RefCell<Vec<(objc2::rc::Weak<WKWebView>, u64)>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+fn blurs_of(wv: &WKWebView) -> u64 {
+    BLURS.with(|b| {
+        b.borrow()
+            .iter()
+            .find(|(w, _)| w.load().is_some_and(|v| std::ptr::eq(&*v, wv)))
+            .map_or(0, |(_, n)| *n)
+    })
 }
 
 /// An agent's page about to go to an address it was given loses the keyboard, as a page does while an address is
 /// typed into Safari's field: the new document starts without it (`agent_focus_when_ready`). Only on its stage.
 pub fn agent_blur(wv: &WKWebView) {
+    BLURS.with(|b| {
+        let mut b = b.borrow_mut();
+        b.retain(|(w, _)| w.load().is_some());
+        match b
+            .iter_mut()
+            .find(|(w, _)| w.load().is_some_and(|v| std::ptr::eq(&*v, wv)))
+        {
+            Some((_, n)) => *n += 1,
+            None => b.push((objc2::rc::Weak::from(wv), 1)),
+        }
+    });
     if let Some(window) = wv.window()
         && crate::app::is_agent_stage(window.windowNumber())
     {
