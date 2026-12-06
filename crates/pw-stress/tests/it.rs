@@ -16557,13 +16557,30 @@ fn it244_recording() {
 /// fixture fingerprints it the ways sites look for instrumentation; each mode's fingerprint must equal a human
 /// tab's. Modes: an agent's tab, the Web Inspector attached (D-40) with its defaults and with the console and
 /// debugger agents off, and observe mode's hooks, which must also report what `/observe` does. The
-/// inspector's defaults pause the page at a `debugger` statement: reported only, Purowser never attaches so.
+/// inspector's defaults pause the page at a `debugger` statement: reported only, Purowser never attaches so. A page
+/// watched with `net.watch` (D-47), after a cross-site navigation, must equal an unwatched tab on the same page.
 #[test]
 #[ignore]
 fn it245_page_world_stays_clean() {
     use serde_json::json;
     let fx = Fixtures::start();
-    let mut app = App::launch(&["--control", &fx.url("/detect")]);
+    // The HTTPS fixture serves `/detect` too, on hosts the proxy only tunnels: a watched page (D-47).
+    let tls = pw_stress::tls_fixture::TlsFixture::start();
+    let hosts = format!(
+        "fixture.test:443=127.0.0.1:{p},other.test:443=127.0.0.1:{p}",
+        p = tls.port()
+    );
+    let roots = tls.ca_file().display().to_string();
+    let profile = tempfile::tempdir().unwrap();
+    std::fs::write(profile.path().join("network-contents"), b"").unwrap();
+    let mut app = App::launch_env_in(
+        profile,
+        &["--control", &fx.url("/detect")],
+        &[
+            ("PUROWSER_NET_HOSTS", &hosts),
+            ("PUROWSER_TEST_PAGE_ROOTS", &roots),
+        ],
+    );
     app.wait(None, "finished", 0);
     let parse = |text: &str| -> Value {
         let line = text
@@ -16660,6 +16677,57 @@ fn it245_page_world_stays_clean() {
         .map(|e| e["data"]["kind"].as_str().unwrap_or_default().to_string())
         .collect::<Vec<_>>();
     assert!(!seen.is_empty(), "observe mode reported nothing");
+
+    // A watched page, after a cross-site navigation brought it a new page process (where the frontend turns the
+    // console and debugger on for itself): as an unwatched agent tab on the same HTTPS page.
+    let loaded = |a: &mut Agent, p: &Value, url: &str| {
+        let t = Instant::now();
+        while !a.ok("page.list", json!({}))["pages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|x| {
+                x["page"] == *p
+                    && x["url"] == url
+                    && x["title"] == "Detector"
+                    && x["loading"] == false
+            })
+        {
+            assert!(t.elapsed() < Duration::from_secs(15), "{url} didn't load");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    };
+    let s = a.ok("page.open", json!({"url": "https://fixture.test/detect"}))["page"].clone();
+    loaded(&mut a, &s, "https://fixture.test/detect");
+    let unwatched = run(&mut a, &s);
+    let w = a.ok("page.open", json!({"url": "https://other.test/detect"}))["page"].clone();
+    loaded(&mut a, &w, "https://other.test/detect");
+    assert_eq!(a.ok("net.watch", json!({"page": w}))["watching"], true);
+    a.ok(
+        "page.navigate",
+        json!({"page": w, "url": "https://fixture.test/detect"}),
+    );
+    loaded(&mut a, &w, "https://fixture.test/detect");
+    let watched = run(&mut a, &w);
+    assert!(unwatched.is_object(), "{unwatched}");
+    let differ: Vec<String> = unwatched
+        .as_object()
+        .unwrap()
+        .keys()
+        .filter(|k| *k != "perfListenersMs" && watched.get(k.as_str()) != unwatched.get(k.as_str()))
+        .map(|k| {
+            format!(
+                "{k}: unwatched {} | watched {}",
+                unwatched[k.as_str()],
+                watched[k.as_str()]
+            )
+        })
+        .collect();
+    assert!(
+        differ.is_empty(),
+        "a watched page shows in its JS world:\n{}",
+        differ.join("\n")
+    );
 
     let mut report = vec![format!(
         "human: perfListenersMs {}",
@@ -22358,4 +22426,575 @@ fn ureq_get(url: &str) -> String {
     out.split_once("\r\n\r\n")
         .map(|(_, b)| b.to_string())
         .unwrap_or_default()
+}
+
+/// IT-396 (D-47): requests a page makes after its load, read from inside the browser on a host the proxy only
+/// tunnels, without decryption. A watch records a search's fetch and a sign-in's post, each in the `requests` of the
+/// action that sent it; a password typed, filled from a saved sign-in, or given by the user appears nowhere (as it
+/// is, form-encoded or escaped). The server sees the same headers in the same order as without the watch; the page's
+/// world shows nothing (no console formatting, no pause at `debugger`), also in the page process a cross-site
+/// navigation brings; the back-forward cache still works. A capture reads the load and leaves the page watched;
+/// stopping, a crash and turning contents off end the watch with the inspector detached; the user's tab is refused.
+#[test]
+#[ignore]
+fn it396_requests_after_the_load() {
+    use serde_json::json;
+    let tls = pw_stress::tls_fixture::TlsFixture::start();
+    let fx = Fixtures::start();
+    let hosts = format!(
+        "fixture.test:443=127.0.0.1:{p},other.test:443=127.0.0.1:{p}",
+        p = tls.port()
+    );
+    let roots = tls.ca_file().display().to_string();
+    let profile = tempfile::tempdir().unwrap();
+    std::fs::write(profile.path().join("network-contents"), b"").unwrap();
+    let mut app = App::launch_env_in(
+        profile,
+        &["--control", &fx.url("/page?title=Human")],
+        &[
+            ("PUROWSER_NET_HOSTS", &hosts),
+            ("PUROWSER_TEST_PAGE_ROOTS", &roots),
+        ],
+    );
+    app.wait(None, "finished", 0);
+    let mut a = Agent::connect(app.profile());
+    a.ok("hello", json!({"protocol": "0.1", "token": "watcher"}));
+    let config = a.ok("net.config", json!({}));
+    assert_eq!(
+        (config["contents"].clone(), config["decrypt"].clone()),
+        (json!(true), json!(false))
+    );
+    // Response bodies are off by default in the user's browser.
+    a.ok("net.config", json!({"bodies": true}));
+    let tab_of = |p: &Value| -> u64 {
+        p.as_str()
+            .unwrap()
+            .rsplit('.')
+            .next()
+            .unwrap()
+            .parse()
+            .unwrap()
+    };
+    let page_entry = |a: &mut Agent, p: &Value| -> Value {
+        a.ok("page.list", json!({}))["pages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|x| x["page"] == *p)
+            .cloned()
+            .unwrap_or(Value::Null)
+    };
+    let until_page = |a: &mut Agent, p: &Value, url: &str, title: &str| {
+        let t = Instant::now();
+        loop {
+            let e = page_entry(a, p);
+            if e["url"].as_str().is_some_and(|u| u.starts_with(url))
+                && e["title"].as_str().is_some_and(|x| x.starts_with(title))
+                && e["loading"] == false
+            {
+                return e;
+            }
+            assert!(t.elapsed() < Duration::from_secs(15), "{url} {title}: {e}");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    };
+    let connected = |app: &mut App, p: &Value| -> bool {
+        app.call(Command::InspectorConnected {
+            tab: Some(tab_of(p)),
+        }) == true
+    };
+    let header_names = |raw: &str| -> Vec<String> {
+        raw.lines()
+            .skip(1)
+            .take_while(|l| l.contains(": "))
+            .map(|l| l.split(':').next().unwrap().to_string())
+            .collect()
+    };
+    let last_raw = |path: &str| -> String {
+        tls.raw_requests()
+            .into_iter()
+            .rev()
+            .find(|r| r.lines().next().is_some_and(|l| l.contains(path)))
+            .unwrap_or_default()
+    };
+    let p = a.ok("page.open", json!({"url": "https://fixture.test/app"}))["page"].clone();
+    until_page(&mut a, &p, "https://fixture.test/app", "app");
+    let search = |a: &mut Agent, q: &str| -> Value {
+        a.ok(
+            "act.type",
+            json!({"page": p, "target": {"selector": "#q"}, "text": q, "clear": true}),
+        );
+        a.ok(
+            "act.click",
+            json!({"page": p, "target": {"selector": "#go"}}),
+        )
+    };
+
+    // Unwatched: the search goes out, and nothing of it is readable.
+    let r = search(&mut a, "one");
+    assert!(
+        !r["effects"]["requests"].to_string().contains("/api/search"),
+        "{r}"
+    );
+    let unwatched = header_names(&last_raw("/api/search?q=one"));
+    assert!(unwatched.len() > 5, "{unwatched:?}");
+
+    // Watched: the next search is in the click's requests and in the list, with its answer.
+    let w = a.ok("net.watch", json!({"page": p}));
+    assert_eq!(w["watching"], true, "{w}");
+    assert!(connected(&mut app, &p));
+    let r = search(&mut a, "two");
+    assert!(
+        r["effects"]["requests"]
+            .to_string()
+            .contains("GET https://fixture.test/api/search?q=two 200"),
+        "{r}"
+    );
+    assert_eq!(header_names(&last_raw("/api/search?q=two")), unwatched);
+    let list = a.ok("net.list", json!({"page": p, "url": "/api/search?q=two"}));
+    assert_eq!(list["watching"], json!([p]), "{list}");
+    let found = &list["exchanges"][0];
+    let full = a.ok("net.get", json!({"id": found["id"]}));
+    assert!(full.to_string().contains("found two"), "{full}");
+    assert_eq!(found["rule"], "inspector", "{found}");
+
+    // A frontend nobody has asked anything for a while still hears everything as it comes: a search sent just
+    // before a cross-site navigation is recorded with its answer (hidden, it used to be put to sleep, and the answer
+    // was lost with the page). Nothing here asks the frontend until the list.
+    std::thread::sleep(Duration::from_secs(6));
+    app.call(Command::Eval {
+        tab: Some(tab_of(&p)),
+        js: "document.getElementById('q').value = 'four'; document.getElementById('go').click(); \
+             location.href = 'https://other.test/app'; 'ok'"
+            .into(),
+    });
+    until_page(&mut a, &p, "https://other.test/app", "app");
+    let four =
+        a.ok("net.list", json!({"page": p, "url": "/api/search?q=four"}))["exchanges"][0].clone();
+    let full = a.ok("net.get", json!({"id": four["id"]}));
+    assert!(full.to_string().contains("found four"), "{four} {full}");
+    a.ok(
+        "page.navigate",
+        json!({"page": p, "url": "https://fixture.test/app"}),
+    );
+    until_page(&mut a, &p, "https://fixture.test/app", "app");
+
+    // Attaching never shows: a page that logs and hits `debugger` every 2 ms while a watch attaches sees neither.
+    let q = a.ok("page.open", json!({"url": "https://fixture.test/app"}))["page"].clone();
+    until_page(&mut a, &q, "https://fixture.test/app", "app");
+    app.call(Command::Eval {
+        tab: Some(tab_of(&q)),
+        js: "window.__seen = false; window.__paused = 0; \
+             const o = {get x() { window.__seen = true; return 1; }}; \
+             window.__probe = setInterval(() => { console.log(o); const t = performance.now(); debugger; \
+             if (performance.now() - t > 30) window.__paused += 1; }, 2); 'ok'"
+            .into(),
+    });
+    assert_eq!(a.ok("net.watch", json!({"page": q}))["watching"], true);
+    std::thread::sleep(Duration::from_millis(500));
+    let probe = app.call(Command::Eval {
+        tab: Some(tab_of(&q)),
+        js: "clearInterval(window.__probe); String(window.__seen) + '/' + window.__paused".into(),
+    });
+    assert_eq!(probe, "false/0", "the page saw the inspector attach");
+    a.ok("net.watch", json!({"page": q, "on": false}));
+
+    // Sign-ins: typed (JSON), from a saved sign-in (form-encoded), given by the user (JSON). The posts are recorded,
+    // and no password shows anywhere.
+    let typed = "Typed&Pässwort 1";
+    let saved = "Saved&Pässwort 2";
+    let given = "Given&Pässwort 3";
+    let sign_in = |a: &mut Agent, p: &Value| -> Value {
+        a.ok(
+            "act.click",
+            json!({"page": p, "target": {"selector": "form button"}}),
+        )
+    };
+    a.ok(
+        "act.type",
+        json!({"page": p, "target": {"selector": "#email"}, "text": "ada@example.com"}),
+    );
+    a.ok(
+        "act.type",
+        json!({"page": p, "target": {"selector": "#pw"}, "text": typed}),
+    );
+    let signed = sign_in(&mut a, &p);
+    assert!(
+        signed["effects"]["requests"]
+            .to_string()
+            .contains("POST https://fixture.test/api/login 200"),
+        "{signed}"
+    );
+    assert!(
+        last_raw("/api/login").contains("Typed&Pässwort 1"),
+        "the page sent it as typed"
+    );
+
+    a.ok(
+        "credential.add",
+        json!({"site": "fixture.test", "username": "ada", "password": saved}),
+    );
+    a.ok(
+        "page.navigate",
+        json!({"page": p, "url": "https://fixture.test/app?form"}),
+    );
+    until_page(&mut a, &p, "https://fixture.test/app?form", "app");
+    a.ok(
+        "act.type",
+        json!({"page": p, "target": {"selector": "#email"}, "text": "ada@example.com"}),
+    );
+    a.ok(
+        "act.fill_credential",
+        json!({"page": p, "target": {"selector": "#pw"}, "field": "password"}),
+    );
+    let signed = sign_in(&mut a, &p);
+    assert!(
+        signed["effects"]["requests"]
+            .to_string()
+            .contains("POST https://fixture.test/api/login 200"),
+        "{signed}"
+    );
+    assert!(
+        last_raw("/api/login").contains("Saved%26P%C3%A4sswort+2"),
+        "form-encoded: {}",
+        last_raw("/api/login")
+    );
+
+    a.ok(
+        "page.navigate",
+        json!({"page": p, "url": "https://fixture.test/app"}),
+    );
+    until_page(&mut a, &p, "https://fixture.test/app", "app");
+    let asking = {
+        let (path, page) = (app.profile().to_path_buf(), p.clone());
+        std::thread::spawn(move || {
+            let mut x = Agent::connect(&path);
+            x.ok("hello", json!({"protocol": "0.1", "token": "watcher"}));
+            x.call(
+                "act.fill_secret",
+                json!({"page": page, "target": {"selector": "#pw"}, "timeout_ms": 30_000}),
+            )
+        })
+    };
+    app.until("secret bar", |s| {
+        s["windows"][0]["agent_bar"]
+            .as_str()
+            .is_some_and(|b| b.contains("needs"))
+    });
+    app.call(Command::SetAgentSecret { text: given.into() });
+    app.call(Command::Click {
+        control: "agent_bar".into(),
+    });
+    asking.join().unwrap().expect("filled");
+    let signed = sign_in(&mut a, &p);
+    assert!(
+        signed["effects"]["requests"]
+            .to_string()
+            .contains("POST https://fixture.test/api/login 200"),
+        "{signed}"
+    );
+
+    let logins = a.ok("net.list", json!({"page": p, "url": "/api/login"}))["exchanges"].clone();
+    assert_eq!(logins.as_array().unwrap().len(), 3, "{logins}");
+    let mut seen = vec![logins.to_string()];
+    for e in logins.as_array().unwrap() {
+        let full = a.ok("net.get", json!({"id": e["id"]}));
+        assert!(
+            full["request_body"].to_string().contains("⟦pw:secret⟧"),
+            "{full}"
+        );
+        seen.push(full.to_string());
+    }
+    seen.push(a.ok("net.list", json!({}))["exchanges"].to_string());
+    seen.push(a.ok("journal.query", json!({"limit": 1000})).to_string());
+    seen.push(a.ok("events.poll", json!({"since": 0}))["events"].to_string());
+    let learned = a.ok(
+        "workflow.learn",
+        json!({"name": "sign-in", "page": p, "inputs": {"email": "ada@example.com"}}),
+    );
+    seen.push(learned.to_string());
+    for text in &seen {
+        assert!(!text.contains("sswort"), "a password shows: {text}");
+    }
+    // Learning loaded the page again with its requests read, and the page stays watched.
+    assert!(
+        learned["notes"].to_string().contains("loaded again"),
+        "{learned}"
+    );
+    assert!(connected(&mut app, &p));
+
+    // The page's world, in the page process a cross-site navigation brings: no console formatting, no pause.
+    let probe = "(() => { window.__seen = false; const o = new Image(); Object.defineProperty(o, 'id', {get() { window.__seen = true; return 'x'; }}); console.log(o); console.log({get x() { window.__seen = true; return 1; }}); console.dir(o); return 'ok'; })()";
+    let quiet = |app: &mut App, p: &Value, what: &str| {
+        app.call(Command::Eval {
+            tab: Some(tab_of(p)),
+            js: probe.into(),
+        });
+        std::thread::sleep(Duration::from_millis(500));
+        let seen = app.call(Command::Eval {
+            tab: Some(tab_of(p)),
+            js: "String(window.__seen)".into(),
+        });
+        assert_eq!(
+            seen, "false",
+            "{what}: a console formatted the page's object"
+        );
+        let t = Instant::now();
+        let paused = app.try_call(Command::Eval {
+            tab: Some(tab_of(p)),
+            js: "(() => { const a = performance.now(); debugger; return String(Math.round(performance.now() - a)); })()".into(),
+        });
+        assert_eq!(paused, Ok(json!("0")), "{what}: paused at `debugger`");
+        assert!(t.elapsed() < Duration::from_secs(2), "{what}");
+    };
+    quiet(&mut app, &p, "same page");
+    let t = Instant::now();
+    app.call(Command::Eval {
+        tab: Some(tab_of(&p)),
+        js: "document.getElementById('go').click(); location.href = 'https://other.test/app'; 'ok'"
+            .into(),
+    });
+    until_page(&mut a, &p, "https://other.test/app", "app loaded");
+    assert!(
+        t.elapsed() < Duration::from_secs(5),
+        "the navigation waited {:?}",
+        t.elapsed()
+    );
+    quiet(&mut app, &p, "after a cross-site navigation");
+    let r = search(&mut a, "three");
+    assert!(
+        r["effects"]["requests"]
+            .to_string()
+            .contains("GET https://other.test/api/search?q=three 200"),
+        "{r}"
+    );
+    // The back-forward cache still restores the page.
+    a.ok("page.back", json!({"page": p}));
+    until_page(&mut a, &p, "https://fixture.test/app", "app restored");
+    quiet(&mut app, &p, "back");
+
+    // Stopping detaches it; a capture reads the load and leaves the page watched.
+    assert_eq!(
+        a.ok("net.watch", json!({"page": p, "on": false}))["watching"],
+        false
+    );
+    let t = Instant::now();
+    while connected(&mut app, &p) {
+        assert!(
+            t.elapsed() < Duration::from_secs(5),
+            "still attached after stopping"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(a.ok("net.list", json!({"page": p}))["watching"].is_null());
+    let c = a.ok("net.capture", json!({"page": p}));
+    assert_eq!(
+        (c["tunnelled"].clone(), c["watching"].clone()),
+        (json!(true), json!(true)),
+        "{c}"
+    );
+    assert!(c["exchanges"].as_u64().unwrap() >= 1, "{c}");
+    assert!(connected(&mut app, &p));
+    // A crash ends it at once; the inspector closes when the page has a process again.
+    let _ = app.try_call(Command::KillWebProcess {
+        tab: Some(tab_of(&p)),
+    });
+    let t = Instant::now();
+    while !a.ok("net.list", json!({"page": p}))["watching"].is_null() {
+        assert!(
+            t.elapsed() < Duration::from_secs(5),
+            "still watched after a crash"
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    a.ok("page.reload", json!({"page": p}));
+    until_page(&mut a, &p, "https://fixture.test/app", "app");
+    let t = Instant::now();
+    while connected(&mut app, &p) {
+        assert!(
+            t.elapsed() < Duration::from_secs(5),
+            "still attached after the crash and a reload"
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    // The user's tab, even one lent to the agent, is never watched.
+    let path = app.profile().to_path_buf();
+    let lend = std::thread::spawn(move || {
+        let mut x = Agent::connect(&path);
+        x.ok("hello", json!({"protocol": "0.1", "token": "watcher"}));
+        x.call(
+            "page.access_request",
+            json!({"minutes": 5, "timeout_ms": 30_000}),
+        )
+    });
+    app.until("request bar", |s| {
+        s["windows"][0]["agent_bar"]
+            .as_str()
+            .is_some_and(|b| b.starts_with("watcher asks to work in this tab"))
+    });
+    app.call(Command::Click {
+        control: "agent_bar".into(),
+    });
+    let lent = lend.join().unwrap().expect("allowed")["page"].clone();
+    assert_eq!(
+        a.call("net.watch", json!({"page": lent})),
+        Err("forbidden".into())
+    );
+    // Turning contents off ends every watch.
+    a.ok("net.watch", json!({"page": p}));
+    assert!(connected(&mut app, &p));
+    a.ok("net.config", json!({"contents": false}));
+    let t = Instant::now();
+    while connected(&mut app, &p) {
+        assert!(
+            t.elapsed() < Duration::from_secs(5),
+            "still attached with contents off"
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert_eq!(
+        a.call("net.watch", json!({"page": p})),
+        Err("forbidden".into())
+    );
+
+    // The user's own Web Inspector has nothing of a watch's set-up: its console and debugger work as ever.
+    let user_tab = tab_of(&lent);
+    app.call(Command::Developer {
+        action: "allow:on".into(),
+    });
+    app.call(Command::SelectTab { tab: user_tab });
+    app.call(Command::Developer {
+        action: "show".into(),
+    });
+    let t = Instant::now();
+    let untouched = loop {
+        let v = app.try_call(Command::InspectorEval {
+            tab: Some(user_tab),
+            js: "typeof WI === 'object' && WI.mainTarget ? [typeof window.__pwEarly, typeof window.__pwNet, \
+                 String(WI.mainTarget.ConsoleAgent.enable).includes('Promise.resolve()')].join('/') : 'no'"
+                .into(),
+        });
+        if let Ok(v) = &v
+            && v != "no"
+        {
+            break v.clone();
+        }
+        assert!(
+            t.elapsed() < Duration::from_secs(20),
+            "the user's inspector didn't come up: {v:?}"
+        );
+        std::thread::sleep(Duration::from_millis(200));
+    };
+    assert_eq!(untouched, "undefined/undefined/false");
+    app.quit();
+}
+
+/// IT-397 (D-47): how watches end. At most 3 at a time: a new watch of the same agent replaces its least recently
+/// read one; another agent's is never ended for it (`limit_exceeded`); an agent's watches end with its last
+/// connection; a watch nobody looks at ends after the idle time (shortened here); each one ended is detached.
+#[test]
+#[ignore]
+fn it397_how_watches_end() {
+    use serde_json::json;
+    let tls = pw_stress::tls_fixture::TlsFixture::start();
+    let fx = Fixtures::start();
+    let hosts = format!("fixture.test:443=127.0.0.1:{}", tls.port());
+    let roots = tls.ca_file().display().to_string();
+    let profile = tempfile::tempdir().unwrap();
+    std::fs::write(profile.path().join("network-contents"), b"").unwrap();
+    let mut app = App::launch_env_in(
+        profile,
+        &["--control", &fx.url("/page?title=Human")],
+        &[
+            ("PUROWSER_NET_HOSTS", &hosts),
+            ("PUROWSER_TEST_PAGE_ROOTS", &roots),
+            ("PUROWSER_TEST_WATCH_IDLE_MS", "6000"),
+        ],
+    );
+    app.wait(None, "finished", 0);
+    let tab_of = |p: &Value| -> u64 {
+        p.as_str()
+            .unwrap()
+            .rsplit('.')
+            .next()
+            .unwrap()
+            .parse()
+            .unwrap()
+    };
+    let connected = |app: &mut App, p: &Value| -> bool {
+        app.call(Command::InspectorConnected {
+            tab: Some(tab_of(p)),
+        }) == true
+    };
+    let detached = |app: &mut App, p: &Value, what: &str| {
+        let t = Instant::now();
+        while connected(app, p) {
+            assert!(
+                t.elapsed() < Duration::from_secs(10),
+                "{what}: still attached"
+            );
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    };
+    let open = |a: &mut Agent| -> Value {
+        let p = a.ok("page.open", json!({"url": "https://fixture.test/app"}))["page"].clone();
+        let t = Instant::now();
+        while !a.ok("page.list", json!({}))["pages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|x| x["page"] == p && x["title"].as_str().is_some_and(|t| t.starts_with("app")))
+        {
+            assert!(t.elapsed() < Duration::from_secs(15), "{p} didn't load");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        p
+    };
+    let mut a = Agent::connect(app.profile());
+    a.ok("hello", json!({"protocol": "0.1", "token": "first"}));
+    let pages: Vec<Value> = (0..4).map(|_| open(&mut a)).collect();
+    for p in &pages[..3] {
+        assert_eq!(a.ok("net.watch", json!({"page": p}))["watching"], true);
+    }
+    // The first is read last: the second is the least recently read, and gives way to the fourth.
+    a.ok("net.list", json!({"page": pages[0]}));
+    assert_eq!(
+        a.ok("net.watch", json!({"page": pages[3]}))["watching"],
+        true
+    );
+    detached(&mut app, &pages[1], "replaced");
+    let mut watching: Vec<Value> = a.ok("net.list", json!({}))["watching"]
+        .as_array()
+        .unwrap()
+        .clone();
+    watching.sort_by_key(|p| p.to_string());
+    let mut want = vec![pages[0].clone(), pages[2].clone(), pages[3].clone()];
+    want.sort_by_key(|p| p.to_string());
+    assert_eq!(watching, want);
+
+    // Another agent can't take one of them.
+    let mut b = Agent::connect(app.profile());
+    b.ok("hello", json!({"protocol": "0.1", "token": "second"}));
+    let mine = open(&mut b);
+    assert_eq!(
+        b.call("net.watch", json!({"page": mine})),
+        Err("limit_exceeded".into())
+    );
+    for p in &pages {
+        assert!(
+            p == &pages[1] || connected(&mut app, p),
+            "another agent's watch ended"
+        );
+    }
+    // Once there is room, it can; and its watch ends with its connection.
+    a.ok("net.watch", json!({"page": pages[0], "on": false}));
+    assert_eq!(b.ok("net.watch", json!({"page": mine}))["watching"], true);
+    drop(b);
+    detached(&mut app, &mine, "its agent's last connection closed");
+
+    // Nobody looks at the rest: they end after the idle time.
+    detached(&mut app, &pages[2], "idle");
+    detached(&mut app, &pages[3], "idle");
+    assert!(a.ok("net.list", json!({}))["watching"].is_null());
+    app.quit();
 }

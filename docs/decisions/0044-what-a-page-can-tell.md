@@ -102,7 +102,8 @@ user's screen, keyboard or pointer.**
 - The platform authenticator (`isUserVerifyingPlatformAuthenticatorAvailable()`), which needs the passkeys
   entitlement of a signed distribution. `window.browser` on macOS before 15.4.
 - Decryption mode: the proxy opens the connection to the server itself, with another TLS hello and HTTP/2
-  preface than the engine's. Where that matters, the engine's own capture (D-40) shows a page's traffic without it.
+  preface than the engine's. Reading a page's requests doesn't need it: the engine shows them (D-40, D-47), the
+  ones a page makes after its load included. Holding, changing or mocking an HTTPS request still does.
 - A replayed request sets its headers in the order they were captured in; the loader's table may still send two
   names the other way round than the page's request did. Its response headers come as the system keeps them: one
   value per name (cookies taken apart again), names in lower case, no order.

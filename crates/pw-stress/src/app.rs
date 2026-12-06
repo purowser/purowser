@@ -29,8 +29,8 @@ impl App {
         Self::launch_in(profile, args)
     }
 
-    pub fn launch_in(profile: tempfile::TempDir, args: &[&str]) -> Self {
-        Self::launch_with(profile, args, &[])
+    pub fn launch_in(profile: impl Into<tempfile::TempDir>, args: &[&str]) -> Self {
+        Self::launch_with(profile.into(), args, &[])
     }
 
     /// Launches with extra environment variables (e.g. `PUROWSER_NET_HOSTS`).
@@ -40,8 +40,12 @@ impl App {
     }
 
     /// `launch_env` on a profile prepared by the test.
-    pub fn launch_env_in(profile: tempfile::TempDir, args: &[&str], env: &[(&str, &str)]) -> Self {
-        Self::launch_with(profile, args, env)
+    pub fn launch_env_in(
+        profile: impl Into<tempfile::TempDir>,
+        args: &[&str],
+        env: &[(&str, &str)],
+    ) -> Self {
+        Self::launch_with(profile.into(), args, env)
     }
 
     fn launch_with(profile: tempfile::TempDir, args: &[&str], env: &[(&str, &str)]) -> Self {
@@ -206,24 +210,52 @@ impl App {
     }
 }
 
+/// A profile kept past its app for a relaunch (or for reading its files). Dropped unused, it goes with its WebKit
+/// data store; relaunched (`App::launch_in`), the new app owns it.
+pub struct KeptProfile(Option<tempfile::TempDir>);
+
+impl std::ops::Deref for KeptProfile {
+    type Target = tempfile::TempDir;
+    fn deref(&self) -> &tempfile::TempDir {
+        self.0.as_ref().expect("kept profile")
+    }
+}
+
+impl From<KeptProfile> for tempfile::TempDir {
+    fn from(mut kept: KeptProfile) -> Self {
+        kept.0.take().expect("kept profile")
+    }
+}
+
+impl Drop for KeptProfile {
+    fn drop(&mut self) {
+        if let Some(dir) = &self.0 {
+            remove_store(dir.path());
+        }
+    }
+}
+
 impl App {
     /// Clean quit, keeping the profile for a relaunch.
-    pub fn quit_keep_profile(mut self) -> tempfile::TempDir {
+    pub fn quit_keep_profile(mut self) -> KeptProfile {
         let _ = self.client.call(Command::Quit);
         let _ = wait_exit(&mut self.child, Duration::from_secs(5));
         self.take_profile()
     }
 
     /// `kill -9`, keeping the profile for a relaunch.
-    pub fn kill_keep_profile(mut self) -> tempfile::TempDir {
+    pub fn kill_keep_profile(mut self) -> KeptProfile {
         let _ = self.child.kill();
         let _ = self.child.wait();
         self.take_profile()
     }
 
-    fn take_profile(mut self) -> tempfile::TempDir {
+    fn take_profile(mut self) -> KeptProfile {
         let _ = self.child.try_wait();
-        std::mem::replace(&mut self.profile, tempfile::tempdir().expect("temp dir"))
+        KeptProfile(Some(std::mem::replace(
+            &mut self.profile,
+            tempfile::tempdir().expect("temp dir"),
+        )))
     }
 }
 
@@ -262,11 +294,18 @@ pub fn remove_store(profile: &Path) {
     if id.len() != 36 || !id.chars().all(|c| c.is_ascii_hexdigit() || c == '-') {
         return;
     }
-    let _ = std::fs::remove_dir_all(
-        PathBuf::from(home)
-            .join("Library/WebKit/dev.purowser.Purowser/WebsiteDataStore")
-            .join(id),
-    );
+    let store = PathBuf::from(home)
+        .join("Library/WebKit/dev.purowser.Purowser/WebsiteDataStore")
+        .join(id);
+    let _ = std::fs::remove_dir_all(&store);
+    // WebKit's network process outlives the app for a moment and can write the store again, making the folder
+    // anew (one run left seven behind): it goes once more a little later, while the run goes on.
+    std::thread::spawn(move || {
+        for wait in [2, 5] {
+            std::thread::sleep(Duration::from_secs(wait));
+            let _ = std::fs::remove_dir_all(&store);
+        }
+    });
 }
 
 /// `remove_store` for every session directory under a daemon's sessions root.

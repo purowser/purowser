@@ -65,6 +65,10 @@ pub enum Command {
         tab: Option<u64>,
         js: String,
     },
+    /// Whether WebKit's Web Inspector is connected to `tab`'s page (never connects it).
+    InspectorConnected {
+        tab: Option<u64>,
+    },
     /// Clicks the center of the first element matching `selector` in the active tab with trusted native mouse
     /// events (spike path). `modifiers`: "cmd", "shift", "cmd+shift".
     ClickPage {

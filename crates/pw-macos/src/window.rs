@@ -2585,6 +2585,7 @@ impl BrowserWindow {
             }
             PageEvent::ContentProcessTerminated => {
                 crate::log::log(format!("tab {}: web content process terminated", tab.0));
+                crate::control::page_crashed(&crate::control::page_id(self.id, tab));
                 entry.loading = false;
                 entry.ping = None;
                 if let Some(reload) = entry.restarting.take() {

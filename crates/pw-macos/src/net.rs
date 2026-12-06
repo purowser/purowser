@@ -30,7 +30,7 @@ const CONTENTS_FILE: &str = "network-contents";
 /// keep talking to WebKit itself: the compatibility survey). On by default in headless sessions.
 static CONTENTS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// Requests that start this long after an action ended still count as caused by it (D-10 window).
-const ACTION_TAIL: Duration = Duration::from_millis(1500);
+pub(crate) const ACTION_TAIL: Duration = Duration::from_millis(1500);
 
 static PROXY: OnceLock<Proxy> = OnceLock::new();
 static PROFILE: OnceLock<PathBuf> = OnceLock::new();
@@ -123,6 +123,27 @@ fn test_overrides(config: &mut Config) {
     }
 }
 
+/// Test builds: `PUROWSER_TEST_PAGE_ROOTS=<file.der>,…` are CAs pages trust, so a test server's HTTPS loads in a
+/// page through a tunnel the proxy doesn't decrypt (the engine's own route, as a real site's).
+#[cfg(feature = "test-hooks")]
+fn test_page_roots() -> &'static [Vec<u8>] {
+    static ROOTS: std::sync::OnceLock<Vec<Vec<u8>>> = std::sync::OnceLock::new();
+    ROOTS.get_or_init(|| {
+        std::env::var("PUROWSER_TEST_PAGE_ROOTS")
+            .unwrap_or_default()
+            .split(',')
+            .filter(|p| !p.is_empty())
+            // io-ok: test builds only, once, small files.
+            .filter_map(|f| std::fs::read(f).ok())
+            .collect()
+    })
+}
+
+#[cfg(not(feature = "test-hooks"))]
+fn test_page_roots() -> &'static [Vec<u8>] {
+    &[]
+}
+
 pub fn proxy() -> Option<&'static Proxy> {
     PROXY.get()
 }
@@ -139,6 +160,9 @@ pub fn contents() -> bool {
 /// Lets agents read their tabs' contents, or stops it; remembered for the user's browser.
 pub fn set_contents(on: bool) {
     CONTENTS.store(on, std::sync::atomic::Ordering::Relaxed);
+    if !on {
+        crate::control::end_all_watches();
+    }
     if let Some(profile) = PROFILE.get()
         && !crate::app::headless()
     {
@@ -310,21 +334,25 @@ pub fn trust_challenge(challenge: &AnyObject) -> Option<*const c_void> {
         if trust.is_null() {
             return None;
         }
-        let der = p.ca_der();
-        let data = CFDataCreate(std::ptr::null(), der.as_ptr(), der.len() as isize);
-        let cert = SecCertificateCreateWithData(std::ptr::null(), data);
-        let ok = !cert.is_null() && {
-            let certs = CFArrayCreate(std::ptr::null(), &cert, 1, &raw const kCFTypeArrayCallBacks);
-            SecTrustSetAnchorCertificates(trust, certs);
-            SecTrustSetAnchorCertificatesOnly(trust, 1);
-            let ok = SecTrustEvaluateWithError(trust, std::ptr::null_mut());
-            CFRelease(certs);
+        let anchored = |der: &[u8]| {
+            let data = CFDataCreate(std::ptr::null(), der.as_ptr(), der.len() as isize);
+            let cert = SecCertificateCreateWithData(std::ptr::null(), data);
+            let ok = !cert.is_null() && {
+                let certs =
+                    CFArrayCreate(std::ptr::null(), &cert, 1, &raw const kCFTypeArrayCallBacks);
+                SecTrustSetAnchorCertificates(trust, certs);
+                SecTrustSetAnchorCertificatesOnly(trust, 1);
+                let ok = SecTrustEvaluateWithError(trust, std::ptr::null_mut());
+                CFRelease(certs);
+                ok
+            };
+            if !cert.is_null() {
+                CFRelease(cert);
+            }
+            CFRelease(data);
             ok
         };
-        if !cert.is_null() {
-            CFRelease(cert);
-        }
-        CFRelease(data);
+        let ok = anchored(&p.ca_der()) || test_page_roots().iter().any(|der| anchored(der));
         if !ok {
             return None;
         }

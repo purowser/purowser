@@ -218,6 +218,8 @@ async function data(d) {
       recaptured = true;
       try {
         await browser.call('net.capture', { page: page.id });
+        // The run needs the page's tokens, not its later requests.
+        await browser.call('net.watch', { page: page.id, on: false });
         e = await sendPatiently(params);
       } catch (again) {
         throw new Diverged(`the data request couldn't be sent: ${again.message}`);

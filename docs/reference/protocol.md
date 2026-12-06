@@ -494,7 +494,7 @@ Result: `JournalQueryResult`
 
 #### `net.capture`
 
-Reloads one of the caller's pages and records its traffic again, also from hosts the proxy only tunnels (needs decryption on): the session then knows the page's cookies and tokens again (after a restart).
+Reloads one of the caller's pages and records its traffic again: the session then knows the page's cookies and tokens again (after a restart). For a host the proxy only tunnels, the requests are read from inside the browser (needs `contents` on), and the page stays watched afterwards (`net.watch`).
 
 Parameters:
 
@@ -658,6 +658,19 @@ Parameters:
 | `id` | integer | yes |  |
 
 Result: `Empty`
+
+#### `net.watch`
+
+Starts or stops reading, from inside the browser, the requests one of the caller's own pages makes from now on (after a press, while typing) on hosts the proxy only tunnels, without decryption: they appear in `net.list` and in an action's `requests`. Needs `contents` on. A watch ends when its page closes, after 5 minutes in which the caller hasn't looked at the page's requests, or when the caller's last connection closes; at most 3 pages are watched at a time.
+
+Parameters:
+
+| Name | Type | Required | Description |
+|---|---|---|---|
+| `on` | boolean |  | `false` stops the watch. Default `true`. |
+| `page` | string | yes |  |
+
+Result: `NetWatchResult`
 
 ### notes
 

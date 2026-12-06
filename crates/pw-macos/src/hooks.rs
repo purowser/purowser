@@ -247,6 +247,18 @@ fn handle(command: Command) -> Reply {
                 }
             }
         }),
+        Command::InspectorConnected { tab } => on_main(move |mtm| {
+            let page = target_window(mtm).and_then(|w| {
+                let w = w.try_borrow().map_err(|_| "window busy".to_string())?;
+                let tab = tab.map(TabId).or(w.active_tab()).ok_or("no tab")?;
+                w.page_of(tab).ok_or_else(|| "tab has no page".to_string())
+            })?;
+            let connected: bool = unsafe {
+                let insp: *mut objc2::runtime::AnyObject = msg_send![page.webview(), _inspector];
+                !insp.is_null() && msg_send![insp, isConnected]
+            };
+            Ok(Value::Bool(connected))
+        }),
         Command::InspectorEval { tab, js } => {
             on_main_async(Duration::from_secs(15), move |mtm, tx| {
                 let page = target_window(mtm).and_then(|w| {

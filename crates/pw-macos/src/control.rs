@@ -439,7 +439,9 @@ struct StepFacts {
 ///   does with a saved sign-in);
 /// - other agents: a payment card or one-time code field, unless the user's setting allows it (`card-and-code-fields`,
 ///   refused by default). A password an agent was given for a sign-in form is its task's.
-fn field_guard(agent: &AgentId, page: &PageId, target: Option<&Target>) -> Rpc<()> {
+///
+/// `Ok(true)` for a password field.
+fn field_guard(agent: &AgentId, page: &PageId, target: Option<&Target>) -> Rpc<bool> {
     let facts: StepFacts = helper(
         agent,
         page,
@@ -448,7 +450,7 @@ fn field_guard(agent: &AgentId, page: &PageId, target: Option<&Target>) -> Rpc<(
     )
     .unwrap_or_default();
     let what = match facts.field.as_str() {
-        "" => return Ok(()),
+        "" => return Ok(false),
         "password" => "password",
         "card" => "payment card",
         _ => "one-time code",
@@ -462,11 +464,11 @@ fn field_guard(agent: &AgentId, page: &PageId, target: Option<&Target>) -> Rpc<(
         ));
     }
     if facts.field == "password" {
-        return Ok(());
+        return Ok(true);
     }
     use pw_core::approvals::{Answer, Approval};
     match crate::approvals::answer(Approval::CardAndCodeFields) {
-        Answer::Allow => Ok(()),
+        Answer::Allow => Ok(false),
         Answer::Ask => Err(RpcError::new(
             ErrorKind::Forbidden,
             format!(
@@ -480,6 +482,14 @@ fn field_guard(agent: &AgentId, page: &PageId, target: Option<&Target>) -> Rpc<(
                  ask_user_to_fill. Don't retry another way"
             ),
         )),
+    }
+}
+
+/// Text an agent puts into a password field is masked wherever the network shows it to agents, as a given secret
+/// is (`act.fill_secret`): the sign-in request that carries it too.
+fn mask_password(password_field: bool, text: &str) {
+    if password_field {
+        crate::net::add_secret(text);
     }
 }
 
@@ -1211,6 +1221,7 @@ fn set_connected(agent: &str, delta: isize) {
         if *n == 0 {
             c.remove(agent);
             crate::pointer::set_agent(agent, None);
+            end_watches(|x| x.agent == agent);
             // Nobody left to answer: its held requests would only wait out their timeout.
             if let Some(p) = crate::net::proxy() {
                 for r in p.rules(Some(agent)) {
@@ -2416,6 +2427,7 @@ impl Exec {
             n if n == m::SessionExport::NAME => out(session_export(&agent, params(p)?)?),
             n if n == m::SessionImport::NAME => out(session_import(&agent, params(p)?)?),
             n if n == m::NetList::NAME => out(net_list(&agent, params(p)?)?),
+            n if n == m::NetWatch::NAME => out(net_watch(&agent, params(p)?)?),
             n if n == m::NetGet::NAME => out(net_get(&agent, params(p)?)?),
             n if n == m::NetConfig::NAME => out(net_config(&agent, params(p)?)?),
             n if n == m::NetIntercept::NAME => {
@@ -3725,7 +3737,13 @@ fn wakes(name: &str) -> bool {
             m::PageOpen::NAME,
         ]
         .contains(&name))
-        || [m::NetFetch::NAME, m::NetSave::NAME, m::NetCapture::NAME].contains(&name)
+        || [
+            m::NetFetch::NAME,
+            m::NetSave::NAME,
+            m::NetCapture::NAME,
+            m::NetWatch::NAME,
+        ]
+        .contains(&name)
 }
 
 /// Before a call of `agent` on `page`: the page's sleep timer starts again, and a sleeping page wakes when the
@@ -4690,6 +4708,13 @@ pub fn count_commit(page: &PageId) {
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .remove(page);
+    let crashed = {
+        let mut d = DETACH_ON_COMMIT.lock().unwrap_or_else(|e| e.into_inner());
+        d.iter().position(|p| p == page).map(|i| d.swap_remove(i))
+    };
+    if let Some(page) = crashed {
+        detach_later(page);
+    }
     *COMMITS
         .lock()
         .unwrap_or_else(|e| e.into_inner())
@@ -5248,6 +5273,12 @@ fn tree_view(agent: &AgentId, p: m::TreeViewParams) -> Rpc<m::TreeViewResult> {
 
 /// Drops what the server keeps per page (last view, note counters) when the page closes, however it closes.
 pub fn forget_page(agent: &str, page: &PageId) {
+    // Its inspector goes with it.
+    with_watches(|w| w.remove(page));
+    DETACH_ON_COMMIT
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .retain(|p| p != page);
     if let Ok(mut calls) = IN_CALL.lock()
         && calls.get(page).is_some_and(|c| c.0 == 0)
     {
@@ -5880,6 +5911,8 @@ fn report(agent: &AgentId, page: &PageId, action: &ActionId, since: u64, effects
     }
     effects.downloads.extend(downloads);
     effects.errors.extend(errors);
+    // A watched page: what the action sent, read from inside the browser (D-47).
+    let _ = watch_pull(agent, page);
     if let Ok(proxy) = net() {
         let sent = proxy.list(
             0,
@@ -5936,6 +5969,7 @@ fn action(
     let start = Instant::now();
     let id = action_id();
     crate::net::action_started(page, &id);
+    watch_action_started(page, &id);
     calltrace::mark("act_start");
     crate::native_ui::clear_blocked();
     let acted = act();
@@ -5948,6 +5982,7 @@ fn action(
         Ok((node, settle(agent, page, b, start)?))
     });
     crate::net::action_ended(page);
+    watch_action_ended(page);
     let (node, (mut effects, settled_ms, settled_state)) = settled?;
     report(agent, page, &id, events_from, &mut effects);
     let state = settled_state
@@ -6094,6 +6129,16 @@ fn visible_exchange(agent: &AgentId, id: u64) -> Rpc<pw_net::Attribution> {
 fn net_list(agent: &AgentId, p: m::NetListParams) -> Rpc<m::NetListResult> {
     let limit = p.limit.unwrap_or(200).clamp(1, 1000) as usize;
     let page = p.page.clone();
+    // Watched pages: what they requested since the last look, read from inside the browser first.
+    let watched: Vec<PageId> = with_watches(|w| {
+        w.iter()
+            .filter(|(pg, x)| x.agent == agent.0 && page.as_ref().is_none_or(|want| want == *pg))
+            .map(|(pg, _)| pg.clone())
+            .collect()
+    });
+    for pg in &watched {
+        let _ = watch_pull(agent, pg);
+    }
     let exchanges = net()?.list(
         p.since,
         limit,
@@ -6106,7 +6151,16 @@ fn net_list(agent: &AgentId, p: m::NetListParams) -> Rpc<m::NetListResult> {
         p.state,
     );
     let next = exchanges.last().map_or(p.since, |e| e.id);
-    Ok(m::NetListResult { exchanges, next })
+    let mut watching: Vec<PageId> = watched
+        .into_iter()
+        .filter(|pg| watching(agent, pg))
+        .collect();
+    watching.sort_by(|a, b| a.0.cmp(&b.0));
+    Ok(m::NetListResult {
+        exchanges,
+        next,
+        watching,
+    })
 }
 
 fn net_get(agent: &AgentId, p: m::NetGetParams) -> Rpc<pw_protocol::net::Exchange> {
@@ -6510,19 +6564,226 @@ fn workflow_error(e: crate::workflows::WorkflowError, name: &str) -> RpcError {
     }
 }
 
-// ── Engine-side capture (D-40) ──────────────────────────────────────────────────────────────────────
+// ── Requests read from inside the browser (D-40, D-47) ───────────────────────────────────────────────────────
 
-/// Evaluates `js` in the Web Inspector frontend of the agent's page, attaching it first (never shown). `None` while
-/// the frontend isn't up yet; `unsupported` when this WebKit lacks the SPI.
+/// What the Web Inspector frontend of a watched page must have before its own start-up (a user script at the end of
+/// its document): the console and debugger agents stay off in every page process the tab gets (the frontend turns
+/// them on for each new one: console formatting, pauses at `debugger`), and no page process is held at its start
+/// for the frontend.
+const INSPECTOR_EARLY: &str = r#"(() => {
+  if (window.__pwEarly || typeof WI !== 'object' || !WI.Target || !WI.TargetManager
+      || typeof WI.Target.prototype.initialize !== 'function'
+      || typeof WI.TargetManager.prototype.initializeTarget !== 'function') return;
+  window.__pwEarly = true;
+  const mute = (t) => {
+    for (const name of ['ConsoleAgent', 'DebuggerAgent']) {
+      const agent = t && t[name];
+      if (agent) agent.enable = () => Promise.resolve();
+    }
+  };
+  const initialize = WI.Target.prototype.initialize;
+  WI.Target.prototype.initialize = function () { mute(this); return initialize.call(this); };
+  WI.TargetManager.prototype.initializeTarget = function () {};
+})()"#;
+
+/// The rest, once the frontend is up (and the early part if it came too late for it):
+/// - the agents of the page processes already there turned off, and none held at its start;
+/// - messages from the page handled as they come: the frontend is never on screen, and its own timer-paced queue
+///   fell behind (a new page process then waited for it, and replies were lost with the page they were for);
+/// - every finished document, fetch and XHR queued with its body (text up to 1 MiB) in `window.__pwNet`, at most 500
+///   waiting.
+///
+/// `ready` once set up.
+const INSPECTOR_PRELUDE: &str = r#"(() => {
+  if (window.__pwClosed) return 'closed';
+  if (window.__pwNet) return 'ready';
+  if (typeof WI !== 'object' || !WI.mainTarget || !WI.networkManager || !WI.networkManager.mainFrame
+      || typeof InspectorBackend !== 'object') return 'not yet';
+  // Every piece the set-up changes or listens to, as this WebKit has it; another frontend gets no watch.
+  const known = [WI.Target && WI.Target.prototype && WI.Target.prototype.initialize,
+    WI.TargetManager && WI.TargetManager.prototype && WI.TargetManager.prototype.initializeTarget,
+    WI.dispatchMessageFromBackend, InspectorBackend.dispatch, WI.Resource && WI.Resource.addEventListener,
+    WI.mainTarget.ConsoleAgent && WI.mainTarget.ConsoleAgent.enable,
+    WI.mainTarget.DebuggerAgent && WI.mainTarget.DebuggerAgent.enable,
+    WI.mainTarget.NetworkAgent && WI.mainTarget.NetworkAgent.getResponseBody];
+  if (!known.every((f) => typeof f === 'function') || !(WI.Resource.Event && WI.Resource.Event.LoadingDidFinish)) {
+    return 'unknown';
+  }
+  if (!window.__pwEarly) {
+    window.__pwEarly = true;
+    const mute = (t) => {
+      for (const name of ['ConsoleAgent', 'DebuggerAgent']) {
+        const agent = t && t[name];
+        if (agent) agent.enable = () => Promise.resolve();
+      }
+    };
+    const initialize = WI.Target.prototype.initialize;
+    WI.Target.prototype.initialize = function () { mute(this); return initialize.call(this); };
+    WI.TargetManager.prototype.initializeTarget = function () {};
+    for (const t of WI.targets || []) {
+      mute(t);
+      for (const name of ['ConsoleAgent', 'DebuggerAgent']) if (t[name] && t[name].disable) t[name].disable();
+    }
+  }
+  for (const t of [WI.backendTarget, ...(WI.targets || [])]) {
+    if (t && t.hasCommand && t.hasCommand('Target.setPauseOnStart')) t.TargetAgent.setPauseOnStart(false);
+  }
+  const net = window.__pwNet = {q: [], dropped: 0, seen: 0};
+  WI.dispatchMessageFromBackend = function (message) { InspectorBackend.dispatch(message); };
+  const wanted = /document|fetch|xhr/;
+  WI.Resource.addEventListener(WI.Resource.Event.LoadingDidFinish, (event) => {
+    const r = event.target;
+    if (typeof r.requestIdentifier !== 'string' || !wanted.test(String(r.type))) return;
+    net.seen += 1;
+    const e = {method: r.requestMethod || 'GET', url: r.url, type: String(r.type).replace('resource-type-', ''),
+      status: r.statusCode || null, sent: r.requestSentWalltime || Date.now() / 1000,
+      request_headers: r.requestHeaders || {}, response_headers: r.responseHeaders || {},
+      request_body: typeof r.requestData === 'string' ? r.requestData : null, body: null, done: false, at: Date.now()};
+    net.q.push(e);
+    if (net.q.length > 500) { net.q.shift(); net.dropped += 1; }
+    const agent = r.target && r.target.NetworkAgent;
+    if (!agent) { e.done = true; return; }
+    agent.getResponseBody(r.requestIdentifier).then((b) => {
+      if (b && !b.base64Encoded && typeof b.body === 'string' && b.body.length <= 1048576) e.body = b.body;
+      e.done = true;
+    }, () => { e.done = true; });
+  });
+  return 'ready';
+})()"#;
+
+/// Takes the queued requests whose bodies are in (or have been waited for 3 s).
+const INSPECTOR_DRAIN: &str = r#"(() => {
+  const net = window.__pwNet;
+  if (!net || window.__pwClosed) return 'none';
+  const now = Date.now();
+  const out = [];
+  net.q = net.q.filter((e) => { if (e.done || now - e.at > 3000) { out.push(e); return false; } return true; });
+  const dropped = net.dropped;
+  net.dropped = 0;
+  return JSON.stringify({entries: out, dropped});
+})()"#;
+
+/// A page whose requests are read from inside the browser (D-47).
+struct Watch {
+    agent: String,
+    last_read: Instant,
+    /// The page's recent actions with when they started and ended, in seconds since the epoch (as the engine dates a
+    /// request): a request sent within one, or in its tail, is that action's.
+    actions: std::collections::VecDeque<(ActionId, f64, Option<f64>)>,
+}
+
+static WATCHES: Mutex<Option<HashMap<PageId, Watch>>> = Mutex::new(None);
+/// Each watched page keeps a frontend of its own (about 150 MB).
+const WATCH_MAX: usize = 3;
+/// A watch nobody has looked at for this long ends (test builds: `PUROWSER_TEST_WATCH_IDLE_MS`).
+fn watch_idle() -> Duration {
+    #[cfg(feature = "test-hooks")]
+    if let Some(ms) = std::env::var("PUROWSER_TEST_WATCH_IDLE_MS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+    {
+        return Duration::from_millis(ms);
+    }
+    Duration::from_secs(300)
+}
+const WATCH_ACTIONS: usize = 16;
+
+fn with_watches<T>(f: impl FnOnce(&mut HashMap<PageId, Watch>) -> T) -> T {
+    let mut g = WATCHES.lock().unwrap_or_else(|e| e.into_inner());
+    f(g.get_or_insert_with(HashMap::new))
+}
+
+fn wall_now() -> f64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0.0, |d| d.as_secs_f64())
+}
+
+fn engine_unsupported() -> RpcError {
+    RpcError::new(
+        ErrorKind::Unsupported,
+        "this WebKit can't share its view of the page's network",
+    )
+}
+
+/// The page's Web Inspector, where this WebKit has the SPI used here. Main thread.
+fn inspector_of(page: &Page2) -> Option<*mut objc2::runtime::AnyObject> {
+    unsafe {
+        let wv = page.0.webview();
+        let has: bool = msg_send![wv, respondsToSelector: objc2::sel!(_inspector)];
+        if !has {
+            return None;
+        }
+        let insp: *mut objc2::runtime::AnyObject = msg_send![wv, _inspector];
+        if insp.is_null() {
+            return None;
+        }
+        let usable = [
+            objc2::sel!(connect),
+            objc2::sel!(isConnected),
+            objc2::sel!(inspectorWebView),
+            objc2::sel!(close),
+        ]
+        .into_iter()
+        .all(|sel| {
+            let r: bool = msg_send![insp, respondsToSelector: sel];
+            r
+        });
+        usable.then_some(insp)
+    }
+}
+
+/// Attaches the page's inspector frontend, never shown: set up before its own start-up (`INSPECTOR_EARLY`), and
+/// kept awake while hidden, as a page on screen is (a hidden page's process is put to sleep and its timers slowed,
+/// and the page process waited for it). Main thread.
+fn inspector_attach(mtm: MainThreadMarker, page: &Page2) -> Rpc<()> {
+    let insp = inspector_of(page).ok_or_else(engine_unsupported)?;
+    unsafe {
+        let connected: bool = msg_send![insp, isConnected];
+        if !connected {
+            let _: () = msg_send![insp, connect];
+        }
+        let frontend: Option<objc2::rc::Retained<objc2_web_kit::WKWebView>> =
+            msg_send![insp, inspectorWebView];
+        let Some(frontend) = frontend else {
+            return Ok(());
+        };
+        let config = frontend.configuration();
+        let prefs = config.preferences();
+        let has = |sel| -> bool { msg_send![&*prefs, respondsToSelector: sel] };
+        if has(objc2::sel!(_setPageVisibilityBasedProcessSuppressionEnabled:)) {
+            let _: () = msg_send![&*prefs, _setPageVisibilityBasedProcessSuppressionEnabled: false];
+        }
+        if has(objc2::sel!(_setHiddenPageDOMTimerThrottlingEnabled:)) {
+            let _: () = msg_send![&*prefs, _setHiddenPageDOMTimerThrottlingEnabled: false];
+        }
+        if has(objc2::sel!(_setHiddenPageDOMTimerThrottlingAutoIncreases:)) {
+            let _: () = msg_send![&*prefs, _setHiddenPageDOMTimerThrottlingAutoIncreases: false];
+        }
+        let scripts = config.userContentController();
+        let source = objc2_foundation::NSString::from_str(INSPECTOR_EARLY);
+        let added = scripts
+            .userScripts()
+            .iter()
+            .any(|s| s.source().to_string() == INSPECTOR_EARLY);
+        if !added {
+            let script = objc2_web_kit::WKUserScript::initWithSource_injectionTime_forMainFrameOnly(
+                <objc2_web_kit::WKUserScript as objc2::MainThreadOnly>::alloc(mtm),
+                &source,
+                objc2_web_kit::WKUserScriptInjectionTime::AtDocumentEnd,
+                true,
+            );
+            scripts.addUserScript(&script);
+        }
+    }
+    Ok(())
+}
+
+/// Evaluates `js` in the frontend of the agent's page. `None` while the frontend's script isn't up yet; `Err` when the
+/// inspector isn't attached: it is never attached from here.
 fn inspector_eval(agent: &AgentId, page: &PageId, js: String) -> Rpc<Option<String>> {
     let (a, pg) = (agent.clone(), page.clone());
     on_main_async(Duration::from_secs(20), move |_, tx| {
-        let unsupported = || {
-            RpcError::new(
-                ErrorKind::Unsupported,
-                "this WebKit can't share its view of the page's network",
-            )
-        };
         let page = match live_page(&a, &pg) {
             Ok(p) => p,
             Err(e) => {
@@ -6530,27 +6791,18 @@ fn inspector_eval(agent: &AgentId, page: &PageId, js: String) -> Rpc<Option<Stri
                 return;
             }
         };
-        let wv = page.0.webview();
-        // SPI: checked at run time; without it, contents stay unavailable rather than anything breaking.
+        let Some(insp) = inspector_of(&page) else {
+            let _ = tx.send(Err(engine_unsupported()));
+            return;
+        };
         let frontend: Option<objc2::rc::Retained<objc2_web_kit::WKWebView>> = unsafe {
-            let has: bool = msg_send![wv, respondsToSelector: objc2::sel!(_inspector)];
-            if !has {
-                let _ = tx.send(Err(unsupported()));
-                return;
-            }
-            let insp: *mut objc2::runtime::AnyObject = msg_send![wv, _inspector];
-            let usable = !insp.is_null() && {
-                let a: bool = msg_send![insp, respondsToSelector: objc2::sel!(connect)];
-                let b: bool = msg_send![insp, respondsToSelector: objc2::sel!(inspectorWebView)];
-                a && b
-            };
-            if !usable {
-                let _ = tx.send(Err(unsupported()));
-                return;
-            }
             let connected: bool = msg_send![insp, isConnected];
             if !connected {
-                let _: () = msg_send![insp, connect];
+                let _ = tx.send(Err(RpcError::new(
+                    ErrorKind::InvalidRequest,
+                    "the page's network view is closed",
+                )));
+                return;
             }
             msg_send![insp, inspectorWebView]
         };
@@ -6584,60 +6836,359 @@ fn inspector_eval(agent: &AgentId, page: &PageId, js: String) -> Rpc<Option<Stri
     })
 }
 
-fn inspector_detach(agent: &AgentId, page: &PageId) {
-    let (a, pg) = (agent.clone(), page.clone());
-    let _ = on_main(move |_| {
-        let page = live_page(&a, &pg)?;
+/// Closes the page's inspector. Its frontend's document is marked closed first, then closed: attached again, the
+/// frontend may answer from that document until the new one loads, and set-up must happen in the new one.
+fn inspector_detach(page: &Page2) {
+    let Some(insp) = inspector_of(page) else {
+        return;
+    };
+    let frontend: Option<objc2::rc::Retained<objc2_web_kit::WKWebView>> =
+        unsafe { msg_send![insp, inspectorWebView] };
+    // Messages to the frontend go in order: a document that outlives the close has the mark. (After the page's
+    // process ended, no answer to it comes: nothing waits for one.)
+    if let Some(frontend) = frontend {
         unsafe {
-            let insp: *mut objc2::runtime::AnyObject = msg_send![page.0.webview(), _inspector];
-            if !insp.is_null() {
-                let _: () = msg_send![insp, close];
-            }
-        }
-        Ok(())
-    });
+            frontend.evaluateJavaScript_completionHandler(
+                &objc2_foundation::NSString::from_str("window.__pwClosed = true"),
+                None,
+            )
+        };
+    }
+    let _: () = unsafe { msg_send![insp, close] };
 }
 
-/// Polls `js` in the frontend until it returns something other than `pending` / not-ready, or `wait` passes.
-fn inspector_poll(agent: &AgentId, page: &PageId, js: &str, wait: Duration) -> Rpc<Option<String>> {
-    let deadline = Instant::now() + wait;
-    loop {
-        match inspector_eval(agent, page, js.to_string())? {
-            Some(v) if v != "pending" && v != "0" && v != "false" => return Ok(Some(v)),
-            _ if Instant::now() > deadline => return Ok(None),
-            _ => std::thread::sleep(Duration::from_millis(200)),
+/// Detaches `page`'s inspector on the main thread's next turn (from any thread, the page may be gone); tried again
+/// for a few seconds while it stays open.
+fn detach_later(page: PageId) {
+    fn attempt(page: PageId, left: u32) {
+        let Ok(Some(found)) = crate::pages::find(&page) else {
+            return;
+        };
+        let Ok(Some(p)) = found.page() else {
+            return;
+        };
+        let p = Page2(p);
+        inspector_detach(&p);
+        let open = inspector_of(&p).is_some_and(|insp| unsafe { msg_send![insp, isConnected] });
+        if open && left > 0 {
+            let when = dispatch2::DispatchTime::try_from(Duration::from_secs(1))
+                .unwrap_or(dispatch2::DispatchTime::NOW);
+            let _ = dispatch2::DispatchQueue::main().after(when, move || attempt(page, left - 1));
         }
+    }
+    dispatch2::DispatchQueue::main().exec_async(move || attempt(page, 3));
+}
+
+/// Whether `agent` may have `page`'s requests read from inside the browser: its own tab (never the user's, D-40),
+/// with the user's leave for network contents.
+fn watchable(agent: &AgentId, page: &PageId) -> Rpc<m::PageInfo> {
+    let info = page_info(agent, page)?;
+    if info.owner != pw_protocol::types::Owner::Agent(agent.clone()) {
+        return Err(RpcError::new(
+            ErrorKind::Forbidden,
+            "requests are read from inside the browser only in your own tabs; in a tab of the user's, \
+             decryption (net.config) shows them",
+        ));
+    }
+    if !crate::net::contents() {
+        return Err(RpcError::new(
+            ErrorKind::Forbidden,
+            "reading network contents is off: turn on `contents` with `net.config` (the user approves it)",
+        ));
+    }
+    Ok(info)
+}
+
+fn watching(agent: &AgentId, page: &PageId) -> bool {
+    with_watches(|w| w.get(page).is_some_and(|x| x.agent == agent.0))
+}
+
+/// Starts watching `page` for `agent`: its inspector attached and set up. `Ok(false)` when it was watched already.
+fn watch_begin(agent: &AgentId, page: &PageId) -> Rpc<bool> {
+    let known = with_watches(|w| {
+        w.get_mut(page)
+            .map(|x| x.last_read = Instant::now())
+            .is_some()
+    });
+    if known {
+        return Ok(false);
+    }
+    // Room for it: the caller's own least recently read watch gives way; another agent's never does.
+    let room = with_watches(|w| {
+        if w.len() < WATCH_MAX {
+            return Ok(None);
+        }
+        w.iter()
+            .filter(|(_, x)| x.agent == agent.0)
+            .min_by_key(|(_, x)| x.last_read)
+            .map(|(p, _)| Some(p.clone()))
+            .ok_or(())
+    });
+    match room {
+        Ok(Some(p)) => watch_end(&p),
+        Ok(None) => {}
+        Err(()) => {
+            return Err(RpcError::new(
+                ErrorKind::LimitExceeded,
+                format!(
+                    "{WATCH_MAX} pages are watched already (by other agents); one frees up when its agent stops \
+                     looking at it for {} minutes",
+                    watch_idle().as_secs() / 60
+                ),
+            ));
+        }
+    }
+    let (a, pg) = (agent.clone(), page.clone());
+    on_main(move |mtm| inspector_attach(mtm, &live_page(&a, &pg)?))?;
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let ready = loop {
+        match inspector_eval(agent, page, INSPECTOR_PRELUDE.into()) {
+            Ok(Some(v)) if v == "ready" => break Ok(()),
+            Ok(Some(v)) if v == "unknown" => {
+                break Err(RpcError::new(
+                    ErrorKind::Unsupported,
+                    "this WebKit's network view isn't one Purowser knows how to keep quiet: requests after the \
+                     load can't be read here (decryption, net.config, shows them)",
+                ));
+            }
+            Err(e) => break Err(e),
+            _ if Instant::now() > deadline => {
+                // A heavy page (a video site, the machine short of memory) can take more than 10 s to show it.
+                break Err(RpcError::new(
+                    ErrorKind::Timeout,
+                    "the engine's network view didn't come up in 20 s (a heavy page): try once more, or send the \
+                     request you need yourself (send_request) if you know its address",
+                ));
+            }
+            _ => std::thread::sleep(Duration::from_millis(100)),
+        }
+    };
+    if let Err(e) = ready {
+        let (a, pg) = (agent.clone(), page.clone());
+        let _ = on_main(move |_| {
+            inspector_detach(&live_page(&a, &pg)?);
+            Ok(())
+        });
+        return Err(e);
+    }
+    with_watches(|w| {
+        w.insert(
+            page.clone(),
+            Watch {
+                agent: agent.0.clone(),
+                last_read: Instant::now(),
+                actions: Default::default(),
+            },
+        )
+    });
+    sweep_watches_later();
+    Ok(true)
+}
+
+/// Ends `page`'s watch and detaches its inspector.
+fn watch_end(page: &PageId) {
+    if with_watches(|w| w.remove(page)).is_some() {
+        detach_later(page.clone());
     }
 }
 
-/// What the inspector frontend collects: the page's documents, fetches and XHRs with their bodies (text only, ≤ 1 MiB
-/// each, at most 150), into `window.__pwCollected` (JSON) once all bodies are in.
-const INSPECTOR_COLLECT: &str = r#"(() => {
-  window.__pwCollected = 'pending';
-  const arr = (c) => c.items ? [...c.items] : (c.toArray ? c.toArray() : [...c]);
-  const all = [];
-  const walk = (f) => {
-    for (const r of [f.mainResource, ...arr(f.resourceCollection)]) if (r) all.push(r);
-    for (const c of arr(f.childFrameCollection)) walk(c);
-  };
-  walk(WI.networkManager.mainFrame);
-  const wanted = all.filter((r) => r.finished && !r.failed && /document|fetch|xhr/.test(String(r.type))).slice(0, 150);
-  const body = (r) => (r.target && r.target.NetworkAgent
-    ? r.target.NetworkAgent.getResponseBody(r.requestIdentifier).then((b) => b, () => null)
-    : Promise.resolve(null));
-  Promise.all(wanted.map((r) => body(r).then((b) => ({
-    method: r.requestMethod || 'GET', url: r.url, type: String(r.type), status: r.statusCode || null,
-    request_headers: r.requestHeaders || {}, response_headers: r.responseHeaders || {},
-    request_body: typeof r.requestData === 'string' ? r.requestData : null,
-    body: b && !b.base64Encoded && typeof b.body === 'string' && b.body.length <= 1048576 ? b.body : null,
-  })))).then((list) => { window.__pwCollected = JSON.stringify(list); },
-    (e) => { window.__pwCollected = JSON.stringify({error: String(e)}); });
-  return 'started';
-})()"#;
+fn end_watches(which: impl Fn(&Watch) -> bool) {
+    let pages: Vec<PageId> = with_watches(|w| {
+        w.iter()
+            .filter(|(_, x)| which(x))
+            .map(|(p, _)| p.clone())
+            .collect()
+    });
+    for p in pages {
+        watch_end(&p);
+    }
+}
 
-/// Reads the agent page's network data through the engine (D-40, macOS): attaches the inspector (not shown), turns
-/// off what pages could notice (console formatting, `debugger;` pauses), reloads once (it records from attaching on),
-/// records what it saw as exchanges, and detaches. Returns how many exchanges were recorded.
+/// Network contents turned off: every watch ends.
+pub fn end_all_watches() {
+    end_watches(|_| true);
+}
+
+/// Pages whose content process ended while watched. Closing their inspector does nothing until they have a process
+/// again: it is closed when they commit a document.
+static DETACH_ON_COMMIT: Mutex<Vec<PageId>> = Mutex::new(Vec::new());
+
+/// A page's content process ended: its frontend hears nothing more from it, so the watch ends.
+pub fn page_crashed(page: &PageId) {
+    if with_watches(|w| w.remove(page)).is_some() {
+        DETACH_ON_COMMIT
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(page.clone());
+    }
+}
+
+/// Ends watches nobody looks at any more, every 30 s (a quarter of the idle time if shorter) while there are any.
+fn sweep_watches_later() {
+    static RUNNING: AtomicBool = AtomicBool::new(false);
+    if RUNNING.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    std::thread::spawn(|| {
+        let idle = watch_idle();
+        loop {
+            std::thread::sleep((idle / 4).min(Duration::from_secs(30)));
+            end_watches(|x| x.last_read.elapsed() > idle);
+            if with_watches(|w| w.is_empty()) {
+                RUNNING.store(false, Ordering::SeqCst);
+                // A watch that began meanwhile found the sweeper still running.
+                if with_watches(|w| w.is_empty()) || RUNNING.swap(true, Ordering::SeqCst) {
+                    return;
+                }
+            }
+        }
+    });
+}
+
+/// An action began on `page`: a request the page sends from now on, or in its tail, is the action's.
+fn watch_action_started(page: &PageId, action: &ActionId) {
+    with_watches(|w| {
+        if let Some(x) = w.get_mut(page) {
+            if x.actions.len() >= WATCH_ACTIONS {
+                x.actions.pop_front();
+            }
+            x.actions.push_back((action.clone(), wall_now(), None));
+        }
+    });
+}
+
+fn watch_action_ended(page: &PageId) {
+    with_watches(|w| {
+        if let Some((_, _, end)) = w.get_mut(page).and_then(|x| x.actions.back_mut()) {
+            *end = Some(wall_now());
+        }
+    });
+}
+
+/// Records what the watched `page` requested since the last look (D-47): each request to a host the proxy only
+/// tunnels becomes an exchange of the page, and of the action it was sent in. A watch whose inspector has gone (the
+/// page slept, or its network view was closed) ends with an error. Not watched: `Ok(0)`.
+fn watch_pull(agent: &AgentId, page: &PageId) -> Rpc<usize> {
+    let Some(actions) = with_watches(|w| {
+        w.get_mut(page).filter(|x| x.agent == agent.0).map(|x| {
+            x.last_read = Instant::now();
+            x.actions.clone()
+        })
+    }) else {
+        return Ok(0);
+    };
+    let json = match inspector_eval(agent, page, INSPECTOR_DRAIN.into()) {
+        Ok(Some(j)) if j.starts_with('{') => j,
+        Ok(_) => return Ok(0),
+        Err(e) => {
+            watch_end(page);
+            return Err(e);
+        }
+    };
+    #[derive(serde::Deserialize)]
+    struct Seen {
+        method: String,
+        url: String,
+        #[serde(rename = "type")]
+        kind: String,
+        status: Option<u16>,
+        sent: f64,
+        #[serde(default)]
+        request_headers: std::collections::BTreeMap<String, Value>,
+        #[serde(default)]
+        response_headers: std::collections::BTreeMap<String, Value>,
+        request_body: Option<String>,
+        body: Option<String>,
+    }
+    #[derive(serde::Deserialize)]
+    struct Drained {
+        entries: Vec<Seen>,
+        #[serde(default)]
+        dropped: usize,
+    }
+    let drained: Drained = serde_json::from_str(&json).map_err(|e| {
+        RpcError::new(
+            ErrorKind::EngineCrashed,
+            format!("the engine's network data: {e}"),
+        )
+    })?;
+    if drained.dropped > 0 {
+        crate::log::log(format!(
+            "{page}: {} requests read from inside the browser were dropped before anyone looked",
+            drained.dropped
+        ));
+    }
+    let proxy = net()?;
+    let tail = crate::net::ACTION_TAIL.as_secs_f64();
+    let headers = |m: std::collections::BTreeMap<String, Value>| {
+        m.into_iter()
+            .map(|(n, v)| {
+                let v = v.as_str().map_or_else(|| v.to_string(), str::to_string);
+                pw_protocol::net::Header::new(n, v)
+            })
+            .collect::<Vec<_>>()
+    };
+    let mut n = 0;
+    for s in drained.entries {
+        // What the proxy reads itself (plain HTTP, hosts it decrypts) it has recorded already.
+        if !from_engine(proxy, &s.url) {
+            continue;
+        }
+        let action = actions
+            .iter()
+            .rev()
+            .find(|(_, start, end)| {
+                s.sent >= start - 0.05 && end.is_none_or(|e| s.sent <= e + tail)
+            })
+            .map(|(id, _, _)| id.clone());
+        proxy.record_engine(
+            pw_net::EngineExchange {
+                method: s.method,
+                url: s.url,
+                request_headers: headers(s.request_headers),
+                request_body: s.request_body.map(String::into_bytes),
+                status: s.status,
+                response_headers: headers(s.response_headers),
+                response_body: s.body.map(String::into_bytes),
+                resource: Some(s.kind),
+            },
+            pw_net::Attribution {
+                page: Some(page.clone()),
+                owner: Some(agent.0.clone()),
+                action,
+            },
+        );
+        n += 1;
+    }
+    Ok(n)
+}
+
+/// `net.watch`.
+fn net_watch(agent: &AgentId, p: m::NetWatchParams) -> Rpc<m::NetWatchResult> {
+    if !p.on.unwrap_or(true) {
+        if watching(agent, &p.page) {
+            let _ = watch_pull(agent, &p.page);
+            watch_end(&p.page);
+        }
+        return Ok(m::NetWatchResult {
+            watching: false,
+            note: None,
+        });
+    }
+    let info = watchable(agent, &p.page)?;
+    if !from_engine(net()?, &info.url) {
+        return Ok(m::NetWatchResult {
+            watching: false,
+            note: Some("the proxy records this page's requests itself (net.list); nothing to read from inside the browser".into()),
+        });
+    }
+    watch_begin(agent, &p.page)?;
+    Ok(m::NetWatchResult {
+        watching: true,
+        note: None,
+    })
+}
+
 /// Longest response body `net.fetch` hands back.
 const FETCH_LIMIT: usize = 8_000_000;
 
@@ -6691,23 +7242,19 @@ fn from_engine(proxy: &pw_net::Proxy, url: &str) -> bool {
     !proxy.decrypt() || proxy.undecryptable().iter().any(|h| h == host)
 }
 
-/// `net.capture`: the page reloaded with its traffic recorded, through the engine for a host the proxy tunnels
-/// (D-40: an agent tab, on demand, with decryption granted). A workflow's data step uses it once per session when
-/// the session no longer knows a placeholder's value (after a restart).
+/// `net.capture`: the page reloaded with its traffic recorded. For a host the proxy tunnels, through the engine
+/// (D-40: the agent's own tab, with network contents allowed), and the page stays watched (D-47). A workflow's data
+/// step uses it once per session when the session no longer knows a placeholder's value (after a restart).
 fn net_capture(agent: &AgentId, p: m::NetCaptureParams) -> Rpc<m::NetCaptureResult> {
     let info = page_info(agent, &p.page)?;
     let proxy = net()?;
     if from_engine(proxy, &info.url) {
-        if !crate::net::contents() {
-            return Err(RpcError::new(
-                ErrorKind::Forbidden,
-                "reading network contents is off: turn on `contents` with `net.config` (the user approves it)",
-            ));
-        }
-        let n = capture_through_engine(agent, &p.page)?;
+        watchable(agent, &p.page)?;
+        let n = capture_through_engine(agent, &p.page, true)?;
         return Ok(m::NetCaptureResult {
             exchanges: n,
             tunnelled: true,
+            watching: true,
         });
     }
     let page = p.page.clone();
@@ -6728,94 +7275,47 @@ fn net_capture(agent: &AgentId, p: m::NetCaptureParams) -> Rpc<m::NetCaptureResu
     Ok(m::NetCaptureResult {
         exchanges: count().saturating_sub(before),
         tunnelled: false,
+        watching: false,
     })
 }
 
-fn capture_through_engine(agent: &AgentId, page: &PageId) -> Rpc<usize> {
-    #[derive(serde::Deserialize)]
-    struct Seen {
-        method: String,
-        url: String,
-        #[serde(rename = "type")]
-        kind: String,
-        status: Option<u16>,
-        request_headers: std::collections::BTreeMap<String, String>,
-        response_headers: std::collections::BTreeMap<String, String>,
-        request_body: Option<String>,
-        body: Option<String>,
-    }
-    let ready = "typeof WI === 'object' && !!WI.mainTarget && !!WI.networkManager && !!WI.networkManager.mainFrame";
+/// The page reloaded with its requests read from inside the browser (it records from its watch on, so it loads
+/// again), and recorded. The page stays watched with `keep`, or when it was watched before. Returns how many of the
+/// load's requests were recorded.
+fn capture_through_engine(agent: &AgentId, page: &PageId, keep: bool) -> Rpc<usize> {
+    let started = watch_begin(agent, page)?;
     let result = (|| {
-        // A heavy page (a video site, the machine short of memory) can take more than 10 s to show it.
-        inspector_poll(agent, page, ready, Duration::from_secs(20))?.ok_or_else(|| {
-            RpcError::new(
-                ErrorKind::Timeout,
-                "the engine's network view didn't come up in 20 s (a heavy page): try once more, or send the \
-                 request you need yourself (send_request) if you know its address",
-            )
-        })?;
-        inspector_eval(
-            agent,
-            page,
-            "['ConsoleAgent', 'DebuggerAgent'].forEach((a) => { const x = WI.mainTarget[a]; if (x && x.disable) x.disable(); }); 'ok'".into(),
-        )?;
+        // What came before the reload is recorded too, not counted.
+        watch_pull(agent, page)?;
         history_nav(agent, page, "reload")?;
         // Pages fetch their data after the load event: wait until the finished requests stop growing (≤ 10 s).
-        let count = "(() => { const arr = (c) => c.items ? [...c.items] : [...c]; let n = 0; \
-            const walk = (f) => { n += arr(f.resourceCollection).filter((r) => r.finished).length; \
-            arr(f.childFrameCollection).forEach(walk); }; walk(WI.networkManager.mainFrame); return 'n' + n; })()";
+        let seen = "String(window.__pwNet ? window.__pwNet.seen : -1)";
         let deadline = Instant::now() + Duration::from_secs(10);
         let (mut last, mut steady) = (String::new(), 0);
         while Instant::now() < deadline && steady < 4 {
             std::thread::sleep(Duration::from_millis(400));
-            let now = inspector_eval(agent, page, count.into())?.unwrap_or_default();
+            let now = inspector_eval(agent, page, seen.into())?.unwrap_or_default();
             if now == last {
                 steady += 1;
             } else {
                 (last, steady) = (now, 0);
             }
         }
-        inspector_eval(agent, page, INSPECTOR_COLLECT.into())?;
-        let json = inspector_poll(agent, page, "window.__pwCollected", Duration::from_secs(20))?
-            .ok_or_else(|| {
-                RpcError::new(ErrorKind::Timeout, "the engine didn't hand over the bodies")
-            })?;
-        let seen: Vec<Seen> = serde_json::from_str(&json).map_err(|e| {
-            RpcError::new(
-                ErrorKind::EngineCrashed,
-                format!("the engine's network data: {e}"),
-            )
-        })?;
-        let proxy = net()?;
-        let who = pw_net::Attribution {
-            page: Some(page.clone()),
-            owner: Some(agent.0.clone()),
-            action: None,
-        };
-        let headers = |m: std::collections::BTreeMap<String, String>| {
-            m.into_iter()
-                .map(|(n, v)| pw_protocol::net::Header::new(n, v))
-                .collect::<Vec<_>>()
-        };
-        let n = seen.len();
-        for s in seen {
-            proxy.record_engine(
-                pw_net::EngineExchange {
-                    method: s.method,
-                    url: s.url,
-                    request_headers: headers(s.request_headers),
-                    request_body: s.request_body.map(String::into_bytes),
-                    status: s.status,
-                    response_headers: headers(s.response_headers),
-                    response_body: s.body.map(String::into_bytes),
-                    resource: Some(s.kind.trim_start_matches("resource-type-").to_string()),
-                },
-                who.clone(),
-            );
+        // Bodies still being fetched are waited for (up to 3 s), then taken without.
+        let mut n = watch_pull(agent, page)?;
+        let waiting = "String(window.__pwNet ? window.__pwNet.q.length : 0)";
+        let deadline = Instant::now() + Duration::from_secs(4);
+        while Instant::now() < deadline
+            && inspector_eval(agent, page, waiting.into())?.is_some_and(|q| q != "0")
+        {
+            std::thread::sleep(Duration::from_millis(200));
+            n += watch_pull(agent, page)?;
         }
         Ok(n)
     })();
-    inspector_detach(agent, page);
+    if started && !keep {
+        watch_end(page);
+    }
     result
 }
 
@@ -7780,8 +8280,19 @@ fn workflow_learn(agent: &AgentId, p: m::WorkflowLearnParams) -> Rpc<m::Workflow
     // HTTPS the proxy doesn't decrypt (decryption is off by default; HSTS hosts never): its contents come from the
     // engine (D-40), with the user's leave (`contents`).
     if from_engine(proxy, &info.url) {
-        if crate::net::contents() {
-            match capture_through_engine(agent, &p.page) {
+        if !crate::net::contents() {
+            notes.push(
+                "the page's HTTPS contents can't be read: turn on `contents` with `net.config` (the user approves \
+                 it in the browser) and learn again to look for a data request"
+                    .into(),
+            );
+        } else if let Err(e) = watchable(agent, &p.page) {
+            notes.push(format!(
+                "the page's HTTPS contents can't be read: {}",
+                e.message
+            ));
+        } else {
+            match capture_through_engine(agent, &p.page, watching(agent, &p.page)) {
                 Ok(n) => notes.push(format!(
                     "the page was loaded again and its {n} requests read"
                 )),
@@ -7790,12 +8301,6 @@ fn workflow_learn(agent: &AgentId, p: m::WorkflowLearnParams) -> Rpc<m::Workflow
                     e.message
                 )),
             }
-        } else {
-            notes.push(
-                "the page's HTTPS contents can't be read: turn on `contents` with `net.config` (the user approves \
-                 it in the browser) and learn again to look for a data request"
-                    .into(),
-            );
         }
     }
     let page = p.page.clone();
@@ -8829,7 +9334,7 @@ fn pointer_over(agent: &AgentId, page: &PageId, node: u32) -> bool {
 }
 
 fn act_fill(agent: &AgentId, p: m::ActFillParams) -> Rpc<m::ActionResult> {
-    field_guard(agent, &p.page, Some(&p.target))?;
+    mask_password(field_guard(agent, &p.page, Some(&p.target))?, &p.value);
     // The value is set from script; `act.type` is the trusted path.
     action(
         agent,
@@ -9405,7 +9910,8 @@ const FIELD_WAIT: Duration = Duration::from_secs(2);
 fn act_fill_form(agent: &AgentId, p: m::ActFillFormParams) -> Rpc<m::ActionResult> {
     for field in &p.fields {
         if field.text.is_some() || field.value.is_some() {
-            field_guard(agent, &p.page, Some(&field.target))?;
+            let password = field_guard(agent, &p.page, Some(&field.target))?;
+            mask_password(password, field.text.as_deref().unwrap_or_default());
         }
     }
     enum Fill<'a> {
@@ -9455,6 +9961,7 @@ fn act_fill_form(agent: &AgentId, p: m::ActFillFormParams) -> Rpc<m::ActionResul
     let start = Instant::now();
     let id = action_id();
     crate::net::action_started(&p.page, &id);
+    watch_action_started(&p.page, &id);
     let fill_one = |field: &m::FormField, fill: &Fill| -> Rpc<bool> {
         match fill {
             Fill::Text(t) => {
@@ -9510,6 +10017,7 @@ fn act_fill_form(agent: &AgentId, p: m::ActFillFormParams) -> Rpc<m::ActionResul
         settle(agent, &p.page, b, start)
     });
     crate::net::action_ended(&p.page);
+    watch_action_ended(&p.page);
     let (mut effects, settled_ms, settled_state) = settled?;
     report(agent, &p.page, &id, events_from, &mut effects);
     let state = settled_state
@@ -9530,7 +10038,7 @@ fn act_fill_form(agent: &AgentId, p: m::ActFillFormParams) -> Rpc<m::ActionResul
 // ── Keyboard ────────────────────────────────────────────────────────────────────────────────────────────────────
 
 fn act_type(agent: &AgentId, p: m::ActTypeParams) -> Rpc<m::ActionResult> {
-    field_guard(agent, &p.page, p.target.as_ref())?;
+    mask_password(field_guard(agent, &p.page, p.target.as_ref())?, &p.text);
     let strokes = crate::keys::strokes_for_text(&p.text);
     keyboard(
         agent,

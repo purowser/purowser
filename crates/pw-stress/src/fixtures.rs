@@ -3302,6 +3302,11 @@ fn html_escape(s: &str) -> String {
 }
 
 /// The / G2-04 detector (see the `/detect` route).
+/// The `/detect` page (IT-245), for other fixtures to serve.
+pub fn detector_page() -> String {
+    page("Detector", DETECTOR)
+}
+
 const DETECTOR: &str = r#"<button id=run>Run checks</button><pre id=out></pre>
 <script>
 const natives = () => ({

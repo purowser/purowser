@@ -229,9 +229,16 @@ methods! {
     /// Downloads a URL with one of the caller's pages' session (its cookies, no CORS) into the caller's own
     /// folder, for `act.upload` or to hand on: an image found on a page, a document.
     NetSave = "net.save" (NetSaveParams) -> NetSaveResult;
-    /// Reloads one of the caller's pages and records its traffic again, also from hosts the proxy only tunnels
-    /// (needs decryption on): the session then knows the page's cookies and tokens again (after a restart).
+    /// Reloads one of the caller's pages and records its traffic again: the session then knows the page's cookies
+    /// and tokens again (after a restart). For a host the proxy only tunnels, the requests are read from inside the
+    /// browser (needs `contents` on), and the page stays watched afterwards (`net.watch`).
     NetCapture = "net.capture" (NetCaptureParams) -> NetCaptureResult;
+    /// Starts or stops reading, from inside the browser, the requests one of the caller's own pages makes from now
+    /// on (after a press, while typing) on hosts the proxy only tunnels, without decryption: they appear in
+    /// `net.list` and in an action's `requests`. Needs `contents` on. A watch ends when its page closes, after 5
+    /// minutes in which the caller hasn't looked at the page's requests, or when the caller's last connection
+    /// closes; at most 3 pages are watched at a time.
+    NetWatch = "net.watch" (NetWatchParams) -> NetWatchResult;
     /// Saves a workflow (a new version when the name exists); private to the caller.
     WorkflowSave = "workflow.save" (crate::workflow::WorkflowSpec) -> crate::workflow::WorkflowInfo;
     /// The caller's workflows, those for `url` when given.
@@ -1538,6 +1545,9 @@ pub struct NetListResult {
     pub exchanges: Vec<crate::net::ExchangeSummary>,
     /// Pass as `since` for the next page.
     pub next: u64,
+    /// The caller's pages whose requests are read from inside the browser now (`net.watch`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub watching: Vec<PageId>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -1658,6 +1668,26 @@ pub struct NetCaptureResult {
     pub exchanges: usize,
     /// The page's host is one the proxy tunnels: its traffic was read from inside the browser.
     pub tunnelled: bool,
+    /// The page stays watched (`net.watch`): what it requests from now on is recorded too.
+    #[serde(default)]
+    pub watching: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct NetWatchParams {
+    pub page: PageId,
+    /// `false` stops the watch. Default `true`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub on: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct NetWatchResult {
+    /// Whether the page is watched now.
+    pub watching: bool,
+    /// Why it isn't, when asked to be (the proxy already records the page's requests itself, say).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

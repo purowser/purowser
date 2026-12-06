@@ -2634,6 +2634,11 @@
         "tunnelled": {
           "description": "The page's host is one the proxy tunnels: its traffic was read from inside the browser.",
           "type": "boolean"
+        },
+        "watching": {
+          "default": false,
+          "description": "The page stays watched (`net.watch`): what it requests from now on is recorded too.",
+          "type": "boolean"
         }
       },
       "required": [
@@ -2883,6 +2888,13 @@
           "format": "uint64",
           "minimum": 0,
           "type": "integer"
+        },
+        "watching": {
+          "description": "The caller's pages whose requests are read from inside the browser now (`net.watch`).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
         }
       },
       "required": [
@@ -3067,6 +3079,43 @@
       },
       "required": [
         "url"
+      ],
+      "type": "object"
+    },
+    "NetWatchParams": {
+      "properties": {
+        "on": {
+          "description": "`false` stops the watch. Default `true`.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "page": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "page"
+      ],
+      "type": "object"
+    },
+    "NetWatchResult": {
+      "properties": {
+        "note": {
+          "description": "Why it isn't, when asked to be (the proxy already records the page's requests itself, say).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "watching": {
+          "description": "Whether the page is watched now.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "watching"
       ],
       "type": "object"
     },
@@ -6697,7 +6746,7 @@
       }
     },
     "net.capture": {
-      "doc": "Reloads one of the caller's pages and records its traffic again, also from hosts the proxy only tunnels (needs decryption on): the session then knows the page's cookies and tokens again (after a restart).",
+      "doc": "Reloads one of the caller's pages and records its traffic again: the session then knows the page's cookies and tokens again (after a restart). For a host the proxy only tunnels, the requests are read from inside the browser (needs `contents` on), and the page stays watched afterwards (`net.watch`).",
       "params": {
         "$ref": "#/$defs/NetCaptureParams"
       },
@@ -6802,6 +6851,15 @@
       },
       "result": {
         "$ref": "#/$defs/Empty"
+      }
+    },
+    "net.watch": {
+      "doc": "Starts or stops reading, from inside the browser, the requests one of the caller's own pages makes from now on (after a press, while typing) on hosts the proxy only tunnels, without decryption: they appear in `net.list` and in an action's `requests`. Needs `contents` on. A watch ends when its page closes, after 5 minutes in which the caller hasn't looked at the page's requests, or when the caller's last connection closes; at most 3 pages are watched at a time.",
+      "params": {
+        "$ref": "#/$defs/NetWatchParams"
+      },
+      "result": {
+        "$ref": "#/$defs/NetWatchResult"
       }
     },
     "notes.add": {

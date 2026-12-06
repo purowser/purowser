@@ -5,6 +5,7 @@
 //! through `act.fill_secret` show as `⟦pw:secret⟧`, and JWT-shaped values nobody named as `⟦pw:jwt⟧`; neither can be
 //! resolved.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 
 use pw_protocol::net::{Header, Modification};
@@ -275,22 +276,27 @@ impl Vault {
         }
     }
 
-    /// What an agent sees instead of the secrets in this exchange's text. `plain`: values from `act.fill_secret`.
+    /// What an agent sees instead of the secrets in this exchange's text. `plain`: values from `act.fill_secret`, saved
+    /// sign-ins and password fields, also in the other forms a request sends them in ([`encodings`]: a password is
+    /// any text). The vault's values came off the wire as they are sent.
     pub fn masker<'a>(&'a self, plain: &'a [String]) -> Masker<'a> {
-        let mut values: Vec<(&str, String)> = self
+        let secret = format!("{OPEN}secret{CLOSE}");
+        let mut values: Vec<(Cow<'a, str>, String)> = self
             .by_value
             .iter()
-            .map(|(v, s)| (v.as_str(), s.placeholder()))
-            .chain(
-                plain
-                    .iter()
-                    .filter(|v| v.len() >= 4)
-                    .map(|v| (v.as_str(), format!("{OPEN}secret{CLOSE}"))),
-            )
+            .map(|(v, s)| (Cow::Borrowed(v.as_str()), s.placeholder()))
             .collect();
-        // Longest first, so a value inside a longer one doesn't split it.
-        values.sort_by_key(|(v, _)| std::cmp::Reverse(v.len()));
-        Masker { values }
+        for v in plain.iter().filter(|v| v.len() >= 4) {
+            for e in encodings(v) {
+                let e = if e == *v {
+                    Cow::Borrowed(v.as_str())
+                } else {
+                    Cow::Owned(e)
+                };
+                values.push((e, secret.clone()));
+            }
+        }
+        Masker::new(values)
     }
 
     /// `m` with every placeholder replaced by its live value, for a request to `target` (the exchange it changes),
@@ -437,21 +443,108 @@ fn percent_decode(t: &str) -> String {
     String::from_utf8(out).unwrap_or_else(|_| t.to_string())
 }
 
-/// Masks an exchange's text for an agent.
-pub(crate) struct Masker<'a> {
-    values: Vec<(&'a str, String)>,
-}
-
-impl Masker<'_> {
-    /// Known secret values anywhere in `t`, and JWT-shaped values.
-    pub fn text(&self, t: &str) -> String {
-        let mut t = t.to_string();
-        for (v, p) in &self.values {
-            if t.contains(v) {
-                t = t.replace(v, p);
+/// The forms a value takes in a request's text: as it is; percent-encoded, as a form sends it (`+` for a space)
+/// and as a URL or a script does (`%20`, either case of hex); and escaped in JSON (with `\uXXXX` for what isn't
+/// ASCII too). A password with a `&` or an accented letter was sent in a sign-in form unmasked.
+fn encodings(v: &str) -> Vec<String> {
+    let percent = |keep: &dyn Fn(u8) -> bool, plus: bool, lower: bool| -> String {
+        let mut s = String::new();
+        for b in v.bytes() {
+            if keep(b) {
+                s.push(b as char);
+            } else if b == b' ' && plus {
+                s.push('+');
+            } else if lower {
+                s.push_str(&format!("%{b:02x}"));
+            } else {
+                s.push_str(&format!("%{b:02X}"));
             }
         }
-        mask_jwts(&t)
+        s
+    };
+    let form = |b: u8| b.is_ascii_alphanumeric() || b"*-._".contains(&b);
+    let component = |b: u8| b.is_ascii_alphanumeric() || b"-_.!~*'()".contains(&b);
+    let alnum = |b: u8| b.is_ascii_alphanumeric();
+    let mut out = vec![
+        v.to_string(),
+        percent(&form, true, false),
+        percent(&component, false, false),
+        percent(&component, false, true),
+        percent(&alnum, false, false),
+    ];
+    if let Ok(json) = serde_json::to_string(v) {
+        let json = &json[1..json.len() - 1];
+        let mut ascii = String::new();
+        for c in json.chars() {
+            if c.is_ascii() {
+                ascii.push(c);
+            } else {
+                let mut units = [0u16; 2];
+                for u in c.encode_utf16(&mut units) {
+                    ascii.push_str(&format!("\\u{u:04x}"));
+                }
+            }
+        }
+        out.push(json.to_string());
+        out.push(ascii);
+    }
+    out.sort();
+    out.dedup();
+    out
+}
+
+/// Masks an exchange's text for an agent.
+pub(crate) struct Masker<'a> {
+    /// Longest first.
+    values: Vec<(Cow<'a, str>, String)>,
+    /// Indexes into `values` by a value's first four bytes (every value has at least four), longest first.
+    by_head: HashMap<[u8; 4], Vec<usize>>,
+}
+
+impl<'a> Masker<'a> {
+    fn new(mut values: Vec<(Cow<'a, str>, String)>) -> Self {
+        values.retain(|(v, _)| v.len() >= 4);
+        // Longest first, so a value inside a longer one doesn't split it.
+        values.sort_by_key(|(v, _)| std::cmp::Reverse(v.len()));
+        let mut by_head: HashMap<[u8; 4], Vec<usize>> = HashMap::new();
+        for (i, (v, _)) in values.iter().enumerate() {
+            let b = v.as_bytes();
+            by_head.entry([b[0], b[1], b[2], b[3]]).or_default().push(i);
+        }
+        Masker { values, by_head }
+    }
+
+    /// Known secret values anywhere in `t`, and JWT-shaped values. One pass: at each place the longest value that
+    /// starts there is replaced, and the text after it is looked at next (a placeholder is never looked into).
+    pub fn text(&self, t: &str) -> String {
+        let b = t.as_bytes();
+        let mut out = String::with_capacity(t.len());
+        let (mut i, mut kept) = (0, 0);
+        while i + 4 <= b.len() {
+            let found = self
+                .by_head
+                .get(&[b[i], b[i + 1], b[i + 2], b[i + 3]])
+                .and_then(|c| {
+                    c.iter()
+                        .map(|&k| &self.values[k])
+                        .find(|(v, _)| b[i..].starts_with(v.as_bytes()))
+                });
+            match found {
+                Some((v, p)) => {
+                    // A value is whole UTF-8 and starts where its bytes match, so both ends are boundaries.
+                    out.push_str(&t[kept..i]);
+                    out.push_str(p);
+                    i += v.len();
+                    kept = i;
+                }
+                None => i += 1,
+            }
+        }
+        if kept == 0 {
+            return mask_jwts(t);
+        }
+        out.push_str(&t[kept..]);
+        mask_jwts(&out)
     }
 
     /// Credential query values as their slot's placeholder; the rest of the URL through [`Masker::text`].
@@ -663,6 +756,23 @@ mod tests {
         );
         // Short values only in their own slot: "en" stays text elsewhere.
         assert_eq!(m.text("lang en"), "lang en");
+    }
+
+    #[test]
+    fn secrets_are_masked_in_the_forms_a_request_sends_them() {
+        let v = Vault::default();
+        let plain = vec!["pässwörd&x=1 \"q\"".to_string()];
+        let m = v.masker(&plain);
+        for sent in [
+            "pw=p%C3%A4ssw%C3%B6rd%26x%3D1+%22q%22&next=1",
+            "{\"pw\":\"pässwörd&x=1 \\\"q\\\"\"}",
+            "{\"pw\":\"p\\u00e4ssw\\u00f6rd&x=1 \\\"q\\\"\"}",
+            "/login?pw=p%c3%a4ssw%c3%b6rd%26x%3d1%20%22q%22",
+        ] {
+            let masked = m.text(sent);
+            assert!(masked.contains("⟦pw:secret⟧"), "{sent} → {masked}");
+            assert!(!masked.contains("ssw"), "{sent} → {masked}");
+        }
     }
 
     #[test]

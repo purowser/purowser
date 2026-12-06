@@ -19,6 +19,27 @@ const PAGE: &str = "<!doctype html><title>start</title><h1>TLS</h1><script>(asyn
   document.title = 'done ' + sub + ' | ' + v;\
 })().catch(e => document.title = 'err ' + e)</script>";
 
+/// A page that fetches after its load: a search on a press, a sign-in that posts its form (as JSON, or form-encoded
+/// with `?form`), a poll every second with `?poll`; its title says whether it came back from the back-forward cache.
+const APP: &str = "<!doctype html><title>app</title><h1>App</h1>\
+<input aria-label='Query' id='q'><button id='go'>Search</button><p id='found'></p>\
+<form id='f'><input aria-label='Email' id='email'><input aria-label='Password' type='password' id='pw'>\
+<button>Sign in</button></form><p id='signed'></p><a href='https://other.test/app'>Elsewhere</a>\
+<script>\
+document.getElementById('go').onclick = async () => {\
+  const r = await fetch('/api/search?q=' + encodeURIComponent(document.getElementById('q').value));\
+  document.getElementById('found').textContent = await r.text(); };\
+document.getElementById('f').onsubmit = async (e) => { e.preventDefault();\
+  const email = document.getElementById('email').value, password = document.getElementById('pw').value;\
+  const form = location.search.includes('form');\
+  const r = await fetch('/api/login', {method: 'POST',\
+    headers: {'content-type': form ? 'application/x-www-form-urlencoded' : 'application/json'},\
+    body: form ? new URLSearchParams({email, password}).toString() : JSON.stringify({email, password})});\
+  document.getElementById('signed').textContent = await r.text(); };\
+if (location.search.includes('poll')) setInterval(() => fetch('/api/poll'), 1000);\
+addEventListener('pageshow', (e) => { document.title = 'app ' + (e.persisted ? 'restored' : 'loaded'); });\
+</script>";
+
 const SW: &str = "self.addEventListener('install', () => self.skipWaiting());\
 self.addEventListener('activate', e => e.waitUntil(clients.claim()));\
 self.addEventListener('fetch', e => { if (e.request.url.endsWith('/via-sw')) e.respondWith(fetch('/sw-fetched')); });";
@@ -41,10 +62,13 @@ impl TlsFixture {
         let ca = ca_params.self_signed(&ca_key).unwrap();
         let issuer = rcgen::Issuer::new(ca_params, ca_key);
         let key = rcgen::KeyPair::generate().unwrap();
-        let leaf = rcgen::CertificateParams::new(vec!["fixture.test".to_string()])
-            .unwrap()
-            .signed_by(&key, &issuer)
-            .unwrap();
+        let leaf = rcgen::CertificateParams::new(vec![
+            "fixture.test".to_string(),
+            "other.test".to_string(),
+        ])
+        .unwrap()
+        .signed_by(&key, &issuer)
+        .unwrap();
         let dir = tempfile::tempdir().unwrap();
         let ca_file = dir.path().join("fixture-ca.der");
         std::fs::write(&ca_file, ca.der()).unwrap();
@@ -92,6 +116,16 @@ impl TlsFixture {
 
     /// `METHOD path` of every request served.
     pub fn requests(&self) -> Vec<String> {
+        self.log
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|r| r.lines().next().unwrap_or_default().to_string())
+            .collect()
+    }
+
+    /// Every request served as it came: `METHOD path`, then its header lines in their order, then its body.
+    pub fn raw_requests(&self) -> Vec<String> {
         self.log.lock().unwrap().clone()
     }
 }
@@ -104,6 +138,7 @@ fn serve(stream: StreamOwned<ServerConnection, TcpStream>, log: &Mutex<Vec<Strin
             return;
         }
         let mut len = 0usize;
+        let mut head = vec![];
         loop {
             let mut h = String::new();
             if r.read_line(&mut h).unwrap_or(0) == 0 || h == "\r\n" {
@@ -112,17 +147,32 @@ fn serve(stream: StreamOwned<ServerConnection, TcpStream>, log: &Mutex<Vec<Strin
             if let Some(v) = h.to_ascii_lowercase().strip_prefix("content-length:") {
                 len = v.trim().parse().unwrap_or(0);
             }
+            head.push(h.trim_end().to_string());
         }
         let mut body = vec![0u8; len];
         let _ = r.read_exact(&mut body);
         let mut parts = line.split_whitespace();
         let (method, path) = (parts.next().unwrap_or(""), parts.next().unwrap_or(""));
-        log.lock().unwrap().push(format!("{method} {path}"));
-        let (ctype, body) = match path {
+        log.lock().unwrap().push(format!(
+            "{method} {path}\n{}\n{}",
+            head.join("\n"),
+            String::from_utf8_lossy(&body)
+        ));
+        let (ctype, body) = match path.split('?').next().unwrap_or_default() {
             "/" => ("text/html", PAGE.to_string()),
+            "/app" => ("text/html", APP.to_string()),
+            "/detect" => ("text/html", crate::fixtures::detector_page()),
             "/sw.js" => ("application/javascript", SW.to_string()),
             "/sub" => ("text/plain", "sub-ok".to_string()),
             "/sw-fetched" => ("text/plain", "network-via-sw".to_string()),
+            "/api/search" => (
+                "application/json",
+                format!(
+                    "{{\"results\":[\"found {}\"]}}",
+                    path.split_once("q=").map_or("", |(_, q)| q)
+                ),
+            ),
+            "/api/login" => ("text/plain", "signed in".to_string()),
             p => ("text/plain", format!("ok {p}")),
         };
         let response = format!(

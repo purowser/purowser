@@ -681,10 +681,15 @@ struct ScriptArgs {
 
 #[derive(Deserialize, JsonSchema)]
 struct NetworkArgs {
-    /// Reload `page` once and record its requests again, also on sites whose traffic is otherwise sealed (x.com,
-    /// github.com …: read from inside the browser). Needs network contents on (network_settings).
+    /// Reload `page` once and record its requests again, also on sites whose traffic is otherwise sealed (read from
+    /// inside the browser); the page stays watched afterwards. Needs network contents on (network_settings).
     #[serde(default)]
     capture: bool,
+    /// `true`: read what `page` requests from now on (after a press, while you type) from inside the browser, also
+    /// on sites whose traffic is otherwise sealed, without reloading it. `false` stops. Needs network contents on
+    /// (network_settings).
+    #[serde(default)]
+    watch: Option<bool>,
     /// One request in full (headers, bodies) by its number from the list.
     #[serde(default)]
     id: Option<u64>,
@@ -1276,7 +1281,7 @@ pub fn exchange_line(e: &pw_protocol::net::ExchangeSummary) -> String {
         line.push_str(&format!(" ({r})"));
     }
     if !e.decrypted {
-        line.push_str(" (encrypted: `capture` the page to see what it loads)");
+        line.push_str(" (encrypted: `watch` the page to read what it requests)");
     }
     line
 }
@@ -2076,16 +2081,34 @@ const TOOLS: &[Tool] = &[
         name: "network",
         description: "The requests your pages made (URL, status, size, time), newest last; with `id`, one request \
             in full with headers and bodies. Use it to find the API behind a page, read JSON a page loaded, or see \
-            why something failed. HTTPS shows sealed, as one line per site. To read what a page loads, `capture` \
-            with the page: it reloads the page once and reads that load's requests from inside the browser (needs \
-            `contents` on in network_settings; nothing is decrypted, and sites see the browser as they always \
-            do). Requests a page makes later (after a click, while you type) are read only with `decrypt` on, \
-            which changes the connection sites see: turn it on for that, and off again after. Cookies, tokens and other credentials show as \
-            placeholders such as ⟦pw:cookie:example.com:sid⟧; you never see their values.",
+            why something failed. HTTPS shows sealed, as one line per site. To read it, `watch` the page: what it \
+            requests from then on (after a click, while you type) is read from inside the browser, and an action's \
+            result lists what it sent. `capture` reloads the page once to read its load too, and leaves it watched. \
+            Both need `contents` on in network_settings; nothing is decrypted, and sites see the browser as they \
+            always do. A watch ends 5 minutes after you last look at the page's requests; at most 3 pages are \
+            watched at once. Cookies, tokens and other credentials show as placeholders such as \
+            ⟦pw:cookie:example.com:sid⟧; you never see their values.",
         schema: schema_of::<NetworkArgs>,
         run: |c, a| {
             let a: NetworkArgs = args(a)?;
             let mut head = String::new();
+            if let Some(on) = a.watch {
+                let page_id = a
+                    .page
+                    .clone()
+                    .ok_or_else(|| invalid("`watch` needs `page`"))?;
+                let r = c.call::<m::NetWatch>(&m::NetWatchParams {
+                    page: page(page_id.clone()),
+                    on: Some(on),
+                })?;
+                head = match (on, r.watching, r.note) {
+                    (_, true, _) => format!(
+                        "watching {page_id}: its requests from now on are read from inside the browser\n"
+                    ),
+                    (true, false, Some(note)) => format!("not watching {page_id}: {note}\n"),
+                    _ => format!("stopped watching {page_id}\n"),
+                };
+            }
             if a.capture {
                 let page_id = a
                     .page
@@ -2097,7 +2120,9 @@ const TOOLS: &[Tool] = &[
                 head = format!(
                     "captured {} requests{}\n",
                     r.exchanges,
-                    if r.tunnelled {
+                    if r.watching {
+                        " (read from inside the browser; the page stays watched)"
+                    } else if r.tunnelled {
                         " (read from inside the browser)"
                     } else {
                         ""
@@ -2118,11 +2143,17 @@ const TOOLS: &[Tool] = &[
                 state: a.state,
                 limit: Some(200),
             })?;
+            let watching = if r.watching.is_empty() {
+                String::new()
+            } else {
+                let pages: Vec<&str> = r.watching.iter().map(|p| p.0.as_str()).collect();
+                format!("\n(watching {})", pages.join(", "))
+            };
             if r.exchanges.is_empty() {
-                return Out::ok(format!("{head}no requests"));
+                return Out::ok(format!("{head}no requests{watching}"));
             }
             let mut out: Vec<String> = r.exchanges.iter().map(exchange_line).collect();
-            out.push(format!("(next: since={})", r.next));
+            out.push(format!("(next: since={}){watching}", r.next));
             Out::ok(format!("{head}{}", out.join("\n")))
         },
     },
