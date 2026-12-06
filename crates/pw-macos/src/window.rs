@@ -8333,6 +8333,9 @@ pub fn agent_focused(wv: &WKWebView) -> bool {
 /// address typed into Safari does: there the window's `focus` came 0.1 to 1.1 s after the page started, never right
 /// at its first script. Main thread; out of WebKit's callbacks.
 pub fn agent_focus_when_ready(wv: &WKWebView) {
+    // Noted at once (a tab of the user's lent to an agent right after its load has the keyboard on its stage at once);
+    // only the keyboard itself comes a moment later.
+    note_focusable(wv);
     let view = wv.retain();
     let wait = crate::pointer::between((Duration::from_millis(120), Duration::from_millis(400)));
     after(wait.as_secs_f64(), move || agent_focus(&view));
