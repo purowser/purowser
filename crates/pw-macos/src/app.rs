@@ -1726,12 +1726,14 @@ fn full_screen_comes_back(mtm: MainThreadMarker) {
             }
             crate::window::defer(move || {
                 let app = NSApplication::sharedApplication(mtm);
+                // WebKit's window only (KVO may have subclassed it), not AppKit's own full-screen windows (the
+                // browser window in the system's full screen has some).
                 let full = app.windows().iter().find(|w| {
                     w.isVisible()
                         && w.class()
                             .name()
                             .to_string_lossy()
-                            .contains("FullScreenWindow")
+                            .ends_with("WebCoreFullScreenWindow")
                 });
                 if let Some(full) = full
                     && !full.isKeyWindow()
