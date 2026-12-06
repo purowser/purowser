@@ -57,8 +57,12 @@ user's screen, keyboard or pointer.**
   map keeps only in lower case), set in one order found to leave as the engine's own fetch, XHR, fetch post, fetch
   with credentials, form submission and navigation do. The captured `Accept-Language` is left to the loader, which
   writes the same in the engine's place (one set by hand lands elsewhere and moves others with it); one an agent
-  sets goes as set. A bare request no longer gets the pages' value set by hand once a page has been read. The loader writes
-  `Priority` from the urgency it names. The app's transport
+  sets goes as set. A bare request no longer gets the pages' value set by hand once a page has been read. A
+  request's `Cookie` goes into a cookie store of its own for that one request, which the loader reads as it reads
+  the engine's: the loader writes it after its own headers, where the engine's request has it (a `Cookie` set by
+  hand lands among the others wherever it is set). Each such store serves one request at a time and is emptied
+  after it, the answer's cookies with it; a value a store wouldn't give back byte for byte goes as given. The loader
+  writes `Priority` from the urgency it names. The app's transport
   security setting allows arbitrary loads for the whole app (a browser loads what it is given), which is also what
   gives this client the hello the pages have.
 - **The pointer** (`pointer.rs`). Each page has one. It travels to a target on a slightly bowed path of moves, the page
@@ -140,11 +144,11 @@ user's screen, keyboard or pointer.**
 - Decryption mode: the proxy opens the connection to the server itself, with another TLS hello and HTTP/2
   preface than the engine's. Reading a page's requests doesn't need it: the engine shows them (D-40, D-47), the
   ones a page makes after its load included. Holding, changing or mocking an HTTPS request still does.
-- A replayed request leaves header for header as the engine's own request of its kind did (fetch, XHR, fetch post,
-  fetch with an `Authorization` and a header of the page's own, form submission; measured over HTTP/1.1), but for
-  `Cookie`: the engine's loader adds it from its store near the end, a replay sets it among the others. HTTP/2 is
-  not measured. A replay's response headers come as the system keeps them: one value per name (cookies taken apart
-  again), names in lower case, no order.
+- A replayed request leaves header for header as the engine's own request of its kind did, `Cookie` included
+  (fetch, XHR, fetch post, fetch with an `Authorization` and a header of the page's own, form submission: measured
+  over HTTP/1.1; a fetch to another site also over HTTP/2, where its header frame is the engine's and Safari's).
+  The other kinds over HTTP/2 are not measured. A replay's response headers come as the system keeps them: one
+  value per name (cookies taken apart again), names in lower case, no order.
 - Observe mode and the loop guard change the page's world by design. Both keep the engine's own functions to look
   at (name, length, prototype, source); a frame's own `Function.prototype.toString` asked about the top window's
   functions still tells.

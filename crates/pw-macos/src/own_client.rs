@@ -4,7 +4,8 @@
 //! word, so a request an agent learned from a page and sends again must not arrive on one.
 //!
 //! No cookies and no cache of its own: what a request carries is what the caller gave it (credentials only as
-//! resolved placeholders). A redirect is answered as it came, not followed. A request that names no browser gets the
+//! resolved placeholders). A request's cookies are handed to the loader through a store of its own for that one
+//! request, so that they leave where the engine's leave. A redirect is answered as it came, not followed. A request that names no browser gets the
 //! user agent the engine's pages send: the system's client would otherwise name this app.
 //!
 //! The response's headers come as the system keeps them: one value per name, repeats joined with commas. Cookies
@@ -72,29 +73,138 @@ unsafe impl Sync for Session {}
 
 fn session() -> &'static NSURLSession {
     static SESSION: OnceLock<Session> = OnceLock::new();
-    &SESSION
-        .get_or_init(|| unsafe {
-            let config = NSURLSessionConfiguration::ephemeralSessionConfiguration();
+    &SESSION.get_or_init(|| Session(make_session(false))).0
+}
+
+/// A session set up as the engine's loader is. `cookies`: with a cookie store of its own, which the loader reads
+/// itself (`CookieSession`); else none.
+fn make_session(cookies: bool) -> Retained<NSURLSession> {
+    // SAFETY: Foundation's configuration and session calls, with the types they take.
+    unsafe {
+        let config = NSURLSessionConfiguration::ephemeralSessionConfiguration();
+        if cookies {
+            config.setHTTPShouldSetCookies(true);
+            config.setHTTPCookieAcceptPolicy(objc2_foundation::NSHTTPCookieAcceptPolicy::Always);
+        } else {
             config.setHTTPShouldSetCookies(false);
             config.setHTTPCookieStorage(None);
-            config.setURLCache(None);
-            // The loader Safari uses on this Mac (private; a system without it keeps its one loader).
-            let newer: bool = msg_send![&*config, respondsToSelector: objc2::sel!(set_usesNWLoader:)];
-            if newer && safari_uses_newer_loader() == Some(true) {
-                let yes = NSNumber::new_bool(true);
-                let _: () = msg_send![&*config, setValue: &*yes, forKey: &*NSString::from_str("_usesNWLoader")];
-            }
-            let delegate: Retained<Delegate> = msg_send![Delegate::alloc(), init];
-            let delegate: &AnyObject = &delegate;
-            let session: Retained<NSURLSession> = msg_send![
-                objc2::class!(NSURLSession),
-                sessionWithConfiguration: &*config,
-                delegate: delegate,
-                delegateQueue: Option::<&AnyObject>::None
-            ];
-            Session(session)
-        })
-        .0
+        }
+        config.setURLCache(None);
+        // The loader Safari uses on this Mac (private; a system without it keeps its one loader).
+        let newer: bool = msg_send![&*config, respondsToSelector: objc2::sel!(set_usesNWLoader:)];
+        if newer && safari_uses_newer_loader() == Some(true) {
+            let yes = NSNumber::new_bool(true);
+            let _: () =
+                msg_send![&*config, setValue: &*yes, forKey: &*NSString::from_str("_usesNWLoader")];
+        }
+        let delegate: Retained<Delegate> = msg_send![Delegate::alloc(), init];
+        let delegate: &AnyObject = &delegate;
+        msg_send![
+            objc2::class!(NSURLSession),
+            sessionWithConfiguration: &*config,
+            delegate: delegate,
+            delegateQueue: Option::<&AnyObject>::None
+        ]
+    }
+}
+
+/// A session for a request that carries cookies. The engine's loader adds a page's cookies from its store, after
+/// its own headers; a `Cookie` set on a request by hand lands among the others wherever it is set (measured: every
+/// place tried). So the request's cookies go into this session's own store, which the loader reads as the engine's
+/// does, for that one request: one request at a time per session (its store is never another's), emptied after
+/// (the answer's cookies with it). A few, so that requests side by side don't wait on one another, each keeping its
+/// own connections.
+struct CookieSession {
+    session: Retained<NSURLSession>,
+    store: Retained<objc2_foundation::NSHTTPCookieStorage>,
+}
+// SAFETY: as `Session`; the store is only touched under the session's lock.
+unsafe impl Send for CookieSession {}
+
+const COOKIE_SESSIONS: usize = 4;
+
+fn cookie_sessions() -> &'static [std::sync::Mutex<CookieSession>] {
+    static SESSIONS: OnceLock<Vec<std::sync::Mutex<CookieSession>>> = OnceLock::new();
+    SESSIONS.get_or_init(|| {
+        (0..COOKIE_SESSIONS)
+            .filter_map(|_| {
+                let session = make_session(true);
+                let store = session.configuration().HTTPCookieStorage()?;
+                Some(std::sync::Mutex::new(CookieSession { session, store }))
+            })
+            .collect()
+    })
+}
+
+/// A free cookie session, or the next one to come free.
+fn cookie_session() -> Option<std::sync::MutexGuard<'static, CookieSession>> {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    let all = cookie_sessions();
+    if all.is_empty() {
+        return None;
+    }
+    for s in all {
+        if let Ok(guard) = s.try_lock() {
+            return Some(guard);
+        }
+    }
+    let i = NEXT.fetch_add(1, Ordering::Relaxed) % all.len();
+    Some(all[i].lock().unwrap_or_else(|e| e.into_inner()))
+}
+
+/// Puts the cookies of a request's `Cookie` value into `store`, for `url`, so that the loader writes exactly that
+/// value: each as a host-only cookie for the request's site. `false` (and the store left empty): a value the store
+/// wouldn't give back byte for byte (a name twice, a part without a name), sent by hand instead.
+fn fill_store(store: &objc2_foundation::NSHTTPCookieStorage, url: &NSURL, value: &str) -> bool {
+    use objc2_foundation::{
+        NSDate, NSHTTPCookie, NSHTTPCookieName, NSHTTPCookieOriginURL, NSHTTPCookiePath,
+        NSHTTPCookieValue,
+    };
+    let Some(origin) = url.scheme().zip(url.host()) else {
+        return false;
+    };
+    let origin = format!("{}://{}/", origin.0, origin.1);
+    let s = |v: &str| -> Retained<AnyObject> {
+        Retained::into_super(Retained::into_super(NSString::from_str(v)))
+    };
+    let mut made = Vec::new();
+    for part in value.split("; ") {
+        let Some((name, v)) = part.split_once('=') else {
+            return false;
+        };
+        if name.is_empty() {
+            return false;
+        }
+        let keys: [&NSString; 4] = unsafe {
+            [
+                NSHTTPCookieName,
+                NSHTTPCookieValue,
+                NSHTTPCookieOriginURL,
+                NSHTTPCookiePath,
+            ]
+        };
+        let values = [s(name), s(v), s(&origin), s("/")];
+        let props = NSDictionary::from_retained_objects(&keys, &values);
+        let Some(cookie) = (unsafe { NSHTTPCookie::cookieWithProperties(&props) }) else {
+            return false;
+        };
+        made.push(cookie);
+    }
+    for c in &made {
+        store.setCookie(c);
+    }
+    // What the loader will write for this address, from the store: the value given, or nothing from the store.
+    let back = store
+        .cookiesForURL(url)
+        .map(|list| NSHTTPCookie::requestHeaderFieldsWithCookies(&list))
+        .and_then(|fields| fields.objectForKey(&NSString::from_str("Cookie")))
+        .map(|v| v.to_string());
+    if back.as_deref() != Some(value) {
+        store.removeCookiesSinceDate(&NSDate::distantPast());
+        return false;
+    }
+    true
 }
 
 /// Headers the loader writes itself, as it does for the engine's requests.
@@ -150,16 +260,54 @@ fn wire_name(name: &str) -> String {
 pub fn send(request: &pw_net::Outgoing) -> Result<pw_net::Incoming, String> {
     let url = NSURL::URLWithString(&NSString::from_str(&request.url))
         .ok_or_else(|| format!("not a URL: {}", request.url))?;
+    // Cookies through a store the loader reads (`CookieSession`), where their value comes back byte for byte.
+    let cookie = request
+        .headers
+        .iter()
+        .find(|(n, _)| n.eq_ignore_ascii_case("cookie"))
+        .map(|(_, v)| v.clone());
+    let with_store = cookie
+        .as_ref()
+        .and_then(|value| cookie_session().filter(|held| fill_store(&held.store, &url, value)));
+    let headers: Vec<(String, String)> = match with_store {
+        Some(_) => request
+            .headers
+            .iter()
+            .filter(|(n, _)| !n.eq_ignore_ascii_case("cookie"))
+            .cloned()
+            .collect(),
+        None => request.headers.clone(),
+    };
+    let answer = match &with_store {
+        Some(held) => send_on(request, &url, &headers, &held.session, true),
+        None => send_on(request, &url, &headers, session(), false),
+    };
+    if let Some(held) = &with_store {
+        held.store
+            .removeCookiesSinceDate(&objc2_foundation::NSDate::distantPast());
+    }
+    answer
+}
+
+/// Sends `request` (with `headers`) on `session` and waits for the whole response; `cookies`: the session's store
+/// holds its cookies.
+fn send_on(
+    request: &pw_net::Outgoing,
+    url: &NSURL,
+    headers: &[(String, String)],
+    session: &NSURLSession,
+    cookies: bool,
+) -> Result<pw_net::Incoming, String> {
     let (tx, rx) = mpsc::channel::<Result<pw_net::Incoming, String>>();
     // SAFETY: Foundation's request and session calls, with the types they take.
     unsafe {
-        let req = NSMutableURLRequest::requestWithURL(&url);
+        let req = NSMutableURLRequest::requestWithURL(url);
         req.setHTTPMethod(&NSString::from_str(&request.method));
         req.setTimeoutInterval(120.0);
         // `NSURLRequestReloadIgnoringLocalCacheData`.
         let _: () = msg_send![&*req, setCachePolicy: 1usize];
-        req.setHTTPShouldHandleCookies(false);
-        for (name, value) in outgoing(&request.headers) {
+        req.setHTTPShouldHandleCookies(cookies);
+        for (name, value) in outgoing(headers) {
             req.setValue_forHTTPHeaderField(
                 Some(&NSString::from_str(&value)),
                 &NSString::from_str(&wire_name(&name)),
@@ -181,9 +329,9 @@ pub fn send(request: &pw_net::Outgoing) -> Result<pw_net::Incoming, String> {
                 let _ = tx.send(answer);
             },
         );
-        let task = session().dataTaskWithRequest_completionHandler(&req, &done);
+        let task = session.dataTaskWithRequest_completionHandler(&req, &done);
         // The loader writes `Priority` from these, as it does for the engine's requests.
-        task.setPriority(urgency(&request.headers));
+        task.setPriority(urgency(headers));
         task.setPrefersIncrementalDelivery(true);
         task.resume();
     }
@@ -378,6 +526,71 @@ fn failure(domain: &str, code: isize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// One request at a local listener, as it arrived (head only); the answer sets a cookie of its own.
+    fn arrives(request: pw_net::Outgoing) -> (String, Result<pw_net::Incoming, String>) {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = request
+            .url
+            .replace("PORT", &listener.local_addr().unwrap().port().to_string());
+        let server = std::thread::spawn(move || {
+            let (mut s, _) = listener.accept().unwrap();
+            let mut head = Vec::new();
+            let mut byte = [0u8; 1];
+            while !head.ends_with(b"\r\n\r\n") && s.read(&mut byte).unwrap() == 1 {
+                head.push(byte[0]);
+            }
+            s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nSet-Cookie: back=1; Path=/\r\nConnection: close\r\n\r\nok")
+                .unwrap();
+            String::from_utf8_lossy(&head).into_owned()
+        });
+        let answer = send(&pw_net::Outgoing { url, ..request });
+        (server.join().unwrap(), answer)
+    }
+
+    fn names(head: &str) -> Vec<String> {
+        head.lines()
+            .skip(1)
+            .take_while(|l| !l.is_empty())
+            .filter_map(|l| l.split_once(':').map(|(n, _)| n.to_string()))
+            .collect()
+    }
+
+    #[test]
+    fn a_requests_cookies_leave_where_the_engines_do() {
+        let request = |cookie: &str| pw_net::Outgoing {
+            method: "GET".into(),
+            url: "http://127.0.0.1:PORT/c".into(),
+            headers: pairs(&[
+                ("Accept", "*/*"),
+                ("Sec-Fetch-Site", "same-origin"),
+                ("Sec-Fetch-Mode", "cors"),
+                ("Sec-Fetch-Dest", "empty"),
+                ("Cookie", cookie),
+            ]),
+            body: Default::default(),
+        };
+        // From the store: after the loader's own headers, the value as given.
+        let (head, answer) = arrives(request("a=1; b=two"));
+        assert!(answer.is_ok(), "{:?}", answer.err());
+        let n = names(&head);
+        let at = |name: &str| n.iter().position(|x| x == name);
+        assert!(at("Cookie") > at("Accept-Encoding"), "{head}");
+        assert!(head.contains("\r\nCookie: a=1; b=two\r\n"), "{head}");
+        // The answer's cookie stays with that request; a plain one after carries none.
+        let (head, _) = arrives(request("a=1"));
+        assert!(head.contains("\r\nCookie: a=1\r\n"), "{head}");
+        let plain = pw_net::Outgoing {
+            headers: pairs(&[("Accept", "*/*")]),
+            ..request("")
+        };
+        let (head, _) = arrives(plain);
+        assert!(!head.contains("Cookie"), "{head}");
+        // A value a store can't give back byte for byte still goes out as given (by hand).
+        let (head, _) = arrives(request("a=1; a=2"));
+        assert!(head.contains("\r\nCookie: a=1; a=2\r\n"), "{head}");
+    }
 
     fn pairs(given: &[(&str, &str)]) -> Vec<(String, String)> {
         given
