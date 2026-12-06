@@ -23813,3 +23813,54 @@ fn it400_out_of_sight_comes_by_the_wheel() {
     );
     app.quit();
 }
+
+/// IT-401 (D-47): a page on this Mac's own address (a local development server): the engine goes there past the
+/// proxy, so its requests are read from inside the browser once the page is watched, as a tunnelled site's are.
+#[test]
+#[ignore]
+fn it401_a_local_pages_requests_are_read_from_inside() {
+    use serde_json::json;
+    let fx = Fixtures::start();
+    let profile = tempfile::tempdir().unwrap();
+    std::fs::write(profile.path().join("network-contents"), b"").unwrap();
+    let mut app = App::launch_in(profile, &["--control", &fx.url("/page?title=Human")]);
+    app.wait(None, "finished", 0);
+    let mut a = Agent::connect(app.profile());
+    a.ok("hello", json!({"protocol": "0.1", "token": "local"}));
+    let p = a.ok("page.open", json!({"url": fx.url("/page?title=Local")}))["page"].clone();
+    let w = a.ok("net.watch", json!({"page": p}));
+    assert_eq!(w["watching"], true, "{w}");
+    let tab: u64 = p
+        .as_str()
+        .unwrap()
+        .rsplit('.')
+        .next()
+        .unwrap()
+        .parse()
+        .unwrap();
+    app.call(Command::Eval {
+        tab: Some(tab),
+        js: "fetch('/net/api/ping?local=1'); 'ok'".into(),
+    });
+    let t = Instant::now();
+    let found = loop {
+        let list = a.ok("net.list", json!({"page": p}));
+        if let Some(e) = list["exchanges"].as_array().unwrap().iter().find(|e| {
+            e["url"]
+                .as_str()
+                .is_some_and(|u| u.contains("/net/api/ping?local=1"))
+        }) {
+            break e.clone();
+        }
+        assert!(t.elapsed() < Duration::from_secs(5), "never listed: {list}");
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    assert_eq!(found["status"], 200, "{found}");
+    assert!(
+        fx.net_requests()
+            .iter()
+            .any(|l| l.starts_with("GET /net/api/ping")),
+        "the request went out once"
+    );
+    app.quit();
+}

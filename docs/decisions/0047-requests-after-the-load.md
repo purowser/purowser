@@ -9,7 +9,8 @@ why something failed needs their answers. For a host the proxy decrypts, the pro
 tunnels (every host by default; HSTS-preloaded hosts always), it sees a connection and nothing in it. D-40 reads such
 a page's traffic from the engine's Web Inspector, but only for a load: the capture reloaded the page, read what the
 load requested, and detached. A request made after that was readable only with decryption on, and decryption puts
-the proxy's own TLS hello and HTTP/2 preface in front of the site (D-44).
+the proxy's own TLS hello and HTTP/2 preface in front of the site (D-44). A page on this Mac's own address (a local
+development server) is reached past the proxy altogether, in either scheme: the proxy sees none of it.
 
 ## Decision
 **A page an agent asks to watch keeps its Web Inspector attached, never shown, and every document, fetch and XHR the
@@ -58,8 +59,11 @@ decryption.**
   has it when asked).
 - `net.capture` used to detach after reading; it now leaves the page watched. A workflow run that captures to learn
   its page's tokens again stops the watch at once.
-- IT-396 holds the behaviour against a local HTTPS server reached through a tunnel; IT-245 holds that a watched
-  page, after a cross-site navigation, shows the same in its JS world as an unwatched one.
+- A page on this Mac's own address is watched the same way, HTTP or HTTPS (the proxy never sees it); before, the
+  watch was refused there as a page "the proxy records", and nothing of its requests was readable.
+- IT-396 holds the behaviour against a local HTTPS server reached through a tunnel; IT-401 a page on a local address
+  over HTTP; IT-245 holds that a watched page, after a cross-site navigation, shows the same in its JS world as an
+  unwatched one.
 
 ## Source and evidence
 Measured on macOS 26.1: headers and their order at the server with and without a watch; a cross-site navigation

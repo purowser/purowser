@@ -7984,11 +7984,32 @@ fn net_fetch(agent: &AgentId, p: m::NetFetchParams) -> Rpc<m::NetFetchResult> {
 
 /// Whether `url`'s contents come from the engine rather than the proxy: HTTPS the proxy doesn't decrypt.
 fn from_engine(proxy: &pw_net::Proxy, url: &str) -> bool {
-    let Some(rest) = url.strip_prefix("https://") else {
-        return false;
+    let (https, rest) = match (url.strip_prefix("https://"), url.strip_prefix("http://")) {
+        (Some(rest), _) => (true, rest),
+        (None, Some(rest)) => (false, rest),
+        _ => return false,
     };
-    let host = rest.split(['/', '?', ':']).next().unwrap_or_default();
-    !proxy.decrypt() || proxy.undecryptable().iter().any(|h| h == host)
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    let host = match authority.strip_prefix('[') {
+        Some(v6) => v6.split(']').next().unwrap_or_default(),
+        None => authority.split(':').next().unwrap_or_default(),
+    };
+    // The engine goes straight to this Mac's own addresses, past the proxy, whatever the scheme.
+    if loopback(host) {
+        return true;
+    }
+    https && (!proxy.decrypt() || proxy.undecryptable().iter().any(|h| h == host))
+}
+
+/// This Mac's own addresses, which the engine reaches without the proxy.
+fn loopback(host: &str) -> bool {
+    let host = host.to_ascii_lowercase();
+    host == "localhost"
+        || host.ends_with(".localhost")
+        || host == "::1"
+        || host
+            .parse::<std::net::Ipv4Addr>()
+            .is_ok_and(|ip| ip.is_loopback())
 }
 
 /// `net.capture`: the page reloaded with its traffic recorded. For a host the proxy tunnels, through the engine
@@ -11573,6 +11594,29 @@ mod tests {
         let b = Ticket::take("turns", "p1.1");
         drop(a);
         let _turn = b.wait();
+    }
+
+    #[test]
+    fn this_macs_own_addresses_go_past_the_proxy() {
+        for host in [
+            "localhost",
+            "app.localhost",
+            "127.0.0.1",
+            "127.8.9.10",
+            "::1",
+            "LOCALHOST",
+        ] {
+            assert!(loopback(host), "{host}");
+        }
+        for host in [
+            "example.com",
+            "10.0.0.1",
+            "localhost.example",
+            "128.0.0.1",
+            "",
+        ] {
+            assert!(!loopback(host), "{host}");
+        }
     }
 
     #[test]
