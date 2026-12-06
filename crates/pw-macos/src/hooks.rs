@@ -247,6 +247,16 @@ fn handle(command: Command) -> Reply {
                 }
             }
         }),
+        Command::DragPasteboardTypes => on_main(move |_| {
+            let pb = objc2_app_kit::NSPasteboard::pasteboardWithName(unsafe {
+                objc2_app_kit::NSPasteboardNameDrag
+            });
+            let types: Vec<Value> = pb
+                .types()
+                .map(|t| t.iter().map(|x| Value::String(x.to_string())).collect())
+                .unwrap_or_default();
+            Ok(Value::Array(types))
+        }),
         Command::InspectorConnected { tab } => on_main(move |mtm| {
             let page = target_window(mtm).and_then(|w| {
                 let w = w.try_borrow().map_err(|_| "window busy".to_string())?;

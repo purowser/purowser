@@ -13079,8 +13079,8 @@ fn it392_a_press_follows_a_target_that_moved() {
     app.quit();
 }
 
-/// IT-222: `act.drag`: HTML5 drag and drop (data transferred, events from script) and dragging with the pointer
-/// itself (a slider: a press, the way with the button held, a release, all trusted).
+/// IT-222: `act.drag`: HTML5 drag and drop (data transferred, the drag run by the browser: trusted) and dragging with
+/// the pointer itself (a slider: a press, the way with the button held, a release, all trusted).
 #[test]
 #[ignore]
 fn it222_drag() {
@@ -13095,7 +13095,7 @@ fn it222_drag() {
         "act.drag",
         json!({"page": p, "target": {"selector": "#card"}, "to": {"selector": "#bin"}}),
     );
-    assert_eq!(r["trusted"], false);
+    assert_eq!(r["trusted"], true, "{r}");
     let read = |a: &mut Agent| {
         a.ok("tree.read", json!({"page": p}))["text"]
             .as_str()
@@ -23219,5 +23219,206 @@ fn it398_a_pop_up_list_picked_as_a_hand_does() {
         "act.click",
         json!({"page": p, "target": {"selector": "#other"}}),
     );
+    app.quit();
+}
+
+/// IT-399 (D-44): HTML5 drags as a hand makes them. The drag the page starts is run by the browser, not the system:
+/// every drag event is trusted, the page gets no `mouseup` or `click` while the drag lasts, the drop reads all the
+/// data the page set (text, a URL, HTML, a type of its own) from a pasteboard of the drag's own, and the shared drag
+/// pasteboard keeps nothing of it. A link, a picture and selected words drag the same way.
+#[test]
+#[ignore]
+fn it399_html5_drags_as_a_hand_makes_them() {
+    use serde_json::json;
+    let fx = Fixtures::start();
+    let mut app = App::launch(&["--control", &fx.url("/page?title=Human")]);
+    app.wait(None, "finished", 0);
+    let tab_of = |p: &Value| -> u64 {
+        p.as_str()
+            .unwrap()
+            .rsplit('.')
+            .next()
+            .unwrap()
+            .parse()
+            .unwrap()
+    };
+    let eval = |app: &mut App, p: &Value, js: &str| -> String {
+        app.call(Command::Eval {
+            tab: Some(tab_of(p)),
+            js: js.into(),
+        })
+        .as_str()
+        .unwrap_or_default()
+        .to_string()
+    };
+    let mut a = Agent::connect(app.profile());
+    a.ok("hello", json!({"protocol": "0.1", "token": "dragger"}));
+    let p = a.ok("page.open", json!({"url": fx.url("/dnd")}))["page"].clone();
+    let drag = |a: &mut Agent, from: &str| -> Value {
+        a.ok(
+            "act.drag",
+            json!({"page": p, "target": {"selector": from}, "to": {"selector": "#zone"}}),
+        )
+    };
+    let r = drag(&mut a, "#src");
+    assert_eq!(r["trusted"], true, "{r}");
+    let got: Value =
+        serde_json::from_str(&eval(&mut app, &p, "JSON.stringify(window.__got || null)")).unwrap();
+    assert_eq!(got["text/plain"], "plain-1", "{got}");
+    assert_eq!(got["text/uri-list"], "https://example.test/u", "{got}");
+    assert!(
+        got["text/html"]
+            .as_str()
+            .is_some_and(|h| h.contains("bold-1")),
+        "{got}"
+    );
+    assert_eq!(got["application/x-custom"], "custom-1", "{got}");
+    let ev: Vec<Value> =
+        serde_json::from_str(&eval(&mut app, &p, "JSON.stringify(window.__ev)")).unwrap();
+    assert!(ev.iter().all(|e| e["trusted"] == true), "untrusted: {ev:?}");
+    let first = |t: &str| ev.iter().position(|e| e["type"] == t);
+    let start = first("dragstart").expect("dragstart");
+    for want in ["dragenter", "dragover", "drop", "dragend"] {
+        assert!(first(want).is_some_and(|i| i > start), "{want}: {ev:?}");
+    }
+    assert_eq!(
+        ev.iter().find(|e| e["type"] == "drop").unwrap()["on"],
+        "zone"
+    );
+    assert_eq!(
+        ev.iter().find(|e| e["type"] == "dragend").unwrap()["on"],
+        "src"
+    );
+    // No release while the drag lasts; after it, the release reaches the drop target as Safari often hands it on
+    // (`pointerup`, `mouseup`, no click).
+    let end = first("dragend").unwrap();
+    assert!(
+        !ev[start..end]
+            .iter()
+            .any(|e| e["type"] == "mouseup" || e["type"] == "click"),
+        "a drag takes the release: {ev:?}"
+    );
+    assert!(
+        !ev[end..].iter().any(|e| e["type"] == "click"),
+        "no click after a drag: {ev:?}"
+    );
+    let shared = app.call(Command::DragPasteboardTypes).to_string();
+    assert!(
+        !shared.contains("x-custom") && !shared.contains("public.utf8-plain-text"),
+        "the shared drag pasteboard keeps the agent's drag: {shared}"
+    );
+
+    // A link, a picture, selected words.
+    eval(&mut app, &p, "window.__got = null; 'ok'");
+    drag(&mut a, "#lnk");
+    let got = eval(&mut app, &p, "JSON.stringify(window.__got)");
+    assert!(got.contains("example.test/linked"), "link: {got}");
+    eval(&mut app, &p, "window.__got = null; 'ok'");
+    drag(&mut a, "#pic");
+    let got = eval(&mut app, &p, "JSON.stringify(window.__got)");
+    assert!(got != "null", "picture: {got}");
+    eval(
+        &mut app,
+        &p,
+        "window.__got = null; const r = document.createRange(); r.selectNodeContents(document.getElementById('words')); \
+         getSelection().removeAllRanges(); getSelection().addRange(r); 'ok'",
+    );
+    drag(&mut a, "#words");
+    let got = eval(&mut app, &p, "JSON.stringify(window.__got)");
+    assert!(got.contains("quiet blue river"), "words: {got}");
+
+    // The next click is an ordinary one.
+    eval(&mut app, &p, "window.__ev = []; 'ok'");
+    a.ok(
+        "act.click",
+        json!({"page": p, "target": {"selector": "#after"}}),
+    );
+    let ev = eval(
+        &mut app,
+        &p,
+        "JSON.stringify(window.__ev.filter((e) => e.on === 'after').map((e) => e.type))",
+    );
+    assert!(
+        ev.contains("\"pointerdown\"") && ev.contains("\"mousedown\"") && ev.contains("\"click\""),
+        "{ev}"
+    );
+    app.quit();
+}
+
+/// IT-400 (D-44): a target out of sight comes into view under the wheel, as a hand brings it: the page first, until
+/// the box it is in shows, then that box; sideways for a strip. Every wheel event is trusted and lands over what has
+/// to scroll, and the target is pressed where it then is.
+#[test]
+#[ignore]
+fn it400_out_of_sight_comes_by_the_wheel() {
+    use serde_json::json;
+    let fx = Fixtures::start();
+    let mut app = App::launch(&["--control", &fx.url("/page?title=Human")]);
+    app.wait(None, "finished", 0);
+    let tab_of = |p: &Value| -> u64 {
+        p.as_str()
+            .unwrap()
+            .rsplit('.')
+            .next()
+            .unwrap()
+            .parse()
+            .unwrap()
+    };
+    let mut a = Agent::connect(app.profile());
+    a.ok("hello", json!({"protocol": "0.1", "token": "scroller"}));
+    let p = a.ok("page.open", json!({"url": fx.url("/nested")}))["page"].clone();
+    let events = |app: &mut App| -> Vec<Value> {
+        let raw = app.call(Command::Eval {
+            tab: Some(tab_of(&p)),
+            js: "JSON.stringify(window.__ev.splice(0))".into(),
+        });
+        serde_json::from_str(raw.as_str().unwrap_or("[]")).unwrap_or_default()
+    };
+    let r = a.ok(
+        "act.click",
+        json!({"page": p, "target": {"selector": "#deep"}}),
+    );
+    assert_eq!(r["trusted"], true, "{r}");
+    let ev = events(&mut app);
+    assert!(ev.iter().all(|e| e["trusted"] == true), "{ev:?}");
+    assert!(
+        ev.iter().any(|e| e["type"] == "click" && e["on"] == "deep"),
+        "{ev:?}"
+    );
+    let page_dy: f64 = ev
+        .iter()
+        .filter(|e| e["box"] == "page")
+        .filter_map(|e| e["dy"].as_f64())
+        .sum();
+    let box_dy: f64 = ev
+        .iter()
+        .filter(|e| e["box"] == "outer")
+        .filter_map(|e| e["dy"].as_f64())
+        .sum();
+    assert!(page_dy > 200.0, "the page turned down first: {ev:?}");
+    assert!(box_dy > 100.0, "then the box: {ev:?}");
+    let first_box = ev.iter().position(|e| e["box"] == "outer").unwrap();
+    assert!(
+        ev[..first_box].iter().any(|e| e["box"] == "page"),
+        "the page before the box: {ev:?}"
+    );
+
+    let r = a.ok(
+        "act.click",
+        json!({"page": p, "target": {"selector": "#far"}}),
+    );
+    assert_eq!(r["trusted"], true, "{r}");
+    let ev = events(&mut app);
+    assert!(ev.iter().all(|e| e["trusted"] == true), "{ev:?}");
+    assert!(
+        ev.iter().any(|e| e["type"] == "click" && e["on"] == "far"),
+        "{ev:?}"
+    );
+    let strip_dx: f64 = ev
+        .iter()
+        .filter(|e| e["box"] == "strip")
+        .filter_map(|e| e["dx"].as_f64())
+        .sum();
+    assert!(strip_dx > 300.0, "the strip turned sideways: {ev:?}");
     app.quit();
 }

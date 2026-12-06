@@ -188,6 +188,14 @@ pub fn step(
         Step::Up(n) => (NSEventType::LeftMouseUp, n, 0.0, 0),
     };
     let mut ev = event(wv, ty, x, y, clicks, pressure).ok_or("page is not in a window")?;
+    // While an agent's HTML5 drag runs, its pointer moves the drag and its release drops (`native_drag`): the page
+    // gets no mouse events then, as under a person's drag.
+    if matches!(step, Step::Drag | Step::Up(_))
+        && crate::native_drag::pointer(wv, ev.locationInWindow(), matches!(step, Step::Up(_)))
+    {
+        AT.with(|a| a.borrow_mut().insert(key(wv), (x, y)));
+        return Ok(());
+    }
     if matches!(step, Step::Move | Step::Drag) {
         let (fx, fy) = at(wv);
         ev = with_distance(ev, x - fx, y - fy);
@@ -472,9 +480,15 @@ pub fn path(from: (f64, f64), to: (f64, f64), pace: &Pace, bow: f64) -> Vec<(f64
         .collect()
 }
 
-/// A scroll of `distance` CSS pixels as the wheel steps a hand makes: small, growing, then fading out. They add up
-/// to `distance` exactly.
+/// A scroll of `distance` CSS pixels as the wheel steps two fingers on a trackpad make: a pixel or two, a fast rise,
+/// a moment at full speed, then a long fade as the scroll coasts down to a few pixels a step and the last ones a
+/// pixel each. They add up to `distance` exactly. No step goes faster than a quick flick's: a long scroll takes more
+/// of them. The fade costs a scroll a few steps more than a plain hump did (a few tens of milliseconds at `quick`).
 pub fn wheel_steps(distance: f64, pace: &Pace) -> Vec<f64> {
+    wheel_shape(distance, pace, &mut vary)
+}
+
+fn wheel_shape(distance: f64, pace: &Pace, rnd: &mut dyn FnMut() -> f64) -> Vec<f64> {
     let whole = distance.round();
     if whole == 0.0 {
         return Vec::new();
@@ -483,25 +497,119 @@ pub fn wheel_steps(distance: f64, pace: &Pace) -> Vec<f64> {
         return vec![whole];
     }
     let size = whole.abs();
-    let count = ((size / 38.0).ceil() as usize).clamp(3, 24);
-    // A hump: each step's share of the way.
-    let shares: Vec<f64> = (0..count)
-        .map(|i| {
-            let t = (i as f64 + 0.5) / count as f64;
-            0.25 + (std::f64::consts::PI * t).sin()
-        })
-        .collect();
+    if size <= 4.0 {
+        return vec![1.0_f64.copysign(whole); size as usize];
+    }
+    // A short scroll still rises and fades over a few steps (one jump of most of it is no finger's).
+    let least = if size >= 60.0 {
+        6
+    } else if size >= 20.0 {
+        5
+    } else {
+        3
+    };
+    let count = ((size / 38.0).ceil() as usize).clamp(least, 24);
+    // The first touch moves a pixel or two; the last steps of a long one are a pixel each.
+    let first = if rnd() < 0.4 { 2.0 } else { 1.0 };
+    let tail: Vec<f64> = if size >= 60.0 {
+        if rnd() < 0.5 {
+            vec![2.0, 1.0, 1.0]
+        } else {
+            vec![1.0, 1.0]
+        }
+    } else {
+        Vec::new()
+    };
+    let main = size - first - tail.iter().sum::<f64>();
+    // Each later step's share: the rise, full speed, the fade at least twice as long as the rise, coasting down to
+    // about four pixels a step wherever full speed was (found in two passes).
+    let plan = |count: usize| -> Vec<f64> {
+        let mut rise: Vec<f64> = match count {
+            3 => vec![],
+            4 | 5 => vec![0.6],
+            6 | 7 => vec![0.35, 0.8],
+            _ => vec![0.12, 0.45, 0.85],
+        };
+        rise.extend(std::iter::repeat_n(
+            1.0,
+            1 + usize::from(count >= 12) + usize::from(count >= 24),
+        ));
+        let fade = count
+            .saturating_sub(1 + rise.len())
+            .max(2 * rise.len())
+            .max(1);
+        let faded = |end: f64| -> Vec<f64> {
+            let ratio = end.powf(1.0 / fade as f64);
+            let mut all = rise.clone();
+            let mut w = 1.0;
+            for _ in 0..fade {
+                w *= ratio;
+                all.push(w);
+            }
+            all
+        };
+        let peak = main / faded(0.06).iter().sum::<f64>();
+        faded((4.0 / peak).clamp(0.01, 0.2))
+    };
+    // A long scroll takes more steps rather than faster ones: a fast flick's steps reach about this.
+    const FASTEST: f64 = 160.0;
+    let mut count = count;
+    let mut shares = plan(count);
+    while count < 40 && main / shares.iter().sum::<f64>() > FASTEST {
+        count += 2;
+        shares = plan(count);
+    }
+    for s in shares.iter_mut() {
+        *s *= 0.96 + 0.08 * rnd();
+    }
     let total: f64 = shares.iter().sum();
-    let mut steps: Vec<f64> = shares.iter().map(|s| (size * s / total).floor()).collect();
-    let mut left = size - steps.iter().sum::<f64>();
-    let mut i = count / 2;
+    let mut steps: Vec<f64> = shares.iter().map(|s| (main * s / total).floor()).collect();
+    // What rounding left goes to the fastest steps.
+    let mut left = main - steps.iter().sum::<f64>();
+    let fastest = shares
+        .iter()
+        .enumerate()
+        .max_by(|a, b| a.1.total_cmp(b.1))
+        .map_or(0, |(i, _)| i);
+    let (mut i, n) = (fastest, steps.len());
     while left >= 1.0 {
-        steps[i % count] += 1.0;
+        steps[i % n] += 1.0;
         left -= 1.0;
         i += 1;
     }
-    steps.retain(|s| *s >= 1.0);
-    steps.into_iter().map(|s| s.copysign(whole)).collect()
+    std::iter::once(first)
+        .chain(steps.into_iter().filter(|s| *s >= 1.0))
+        .chain(tail)
+        .map(|s| s.copysign(whole))
+        .collect()
+}
+
+/// The steps of a scroll by (`dx`, `dy`): both ways at once when both are asked for; otherwise the other way drifts
+/// by a pixel now and then early on, as fingers do (at most two in all, which nothing waits for).
+pub fn wheel_gesture(dx: f64, dy: f64, pace: &Pace) -> Vec<(f64, f64)> {
+    let (ys, xs) = (wheel_steps(dy, pace), wheel_steps(dx, pace));
+    let n = ys.len().max(xs.len());
+    let mut steps: Vec<(f64, f64)> = (0..n)
+        .map(|i| {
+            (
+                xs.get(i).copied().unwrap_or(0.0),
+                ys.get(i).copied().unwrap_or(0.0),
+            )
+        })
+        .collect();
+    if !pace.wheel_gap.is_zero() && n >= 4 && (xs.is_empty() || ys.is_empty()) && vary() < 0.5 {
+        let sign = if vary() < 0.5 { -1.0 } else { 1.0 };
+        let drifts = 1 + usize::from(vary() < 0.5);
+        for k in 0..drifts {
+            let at = (1 + k * 2 + (vary() * 2.0) as usize).min(n - 1);
+            if xs.is_empty() {
+                steps[at].0 = sign;
+            } else {
+                steps[at].1 = sign;
+            }
+        }
+    }
+    steps
 }
 
 #[cfg(test)]
@@ -557,12 +665,60 @@ mod tests {
     }
 
     #[test]
-    fn a_hands_wheel_starts_small_and_peaks_in_the_middle() {
-        let steps = wheel_steps(600.0, &Pace::PERSON);
-        let middle = steps[steps.len() / 2];
+    fn a_trackpads_wheel_rises_fast_and_fades_long() {
+        let mut seed = 0.0_f64;
+        let mut rnd = move || {
+            seed = (seed + 0.618_034) % 1.0;
+            seed
+        };
+        for distance in [80.0, 500.0, 900.0, 1900.0, -700.0] {
+            let steps = wheel_shape(distance, &Pace::QUICK, &mut rnd);
+            assert_eq!(steps.iter().sum::<f64>(), distance, "{steps:?}");
+            let size: Vec<f64> = steps.iter().map(|s| s.abs()).collect();
+            let peak = size
+                .iter()
+                .enumerate()
+                .max_by(|a, b| a.1.total_cmp(b.1))
+                .unwrap()
+                .0;
+            assert!(size[0] <= 2.0, "a touch first: {steps:?}");
+            assert!(peak <= size.len() / 3, "full speed early: {steps:?}");
+            assert!(*size.last().unwrap() <= 2.0, "coasts to a stop: {steps:?}");
+            // The fade is longer than the rise.
+            assert!(size.len() - peak > peak * 2, "{steps:?}");
+            // The fade coasts: no cliff from full speed to the last pixels.
+            for pair in size[peak..].windows(2) {
+                assert!(pair[1] >= pair[0] * 0.5 - 2.0, "{steps:?}");
+            }
+            assert!(size.len() <= 44, "{} steps", size.len());
+            assert!(
+                size.iter().all(|s| *s <= 170.0) || size.len() > 40,
+                "no step faster than a flick: {steps:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_gesture_drifts_a_pixel_or_two_at_most() {
+        for _ in 0..200 {
+            let g = wheel_gesture(0.0, 600.0, &Pace::QUICK);
+            let drift: f64 = g.iter().map(|s| s.0).sum();
+            assert!(
+                drift.abs() <= 2.0 && g.iter().all(|s| s.0.abs() <= 1.0),
+                "{g:?}"
+            );
+            assert_eq!(g.iter().map(|s| s.1).sum::<f64>(), 600.0);
+        }
+        let both = wheel_gesture(300.0, 200.0, &Pace::QUICK);
+        assert_eq!(both.iter().map(|s| s.0).sum::<f64>(), 300.0);
+        assert_eq!(both.iter().map(|s| s.1).sum::<f64>(), 200.0);
         assert!(
-            steps[0] < middle && *steps.last().unwrap() < middle,
-            "{steps:?}"
+            both[1].0 != 0.0 && both[1].1 != 0.0,
+            "both ways at once: {both:?}"
+        );
+        assert_eq!(
+            wheel_gesture(0.0, 640.0, &Pace::INSTANT),
+            vec![(0.0, 640.0)]
         );
     }
 

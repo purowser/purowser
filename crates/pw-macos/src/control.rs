@@ -5453,15 +5453,18 @@ struct Located {
 
 /// Where a target is, for the pointer (`locate` or `locateMarked` in control.js): the element's middle, a few
 /// pixels off it and another point each time, as a hand lands (the exact middle at the `instant` pace, and always
-/// for an element that reads where it was pressed). A target outside the viewport comes
-/// into it as under a hand: the wheel turns over the page until it has scrolled there (`bringPlan`), and the target
-/// is asked for again. Where the wheel isn't the way (a frame, a box that scrolls on its own, a page that didn't
-/// follow), the page scrolls to it from script, as before.
+/// for an element that reads where it was pressed). A target outside the viewport, or out of sight in a box that
+/// scrolls on its own, comes into view as under a hand: the wheel turns over what has to scroll, the page first and
+/// then the box the target is in, up and down or sideways (`bringPlan`), and the target is asked for again after
+/// each turn. Where the wheel isn't the way (a frame of another site, a fixed box, a scroll that didn't follow), the
+/// target is scrolled to from script, as before.
 fn located(agent: &AgentId, page: &PageId, how: &'static str, target: &Target) -> Rpc<Located> {
     #[derive(serde::Deserialize)]
     struct Bring {
         x: f64,
         y: f64,
+        #[serde(default)]
+        dx: f64,
         dy: f64,
     }
     #[derive(serde::Deserialize)]
@@ -5478,16 +5481,20 @@ fn located(agent: &AgentId, page: &PageId, how: &'static str, target: &Target) -
     plain["hand"] = json!([crate::pointer::vary(), crate::pointer::vary()]);
     let mut asking = plain.clone();
     asking["wheel"] = json!(true);
-    match helper::<Answer>(agent, page, how, asking)? {
-        Answer::At(at) => Ok(at),
-        Answer::Bring { bring } => {
-            // A wheel that didn't take the page there leaves the rest to the plain call.
-            if wheel_at(agent, page, bring.x, bring.y, 0.0, bring.dy).is_ok() {
-                let _ = wheel_arrives(agent, page);
+    // A box at a time, a few turns at most; a wheel that didn't get there leaves the rest to the plain call.
+    for _ in 0..6 {
+        match helper::<Answer>(agent, page, how, asking.clone())? {
+            Answer::At(at) => return Ok(at),
+            Answer::Bring { bring } => {
+                if wheel_at(agent, page, bring.x, bring.y, bring.dx, bring.dy).is_err()
+                    || !wheel_arrives(agent, page).unwrap_or(false)
+                {
+                    break;
+                }
             }
-            helper(agent, page, how, plain)
         }
     }
+    helper(agent, page, how, plain)
 }
 
 /// After `wheel_at`: waits while the scroll travels (it takes the next frames), and says whether it got all the way
@@ -9265,9 +9272,15 @@ fn act_drag(agent: &AgentId, p: m::ActDragParams) -> Rpc<m::ActionResult> {
                 tx: f64,
                 ty: f64,
                 pointer: bool,
+                #[serde(default)]
+                system: bool,
             }
             let arg = json!({ "target": target_json(&p.target), "to": target_json(&p.to) });
             let plan: Plan = helper(agent, &p.page, "dragPlan", arg.clone())?;
+            if plan.system && html5_drag(agent, &p.page, (plan.x, plan.y), (plan.tx, plan.ty))? {
+                ACT_TRUSTED.with(|t| t.set(Some(true)));
+                return Ok(Some(plan.node));
+            }
             if !plan.pointer {
                 return Ok(Some(helper::<Filled>(agent, &p.page, "drag", arg)?.node));
             }
@@ -9287,6 +9300,58 @@ fn act_drag(agent: &AgentId, p: m::ActDragParams) -> Rpc<m::ActionResult> {
             Ok(Some(plan.node))
         },
     )
+}
+
+/// An HTML5 drag (a draggable element, a link, a picture, selected text) as a hand makes it: a press, a moment's
+/// hold, the way to the drop with the button held, a release. The drag the page starts is run by the browser instead
+/// of the system (`native_drag`): the page gets a person's drag events and no mouse events meanwhile. `false`: the
+/// user's own button stays down (their drag is the system's, and the drag pasteboard theirs), and the caller drags
+/// from script.
+fn html5_drag(agent: &AgentId, page: &PageId, from: (f64, f64), to: (f64, f64)) -> Rpc<bool> {
+    use crate::pointer::Step;
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while on_main(|_| Ok(objc2_app_kit::NSEvent::pressedMouseButtons() != 0))? {
+        if Instant::now() > deadline {
+            return Ok(false);
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let (a, pg) = (agent.clone(), page.clone());
+    on_main(move |_| {
+        crate::native_drag::expect(live_page(&a, &pg)?.0.webview());
+        Ok(())
+    })?;
+    let pace = crate::pointer::pace();
+    let result = (|| {
+        point_at(agent, page, from.0, from.1, false)?;
+        std::thread::sleep(crate::pointer::between(pace.aim));
+        input_now();
+        pointer_step(agent, page, from.0, from.1, Step::Down(1))?;
+        // Selected text drags only after a press held a moment (WebKit waits 150 ms); a hand holds that long anyway.
+        std::thread::sleep(crate::pointer::between(pace.hold).max(Duration::from_millis(170)));
+        point_at(agent, page, to.0, to.1, true)?;
+        std::thread::sleep(crate::pointer::between(pace.hold) + crate::pointer::between(pace.aim));
+        pointer_step(agent, page, to.0, to.1, Step::Up(1))
+    })();
+    // The drop ends the drag on the next turns, and the page handles it after (WebKit sends it the drop then).
+    let deadline = Instant::now() + Duration::from_secs(3);
+    loop {
+        let (a, pg) = (agent.clone(), page.clone());
+        let state =
+            on_main(move |_| Ok(crate::native_drag::state(live_page(&a, &pg)?.0.webview())))?;
+        match state {
+            Some((true, false)) if Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            _ => break,
+        }
+    }
+    let (a, pg) = (agent.clone(), page.clone());
+    let _ = on_main(move |_| {
+        crate::native_drag::forget(live_page(&a, &pg)?.0.webview());
+        Ok(())
+    });
+    result.map(|()| true)
 }
 
 fn act_hover(agent: &AgentId, p: m::ActTargetParams) -> Rpc<m::ActionResult> {
@@ -10609,15 +10674,7 @@ fn still_under(agent: &AgentId, page: &PageId, node: u32, x: f64, y: f64) -> Opt
 fn wheel_at(agent: &AgentId, page: &PageId, x: f64, y: f64, dx: f64, dy: f64) -> Rpc<()> {
     point_at(agent, page, x, y, false)?;
     let pace = crate::pointer::pace();
-    let steps = crate::pointer::wheel_steps(dy, &pace)
-        .into_iter()
-        .map(|s| (0.0, s))
-        .chain(
-            crate::pointer::wheel_steps(dx, &pace)
-                .into_iter()
-                .map(|s| (s, 0.0)),
-        );
-    for (sx, sy) in steps {
+    for (sx, sy) in crate::pointer::wheel_gesture(dx, dy, &pace) {
         let (a, pg) = (agent.clone(), page.clone());
         on_main(move |_| {
             crate::pointer::wheel(live_page(&a, &pg)?.0.webview(), x, y, sx, sy)

@@ -65,6 +65,8 @@ pub enum Command {
         tab: Option<u64>,
         js: String,
     },
+    /// The types on the system's shared drag pasteboard now.
+    DragPasteboardTypes,
     /// Whether WebKit's Web Inspector is connected to `tab`'s page (never connects it).
     InspectorConnected {
         tab: Option<u64>,

@@ -57,15 +57,24 @@ user's screen, keyboard or pointer.**
   another point each time (the exact middle where the place of a press is its meaning: a slider, a picture, a canvas, a
   field that holds text), holding the button for a moment and reporting it down. A key rests down for a moment, with
   its modifier keys going down before and coming up after (a capital letter is Shift, the letter, Shift). A scroll by a
-  distance is a run of wheel steps over the page or over the list it is meant for. `act.hover`, `act.scroll` and
+  distance is a run of wheel steps over the page or over the list it is meant for, shaped as two fingers on a
+  trackpad make them: a pixel or two, a fast rise, a long coast down to a pixel a step, now and then a pixel
+  sideways, and no step faster than a quick flick's (a long scroll takes more steps). `act.hover`, `act.scroll` and
   `act.drag` (a slider, a sortable list) are native. `act.select` picks from a pop-up list as a hand does: the
   pointer presses the list, and the menu the list asks for is answered by the browser instead of shown, after the
   moment a hand takes over a menu; it takes the button's release as a shown menu does, and the page gets the press,
   the list's focus, `input` and `change`, and no key (the next press then has no `pointerdown`, as in Safari after a
   menu). A menu an agent's page asks for any other way closes unchanged; the user's own lists show theirs as ever.
-- **Into view.** A target that lies whole and uncovered in the viewport is acted on where it is (the page was
-  scrolled to centre every target, seen or not). One outside it comes in by the wheel, in steps, as far as the
-  page scrolls; never in one jump.
+  An HTML5 drag (a draggable element, a link, a picture, selected text) is a press, a hold, the way to the drop with
+  the button held, and a release; the drag the page then starts is run by the browser instead of the system (whose
+  drag follows the user's real pointer): its moves are the agent's pointer, its release the drop, and the page gets
+  a person's drag events and no `mouseup` while it lasts; once the page has taken the drop, the release reaches
+  it where it was let go (`pointerup`, `mouseup`, no click), as Safari often hands it on. Its data leaves the
+  system's shared drag pasteboard at once for one of its own, and it never starts while the user's button is down.
+- **Into view.** A target that lies whole and uncovered in the viewport, and that the boxes it is in show, is acted
+  on where it is (the page was scrolled to centre every target, seen or not). One out of sight comes in by the
+  wheel, in steps, over what has to scroll: the page until the box the target is in shows, then that box, up and
+  down or sideways; never in one jump. A target a box cuts is pressed in the part that shows.
 - **Pace.** `quick` is the default: every part of an action is there and takes a time a practised hand takes, at
   its short end. `person` is a person's pace; `instant` waits for nothing (for runs that measure the
   browser and for sites that are one's own). The cost of the default is known and taken: a click that changes the
@@ -79,13 +88,12 @@ user's screen, keyboard or pointer.**
 - **Honest results.** Where an action still falls back to script, its result says `trusted: false`.
 
 ## What remains from script, or differs
-- An HTML5 drag of a draggable element, a link, an image or selected text (`trusted: false`): the system's drag
-  session follows the user's real pointer.
+- An HTML5 drag while the user holds their own button down (their drag is the system's): from script.
 - A list shown open (`size` above one, or `multiple`): its option is still set from script. A pop-up list on a macOS
   without the menu entry used here is picked by one key where one key does it, else from script.
 - A scroll the wheel can't take all the way; and bringing a target into view where the wheel isn't the way to it
-  (a target in a frame, in a box that scrolls on its own, or off to the side): a scroll with no wheel, as from the
-  keyboard.
+  (a target in a frame of another site, in a fixed box, or in a box with no place the wheel reaches): a scroll with
+  no wheel, as from the keyboard.
 - **`window.safari`**, which sites ask for to tell Safari from a browser that only names it in its user agent (its
   `pushNotification` is a native object of Safari's own). Left out, by decision. Safari makes it with code of its own
   in the page's process. We built the same (a plug-in the pool names) and measured it: the object came out exactly as
@@ -127,14 +135,17 @@ user's screen, keyboard or pointer.**
 - An action takes longer than back-to-back events did: a click by the pointer's way and its hold (tens of
   milliseconds), typing by its keys' rhythm. `instant` is there where that matters more.
 - Private WebKit entries are used (the window-frame question, the simulated pointer move, move preparation, the feature
-  switches, the loader default, the session's loader choice, the script call that takes no gesture), and AppKit's entry
-  that shows a list's menu; each is checked to exist, and without it the page is as it was before.
+  switches, the loader default, the session's loader choice, the script call that takes no gesture), AppKit's entry
+  that shows a list's menu, and WebKit's drag hand-over and drop report; each is checked to exist, and without it
+  the page is as it was before.
 - Tests that resolve made-up hosts or trust a test root keep the proxy's own client for the browser's requests
   (the system's client knows neither); the system's client is checked by hand against real hosts.
 - A page's handler that runs on an event made by script (a list set from the page, an HTML5 drag) no longer has a
   gesture to spend, as with any untrusted event.
 - IT-398 holds the pop-up list's pick: a person's events, no key, nothing on screen, and nothing stalls while it
-  waits a hand's time (the user typing, another agent acting, the page closing).
+  waits a hand's time (the user typing, another agent acting, the page closing). IT-399 holds the HTML5 drag (every
+  drag event trusted, no `mouseup`, all four kinds of data at the drop, nothing left on the shared pasteboard).
+  IT-400 holds a target brought by the wheel out of a box below the fold and from the side of a strip.
 - IT-393 holds that reading a page is no gesture. IT-390 (`it390_a_page_sees_a_person`) holds the behaviour: it fails
   when a page can again tell a program from a person by any of the above, in an agent's tab on its stage, in one the
   user watches, and in a tab of the user's own that an agent was let into.

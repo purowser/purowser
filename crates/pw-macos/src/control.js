@@ -298,6 +298,35 @@ if (!globalThis.__pw) {
     return !!hit && hit !== el && !el.contains(hit) && !hit.contains(el);
   };
 
+  // The part of the element's box `r` that the boxes it is in show: a box that clips what overflows it (a strip
+  // scrolled to its start, a list scrolled to its top, a card that cuts a long line) hides the rest, and a press
+  // there lands on the box. Empty (`right <= left` or `bottom <= top`) when none of it shows.
+  const shownPart = (el, r) => {
+    let s = { left: r.left, top: r.top, right: r.right, bottom: r.bottom };
+    if (el.ownerDocument !== document) return s;
+    const doc = document.scrollingElement || document.documentElement;
+    const own = getComputedStyle(el).position;
+    if (own === 'fixed') return s;
+    // A box placed absolutely is cut only by the boxes its placing box is in (a menu that hangs out of a bar that
+    // clips is shown whole when the bar doesn't place it).
+    let loose = own === 'absolute';
+    for (let n = el.parentElement; n && n !== doc && n !== document.body; n = n.parentElement) {
+      const cs = getComputedStyle(n);
+      if (cs.position === 'fixed') break;
+      const places = cs.position !== 'static' || cs.transform !== 'none' || cs.filter !== 'none' ||
+        /paint|layout|strict|content/.test(cs.contain || '');
+      if (loose && !places) continue;
+      loose = cs.position === 'absolute';
+      const clipsX = cs.overflowX !== 'visible', clipsY = cs.overflowY !== 'visible';
+      if (!clipsX && !clipsY) continue;
+      const b = n.getBoundingClientRect();
+      const left = b.left + n.clientLeft, top = b.top + n.clientTop;
+      if (clipsX) s = { ...s, left: Math.max(s.left, left), right: Math.min(s.right, left + n.clientWidth) };
+      if (clipsY) s = { ...s, top: Math.max(s.top, top), bottom: Math.min(s.bottom, top + n.clientHeight) };
+    }
+    return s;
+  };
+
   const enabled = (el) => !el.disabled && el.getAttribute('aria-disabled') !== 'true';
 
   const NOT_TEXT = ['button', 'submit', 'reset', 'image', 'checkbox', 'radio', 'range', 'file', 'color', 'hidden'];
@@ -849,22 +878,65 @@ if (!globalThis.__pw) {
   // Where to turn the wheel, and how far, for the page to scroll to an element outside the viewport as it does
   // under a hand (`bring_into_view`). Null where the wheel isn't the way: the element is in a frame, in a box that
   // scrolls on its own, fixed in place, off to the side, or no part of the page under the pointer takes the wheel.
+  // How a hand brings a target it can't see into view: the wheel, over what has to scroll, one box at a time from
+  // the outside in (the page until the box the target is in shows, then that box until the target shows in it), up
+  // and down or sideways. One turn is answered at a time (`{ x, y, dx, dy }`, where the pointer goes and how far the
+  // wheel turns); the caller turns it and asks again. `null`: the wheel isn't the way (a frame of another site, a
+  // fixed box, nothing left to scroll, no place where the wheel goes to that box), and the target is scrolled to from
+  // script.
   const bringPlan = (el, r) => {
-    if (el.ownerDocument !== document || !(r.width > 0 && r.height > 0) || r.left < 0 || r.right > innerWidth) return null;
+    if (el.ownerDocument !== document || !(r.width > 0 && r.height > 0)) return null;
     const doc = document.scrollingElement || document.documentElement;
-    const want = r.top + r.height / 2 - innerHeight / 2;
-    for (let n = el; n instanceof Element; n = n.parentElement) {
-      if (getComputedStyle(n).position === 'fixed') return null;
+    const up = (n) => n.parentElement || (n.getRootNode() && n.getRootNode().host);
+    const scrolls = (v) => v === 'auto' || v === 'scroll' || v === 'overlay';
+    const boxes = [];
+    for (let n = el; n instanceof Element && n !== doc && n !== document.body; n = up(n)) {
+      const cs = getComputedStyle(n);
+      if (cs.position === 'fixed') return null;
+      if (n === el) continue;
+      const sx = scrolls(cs.overflowX) && n.scrollWidth > n.clientWidth + 1;
+      const sy = scrolls(cs.overflowY) && n.scrollHeight > n.clientHeight + 1;
+      if (sx || sy) boxes.unshift(n);
     }
-    if (scrollerOf(el.parentElement || el, 0, want) !== doc) return null;
-    const dy = room(doc, 0, want)[1];
-    if (Math.abs(dy) < 2) return null;
-    const spots = [[0.5, 0.5], [0.5, 0.3], [0.3, 0.5], [0.7, 0.5], [0.5, 0.7], [0.15, 0.5], [0.85, 0.5], [0.5, 0.12]];
-    const free = spots.map(([fx, fy]) => [innerWidth * fx, innerHeight * fy])
-      .find(([px, py]) => { const at = document.elementFromPoint(px, py); return at && !(at instanceof HTMLIFrameElement) && scrollerOf(at, 0, dy) === doc; });
-    if (!free) return null;
-    wheeled = { box: new WeakRef(doc), left: doc.scrollLeft, top: doc.scrollTop, wx: 0, wy: dy };
-    return { x: free[0], y: free[1], dy };
+    const shows = (b) => {
+      const br = b.getBoundingClientRect();
+      const left = br.left + b.clientLeft, top = br.top + b.clientTop;
+      return { left, top, right: left + b.clientWidth, bottom: top + b.clientHeight };
+    };
+    const meet = (a, b) => ({ left: Math.max(a.left, b.left), top: Math.max(a.top, b.top), right: Math.min(a.right, b.right), bottom: Math.min(a.bottom, b.bottom) });
+    const clamp = (v, lo, hi) => Math.min(Math.max(v, lo), hi);
+    const levels = [doc, ...boxes];
+    let seen = { left: 0, top: 0, right: innerWidth, bottom: innerHeight };
+    for (let i = 0; i < levels.length; i++) {
+      const box = levels[i];
+      const area = box === doc ? seen : meet(shows(box), seen);
+      if (area.right - area.left < 8 || area.bottom - area.top < 8) return null;
+      const inner = i + 1 < levels.length ? levels[i + 1].getBoundingClientRect() : r;
+      // The target's middle, as far as the next box lets it come: what has to show in this box.
+      const tx = clamp(r.left + r.width / 2, inner.left + 4, inner.right - 4);
+      const ty = clamp(r.top + r.height / 2, inner.top + 4, inner.bottom - 4);
+      const fits = i + 1 < levels.length
+        ? tx >= area.left + 6 && tx <= area.right - 6 && ty >= area.top + 6 && ty <= area.bottom - 6
+        : r.left >= area.left && r.right <= area.right && r.top >= area.top && r.bottom <= area.bottom;
+      if (fits) { seen = area; continue; }
+      const want = [
+        tx < area.left || tx > area.right || (i + 1 === levels.length && (r.left < area.left || r.right > area.right)) ? tx - (area.left + area.right) / 2 : 0,
+        ty < area.top || ty > area.bottom || (i + 1 === levels.length && (r.top < area.top || r.bottom > area.bottom)) ? ty - (area.top + area.bottom) / 2 : 0,
+      ];
+      const [dx, dy] = room(box, want[0], want[1]);
+      if (Math.abs(dx) < 2 && Math.abs(dy) < 2) return null;
+      // A place in what shows of this box where the wheel goes to it (not to a box inside, not into a frame).
+      const spots = [[0.5, 0.5], [0.5, 0.3], [0.3, 0.5], [0.7, 0.5], [0.5, 0.7], [0.15, 0.5], [0.85, 0.5], [0.5, 0.12], [0.5, 0.88]];
+      const free = spots.map(([fx, fy]) => [area.left + (area.right - area.left) * fx, area.top + (area.bottom - area.top) * fy])
+        .find(([px, py]) => {
+          const at = document.elementFromPoint(px, py);
+          return at && !(at instanceof HTMLIFrameElement) && scrollerOf(at, dx, dy) === box;
+        });
+      if (!free) return null;
+      wheeled = { box: new WeakRef(box), left: box.scrollLeft, top: box.scrollTop, wx: dx, wy: dy };
+      return { x: free[0], y: free[1], dx, dy };
+    }
+    return null;
   };
 
   // Returns the viewport point to act at, or why the target can't be acted on. A target that already lies whole and
@@ -880,7 +952,8 @@ if (!globalThis.__pw) {
     if (f.point) return { ref: refOf(el), x: f.point[0], y: f.point[1] };
     let r = el.getBoundingClientRect();
     const inView = el.ownerDocument === document && r.width > 0 && r.height > 0 && r.top >= 0 && r.left >= 0 &&
-      r.bottom <= innerHeight && r.right <= innerWidth && !covered(el, r.left + r.width / 2, r.top + r.height / 2);
+      r.bottom <= innerHeight && r.right <= innerWidth && !covered(el, r.left + r.width / 2, r.top + r.height / 2) &&
+      (({ left, top, right, bottom }) => right - left >= 2 && bottom - top >= 2)(shownPart(el, r));
     if (!inView) {
       const bring = target.wheel ? bringPlan(el, r) : null;
       if (bring) return { bring };
@@ -889,9 +962,12 @@ if (!globalThis.__pw) {
     }
     if (!visible(el, r)) return { error: 'not_actionable', reason: 'invisible' };
     if (!enabled(el)) return { error: 'not_actionable', reason: 'disabled' };
-    let x = r.left + r.width / 2;
-    let y = r.top + r.height / 2;
-    if (covered(el, x, y)) return { error: 'not_actionable', reason: 'covered' };
+    // The middle of what shows of it (all of it, unless a box it is in cuts it).
+    const part = shownPart(el, r);
+    const shows = part.right - part.left >= 2 && part.bottom - part.top >= 2;
+    let x = shows ? (part.left + part.right) / 2 : r.left + r.width / 2;
+    let y = shows ? (part.top + part.bottom) / 2 : r.top + r.height / 2;
+    if (!shows || covered(el, x, y)) return { error: 'not_actionable', reason: 'covered' };
     // A hand doesn't land on the exact middle every time: with `target.hand` (two numbers in 0..1), a few pixels
     // off it (at most six, and a quarter of the element's size), where that point is the element's own. Not where
     // the place of a press is its meaning: an element that reads it (a slider, a picture, a canvas) gets the
@@ -1058,7 +1134,7 @@ if (!globalThis.__pw) {
     // Selected text is dragged by the system too, when the press lands on it.
     const picked = getSelection && getSelection();
     const system = !!src.closest('[draggable=true], a[href], img') || (!!picked && !picked.isCollapsed);
-    return { ref: from.ref, x: from.x, y: from.y, tx, ty, pointer: !system };
+    return { ref: from.ref, x: from.x, y: from.y, tx, ty, pointer: !system, system };
   };
 
   // Script drag (see `act_drag`): HTML5 drag and drop when the source is draggable, else a pointer / mouse

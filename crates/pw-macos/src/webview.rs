@@ -87,6 +87,76 @@ define_class!(
     pub struct PwWebView;
 
     impl PwWebView {
+        /// WebKit hands a page's drag to the system here; an agent's drag is kept and run by the browser
+        /// (`native_drag`): the system's would follow the user's real pointer.
+        #[allow(deprecated)]
+        #[unsafe(method(dragImage:at:offset:event:pasteboard:source:slideBack:))]
+        fn drag_image(
+            &self,
+            image: Option<&objc2_app_kit::NSImage>,
+            at: objc2_foundation::NSPoint,
+            offset: objc2_foundation::NSSize,
+            event: Option<&NSEvent>,
+            pasteboard: Option<&objc2_app_kit::NSPasteboard>,
+            source: Option<&objc2::runtime::AnyObject>,
+            slide: bool,
+        ) {
+            let view: &objc2_app_kit::NSView = self;
+            if crate::native_drag::keeps(view) {
+                let start = event.map(|e| e.locationInWindow()).unwrap_or(at);
+                crate::native_drag::begin(view, image.map(|i| i.retain()), at, start);
+                return;
+            }
+            unsafe {
+                let _: () = msg_send![
+                    super(self),
+                    dragImage: image,
+                    at: at,
+                    offset: offset,
+                    event: event,
+                    pasteboard: pasteboard,
+                    source: source,
+                    slideBack: slide
+                ];
+            }
+        }
+
+        /// The page has handled a drop: an agent's drag is over for it then.
+        #[unsafe(method(_web_didPerformDragOperation:))]
+        fn did_perform_drag(&self, handled: bool) {
+            // WebKit's own (checked: an override of a method the class lost would call nothing).
+            let theirs: bool = unsafe {
+                msg_send![
+                    <WKWebView as objc2::ClassType>::class(),
+                    instancesRespondToSelector: sel!(_web_didPerformDragOperation:)
+                ]
+            };
+            if theirs {
+                unsafe {
+                    let _: () = msg_send![super(self), _web_didPerformDragOperation: handled];
+                }
+            }
+            crate::native_drag::dropped(self);
+        }
+
+        /// The same for a drag WebKit starts as a session (an attachment's): an agent's is kept.
+        #[unsafe(method_id(beginDraggingSessionWithItems:event:source:))]
+        fn begin_dragging(
+            &self,
+            items: &objc2_foundation::NSArray<objc2::runtime::AnyObject>,
+            event: &NSEvent,
+            source: &objc2::runtime::AnyObject,
+        ) -> Option<Retained<objc2::runtime::AnyObject>> {
+            let view: &objc2_app_kit::NSView = self;
+            if crate::native_drag::keeps(view) {
+                let start = event.locationInWindow();
+                crate::native_drag::begin(view, None, start, start);
+                None
+            } else {
+                unsafe { msg_send![super(self), beginDraggingSessionWithItems: items, event: event, source: source] }
+            }
+        }
+
         #[unsafe(method(willOpenMenu:withEvent:))]
         fn will_open_menu(&self, menu: &NSMenu, event: &NSEvent) {
             unsafe {

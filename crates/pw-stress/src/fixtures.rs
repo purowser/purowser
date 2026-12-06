@@ -1202,6 +1202,12 @@ fn serve(stream: TcpStream, log: &Mutex<Vec<String>>, net: &Mutex<Vec<String>>) 
         // IT-398: a pop-up list whose options share their first letter, with a group and a disabled option; every
         // event it and the page get, in `window.__ev`.
         "/select" => (200, page("Lists", SELECT_PAGE)),
+        // IT-399: HTML5 drags (a draggable element with four kinds of data, a link, a picture, selected words) onto a
+        // drop zone that keeps what it got; every event in `window.__ev`.
+        "/dnd" => (200, page("Drags", DND_PAGE)),
+        // IT-400: targets out of sight in a box that scrolls on its own (below the page's fold) and to the side of a
+        // strip; the wheel events each gets, in `window.__ev`.
+        "/nested" => (200, page("Boxes", NESTED_PAGE)),
         // IT-242: a sign-in form, passed only with the saved password.
         // IT-381: a sign-up form (a new password and again), and a sign-in in two steps.
         "/signup" => (
@@ -3319,6 +3325,56 @@ for (const type of ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click',
     __ev.push({ type, trusted: e.isTrusted, on: t && (t.id || t.tagName || 'window'), buttons: e.buttons });
   }, true);
 }
+</script>"#;
+
+const NESTED_PAGE: &str = r#"<div style="height:1400px">Top</div>
+<div id=outer style="width:360px;height:180px;overflow:auto;border:1px solid #999">
+<div style="height:500px">Above</div><button id=deep>Deep</button><div style="height:500px">Below</div></div>
+<div id=strip style="width:320px;overflow-x:auto;white-space:nowrap;border:1px solid #999;margin-top:20px">
+<span style="display:inline-block;width:1100px">Wide</span><button id=far>Far</button></div>
+<div style="height:600px"></div>
+<script>
+window.__ev = [];
+addEventListener('wheel', (e) => {
+  const box = e.target.closest && (e.target.closest('#outer') || e.target.closest('#strip'));
+  __ev.push({ type: 'wheel', trusted: e.isTrusted, box: box ? box.id : 'page', dx: e.deltaX, dy: e.deltaY });
+}, { capture: true, passive: true });
+for (const id of ['deep', 'far']) {
+  document.getElementById(id).addEventListener('click', (e) => __ev.push({ type: 'click', on: id, trusted: e.isTrusted }));
+}
+</script>"#;
+
+const DND_PAGE: &str = r#"<p style="margin:40px"><span id=src draggable=true style="padding:6px;background:#dde">Drag me</span>
+<a id=lnk href="https://example.test/linked" style="margin-left:60px">a link</a>
+<img id=pic alt=Picture width=40 height=40 style="margin-left:60px" src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='40' height='40'%3E%3Crect width='40' height='40' fill='%2348a'/%3E%3C/svg%3E">
+<span id=words style="margin-left:60px">quiet blue river</span></p>
+<div id=zone style="margin:40px 0 0 300px;width:220px;height:90px;border:2px dashed #888">Drop here</div>
+<p><button id=after>After</button></p>
+<script>
+window.__ev = [];
+for (const type of ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click', 'dragstart', 'drag', 'dragenter',
+    'dragover', 'dragleave', 'drop', 'dragend']) {
+  addEventListener(type, (e) => {
+    const t = e.target;
+    __ev.push({ type, trusted: e.isTrusted, on: t && (t.id || t.tagName || 'window'), buttons: e.buttons });
+  }, true);
+}
+document.getElementById('src').addEventListener('dragstart', (e) => {
+  e.dataTransfer.setData('text/plain', 'plain-1');
+  e.dataTransfer.setData('text/uri-list', 'https://example.test/u');
+  e.dataTransfer.setData('text/html', '<b>bold-1</b>');
+  e.dataTransfer.setData('application/x-custom', 'custom-1');
+});
+const zone = document.getElementById('zone');
+zone.addEventListener('dragover', (e) => e.preventDefault());
+zone.addEventListener('drop', (e) => {
+  e.preventDefault();
+  try {
+    window.__got = Object.fromEntries([...e.dataTransfer.types].map((t) => [t, t === 'Files' ? e.dataTransfer.files.length : e.dataTransfer.getData(t)]));
+  } catch (err) {
+    window.__got = { error: String(err) };
+  }
+});
 </script>"#;
 
 /// The `/detect` page (IT-245), for other fixtures to serve.

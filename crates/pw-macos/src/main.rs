@@ -53,6 +53,8 @@ mod menu;
 #[cfg(target_os = "macos")]
 mod metrics;
 #[cfg(target_os = "macos")]
+mod native_drag;
+#[cfg(target_os = "macos")]
 mod native_ui;
 #[cfg(target_os = "macos")]
 mod net;
