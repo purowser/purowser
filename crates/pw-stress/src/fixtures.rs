@@ -1003,6 +1003,15 @@ fn serve(stream: TcpStream, log: &Mutex<Vec<String>>, net: &Mutex<Vec<String>>) 
                    </script>"##,
             ),
         ),
+        // Whether the page had the keyboard at its first script; a tab it opens (IT-402).
+        p if p.starts_with("/focus") => (
+            200,
+            page(
+                "Focus",
+                r#"<script>window.__early = document.hasFocus();</script>
+                   <button id=open onclick="window.open('/focus?opened=1')">open</button>"#,
+            ),
+        ),
         "/opened" => (
             200,
             page(

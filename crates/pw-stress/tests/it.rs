@@ -23928,6 +23928,74 @@ fn it400_out_of_sight_comes_by_the_wheel() {
     app.quit();
 }
 
+/// IT-402 (D-44): the keyboard as Safari gives it. A page an agent opens (as an address typed in) has none at its
+/// first script and has it once loaded, with no click; a tab a page opens has it from its first script on.
+#[test]
+#[ignore]
+fn it402_the_keyboard_comes_as_in_safari() {
+    use serde_json::json;
+    let fx = Fixtures::start();
+    let mut app = App::launch(&["--control", &fx.url("/page?title=Human")]);
+    app.wait(None, "finished", 0);
+    let mut a = Agent::connect(app.profile());
+    a.ok("hello", json!({"protocol": "0.1", "token": "focus"}));
+    let eval = |app: &mut App, p: &Value, js: &str| -> String {
+        app.call(Command::Eval {
+            tab: Some(page_tab(p)),
+            js: js.into(),
+        })
+        .as_str()
+        .unwrap_or_default()
+        .to_string()
+    };
+    let p = a.ok("page.open", json!({"url": fx.url("/focus")}))["page"].clone();
+    assert_eq!(
+        eval(&mut app, &p, "String(window.__early)"),
+        "false",
+        "none at the first script"
+    );
+    let start = Instant::now();
+    while eval(&mut app, &p, "String(document.hasFocus())") != "true" {
+        assert!(
+            start.elapsed() < Duration::from_secs(3),
+            "loaded, it has the keyboard"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    a.ok(
+        "act.click",
+        json!({"page": p, "target": {"selector": "#open"}}),
+    );
+    let start = Instant::now();
+    let opened = loop {
+        let pages = a.ok("page.list", json!({}))["pages"].clone();
+        if let Some(o) = pages
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|x| x["url"].as_str().is_some_and(|u| u.contains("opened=1")))
+        {
+            break o["page"].clone();
+        }
+        assert!(start.elapsed() < Duration::from_secs(5), "{pages}");
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    let start = Instant::now();
+    while eval(&mut app, &opened, "String(window.__early)") == "undefined" {
+        assert!(
+            start.elapsed() < Duration::from_secs(5),
+            "the opened tab loads"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(
+        eval(&mut app, &opened, "String(window.__early)"),
+        "true",
+        "a tab a page opens has it from its start"
+    );
+    app.quit();
+}
+
 /// IT-401 (D-47): a page on this Mac's own address (a local development server): the engine goes there past the
 /// proxy, so its requests are read from inside the browser once the page is watched, as a tunnelled site's are.
 #[test]

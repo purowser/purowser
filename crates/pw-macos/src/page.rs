@@ -793,7 +793,17 @@ define_class!(
             } else {
                 let config: Retained<WKWebViewConfiguration> = config.retain();
                 let hook = self.ivars().popup.borrow();
-                hook.as_ref().and_then(|h| h(config))
+                let opened = hook.as_ref().and_then(|h| h(config));
+                // A tab or window a page opens has the keyboard from its start, as in Safari (unlike an address
+                // typed in: `window::agent_focus`).
+                if let Some(view) = &opened {
+                    crate::window::note_focusable(view);
+                    // Already on its stage (the tab is made inside the hook): it takes the keyboard there, out of
+                    // this callback.
+                    let view = view.clone();
+                    crate::window::defer(move || crate::window::agent_focus(&view));
+                }
+                opened
             }
         }
 

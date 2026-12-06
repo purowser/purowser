@@ -8329,11 +8329,8 @@ pub fn agent_focused(wv: &WKWebView) -> bool {
     })
 }
 
-/// A page on an agent's stage gets the keyboard: once its first load has finished, as a page opened by an address
-/// typed into Safari does, or at an agent's press or key if that comes first. The window's `focus` comes then. Not
-/// in a window of the user's (watched there, the page keeps out of their keyboard): there it is only noted, so that
-/// on a stage it has the keyboard at once, as a tab a person switches to does.
-pub fn agent_focus(wv: &WKWebView) {
+/// Notes that a page may hold the keyboard on a stage (it takes it there at once), changing no window.
+pub fn note_focusable(wv: &WKWebView) {
     if !agent_focused(wv) {
         AGENT_FOCUSED.with(|f| {
             let mut f = f.borrow_mut();
@@ -8341,6 +8338,14 @@ pub fn agent_focus(wv: &WKWebView) {
             f.push(objc2::rc::Weak::from(wv));
         });
     }
+}
+
+/// A page on an agent's stage gets the keyboard: once its first load has finished, as a page opened by an address
+/// typed into Safari does, or at an agent's press or key if that comes first. The window's `focus` comes then. Not
+/// in a window of the user's (watched there, the page keeps out of their keyboard): there it is only noted, so that
+/// on a stage it has the keyboard at once, as a tab a person switches to does.
+pub fn agent_focus(wv: &WKWebView) {
+    note_focusable(wv);
     let Some(window) = wv.window() else {
         return;
     };
