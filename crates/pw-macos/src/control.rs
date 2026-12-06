@@ -6079,38 +6079,55 @@ fn located_in_frame_once(
     };
     let mut at: Located = match found {
         Some(at) => at,
-        None => helper(agent, page, how, plain)?,
+        None => helper(agent, page, how, plain.clone())?,
     };
-    // Asked again with the point: the frame's own scrolling may have moved the page too. A point of a frame larger
-    // than the viewport may lie out of sight: the page comes to it first.
+    // A point of a frame larger than the viewport may lie out of sight: the page turns to it, by its own wheel (over
+    // a place where the page itself takes it, as far as the page goes, a few strokes at most, waited for), and the
+    // frame is asked again where the target is now.
     if wheel {
+        #[derive(serde::Deserialize, Default)]
+        struct Plan {
+            #[serde(default)]
+            ok: bool,
+            #[serde(default)]
+            x: f64,
+            #[serde(default)]
+            y: f64,
+            #[serde(default)]
+            wx: f64,
+            #[serde(default)]
+            wy: f64,
+        }
         let (ox, oy) = place.offset.unwrap_or((0.0, 0.0));
         let probe = top(json!({ "ref": place.element }))?;
         let (px, py) = (probe.x + ox + at.x, probe.y + oy + at.y);
         let (a, pg) = (agent.clone(), page.clone());
         let size = on_main(move |_| Ok(live_page(&a, &pg)?.0.webview().bounds().size))?;
-        let dy = if py < 0.0 || py > size.height {
-            py - size.height / 2.0
-        } else {
-            0.0
-        };
-        let dx = if px < 0.0 || px > size.width {
-            px - size.width / 2.0
-        } else {
-            0.0
-        };
-        if dx != 0.0 || dy != 0.0 {
-            // Over the page beside the frame where there is room, else over the frame (a frame that can't scroll
-            // that way hands the wheel on to the page).
-            let spot = if probe.x > 40.0 {
-                (probe.x / 2.0, size.height / 2.0)
-            } else if probe.x + probe.w < size.width - 40.0 {
-                ((probe.x + probe.w + size.width) / 2.0, size.height / 2.0)
+        let off = |p: f64, side: f64| {
+            if p < 0.0 || p > side {
+                p - side / 2.0
             } else {
-                (size.width / 2.0, size.height / 2.0)
-            };
-            let _ = in_frame(None, || wheel_at(agent, page, spot.0, spot.1, dx, dy));
-            std::thread::sleep(Duration::from_millis(120));
+                0.0
+            }
+        };
+        let (dx, dy) = (off(px, size.width), off(py, size.height));
+        if dx != 0.0 || dy != 0.0 {
+            let plan: Plan = in_frame(None, || {
+                helper(
+                    agent,
+                    page,
+                    "wheelPlan",
+                    json!({ "target": Value::Null, "dx": dx, "dy": dy }),
+                )
+            })
+            .unwrap_or_default();
+            if plan.ok {
+                in_frame(None, || {
+                    wheel_at(agent, page, plan.x, plan.y, plan.wx, plan.wy)
+                        .and_then(|()| wheel_arrives(agent, page))
+                })?;
+                at = helper(agent, page, how, plain)?;
+            }
         }
     }
     let shown = top(json!({ "ref": place.element, "x": at.x, "y": at.y, "bring": true }))?;

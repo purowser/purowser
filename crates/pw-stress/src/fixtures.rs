@@ -1143,9 +1143,49 @@ fn serve(stream: TcpStream, log: &Mutex<Vec<String>>, net: &Mutex<Vec<String>>) 
                    <iframe id=f title="Tall frame" style="width:1000px;height:1500px;border:0"></iframe>
                    <div style="height:600px"></div>
                    <script>window.topWheels = 0; addEventListener('wheel', (e) => { if (e.isTrusted) topWheels++; }, { passive: true });
+                   window.maxStep = 0; let last = 0; addEventListener('scroll', () => { maxStep = Math.max(maxStep, Math.abs(scrollY - last)); last = scrollY; });
                    document.getElementById('f').src = 'http://localhost:' + location.port + '/frames/long';</script>"#,
             ),
         ),
+        // IT-400: a frame sized to its 30,000 px document; and a full-width tall frame whose document scrolls itself.
+        "/frames/huge" => (
+            200,
+            page(
+                "Huge frame",
+                r#"<p>Above</p>
+                   <iframe id=f title="Huge frame" style="width:1000px;height:30000px;border:0"></iframe>
+                   <script>window.topWheels = 0; addEventListener('wheel', (e) => { if (e.isTrusted) topWheels++; }, { passive: true });
+                   window.maxStep = 0; let last = 0; addEventListener('scroll', () => { maxStep = Math.max(maxStep, Math.abs(scrollY - last)); last = scrollY; });
+                   document.getElementById('f').src = 'http://localhost:' + location.port + '/frames/deep?space=28000';</script>"#,
+            ),
+        ),
+        "/frames/wide" => (
+            200,
+            page(
+                "Wide frame",
+                r#"<p>Above</p>
+                   <iframe id=f title="Wide frame" style="width:100%;height:1500px;border:0;display:block"></iframe>
+                   <div style="height:600px"></div>
+                   <script>window.topWheels = 0; addEventListener('wheel', (e) => { if (e.isTrusted) topWheels++; }, { passive: true });
+                   window.maxStep = 0; let last = 0; addEventListener('scroll', () => { maxStep = Math.max(maxStep, Math.abs(scrollY - last)); last = scrollY; });
+                   document.getElementById('f').src = 'http://localhost:' + location.port + '/frames/deep?space=2500';</script>"#,
+            ),
+        ),
+        "/frames/deep" => {
+            let space: u32 = param("space").and_then(|n| n.parse().ok()).unwrap_or(900);
+            (
+                200,
+                page(
+                    "Deep",
+                    &format!(
+                        r#"<div style="height:{space}px">Long</div>
+                   <button id=deepin onclick="document.getElementById('st').textContent = 'pressed:' + event.isTrusted + ':' + wheels">Deep inside</button>
+                   <p id=st role=alert>waiting</p><div style="height:400px"></div>
+                   <script>let wheels = 0; addEventListener('wheel', (e) => {{ if (e.isTrusted) wheels++; }}, {{ passive: true }});</script>"#
+                    ),
+                ),
+            )
+        }
         "/frames/long" => (
             200,
             page(

@@ -23761,7 +23761,12 @@ fn it400_out_of_sight_comes_by_the_wheel() {
     // A frame of another site below the fold, its button far down its own document; and a frame taller than the
     // viewport that doesn't scroll on its own, its button below the fold: the page turns until the button shows
     // (and the frame, where it scrolls), and the press lands.
-    for (path, frame_turns) in [("/frames/far", true), ("/frames/tall", false)] {
+    for (path, frame_turns) in [
+        ("/frames/far", true),
+        ("/frames/tall", false),
+        ("/frames/huge", false),
+        ("/frames/wide", false),
+    ] {
         let q = a.ok("page.open", json!({"url": fx.url(path)}))["page"].clone();
         let deep = |v: &Value| -> Option<Value> {
             v["nodes"]
@@ -23778,11 +23783,17 @@ fn it400_out_of_sight_comes_by_the_wheel() {
             view = a.ok("tree.view", json!({"page": q}));
         }
         let button = deep(&view).expect("the frame's button in the view");
+        let t = Instant::now();
         let r = a.ok(
             "act.click",
             json!({"page": q, "target": {"ref": button["ref"]}}),
         );
-        assert_eq!(r["trusted"], true, "{r}");
+        assert_eq!(r["trusted"], true, "{path}: {r}");
+        assert!(
+            t.elapsed() < Duration::from_secs(8),
+            "{path}: {:?}",
+            t.elapsed()
+        );
         let status = |a: &mut Agent| -> String {
             a.ok("tree.view", json!({"page": q}))["nodes"]
                 .as_array()
@@ -23808,14 +23819,19 @@ fn it400_out_of_sight_comes_by_the_wheel() {
         );
         let top = app.call(Command::Eval {
             tab: Some(tab_of(&q)),
-            js: "String(topWheels) + '/' + scrollY".into(),
+            js: "String(topWheels) + '/' + scrollY + '/' + (window.maxStep === undefined ? 0 : maxStep)".into(),
         });
         let top = top.as_str().unwrap_or_default().to_string();
-        let (wheels, scrolled) = top.split_once('/').unwrap();
+        let parts: Vec<f64> = top.split('/').map(|n| n.parse().unwrap()).collect();
         assert!(
-            wheels.parse::<u32>().unwrap() > 0 && scrolled.parse::<f64>().unwrap() > 200.0,
-            "the page turned by the wheel to the frame: {top}"
+            parts[0] > 0.0 && parts[1] > 200.0,
+            "{path}: the page turned by the wheel to the frame: {top}"
         );
+        // By the wheel, not in one jump from script (the huge frame for its first strokes only; the full-width one
+        // leaves no place where the page itself takes the wheel).
+        if path == "/frames/tall" {
+            assert!(parts[2] <= 400.0, "{path}: the page jumped: {top}");
+        }
     }
     app.quit();
 }
@@ -23833,40 +23849,58 @@ fn it401_a_local_pages_requests_are_read_from_inside() {
     app.wait(None, "finished", 0);
     let mut a = Agent::connect(app.profile());
     a.ok("hello", json!({"protocol": "0.1", "token": "local"}));
-    let p = a.ok("page.open", json!({"url": fx.url("/page?title=Local")}))["page"].clone();
-    let w = a.ok("net.watch", json!({"page": p}));
-    assert_eq!(w["watching"], true, "{w}");
-    let tab: u64 = p
-        .as_str()
-        .unwrap()
-        .rsplit('.')
-        .next()
-        .unwrap()
-        .parse()
-        .unwrap();
-    app.call(Command::Eval {
-        tab: Some(tab),
-        js: "fetch('/net/api/ping?local=1'); 'ok'".into(),
-    });
-    let t = Instant::now();
-    let found = loop {
-        let list = a.ok("net.list", json!({"page": p}));
-        if let Some(e) = list["exchanges"].as_array().unwrap().iter().find(|e| {
-            e["url"]
-                .as_str()
-                .is_some_and(|u| u.contains("/net/api/ping?local=1"))
-        }) {
-            break e.clone();
-        }
-        assert!(t.elapsed() < Duration::from_secs(5), "never listed: {list}");
-        std::thread::sleep(Duration::from_millis(100));
-    };
-    assert_eq!(found["status"], 200, "{found}");
-    assert!(
+    let pings = || {
         fx.net_requests()
             .iter()
-            .any(|l| l.starts_with("GET /net/api/ping")),
-        "the request went out once"
-    );
+            .filter(|l| l.starts_with("GET /net/api/ping"))
+            .count()
+    };
+    for host in ["127.0.0.1", "localhost"] {
+        let before = pings();
+        let url = fx.url("/page?title=Local").replace("127.0.0.1", host);
+        let p = a.ok("page.open", json!({"url": url}))["page"].clone();
+        let w = a.ok("net.watch", json!({"page": p}));
+        assert_eq!(w["watching"], true, "{w}");
+        let tab: u64 = p
+            .as_str()
+            .unwrap()
+            .rsplit('.')
+            .next()
+            .unwrap()
+            .parse()
+            .unwrap();
+        app.call(Command::Eval {
+            tab: Some(tab),
+            js: format!("fetch('/net/api/ping?local={host}'); 'ok'"),
+        });
+        let t = Instant::now();
+        let found = loop {
+            let list = a.ok("net.list", json!({"page": p}));
+            if let Some(e) = list["exchanges"].as_array().unwrap().iter().find(|e| {
+                e["url"]
+                    .as_str()
+                    .is_some_and(|u| u.contains(&format!("/net/api/ping?local={host}")))
+            }) {
+                break e.clone();
+            }
+            assert!(t.elapsed() < Duration::from_secs(5), "never listed: {list}");
+            std::thread::sleep(Duration::from_millis(100));
+        };
+        assert_eq!(found["status"], 200, "{found}");
+        // Once: neither the proxy nor the engine lists it twice.
+        std::thread::sleep(Duration::from_millis(500));
+        let listed = a.ok("net.list", json!({"page": p}))["exchanges"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|e| {
+                e["url"]
+                    .as_str()
+                    .is_some_and(|u| u.contains(&format!("/net/api/ping?local={host}")))
+            })
+            .count();
+        assert_eq!(listed, 1, "{host}");
+        assert_eq!(pings() - before, 1, "{host}: the request went out once");
+    }
     app.quit();
 }
