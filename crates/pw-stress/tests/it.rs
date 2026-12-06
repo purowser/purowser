@@ -12994,6 +12994,282 @@ fn it221_settle() {
     app.quit();
 }
 
+/// IT-394: a form in a frame of another site. The page's own document can't read it; the view shows what is in it,
+/// under the frame, with the frame's site, and an agent types and presses there by ref as anywhere. Reading it is
+/// no gesture there either; a password typed there is in no answer; what belongs to the page's site (a secret the
+/// user gives) or needs the user's leave (a card field) isn't typed into it; a frame that navigates is followed and
+/// its old refs name nothing; a frame the page moves while the pointer is on its way is pressed where it is.
+#[test]
+#[ignore]
+fn it394_a_frame_of_another_site() {
+    use serde_json::json;
+    let fx = Fixtures::start();
+    let mut app = App::launch(&["--control", &fx.url("/page?title=Human")]);
+    app.wait(None, "finished", 0);
+    let mut a = Agent::connect(app.profile());
+    a.ok("hello", json!({"protocol": "0.1"}));
+    let p = a.ok("page.open", json!({"url": fx.url("/frames/outer")}))["page"].clone();
+    let inside = |v: &Value, role: &str, name: &str| -> Option<Value> {
+        v["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|n| {
+                n["role"] == role
+                    && n["name"].as_str().is_some_and(|s| s.starts_with(name))
+                    && !n["frame"].is_null()
+            })
+            .cloned()
+    };
+    // The frame's document loads after the page's: looked at until its field is there.
+    let mut view = a.ok("tree.view", json!({"page": p}));
+    let deadline = Instant::now() + Duration::from_secs(8);
+    while inside(&view, "textbox", "Email").is_none() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(150));
+        view = a.ok("tree.view", json!({"page": p}));
+    }
+    let frame = node(&view, "frame", "Sign in")["ref"].clone();
+    let email = inside(&view, "textbox", "Email").expect("the frame's field in the view");
+    assert_eq!(email["frame"], "localhost", "{email}");
+    assert_eq!(email["within"], frame, "{email}");
+    // Reading the frame is no gesture in it.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while inside(&view, "alert", "idle:").is_none() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(150));
+        view = a.ok("tree.view", json!({"page": p}));
+    }
+    assert_eq!(
+        inside(&view, "alert", "idle:").expect("the frame's report")["name"],
+        "idle:false/false"
+    );
+    // Typed and pressed by ref.
+    let typed = a.ok(
+        "act.type",
+        json!({"page": p, "target": {"ref": email["ref"]}, "text": "ada@example.org"}),
+    );
+    assert_eq!(typed["trusted"], true, "{typed}");
+    let password = inside(&view, "textbox", "Password").expect("the password field");
+    let typed = a.ok(
+        "act.type",
+        json!({"page": p, "target": {"ref": password["ref"]}, "text": "hunter2-in-a-frame"}),
+    );
+    assert!(!typed.to_string().contains("hunter2"), "{typed}");
+    let go = inside(&view, "button", "Continue").expect("the frame's button");
+    let pressed = a.ok(
+        "act.click",
+        json!({"page": p, "target": {"ref": go["ref"]}}),
+    );
+    assert_eq!(pressed["trusted"], true, "{pressed}");
+    let view = a.ok("tree.view", json!({"page": p}));
+    assert_eq!(
+        inside(&view, "alert", "sent:").expect("the frame's answer")["name"],
+        "sent:ada@example.org:18#1",
+        "{view}"
+    );
+    assert!(
+        !view.to_string().contains("hunter2"),
+        "a password typed in a frame is in no view"
+    );
+    let read = a.ok("tree.read", json!({"page": p}));
+    assert!(!read.to_string().contains("hunter2"), "{read}");
+    // Nor in the journal, nor in what a workflow is learned from.
+    let journal = a.ok("journal.query", json!({"page": p, "limit": 1000}));
+    assert!(journal.to_string().contains("ada@example.org"), "{journal}");
+    assert!(!journal.to_string().contains("hunter2"), "{journal}");
+    let learned = a.call("workflow.learn", json!({"name": "frame-form", "page": p}));
+    assert!(!format!("{learned:?}").contains("hunter2"), "{learned:?}");
+    // A press that can't be taken back is held in a frame as in the page.
+    let pay = inside(&view, "button", "Pay now").expect("the frame's pay button");
+    assert_eq!(
+        a.call_raw(
+            "act.click",
+            json!({"page": p, "target": {"ref": pay["ref"]}})
+        ),
+        Err("needs_confirmation".into())
+    );
+    assert!(
+        a.last_error["data"]["preview"].as_str().is_some_and(|t| {
+            t.contains("Pay now") && t.contains("ada@example.org") && !t.contains("hunter2")
+        }),
+        "{}",
+        a.last_error
+    );
+    // What isn't asked of frames yet is refused, not asked of the page.
+    assert_eq!(
+        a.call(
+            "act.hover",
+            json!({"page": p, "target": {"ref": pay["ref"]}})
+        ),
+        Err("unsupported".into())
+    );
+    let email = inside(&view, "textbox", "Email").unwrap();
+    assert_eq!(
+        a.call(
+            "act.fill",
+            json!({"page": p, "target": {"ref": email["ref"]}, "value": "x"})
+        ),
+        Err("unsupported".into())
+    );
+    // The page's own field next to it still works.
+    let outer = node(&view, "textbox", "Outer field")["ref"].clone();
+    a.ok(
+        "act.type",
+        json!({"page": p, "target": {"ref": outer}, "text": "outside"}),
+    );
+    // What is the page's site's, or the user's to allow, doesn't go into the frame.
+    let email = inside(&view, "textbox", "Email").unwrap();
+    assert_eq!(
+        a.call(
+            "act.fill_secret",
+            json!({"page": p, "target": {"ref": email["ref"]}, "prompt": "your code"})
+        ),
+        Err("forbidden".into())
+    );
+    let card = inside(&view, "textbox", "Card number").expect("the card field");
+    assert!(
+        a.call(
+            "act.type",
+            json!({"page": p, "target": {"ref": card["ref"]}, "text": "4111111111111111"})
+        )
+        .is_err(),
+        "a card field in a frame is guarded as one in the page"
+    );
+    // The frame goes to its next document: the view follows, the old refs name nothing.
+    let next = inside(&view, "link", "Next step").expect("the frame's link");
+    a.ok(
+        "act.click",
+        json!({"page": p, "target": {"ref": next["ref"]}}),
+    );
+    let mut view = a.ok("tree.view", json!({"page": p}));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while inside(&view, "button", "Done").is_none() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(150));
+        view = a.ok("tree.view", json!({"page": p}));
+    }
+    assert!(inside(&view, "button", "Done").is_some(), "{view}");
+    assert!(
+        a.call(
+            "act.click",
+            json!({"page": p, "target": {"ref": go["ref"]}})
+        )
+        .is_err(),
+        "a ref of the frame's earlier document"
+    );
+    // A frame the page moves while the pointer is on its way.
+    let p = a.ok("page.open", json!({"url": fx.url("/frames/outer?shift=1")}))["page"].clone();
+    let mut view = a.ok("tree.view", json!({"page": p}));
+    let deadline = Instant::now() + Duration::from_secs(8);
+    while inside(&view, "button", "Continue").is_none() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(150));
+        view = a.ok("tree.view", json!({"page": p}));
+    }
+    let go = inside(&view, "button", "Continue").expect("the frame's button");
+    a.ok(
+        "act.click",
+        json!({"page": p, "target": {"ref": go["ref"]}}),
+    );
+    let view = a.ok("tree.view", json!({"page": p}));
+    assert_eq!(
+        inside(&view, "alert", "sent:").expect("the press landed in the moved frame")["name"],
+        "sent::0#1",
+        "{view}"
+    );
+    // The second press of the same button, with the page moving the frame on the pointer's second way to it.
+    let p = a.ok(
+        "page.open",
+        json!({"url": fx.url("/frames/outer?shift=again")}),
+    )["page"]
+        .clone();
+    let mut view = a.ok("tree.view", json!({"page": p}));
+    let deadline = Instant::now() + Duration::from_secs(8);
+    while inside(&view, "button", "Continue").is_none() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(150));
+        view = a.ok("tree.view", json!({"page": p}));
+    }
+    let go = inside(&view, "button", "Continue").expect("the frame's button");
+    a.ok(
+        "act.click",
+        json!({"page": p, "target": {"ref": go["ref"]}}),
+    );
+    let outer = node(&view, "textbox", "Outer field")["ref"].clone();
+    a.ok("act.click", json!({"page": p, "target": {"ref": outer}}));
+    a.ok(
+        "act.click",
+        json!({"page": p, "target": {"ref": go["ref"]}}),
+    );
+    let view = a.ok("tree.view", json!({"page": p}));
+    assert_eq!(
+        inside(&view, "alert", "sent:").expect("both presses landed")["name"],
+        "sent::0#2",
+        "{view}"
+    );
+    app.quit();
+}
+
+/// IT-395: a frame of another site inside a closed shadow root, with a border and padding: listed as a frame with
+/// what is in it (the browser's world reaches into closed roots; where the engine can't, the element that holds
+/// the frame stands for it), and typed into and pressed where it really is, which the pointer tells before the
+/// first press. A check box made see-through over a box drawn for it is listed and pressed.
+#[test]
+#[ignore]
+fn it395_a_frame_the_page_hides() {
+    use serde_json::json;
+    let fx = Fixtures::start();
+    let mut app = App::launch(&["--control", &fx.url("/page?title=Human")]);
+    app.wait(None, "finished", 0);
+    let mut a = Agent::connect(app.profile());
+    a.ok("hello", json!({"protocol": "0.1"}));
+    let p = a.ok("page.open", json!({"url": fx.url("/frames/hidden")}))["page"].clone();
+    let inside = |v: &Value, role: &str, name: &str| -> Option<Value> {
+        v["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|n| {
+                n["role"] == role
+                    && n["name"].as_str().is_some_and(|s| s.starts_with(name))
+                    && !n["frame"].is_null()
+            })
+            .cloned()
+    };
+    let mut view = a.ok("tree.view", json!({"page": p}));
+    let deadline = Instant::now() + Duration::from_secs(8);
+    while inside(&view, "button", "Continue").is_none() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(150));
+        view = a.ok("tree.view", json!({"page": p}));
+    }
+    let email = inside(&view, "textbox", "Email").expect("the hidden frame's field");
+    assert_eq!(email["frame"], "localhost", "{email}");
+    let typed = a.ok(
+        "act.type",
+        json!({"page": p, "target": {"ref": email["ref"]}, "text": "lin@example.org"}),
+    );
+    assert_eq!(typed["trusted"], true, "{typed}");
+    let go = inside(&view, "button", "Continue").unwrap();
+    a.ok(
+        "act.click",
+        json!({"page": p, "target": {"ref": go["ref"]}}),
+    );
+    // A check box made see-through over a box drawn for it is listed and pressed where it is.
+    let remember = inside(&view, "checkbox", "Remember me").expect("the see-through check box");
+    a.ok(
+        "act.click",
+        json!({"page": p, "target": {"ref": remember["ref"]}}),
+    );
+    let view = a.ok("tree.view", json!({"page": p}));
+    assert_eq!(
+        inside(&view, "alert", "sent:").expect("the press landed")["name"],
+        "sent:lin@example.org:0#1",
+        "{view}"
+    );
+    assert_eq!(
+        inside(&view, "checkbox", "Remember me").unwrap()["state"]["checked"],
+        true,
+        "{view}"
+    );
+    app.quit();
+}
+
 /// IT-393: reading a page gives it no user activation. The browser's own calls into a page run without a gesture:
 /// after an agent opened it, looked at it and read it, the page still counts as untouched; an agent's press is a
 /// gesture, as a person's is.

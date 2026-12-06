@@ -49,4 +49,5 @@ One record per decision. Change a decision in its record and in this table; a ne
 | [D-43](0043-private-windows.md) | Private windows | Decided |
 | [D-44](0044-what-a-page-can-tell.md) | What a page can tell about who acts in it | Decided |
 | [D-45](0045-how-long-an-action-waits.md) | How long an action waits for the page | Decided |
+| [D-46](0046-frames-of-another-site.md) | Frames of another site | Decided |
 | [D-47](0047-requests-after-the-load.md) | Requests a page makes after its load | Decided |

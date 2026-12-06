@@ -3145,6 +3145,13 @@
             "null"
           ]
         },
+        "frame": {
+          "description": "The site of the frame this element is in, when that frame is another site's than the page's (a payment or\nsign-in form brought in from elsewhere): its document isn't the page's, and what is typed there goes to that\nsite.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "heading": {
           "description": "Index into `TreeViewResult.headings`: the nearest heading before this node.",
           "format": "uint32",
