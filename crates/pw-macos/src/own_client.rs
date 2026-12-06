@@ -105,6 +105,47 @@ fn loaders_own(name: &str) -> bool {
     )
 }
 
+/// A header name as the engine writes it on the wire, where only its lower-case form is known (a name the engine
+/// knows has one spelling; another stays as it came).
+fn wire_name(name: &str) -> String {
+    const KNOWN: [&str; 27] = [
+        "Accept",
+        "Accept-Charset",
+        "Accept-Language",
+        "Access-Control-Request-Headers",
+        "Access-Control-Request-Method",
+        "Authorization",
+        "Cache-Control",
+        "Content-Type",
+        "Cookie",
+        "DNT",
+        "If-Match",
+        "If-Modified-Since",
+        "If-None-Match",
+        "If-Range",
+        "If-Unmodified-Since",
+        "Origin",
+        "Pragma",
+        "Purpose",
+        "Range",
+        "Referer",
+        "Sec-Fetch-Dest",
+        "Sec-Fetch-Mode",
+        "Sec-Fetch-Site",
+        "Sec-Fetch-User",
+        "Upgrade-Insecure-Requests",
+        "User-Agent",
+        "X-Requested-With",
+    ];
+    if name.bytes().any(|b| b.is_ascii_uppercase()) {
+        return name.to_string();
+    }
+    KNOWN
+        .iter()
+        .find(|k| k.eq_ignore_ascii_case(name))
+        .map_or_else(|| name.to_string(), |k| (*k).to_string())
+}
+
 /// Sends `request` and waits for the whole response. Any thread but the main one.
 pub fn send(request: &pw_net::Outgoing) -> Result<pw_net::Incoming, String> {
     let url = NSURL::URLWithString(&NSString::from_str(&request.url))
@@ -121,7 +162,7 @@ pub fn send(request: &pw_net::Outgoing) -> Result<pw_net::Incoming, String> {
         for (name, value) in outgoing(&request.headers) {
             req.setValue_forHTTPHeaderField(
                 Some(&NSString::from_str(&value)),
-                &NSString::from_str(&name),
+                &NSString::from_str(&wire_name(&name)),
             );
         }
         if !request.body.is_empty() {
@@ -191,8 +232,23 @@ fn incoming(http: &NSHTTPURLResponse, data: Option<&NSData>) -> pw_net::Incoming
 ///
 /// The order matters: the loader sends headers in the order of a table of its own, where names that fall together
 /// leave in an order that depends on which was set first. `TYPED` is an order of setting that leaves as the
-/// browser's own navigation does (found by trying them all).
+/// browser's own navigation does (found by trying them all). A page's request (a replay) comes with its names in no
+/// useful order: they are set in `SHAPED`'s, which leaves as the engine's own does for a navigation, a fetch, an XHR
+/// and a form's post alike (of the 362,880 orders of these nine names, the ones that do so for all four were found
+/// against a local server); others follow as given. Its `Accept-Language` is the loader's (the engine's is too), and
+/// is left to the loader, which writes it in its own place.
 fn outgoing(given: &[(String, String)]) -> Vec<(String, String)> {
+    const SHAPED: [&str; 9] = [
+        "content-type",
+        "origin",
+        "referer",
+        "sec-fetch-dest",
+        "upgrade-insecure-requests",
+        "user-agent",
+        "accept",
+        "sec-fetch-site",
+        "sec-fetch-mode",
+    ];
     const TYPED: [(&str, &str); 6] = [
         ("Sec-Fetch-Dest", "document"),
         ("Upgrade-Insecure-Requests", "1"),
@@ -223,14 +279,31 @@ fn outgoing(given: &[(String, String)]) -> Vec<(String, String)> {
             });
             out.push((name.to_string(), v));
         }
-    } else if value("user-agent").is_none() {
+        for (n, v) in given {
+            if !out.iter().any(|(have, _)| have.eq_ignore_ascii_case(n)) {
+                out.push((n.clone(), v.clone()));
+            }
+        }
+        return out;
+    }
+    if value("user-agent").is_none() {
         out.push(("User-Agent".into(), crate::page::user_agent()));
     }
     for (n, v) in given {
-        if !out.iter().any(|(have, _)| have.eq_ignore_ascii_case(n)) {
+        if !n.eq_ignore_ascii_case("accept-language")
+            && !out.iter().any(|(have, _)| have.eq_ignore_ascii_case(n))
+        {
             out.push((n.clone(), v.clone()));
         }
     }
+    // Stable: names outside `SHAPED` keep their order, after it.
+    let place = |n: &str| {
+        SHAPED
+            .iter()
+            .position(|s| s.eq_ignore_ascii_case(n))
+            .unwrap_or(SHAPED.len())
+    };
+    out.sort_by_key(|(n, _)| place(n));
     out
 }
 
@@ -351,12 +424,79 @@ mod tests {
                 ("Priority", "u=3, i"),
                 ("Host", "h")
             ]),
-            ["Sec-Fetch-Mode", "user-agent"]
+            ["user-agent", "Sec-Fetch-Mode"]
         );
         assert_eq!(
             names(&[("sec-fetch-site", "same-origin")]),
             ["User-Agent", "sec-fetch-site"]
         );
+    }
+
+    #[test]
+    fn a_pages_request_is_set_in_the_order_that_leaves_as_the_engines() {
+        let names = |given: &[(&str, &str)]| -> Vec<String> {
+            outgoing(&pairs(given))
+                .into_iter()
+                .map(|(n, _)| n)
+                .collect()
+        };
+        // A captured fetch, its names in the capture's (alphabetical) order.
+        assert_eq!(
+            names(&[
+                ("accept", "*/*"),
+                ("accept-encoding", "gzip, deflate, br"),
+                ("accept-language", "en-GB,en;q=0.9"),
+                ("connection", "keep-alive"),
+                ("priority", "u=3, i"),
+                ("referer", "https://a.test/"),
+                ("sec-fetch-dest", "empty"),
+                ("sec-fetch-mode", "cors"),
+                ("sec-fetch-site", "same-origin"),
+                ("user-agent", "x"),
+                ("x-token", "t"),
+            ]),
+            [
+                "referer",
+                "sec-fetch-dest",
+                "user-agent",
+                "accept",
+                "sec-fetch-site",
+                "sec-fetch-mode",
+                "x-token"
+            ]
+        );
+        // A form's post.
+        assert_eq!(
+            names(&[
+                ("Accept", "*/*"),
+                ("Content-Length", "7"),
+                ("Content-Type", "application/json"),
+                ("Origin", "https://a.test"),
+                ("Referer", "https://a.test/"),
+                ("Sec-Fetch-Dest", "empty"),
+                ("Sec-Fetch-Mode", "cors"),
+                ("Sec-Fetch-Site", "same-origin"),
+                ("User-Agent", "x"),
+            ]),
+            [
+                "Content-Type",
+                "Origin",
+                "Referer",
+                "Sec-Fetch-Dest",
+                "User-Agent",
+                "Accept",
+                "Sec-Fetch-Site",
+                "Sec-Fetch-Mode"
+            ]
+        );
+    }
+
+    #[test]
+    fn known_names_are_spelled_as_the_engine_writes_them() {
+        assert_eq!(wire_name("sec-fetch-dest"), "Sec-Fetch-Dest");
+        assert_eq!(wire_name("dnt"), "DNT");
+        assert_eq!(wire_name("x-custom"), "x-custom");
+        assert_eq!(wire_name("X-Custom"), "X-Custom");
     }
 
     #[test]

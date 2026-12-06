@@ -49,7 +49,10 @@ user's screen, keyboard or pointer.**
   the system's HTTP client set up as the engine's is: the same TLS hello and HTTP/2 preface as a page's request.
   A request that says nothing of how it is made leaves as an address typed into the browser does, header for header
   (the same names, values and order as Safari's navigation); the user agent is the pages'. A request shaped as a
-  page's own keeps its headers; the loader writes `Priority` from the urgency it names. The app's transport
+  page's own (a replay) keeps its headers, spelled as written (a captured request's names, which the proxy's own
+  map keeps only in lower case), set in the one order found to leave as Safari's fetch, XHR, form post and
+  navigation do; its `Accept-Language` is left to the loader, as the engine leaves it. The loader writes
+  `Priority` from the urgency it names. The app's transport
   security setting allows arbitrary loads for the whole app (a browser loads what it is given), which is also what
   gives this client the hello the pages have.
 - **The pointer** (`pointer.rs`). Each page has one. It travels to a target on a slightly bowed path of moves, the page
@@ -122,9 +125,10 @@ user's screen, keyboard or pointer.**
 - Decryption mode: the proxy opens the connection to the server itself, with another TLS hello and HTTP/2
   preface than the engine's. Reading a page's requests doesn't need it: the engine shows them (D-40, D-47), the
   ones a page makes after its load included. Holding, changing or mocking an HTTPS request still does.
-- A replayed request sets its headers in the order they were captured in; the loader's table may still send two
-  names the other way round than the page's request did. Its response headers come as the system keeps them: one
-  value per name (cookies taken apart again), names in lower case, no order.
+- A replayed request leaves header for header as Safari's request of its kind does (fetch, XHR, form post,
+  navigation, measured); a header of the page's own (an API's token) goes after those, where Safari's place for it
+  is not measured. A replay's response headers come as the system keeps them: one value per name (cookies taken
+  apart again), names in lower case, no order.
 - Observe mode and the loop guard change the page's world by design. Both keep the engine's own functions to look
   at (name, length, prototype, source); a frame's own `Function.prototype.toString` asked about the top window's
   functions still tells.

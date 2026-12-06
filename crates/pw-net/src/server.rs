@@ -106,6 +106,25 @@ fn text(status: StatusCode, msg: impl Into<String>) -> Resp {
     r
 }
 
+/// The names of a request's headers as they were written (a captured request's, an agent's), which a `HeaderMap`
+/// keeps only in lower case: the host's HTTP client sends them so (a server on HTTP/1.1 sees the case).
+#[derive(Clone, Debug, Default)]
+pub(crate) struct WireNames(pub Vec<String>);
+
+impl WireNames {
+    fn of(headers: &[Header]) -> Self {
+        Self(headers.iter().map(|h| h.name.clone()).collect())
+    }
+
+    /// `lower` as it was written, if it was.
+    fn name(&self, lower: &str) -> Option<&str> {
+        self.0
+            .iter()
+            .find(|n| n.eq_ignore_ascii_case(lower))
+            .map(String::as_str)
+    }
+}
+
 fn headers_vec(h: &HeaderMap) -> Vec<Header> {
     h.iter()
         .map(|(k, v)| Header::new(k.as_str(), String::from_utf8_lossy(v.as_bytes())))
@@ -927,6 +946,7 @@ pub(crate) async fn replay(
     }
     let req = builder.body(()).map_err(|e| e.to_string())?;
     let (mut parts, ()) = req.into_parts();
+    parts.extensions.insert(WireNames::of(&headers));
     let who = s
         .store
         .attribution(of)
@@ -988,7 +1008,8 @@ pub(crate) async fn send(
         }
     }
     let req = builder.body(()).map_err(|e| e.to_string())?;
-    let (parts, ()) = req.into_parts();
+    let (mut parts, ()) = req.into_parts();
+    parts.extensions.insert(WireNames::of(headers));
     let id = s.store.insert(|id| {
         record(
             id,
@@ -1020,6 +1041,11 @@ async fn dispatch(
             Ok(b) => b.to_bytes(),
             Err(e) => return Err(e.to_string()),
         };
+        let written = parts
+            .extensions
+            .get::<WireNames>()
+            .cloned()
+            .unwrap_or_default();
         let outgoing = crate::Outgoing {
             method: parts.method.as_str().to_string(),
             url: parts.uri.to_string(),
@@ -1028,7 +1054,7 @@ async fn dispatch(
                 .iter()
                 .map(|(k, v)| {
                     (
-                        k.as_str().to_string(),
+                        written.name(k.as_str()).unwrap_or(k.as_str()).to_string(),
                         String::from_utf8_lossy(v.as_bytes()).into_owned(),
                     )
                 })
