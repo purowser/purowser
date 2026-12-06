@@ -18680,6 +18680,41 @@ fn it299_agent_pages_never_write_the_users_clipboard() {
     if now != "the user's own text keys" {
         failures.push(format!("Meta+c: clipboard is {now:?}"));
     }
+    // Another app copies while an agent's action is under way (the user, in another browser): theirs stands, whether
+    // the page copied too before it (`#copyslow`) or not (`#busy`). Another process writes the build's own clipboard.
+    let elsewhere = |text: String| {
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(500));
+            let js = format!(
+                "ObjC.import('AppKit'); var b = $.NSPasteboard.pasteboardWithName('dev.purowser.test-clipboard'); \
+                 b.clearContents; b.setStringForType({text:?}, $.NSPasteboardTypeString)"
+            );
+            std::process::Command::new("osascript")
+                .args(["-l", "JavaScript", "-e", &js])
+                .output()
+                .unwrap();
+        })
+    };
+    for (id, theirs) in [
+        ("#busy", "copied elsewhere 1"),
+        ("#copyslow", "copied elsewhere 2"),
+    ] {
+        copy(&mut app, "the user's own text before");
+        let writer = elsewhere(theirs.to_string());
+        let started = Instant::now();
+        a.ok("act.click", json!({"page": p, "target": {"selector": id}}));
+        let took = started.elapsed();
+        writer.join().unwrap();
+        std::thread::sleep(Duration::from_millis(300));
+        let now = paste(&mut app);
+        if took < Duration::from_millis(900) {
+            failures.push(format!(
+                "{id}: the action settled before the other app wrote ({took:?})"
+            ));
+        } else if now != theirs {
+            failures.push(format!("{id}: another app's copy replaced by {now:?}"));
+        }
+    }
     app.quit();
     assert!(failures.is_empty(), "{failures:?}");
 }

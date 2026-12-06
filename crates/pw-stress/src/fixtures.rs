@@ -754,6 +754,8 @@ fn serve(stream: TcpStream, log: &Mutex<Vec<String>>, net: &Mutex<Vec<String>>) 
                      document.body.append(t); t.select(); document.execCommand('copy'); t.remove();">Copy old way</button>
                    <button id=item onclick="navigator.clipboard.write([new ClipboardItem({'text/plain':
                      fetch('/page?title=x').then(() => new Blob(['page-item'], {type: 'text/plain'}))})])">Copy later</button>
+                   <button id=busy onclick="fetch('/slow?ms=1500')">Wait</button>
+                   <button id=copyslow onclick="navigator.clipboard.writeText('page-copy-slow'); fetch('/slow?ms=1500')">Copy and wait</button>
                    <p id=words>page-selected words</p>"#,
             ),
         ),

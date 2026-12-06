@@ -236,11 +236,15 @@ thread_local! {
 static CLEAR: std::sync::OnceLock<objc2::runtime::Imp> = std::sync::OnceLock::new();
 static DECLARE: std::sync::OnceLock<objc2::runtime::Imp> = std::sync::OnceLock::new();
 
+/// Whether `board` is the Mac clipboard: by its name (WebKit asks for it by name, which need not give the same object
+/// as `generalPasteboard`).
 fn general(board: *mut AnyObject) -> bool {
-    std::ptr::eq(
-        board.cast_const(),
-        std::ptr::from_ref::<NSPasteboard>(&NSPasteboard::generalPasteboard()).cast::<AnyObject>(),
-    )
+    if board.is_null() {
+        return false;
+    }
+    // SAFETY: a pasteboard AppKit called us on.
+    let name = unsafe { &*board.cast::<NSPasteboard>() }.name();
+    name == NSPasteboard::generalPasteboard().name()
 }
 
 /// Before this app writes the Mac clipboard: during an agent's action, what it held is kept (once) to be put back.
