@@ -81,6 +81,8 @@ mod permissions;
 mod persist;
 mod pointer;
 #[cfg(target_os = "macos")]
+mod popup;
+#[cfg(target_os = "macos")]
 mod private_mark;
 #[cfg(target_os = "macos")]
 mod requests;

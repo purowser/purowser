@@ -9843,6 +9843,10 @@ fn act_select(agent: &AgentId, p: m::ActSelectParams) -> Rpc<m::ActionResult> {
         || {
             let arg =
                 json!({ "target": target_json(&p.target), "value": p.value, "label": p.label });
+            if let Some(node) = select_by_pointer(agent, &p.page, &p.target, &arg)? {
+                ACT_TRUSTED.with(|t| t.set(Some(true)));
+                return Ok(Some(node));
+            }
             if let Some(node) = select_by_key(agent, &p.page, &p.target, &arg)? {
                 ACT_TRUSTED.with(|t| t.set(Some(true)));
                 return Ok(Some(node));
@@ -9850,6 +9854,113 @@ fn act_select(agent: &AgentId, p: m::ActSelectParams) -> Rpc<m::ActionResult> {
             Ok(Some(helper::<Filled>(agent, &p.page, "select", arg)?.node))
         },
     )
+}
+
+/// How far apart a list menu's items lie, in CSS pixels (a regular menu's row).
+const MENU_ROW: f64 = 22.0;
+
+/// Picks the option as a hand does: the pointer goes to the list and presses it, and the menu the list asks for is
+/// answered without being shown (`popup`), after the moment a hand takes over it; the page gets the person's events
+/// (the press, the list's focus, `input` and `change`, no release or click), and the pointer then is where a hand
+/// coming back from the menu would be. `None`: not a pop-up list, this macOS has no way to keep its menu off the
+/// screen, or the list didn't open one (its page took the press): the caller picks another way.
+fn select_by_pointer(
+    agent: &AgentId,
+    page: &PageId,
+    target: &Target,
+    arg: &Value,
+) -> Rpc<Option<u32>> {
+    #[derive(serde::Deserialize)]
+    struct Plan {
+        #[serde(default, rename = "ref")]
+        node: u32,
+        #[serde(default)]
+        index: i64,
+        #[serde(default = "minus_one")]
+        item: i64,
+        #[serde(default)]
+        off: bool,
+        #[serde(default = "minus_one")]
+        current: i64,
+    }
+    fn minus_one() -> i64 {
+        -1
+    }
+    #[derive(serde::Deserialize)]
+    struct Is {
+        is: bool,
+    }
+    if !crate::popup::ready() {
+        return Ok(None);
+    }
+    let plan: Plan = helper(agent, page, "selectPlan", arg.clone())?;
+    if plan.item < 0 || plan.off || plan.index == plan.current {
+        return Ok(None);
+    }
+    let at = located(agent, page, "locate", target)?;
+    let (a, pg) = (agent.clone(), page.clone());
+    let view = on_main(move |_| Ok(std::ptr::from_ref(live_page(&a, &pg)?.0.webview()) as usize))?;
+    let dwell = crate::pointer::between(crate::pointer::pace().menu);
+    let pick = crate::popup::Pick {
+        item: plan.item as isize,
+        dwell,
+    };
+    on_main(move |_| {
+        crate::popup::expect(view, Some(pick));
+        Ok(())
+    })?;
+    let forget = || {
+        let _ = on_main(move |_| {
+            crate::popup::expect(view, None);
+            Ok(())
+        });
+    };
+    if !mouse_at(
+        agent,
+        page,
+        at.x,
+        at.y,
+        Some(at.node),
+        &[MouseKind::Down],
+        false,
+    )? {
+        forget();
+        return Ok(None);
+    }
+    let deadline = Instant::now() + dwell + Duration::from_millis(1500);
+    let answered = loop {
+        if let Some(a) = on_main(move |_| Ok(crate::popup::answered(view)))? {
+            break Some(a);
+        }
+        if Instant::now() > deadline {
+            break None;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    forget();
+    let Some(answered) = answered else {
+        // No menu came: the page took the press itself. The button comes up, as a hand's would.
+        pointer_step(agent, page, at.x, at.y, crate::pointer::Step::Up(1))?;
+        return Ok(None);
+    };
+    if answered.chosen.is_none() {
+        return Ok(None);
+    }
+    let check = json!({ "target": target_json(target), "index": plan.index });
+    let deadline = Instant::now() + Duration::from_millis(500);
+    while !helper::<Is>(agent, page, "selectedIs", check.clone())?.is {
+        if Instant::now() > deadline {
+            return Ok(None);
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    // Back from the menu: the hand is over the item it picked, which the menu laid over the list.
+    let rows = (plan.item - answered.was as i64) as f64;
+    let (a, pg) = (agent.clone(), page.clone());
+    let height = on_main(move |_| Ok(live_page(&a, &pg)?.0.webview().bounds().size.height))?;
+    let y = (at.y + rows * MENU_ROW).clamp(2.0, (height - 2.0).max(2.0));
+    let _ = pointer_step(agent, page, at.x, y, crate::pointer::Step::Move);
+    Ok(Some(plan.node))
 }
 
 /// Picks the option with the keyboard where one key does it: the list takes the focus and a letter typed at it

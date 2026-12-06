@@ -305,6 +305,8 @@ pub struct Pace {
     pub key_gap: (Duration, Duration),
     /// Between two wheel steps.
     pub wheel_gap: Duration,
+    /// From the press that opens a list's menu to the pick: a hand going down the menu to its item.
+    pub menu: (Duration, Duration),
 }
 
 impl Pace {
@@ -319,6 +321,7 @@ impl Pace {
         key_dwell: (Duration::ZERO, Duration::ZERO),
         key_gap: (Duration::ZERO, Duration::ZERO),
         wheel_gap: Duration::ZERO,
+        menu: (Duration::ZERO, Duration::ZERO),
     };
     /// A quick hand: every part of an action is there and takes a time a practised hand takes, at its short end.
     pub const QUICK: Self = Self {
@@ -330,6 +333,7 @@ impl Pace {
         key_dwell: (Duration::from_millis(32), Duration::from_millis(55)),
         key_gap: (Duration::from_millis(62), Duration::from_millis(98)),
         wheel_gap: Duration::from_millis(9),
+        menu: (Duration::from_millis(320), Duration::from_millis(560)),
     };
     /// A person's pace: a pointer that takes a third of a second to arrive, presses near a tenth, keys a few a second.
     pub const PERSON: Self = Self {
@@ -341,6 +345,7 @@ impl Pace {
         key_dwell: (Duration::from_millis(60), Duration::from_millis(120)),
         key_gap: (Duration::from_millis(70), Duration::from_millis(210)),
         wheel_gap: Duration::from_millis(14),
+        menu: (Duration::from_millis(700), Duration::from_millis(1600)),
     };
 }
 

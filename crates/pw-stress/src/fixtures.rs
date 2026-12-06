@@ -1199,6 +1199,9 @@ fn serve(stream: TcpStream, log: &Mutex<Vec<String>>, net: &Mutex<Vec<String>>) 
         // G2-04: a detector page. "Run checks" fingerprints the page's JS world the ways sites look for
         // instrumentation and writes it to #out as JSON; comparing it across modes shows what gives a mode away.
         "/detect" => (200, page("Detector", DETECTOR)),
+        // IT-398: a pop-up list whose options share their first letter, with a group and a disabled option; every
+        // event it and the page get, in `window.__ev`.
+        "/select" => (200, page("Lists", SELECT_PAGE)),
         // IT-242: a sign-in form, passed only with the saved password.
         // IT-381: a sign-up form (a new password and again), and a sign-in in two steps.
         "/signup" => (
@@ -3302,6 +3305,22 @@ fn html_escape(s: &str) -> String {
 }
 
 /// The / G2-04 detector (see the `/detect` route).
+const SELECT_PAGE: &str = r#"<label>Fruit <select id=fruit aria-label=Fruit><option>Choose</option>
+<optgroup label="Leaves"><option>Kale</option><option>Kelp</option></optgroup>
+<optgroup label="Fruit"><option disabled>Kiwi gone</option><option>Kiwi</option></optgroup>
+<option>Kumquat</option></select></label>
+<p><button id=other>Other</button> <input id=notes aria-label=Notes></p>
+<script>
+window.__ev = [];
+for (const type of ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click', 'keydown', 'keyup', 'input', 'change',
+    'focus', 'pointermove']) {
+  addEventListener(type, (e) => {
+    const t = e.target;
+    __ev.push({ type, trusted: e.isTrusted, on: t && (t.id || t.tagName || 'window'), buttons: e.buttons });
+  }, true);
+}
+</script>"#;
+
 /// The `/detect` page (IT-245), for other fixtures to serve.
 pub fn detector_page() -> String {
     page("Detector", DETECTOR)

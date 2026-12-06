@@ -70,6 +70,16 @@ define_class!(
     impl PwApplication {
         #[unsafe(method(sendEvent:))]
         fn send_event(&self, event: &NSEvent) {
+            // WebKit's made-up events after an agent's list menu answered without being shown.
+            match crate::popup::after_menu(event) {
+                Some(true) => return,
+                Some(false) => {
+                    return crate::unseen::with_mouse(event, || unsafe {
+                        msg_send![super(self), sendEvent: event]
+                    });
+                }
+                None => {}
+            }
             if is_agent_key_event(event) {
                 // Keys WebKit didn't handle in an agent tab come back here; never route them to the user's window
                 // (not even ⌘1–9, handled next).
@@ -1639,6 +1649,7 @@ pub fn run() -> ExitCode {
         crate::menu::install(mtm, &app);
         crate::native_ui::install(mtm);
         crate::pointer::install();
+        crate::popup::install(mtm);
         crate::unseen::install(mtm);
         delegate
     });

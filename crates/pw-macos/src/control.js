@@ -1641,7 +1641,7 @@ if (!globalThis.__pw) {
     const f = find(target);
     if (f.error) return f;
     const el = f.el;
-    if (el.tagName !== 'SELECT' || el.multiple || el.size > 1 || !enabled(el)) return { ref: refOf(el), key: null, index: -1 };
+    if (el.tagName !== 'SELECT' || el.multiple || el.size > 1 || !enabled(el)) return { ref: refOf(el), key: null, index: -1, item: -1 };
     const options = [...el.options];
     const index = options.findIndex((o) =>
       value !== undefined && value !== null ? o.value === value : clean(o.textContent) === clean(label));
@@ -1661,7 +1661,27 @@ if (!globalThis.__pw) {
         }
       }
     }
-    return { ref: refOf(el), key, index };
+    // Where the option is in the list's menu: its items are the list's own, a group's label and a separator each
+    // taking one.
+    let item = -1;
+    if (index >= 0) {
+      let n = 0;
+      for (const child of el.children) {
+        if (child instanceof HTMLOptGroupElement) {
+          n += 1;
+          for (const o of child.children) {
+            if (o === options[index]) item = n;
+            if (o instanceof HTMLOptionElement) n += 1;
+          }
+        } else if (child instanceof HTMLOptionElement) {
+          if (child === options[index]) item = n;
+          n += 1;
+        } else if (child instanceof HTMLHRElement) {
+          n += 1;
+        }
+      }
+    }
+    return { ref: refOf(el), key, index, item, off: index >= 0 && off(options[index]), current: el.selectedIndex };
   };
   const selectedIs = ({ target, index }) => {
     const f = find(target);

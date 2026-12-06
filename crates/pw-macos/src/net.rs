@@ -416,6 +416,11 @@ pub fn page_seen(
     });
 }
 
+/// Whether the web view at `view` shows an agent's own page.
+pub fn agent_view(view: usize) -> bool {
+    with_pages(|p| p.get(&view).is_some_and(|e| e.owner.is_some()))
+}
+
 pub fn page_gone(view: usize) {
     with_pages(|p| p.remove(&view));
 }

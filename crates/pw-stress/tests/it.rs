@@ -22998,3 +22998,226 @@ fn it397_how_watches_end() {
     assert!(a.ok("net.list", json!({}))["watching"].is_null());
     app.quit();
 }
+
+/// IT-398 (D-44): a pop-up list picked as a hand picks it. The pointer presses the list, its menu is answered without
+/// ever showing, and the page gets a person's events: the press and the list's focus, no release or click on the
+/// list, no key at all, trusted `input` and `change`; then the pointer moves with no button held, and the next click
+/// is an ordinary one. Options sharing their first letter, in groups and after a disabled one, each picked right.
+/// While a pick waits out a hand's time over the menu, the user types in their own tab, another agent clicks, and a
+/// page closes under a pick: none of it stalls or breaks.
+#[test]
+#[ignore]
+fn it398_a_pop_up_list_picked_as_a_hand_does() {
+    use serde_json::json;
+    let fx = Fixtures::start();
+    let mut app = App::launch(&["--control", &fx.url("/select")]);
+    app.wait(None, "finished", 0);
+    let tab_of = |p: &Value| -> u64 {
+        p.as_str()
+            .unwrap()
+            .rsplit('.')
+            .next()
+            .unwrap()
+            .parse()
+            .unwrap()
+    };
+    let events = |app: &mut App, p: &Value| -> Vec<Value> {
+        let raw = app.call(Command::Eval {
+            tab: Some(tab_of(p)),
+            js: "JSON.stringify(window.__ev)".into(),
+        });
+        serde_json::from_str(raw.as_str().unwrap_or("[]")).unwrap_or_default()
+    };
+    let value = |app: &mut App, p: &Value| -> String {
+        app.call(Command::Eval {
+            tab: Some(tab_of(p)),
+            js: "document.getElementById('fruit').value".into(),
+        })
+        .as_str()
+        .unwrap_or_default()
+        .to_string()
+    };
+    let mut a = Agent::connect(app.profile());
+    a.ok("hello", json!({"protocol": "0.1", "token": "picker"}));
+    let p = a.ok("page.open", json!({"url": fx.url("/select")}))["page"].clone();
+    for label in ["Kiwi", "Kale", "Kumquat", "Kelp"] {
+        let before = events(&mut app, &p).len();
+        let r = a.ok(
+            "act.select",
+            json!({"page": p, "target": {"selector": "#fruit"}, "label": label}),
+        );
+        assert_eq!(r["trusted"], true, "{label}: {r}");
+        assert_eq!(value(&mut app, &p), label);
+        let seen: Vec<Value> = events(&mut app, &p).split_off(before);
+        let on_list = |t: &str| {
+            seen.iter()
+                .filter(|e| e["type"] == t && e["on"] == "fruit")
+                .count()
+        };
+        assert!(
+            seen.iter().all(|e| e["trusted"] == true),
+            "{label}: untrusted: {seen:?}"
+        );
+        // As in Safari: the first press after a pick has no `pointerdown` (WebKit keeps the button held for the
+        // pointer after its menu took the release), only the press itself.
+        let first = label == "Kiwi";
+        assert_eq!(
+            (on_list("pointerdown"), on_list("mousedown")),
+            (usize::from(first), 1),
+            "{label}: {seen:?}"
+        );
+        assert_eq!(
+            (on_list("pointerup"), on_list("mouseup"), on_list("click")),
+            (0, 0, 0),
+            "{label}: the menu takes the release: {seen:?}"
+        );
+        assert!(
+            !seen
+                .iter()
+                .any(|e| e["type"] == "keydown" || e["type"] == "keyup"),
+            "{label}: no key: {seen:?}"
+        );
+        assert_eq!(
+            (on_list("input"), on_list("change")),
+            (1, 1),
+            "{label}: {seen:?}"
+        );
+        let change = seen.iter().position(|e| e["type"] == "change").unwrap();
+        let moved = seen[change..].iter().find(|e| e["type"] == "pointermove");
+        assert!(
+            moved.is_some_and(|m| m["buttons"] == 0),
+            "{label}: the pointer moves on with no button held: {seen:?}"
+        );
+    }
+    // The next click is an ordinary one.
+    let before = events(&mut app, &p).len();
+    a.ok(
+        "act.click",
+        json!({"page": p, "target": {"selector": "#other"}}),
+    );
+    let seen: Vec<Value> = events(&mut app, &p).split_off(before);
+    let kinds: Vec<&str> = seen
+        .iter()
+        .filter(|e| e["on"] == "other" && e["type"] != "pointermove")
+        .map(|e| e["type"].as_str().unwrap())
+        .collect();
+    // After a pick, as in Safari: no `pointerdown`, then the release and the click as ever.
+    assert_eq!(
+        kinds,
+        ["mousedown", "pointerup", "mouseup", "click"],
+        "{seen:?}"
+    );
+    // A press on the list that isn't a pick (`act.click`) is refused before any menu (the hook would close one
+    // unchanged anyway): the list stays as it was.
+    let was = value(&mut app, &p);
+    assert_eq!(
+        a.call(
+            "act.click",
+            json!({"page": p, "target": {"selector": "#fruit"}})
+        ),
+        Err("not_actionable".into())
+    );
+    assert_eq!(value(&mut app, &p), was);
+    // A disabled option isn't picked from the menu (it can't be): whatever the fallback does, nothing hangs.
+    let _ = a.call(
+        "act.select",
+        json!({"page": p, "target": {"selector": "#fruit"}, "label": "Kiwi gone"}),
+    );
+
+    // While a pick waits out a person's time over the menu: the user types in their own tab, another agent clicks.
+    let human = tab_id(&app.active_tab());
+    app.call(Command::ClickPage {
+        selector: "#notes".into(),
+        modifiers: None,
+    });
+    let path = app.profile().to_path_buf();
+    let slow = a.ok("page.open", json!({"url": fx.url("/select")}))["page"].clone();
+    let picking = {
+        let (path, slow) = (path.clone(), slow.clone());
+        std::thread::spawn(move || {
+            let mut s = Agent::connect(&path);
+            s.ok(
+                "hello",
+                json!({"protocol": "0.1", "token": "picker", "pace": "person"}),
+            );
+            s.call(
+                "act.select",
+                json!({"page": slow, "target": {"selector": "#fruit"}, "label": "Kumquat"}),
+            )
+        })
+    };
+    let t = Instant::now();
+    while !events(&mut app, &slow)
+        .iter()
+        .any(|e| e["type"] == "mousedown")
+    {
+        assert!(
+            t.elapsed() < Duration::from_secs(10),
+            "the slow pick never pressed"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    for _ in 0..3 {
+        app.call(Command::Key {
+            key: "x".into(),
+            modifiers: String::new(),
+            key_code: Some(7),
+        });
+    }
+    let mut b = Agent::connect(&path);
+    b.ok("hello", json!({"protocol": "0.1", "token": "other"}));
+    let q = b.ok("page.open", json!({"url": fx.url("/select")}))["page"].clone();
+    let t = Instant::now();
+    b.ok(
+        "act.click",
+        json!({"page": q, "target": {"selector": "#other"}}),
+    );
+    assert!(
+        t.elapsed() < Duration::from_secs(3),
+        "another agent waited {:?}",
+        t.elapsed()
+    );
+    picking.join().unwrap().expect("the slow pick");
+    assert_eq!(value(&mut app, &slow), "Kumquat");
+    let typed = app.call(Command::Eval {
+        tab: Some(human),
+        js: "document.getElementById('notes').value".into(),
+    });
+    assert_eq!(typed, "xxx", "the user's typing during a pick");
+
+    // A page closed under a pick: the pick ends with an error, and the browser goes on answering.
+    let doomed = a.ok("page.open", json!({"url": fx.url("/select")}))["page"].clone();
+    let closing = {
+        let (path, doomed) = (path.clone(), doomed.clone());
+        std::thread::spawn(move || {
+            let mut s = Agent::connect(&path);
+            s.ok(
+                "hello",
+                json!({"protocol": "0.1", "token": "picker", "pace": "person"}),
+            );
+            s.call(
+                "act.select",
+                json!({"page": doomed, "target": {"selector": "#fruit"}, "label": "Kale"}),
+            )
+        })
+    };
+    let t = Instant::now();
+    while !events(&mut app, &doomed)
+        .iter()
+        .any(|e| e["type"] == "mousedown")
+    {
+        assert!(
+            t.elapsed() < Duration::from_secs(10),
+            "the doomed pick never pressed"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    a.ok("page.close", json!({"page": doomed}));
+    let _ = closing.join().unwrap();
+    assert!(app.state()["windows"].is_array());
+    a.ok(
+        "act.click",
+        json!({"page": p, "target": {"selector": "#other"}}),
+    );
+    app.quit();
+}
