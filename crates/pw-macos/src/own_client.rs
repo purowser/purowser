@@ -159,35 +159,65 @@ fn cookie_session() -> Option<std::sync::MutexGuard<'static, CookieSession>> {
 fn fill_store(store: &objc2_foundation::NSHTTPCookieStorage, url: &NSURL, value: &str) -> bool {
     use objc2_foundation::{
         NSDate, NSHTTPCookie, NSHTTPCookieName, NSHTTPCookieOriginURL, NSHTTPCookiePath,
-        NSHTTPCookieValue,
+        NSHTTPCookieSecure, NSHTTPCookieValue,
     };
-    let Some(origin) = url.scheme().zip(url.host()) else {
-        return false;
+    // Why a value went by hand, in the log: never the value (it is a credential).
+    let by_hand = |why: &str| {
+        crate::log::log(format!(
+            "a request's cookies went set by hand ({why}; {} of them)",
+            value.split("; ").count()
+        ));
+        false
     };
-    let origin = format!("{}://{}/", origin.0, origin.1);
+    let Some((scheme, host)) = url.scheme().zip(url.host()) else {
+        return by_hand("an address without a site");
+    };
+    let secure = scheme.to_string() == "https";
+    let origin = format!("{scheme}://{host}/");
     let s = |v: &str| -> Retained<AnyObject> {
         Retained::into_super(Retained::into_super(NSString::from_str(v)))
     };
-    let mut made = Vec::new();
+    let mut parts = Vec::new();
     for part in value.split("; ") {
-        let Some((name, v)) = part.split_once('=') else {
-            return false;
+        let Some((name, v)) = part.split_once('=').filter(|(name, _)| !name.is_empty()) else {
+            return by_hand("a part without a name");
         };
-        if name.is_empty() {
-            return false;
-        }
-        let keys: [&NSString; 4] = unsafe {
-            [
+        parts.push((name, v));
+    }
+    // The engine writes a site's cookies longest path first, then by name (byte order): where a name doesn't follow
+    // the one before in that order, the path got shorter. Each such run gets a path of this address, the last run
+    // `/`, the ones before it longer ones, so that the store gives them back in the order given.
+    let mut runs = vec![0usize];
+    for w in parts.windows(2) {
+        let run = runs[runs.len() - 1] + usize::from(w[1].0.as_bytes() <= w[0].0.as_bytes());
+        runs.push(run);
+    }
+    let levels = runs.last().map_or(1, |r| r + 1);
+    let paths = path_levels(&url.path().map(|p| p.to_string()).unwrap_or_default());
+    if levels > paths.len() {
+        return by_hand("more path levels than the address has");
+    }
+    let mut made = Vec::new();
+    for ((name, v), run) in parts.into_iter().zip(runs) {
+        let path = &paths[levels - 1 - run];
+        // On a secure site each is a secure cookie: what `__Secure-` and `__Host-` names ask for, and the same on
+        // the wire for any other.
+        let mut keys: Vec<&NSString> = unsafe {
+            vec![
                 NSHTTPCookieName,
                 NSHTTPCookieValue,
                 NSHTTPCookieOriginURL,
                 NSHTTPCookiePath,
             ]
         };
-        let values = [s(name), s(v), s(&origin), s("/")];
+        let mut values = vec![s(name), s(v), s(&origin), s(path)];
+        if secure {
+            keys.push(unsafe { NSHTTPCookieSecure });
+            values.push(s("TRUE"));
+        }
         let props = NSDictionary::from_retained_objects(&keys, &values);
         let Some(cookie) = (unsafe { NSHTTPCookie::cookieWithProperties(&props) }) else {
-            return false;
+            return by_hand("a cookie the system wouldn't make");
         };
         made.push(cookie);
     }
@@ -202,9 +232,23 @@ fn fill_store(store: &objc2_foundation::NSHTTPCookieStorage, url: &NSURL, value:
         .map(|v| v.to_string());
     if back.as_deref() != Some(value) {
         store.removeCookiesSinceDate(&NSDate::distantPast());
-        return false;
+        return by_hand("the store gives them back otherwise");
     }
     true
+}
+
+/// The paths a cookie can have and still go with a request for `path`, shortest first: `/`, then each of its
+/// prefixes up to a `/` (with and without it), then the path itself.
+fn path_levels(path: &str) -> Vec<String> {
+    let mut levels = vec!["/".to_string()];
+    for (i, _) in path.match_indices('/').skip(1) {
+        levels.push(path[..i].to_string());
+        levels.push(path[..=i].to_string());
+    }
+    if path.len() > 1 && !levels.iter().any(|l| l == path) {
+        levels.push(path.to_string());
+    }
+    levels
 }
 
 /// Headers the loader writes itself, as it does for the engine's requests.
@@ -555,6 +599,61 @@ mod tests {
             .take_while(|l| !l.is_empty())
             .filter_map(|l| l.split_once(':').map(|(n, _)| n.to_string()))
             .collect()
+    }
+
+    #[test]
+    fn a_cookies_path_levels_are_the_addresses_prefixes() {
+        assert_eq!(path_levels("/"), ["/"]);
+        assert_eq!(path_levels(""), ["/"]);
+        assert_eq!(path_levels("/c"), ["/", "/c"]);
+        assert_eq!(
+            path_levels("/k/sub/probe"),
+            ["/", "/k", "/k/", "/k/sub", "/k/sub/", "/k/sub/probe"]
+        );
+        assert_eq!(path_levels("/a/"), ["/", "/a", "/a/"]);
+    }
+
+    #[test]
+    fn cookies_as_sites_send_them_come_back_from_the_store_as_given() {
+        let session = make_session(true);
+        let store = session.configuration().HTTPCookieStorage().unwrap();
+        // As the engine writes them: longest path first, then by name in byte order.
+        let many: Vec<String> = (0..18).map(|i| format!("c{i:02}=v{}", 17 - i)).collect();
+        let cases = [
+            (
+                "https://site.test/",
+                "__Host-sid=abc123; __Secure-pref=dark".to_string(),
+            ),
+            ("https://site.test/", many.join("; ")),
+            ("https://site.test/k/sub/probe", format!("deep=1; mid=1; {}", many.join("; "))),
+            ("http://127.0.0.1:8765/x/y", "a=1; a=2".to_string()),
+            (
+                "https://site.test/",
+                "1num=1; Ab=1; Alpha=1; B2=1; _ga=1; a-b=1; a.b=1; aB=1; a_b=1; alpha=1; b1=1; zeta=1; ~x=1"
+                    .to_string(),
+            ),
+            (
+                "https://site.test/a/b",
+                "token=a=b==; q=\"quoted\"; empty=; z=1".to_string(),
+            ),
+            ("http://127.0.0.1:8765/", "a=1; b=two".to_string()),
+            (
+                "https://site.test/",
+                "_ga=GA1.1.123.456; _gid=GA1.2.789; consent={\"a\":true}".to_string(),
+            ),
+        ];
+        for (url, value) in cases {
+            let u = NSURL::URLWithString(&NSString::from_str(url)).unwrap();
+            assert!(fill_store(&store, &u, &value), "{url}: {value}");
+            store.removeCookiesSinceDate(&objc2_foundation::NSDate::distantPast());
+        }
+        // What can't come back byte for byte is told, and leaves the store empty.
+        let u = NSURL::URLWithString(&NSString::from_str("https://site.test/")).unwrap();
+        // (At `/` there is one path level only: a name twice needs two.)
+        for value in ["a=1; a=2", "nameless; b=2", "b=1; a=1"] {
+            assert!(!fill_store(&store, &u, value), "{value}");
+            assert!(store.cookies().is_none_or(|c| c.is_empty()), "{value}");
+        }
     }
 
     #[test]

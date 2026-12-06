@@ -60,7 +60,10 @@ user's screen, keyboard or pointer.**
   sets goes as set. A bare request no longer gets the pages' value set by hand once a page has been read. A
   request's `Cookie` goes into a cookie store of its own for that one request, which the loader reads as it reads
   the engine's: the loader writes it after its own headers, where the engine's request has it (a `Cookie` set by
-  hand lands among the others wherever it is set). Each such store serves one request at a time and is emptied
+  hand lands among the others wherever it is set). The loader writes a site's cookies longest path first, then by
+  name in byte order, the engine's as these: where a name in the value doesn't follow the one before, the path got
+  shorter, and the cookies are given paths of the request's address that keep the order (a name twice included).
+  Each such store serves one request at a time and is emptied
   after it, the answer's cookies with it; a value a store wouldn't give back byte for byte goes as given. The loader
   writes `Priority` from the urgency it names. The app's transport
   security setting allows arbitrary loads for the whole app (a browser loads what it is given), which is also what
