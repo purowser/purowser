@@ -1652,6 +1652,7 @@ pub fn run() -> ExitCode {
         crate::popup::install(mtm);
         crate::clipboard::install();
         crate::unseen::install(mtm);
+        full_screen_comes_back(mtm);
         delegate
     });
     app.run();
@@ -1697,4 +1698,60 @@ fn prefer_language(lang: &str) {
         );
         defaults.setVolatileDomain_forName(&domain, NSArgumentDomain);
     }
+}
+
+/// Coming back to the app (its Dock icon, the app switcher), a page in full screen is where the user is taken, as in
+/// Safari. WebKit's full-screen window can be key but never main (its own choice), so the window the system brings
+/// back on activation is the browser window behind it, which only shows WebKit's "click to exit full screen" there.
+/// So when the app turns active with a full-screen window up that isn't key, it is made key and brought forward
+/// (taking the user to its Space); not when the user clicked another of the app's windows to come back, which is
+/// theirs to pick. Not in a run nobody watches (`unseen`).
+fn full_screen_comes_back(mtm: MainThreadMarker) {
+    if crate::unseen::on() {
+        return;
+    }
+    let block = block2::RcBlock::new(
+        move |_: std::ptr::NonNull<objc2_foundation::NSNotification>| {
+            // What brought the app forward is the event being handled now; the windows are looked at on the next turn.
+            let app = NSApplication::sharedApplication(mtm);
+            let clicked = app.currentEvent().is_some_and(|e| {
+                matches!(
+                    e.r#type(),
+                    objc2_app_kit::NSEventType::LeftMouseDown
+                        | objc2_app_kit::NSEventType::RightMouseDown
+                ) && e.windowNumber() > 0
+            });
+            if clicked {
+                return;
+            }
+            crate::window::defer(move || {
+                let app = NSApplication::sharedApplication(mtm);
+                let full = app.windows().iter().find(|w| {
+                    w.isVisible()
+                        && w.class()
+                            .name()
+                            .to_string_lossy()
+                            .contains("FullScreenWindow")
+                });
+                if let Some(full) = full
+                    && !full.isKeyWindow()
+                {
+                    full.makeKeyAndOrderFront(None);
+                }
+            });
+        },
+    );
+    let observer = unsafe {
+        objc2_foundation::NSNotificationCenter::defaultCenter()
+            .addObserverForName_object_queue_usingBlock(
+                Some(&NSString::from_str(
+                    "NSApplicationDidBecomeActiveNotification",
+                )),
+                None,
+                None,
+                &block,
+            )
+    };
+    // Watched for the rest of the run.
+    std::mem::forget(observer);
 }
