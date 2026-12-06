@@ -23061,7 +23061,14 @@ fn it396_requests_after_the_load() {
             tab: Some(tab_of(p)),
             js: "(() => { const a = performance.now(); debugger; return String(Math.round(performance.now() - a)); })()".into(),
         });
-        assert_eq!(paused, Ok(json!("0")), "{what}: paused at `debugger`");
+        // A pause lasts until someone resumes it; a statement that only runs takes a millisecond at most.
+        let ran_ms: f64 = paused
+            .as_ref()
+            .ok()
+            .and_then(|v| v.as_str())
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(f64::MAX);
+        assert!(ran_ms < 50.0, "{what}: paused at `debugger`: {paused:?}");
         assert!(t.elapsed() < Duration::from_secs(2), "{what}");
     };
     quiet(&mut app, &p, "same page");
