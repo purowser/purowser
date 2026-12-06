@@ -1426,10 +1426,12 @@ fn serve(stream: UnixStream) {
                     Dispatch::Run(agent, name, params) => {
                         slots.take();
                         let (w, s) = (writer.clone(), slots.clone());
+                        // Its place in its page's turns, as it arrived.
+                        let ticket = ticket_for(&agent, &name, &params);
                         let spawned = std::thread::Builder::new()
                             .name("pw-control-call".into())
                             .spawn(move || {
-                                let r = Exec.run(&agent, &name, params);
+                                let r = Exec.run_in_turn(&agent, &name, params, ticket);
                                 let _ = write_line(&w, &answer(id, r));
                                 s.give();
                             });
@@ -2024,21 +2026,120 @@ fn speculative_at_launch() -> bool {
     *ON
 }
 
-/// `(agent, page)` → the lock its calls take turns on.
-type PageOrder = HashMap<(String, String), Arc<Mutex<()>>>;
+/// `(agent, page)` → the turns its calls take.
+type PageOrder = HashMap<(String, String), Arc<Turns>>;
 
-/// One lock per agent page: its calls take turns (`Exec::execute`).
-fn page_order(agent: &str, page: &str) -> Arc<Mutex<()>> {
+/// One agent page's calls, one at a time in the order they came: each takes a ticket when it arrives (on the
+/// connection's reading thread, so a call whose thread starts late doesn't go before an earlier one) and runs when
+/// its number comes up. A ticket never used is passed over.
+#[derive(Default)]
+struct Turns {
+    next: std::sync::atomic::AtomicU64,
+    state: Mutex<TurnState>,
+    turned: std::sync::Condvar,
+}
+
+#[derive(Default)]
+struct TurnState {
+    serving: u64,
+    passed: std::collections::BTreeSet<u64>,
+}
+
+impl TurnState {
+    fn advance(&mut self) {
+        self.serving += 1;
+        while self.passed.remove(&self.serving) {
+            self.serving += 1;
+        }
+    }
+}
+
+/// A call's place in its page's turns.
+struct Ticket {
+    turns: Arc<Turns>,
+    n: u64,
+    key: (String, String),
+    used: bool,
+}
+
+impl Ticket {
+    fn take(agent: &str, page: &str) -> Self {
+        let turns = page_order(agent, page);
+        let n = turns.next.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Self {
+            turns,
+            n,
+            key: (agent.to_string(), page.to_string()),
+            used: false,
+        }
+    }
+
+    /// Waits for this ticket's turn; the turn passes on when the answer is dropped.
+    fn wait(mut self) -> InTurn {
+        let mut state = self.turns.state.lock().unwrap_or_else(|e| e.into_inner());
+        while state.serving != self.n {
+            state = self
+                .turns
+                .turned
+                .wait(state)
+                .unwrap_or_else(|e| e.into_inner());
+        }
+        drop(state);
+        self.used = true;
+        InTurn(self)
+    }
+}
+
+impl Drop for Ticket {
+    fn drop(&mut self) {
+        if self.used {
+            return;
+        }
+        let mut state = self.turns.state.lock().unwrap_or_else(|e| e.into_inner());
+        if state.serving == self.n {
+            state.advance();
+            self.turns.turned.notify_all();
+        } else if state.serving < self.n {
+            state.passed.insert(self.n);
+        }
+    }
+}
+
+struct InTurn(Ticket);
+
+impl Drop for InTurn {
+    fn drop(&mut self) {
+        let mut state = self.0.turns.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.advance();
+        self.0.turns.turned.notify_all();
+    }
+}
+
+thread_local! {
+    /// The ticket the call this thread runs took when it arrived (`Exec::run_in_turn`).
+    static TICKET: std::cell::RefCell<Option<Ticket>> = const { std::cell::RefCell::new(None) };
+}
+
+/// The turns of one agent page's calls (`Exec::execute`).
+fn page_order(agent: &str, page: &str) -> Arc<Turns> {
     static ORDER: std::sync::LazyLock<Mutex<PageOrder>> =
         std::sync::LazyLock::new(Default::default);
     let mut all = ORDER.lock().unwrap_or_else(|e| e.into_inner());
-    // Closed pages' locks go once nobody holds them.
+    // Closed pages' turns go once nobody holds a ticket.
     if all.len() > 256 {
         all.retain(|_, l| Arc::strong_count(l) > 1);
     }
     all.entry((agent.to_string(), page.to_string()))
         .or_default()
         .clone()
+}
+
+/// The ticket a call on a page takes when it arrives (none for `page.close`, which doesn't queue).
+fn ticket_for(agent: &AgentId, name: &str, p: &Value) -> Option<Ticket> {
+    p.get("page")
+        .and_then(Value::as_str)
+        .filter(|_| name != m::PageClose::NAME)
+        .map(|page| Ticket::take(&agent.0, page))
 }
 
 /// How a connection's request is answered: on the reading thread (`hello`, subscriptions: they change the
@@ -2053,8 +2154,27 @@ enum Dispatch {
 struct Exec;
 
 impl Exec {
+    /// `run` for a call that took its place in its page's turns when it arrived.
+    fn run_in_turn(
+        &self,
+        agent: &AgentId,
+        name: &str,
+        p: Value,
+        ticket: Option<Ticket>,
+    ) -> Rpc<Value> {
+        TICKET.with(|t| *t.borrow_mut() = ticket);
+        let r = self.run(agent, name, p);
+        // Not used (refused before its turn, or a script's own run): passed over.
+        drop(TICKET.with(|t| t.borrow_mut().take()));
+        r
+    }
+
     fn run(&self, agent: &AgentId, name: &str, p: Value) -> Rpc<Value> {
         let _pace = crate::pointer::for_call(&agent.0);
+        if name == m::ScriptRun::NAME || name == m::WorkflowRun::NAME {
+            // A script's and a workflow's own calls take their turns as they come.
+            drop(TICKET.with(|t| t.borrow_mut().take()));
+        }
         if name == m::ScriptRun::NAME {
             let mut r = self.script_run(agent, params(p)?).and_then(out);
             report_commit(&mut r);
@@ -2085,14 +2205,18 @@ impl Exec {
         let _awake = awake::Call::start();
         // One page's calls run in the order they came; other pages' run alongside. Closing doesn't queue: it ends
         // whatever runs there.
-        let order = p
+        let page = p
             .get("page")
             .and_then(Value::as_str)
-            .filter(|_| name != m::PageClose::NAME)
-            .map(|page| page_order(&agent.0, page));
-        let _in_turn = order
-            .as_ref()
-            .map(|o| o.lock().unwrap_or_else(|e| e.into_inner()));
+            .filter(|_| name != m::PageClose::NAME);
+        let ticket = page.and_then(|page| {
+            TICKET
+                .with(|t| t.borrow_mut().take())
+                .filter(|t| t.key.0 == agent.0 && t.key.1 == page)
+        });
+        let _in_turn = ticket
+            .or_else(|| ticket_for(agent, name, &p))
+            .map(Ticket::wait);
         // D-28: a mutating call repeated with the same `request_id` returns the first result instead of acting
         // twice (a client retrying after a lost response must not click "Buy" twice).
         let key = p
@@ -11410,6 +11534,46 @@ fn wheel_at(agent: &AgentId, page: &PageId, x: f64, y: f64, dx: f64, dy: f64) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A page's calls run in the order they arrived, whatever order their threads start in; a ticket never used is
+    /// passed over, before its turn or at it.
+    #[test]
+    fn a_pages_calls_take_turns_in_the_order_they_came() {
+        let tickets: Vec<Ticket> = (0..4).map(|_| Ticket::take("turns", "p1.1")).collect();
+        let mut tickets = tickets.into_iter();
+        let (t0, t1, t2, t3) = (
+            tickets.next().unwrap(),
+            tickets.next().unwrap(),
+            tickets.next().unwrap(),
+            tickets.next().unwrap(),
+        );
+        drop(t2); // never used: passed over
+        let ran = Arc::new(Mutex::new(Vec::new()));
+        let mut threads = vec![];
+        for (label, t) in [(3, t3), (1, t1)] {
+            let ran = ran.clone();
+            threads.push(std::thread::spawn(move || {
+                let _turn = t.wait();
+                ran.lock().unwrap().push(label);
+            }));
+            std::thread::sleep(Duration::from_millis(30));
+        }
+        // Neither can start before the first.
+        assert!(ran.lock().unwrap().is_empty());
+        {
+            let _turn = t0.wait();
+            ran.lock().unwrap().push(0);
+        }
+        for t in threads {
+            t.join().unwrap();
+        }
+        assert_eq!(*ran.lock().unwrap(), vec![0, 1, 3]);
+        // At its turn, an unused ticket passes the turn on at once.
+        let a = Ticket::take("turns", "p1.1");
+        let b = Ticket::take("turns", "p1.1");
+        drop(a);
+        let _turn = b.wait();
+    }
 
     #[test]
     fn element_names_lose_their_counts() {

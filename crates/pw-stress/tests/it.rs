@@ -16930,12 +16930,20 @@ fn it245_page_world_stays_clean() {
         tab_of(&r),
         "typeof WI !== 'undefined' && WI.mainTarget ? 'ready' : null",
     );
+    a.ok("page.reload", json!({"page": r}));
+    // Off once the frontend has turned them on for the reloaded page (turned off before, a frontend still attaching
+    // turned them on again, and the page stopped at its `debugger` statement).
+    attach(
+        &mut app,
+        tab_of(&r),
+        "typeof WI !== 'undefined' && WI.mainTarget && WI.debuggerManager && WI.debuggerManager.debuggerEnabled !== undefined ? 'ready' : null",
+    );
+    std::thread::sleep(Duration::from_millis(300));
     attach(
         &mut app,
         tab_of(&r),
         "['ConsoleAgent', 'DebuggerAgent'].forEach((a) => { const x = WI.mainTarget[a]; if (x && x.disable) x.disable(); }); 'ok'",
     );
-    a.ok("page.reload", json!({"page": r}));
     modes.push(("inspector, console + debugger off", run(&mut a, &r)));
 
     let o = a.ok("page.open", json!({"url": fx.url("/detect")}))["page"].clone();
