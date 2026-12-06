@@ -1892,30 +1892,13 @@ fn it261_copy_and_paste_an_image() {
 }
 
 /// IT-262: with the user's leave (`PUROWSER_AGENT_SYSTEM_CLIPBOARD=1`, the menu's choice), a paste through the
-/// Mac clipboard is a real paste the page takes, and what was on the clipboard is put back.
+/// Mac clipboard is a real paste the page takes, and what was on the clipboard is put back. (The test build's own
+/// clipboard stands for the Mac's.)
 #[test]
 #[ignore]
 fn it262_paste_through_the_mac_clipboard() {
     use serde_json::json;
-    use std::io::Write as _;
-    let clip = |text: &str| {
-        let mut c = std::process::Command::new("pbcopy")
-            .stdin(std::process::Stdio::piped())
-            .spawn()
-            .unwrap();
-        c.stdin.take().unwrap().write_all(text.as_bytes()).unwrap();
-        c.wait().unwrap();
-    };
-    let read = || {
-        String::from_utf8(
-            std::process::Command::new("pbpaste")
-                .output()
-                .unwrap()
-                .stdout,
-        )
-        .unwrap()
-    };
-    let before = read();
+    // The test build's own clipboard stands for the Mac's (no test touches the user's).
     let fx = Fixtures::start();
     let mut app = App::launch_env(
         &["--control", &fx.url("/page?title=Human")],
@@ -1925,7 +1908,9 @@ fn it262_paste_through_the_mac_clipboard() {
     let mut a = Agent::connect(app.profile());
     a.ok("hello", json!({"protocol": "0.1", "token": "native"}));
     let p = a.ok("page.open", json!({"url": fx.url("/net/images")}))["page"].clone();
-    clip("kept by the user");
+    app.call(Command::TestClipboardText {
+        set: Some("kept by the user".into()),
+    });
     a.ok(
         "act.copy_image",
         json!({"page": p, "url": fx.url("/net/pic.svg")}),
@@ -1938,8 +1923,7 @@ fn it262_paste_through_the_mac_clipboard() {
         "wait.text",
         json!({"page": p, "text": "pasted image/png:", "timeout_ms": 5000}),
     );
-    let after = read();
-    clip(&before);
+    let after = app.call(Command::TestClipboardText { set: None });
     r.unwrap();
     pasted.unwrap();
     assert_eq!(
@@ -18650,38 +18634,31 @@ fn it298_a_look_right_after_open_sees_late_parts() {
 #[ignore]
 fn it299_agent_pages_never_write_the_users_clipboard() {
     use serde_json::json;
-    let paste = || {
-        String::from_utf8_lossy(
-            &std::process::Command::new("pbpaste")
-                .output()
-                .unwrap()
-                .stdout,
-        )
-        .into_owned()
-    };
-    let copy = |t: &str| {
-        use std::io::Write as _;
-        let mut c = std::process::Command::new("pbcopy")
-            .stdin(std::process::Stdio::piped())
-            .spawn()
-            .unwrap();
-        c.stdin.take().unwrap().write_all(t.as_bytes()).unwrap();
-        c.wait().unwrap();
-    };
-    let testers = paste();
+    // The test build's own clipboard stands for the Mac's (no test touches the user's).
     let fx = Fixtures::start();
     let mut app = App::launch(&["--control", &fx.url("/page?title=Human")]);
     app.wait(None, "finished", 0);
     let mut a = Agent::connect(app.profile());
     a.ok("hello", json!({"protocol": "0.1", "token": "it299"}));
     let p = a.ok("page.open", json!({"url": fx.url("/copies")}))["page"].clone();
+    let paste = |app: &mut App| -> String {
+        app.call(Command::TestClipboardText { set: None })
+            .as_str()
+            .unwrap_or_default()
+            .to_string()
+    };
+    let copy = |app: &mut App, t: &str| {
+        app.call(Command::TestClipboardText {
+            set: Some(t.into()),
+        });
+    };
     let mut failures = Vec::new();
     for (i, id) in ["#direct", "#exec", "#item"].iter().enumerate() {
         let mine = format!("the user's own text {i}");
-        copy(&mine);
+        copy(&mut app, &mine);
         let r = a.ok("act.click", json!({"page": p, "target": {"selector": id}}));
         std::thread::sleep(Duration::from_millis(300));
-        let now = paste();
+        let now = paste(&mut app);
         if now != mine {
             failures.push(format!("{id}: clipboard is {now:?}"));
         }
@@ -18690,7 +18667,7 @@ fn it299_agent_pages_never_write_the_users_clipboard() {
         }
     }
     // A ⌘C the agent sends, with text selected on the page.
-    copy("the user's own text keys");
+    copy(&mut app, "the user's own text keys");
     a.ok(
         "act.click",
         json!({"page": p, "target": {"selector": "#words"}}),
@@ -18698,11 +18675,11 @@ fn it299_agent_pages_never_write_the_users_clipboard() {
     a.ok("act.press", json!({"page": p, "key": "Meta+a"}));
     a.ok("act.press", json!({"page": p, "key": "Meta+c"}));
     std::thread::sleep(Duration::from_millis(300));
-    if paste() != "the user's own text keys" {
-        failures.push(format!("Meta+c: clipboard is {:?}", paste()));
+    let now = paste(&mut app);
+    if now != "the user's own text keys" {
+        failures.push(format!("Meta+c: clipboard is {now:?}"));
     }
     app.quit();
-    copy(&testers);
     assert!(failures.is_empty(), "{failures:?}");
 }
 

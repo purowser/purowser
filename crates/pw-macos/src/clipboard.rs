@@ -214,18 +214,194 @@ pub fn restore() {
 // ── An agent's page never writes the user's clipboard ───────────────────────────────────────────────────────────
 //
 // A page in an agent tab can copy on a trusted click or key (the async Clipboard API, `execCommand('copy')`, a ⌘C the
-// agent sends), and WebKit writes that to the Mac clipboard: the user's. So the clipboard is noted when an agent's
-// input goes out (`native_ui::agent_input`) and, when the action has settled, anything written since that the user
-// didn't copy (no user click or key in between) is replaced by what the user had. The user's contents are copied
-// only when they changed since the last look, so most actions copy nothing.
+// agent sends), and WebKit writes that to the Mac clipboard, from this app: the user's. So while an agent's action is
+// under way (from its input, `native_ui::agent_input`, until it settled), a write this app makes to the clipboard is
+// noticed as it starts, and what the clipboard held right then is kept; when the action has settled, that comes back,
+// unless another app wrote the clipboard after (the user copied elsewhere: theirs stands) or the user clicked or typed
+// here meanwhile. Nothing is read from the clipboard unless this app writes it.
 
 type Items = Vec<Vec<(Retained<NSString>, Retained<NSData>)>>;
 
 thread_local! {
-    /// The user's clipboard as last seen: its change count and contents.
-    static USERS: std::cell::RefCell<Option<(isize, Items)>> = const { std::cell::RefCell::new(None) };
     /// Set by an agent's input until the action that sent it is checked: when, by `native_ui`'s clock.
     static ARMED: std::cell::Cell<Option<f64>> = const { std::cell::Cell::new(None) };
+    /// What the clipboard held right before this app wrote it while an agent's action was under way.
+    static BEFORE_OURS: std::cell::RefCell<Option<Items>> = const { std::cell::RefCell::new(None) };
+    /// The clipboard's change count after this app's last write to it (a page's copy goes through this app: WebKit
+    /// writes it here). Another app's copy (the user's, in another browser) moves the count past it.
+    static OURS: std::cell::Cell<isize> = const { std::cell::Cell::new(-1) };
+}
+
+/// The system's `clearContents` and `declareTypes:owner:` (the two ways a write to a pasteboard starts).
+static CLEAR: std::sync::OnceLock<objc2::runtime::Imp> = std::sync::OnceLock::new();
+static DECLARE: std::sync::OnceLock<objc2::runtime::Imp> = std::sync::OnceLock::new();
+
+fn general(board: *mut AnyObject) -> bool {
+    std::ptr::eq(
+        board.cast_const(),
+        std::ptr::from_ref::<NSPasteboard>(&NSPasteboard::generalPasteboard()).cast::<AnyObject>(),
+    )
+}
+
+/// Before this app writes the Mac clipboard: during an agent's action, what it held is kept (once) to be put back.
+fn before_write(board: *mut AnyObject) {
+    if !general(board) || ARMED.with(std::cell::Cell::get).is_none() {
+        return;
+    }
+    if BEFORE_OURS.with(|b| b.borrow().is_none()) {
+        // SAFETY: the general pasteboard, a live object.
+        let held = items_of(unsafe { &*board.cast::<NSPasteboard>() });
+        BEFORE_OURS.with(|b| *b.borrow_mut() = Some(held));
+    }
+}
+
+fn after_write(board: *mut AnyObject) {
+    if general(board) {
+        // SAFETY: as above.
+        let count = unsafe { &*board.cast::<NSPasteboard>() }.changeCount();
+        OURS.with(|o| o.set(count));
+    }
+}
+
+unsafe extern "C-unwind" fn clear_contents(
+    this: *mut AnyObject,
+    cmd: objc2::runtime::Sel,
+) -> isize {
+    before_write(this);
+    let system: unsafe extern "C-unwind" fn(*mut AnyObject, objc2::runtime::Sel) -> isize =
+        unsafe { std::mem::transmute(*CLEAR.get().expect("installed")) };
+    let count = unsafe { system(this, cmd) };
+    after_write(this);
+    count
+}
+
+unsafe extern "C-unwind" fn declare_types(
+    this: *mut AnyObject,
+    cmd: objc2::runtime::Sel,
+    types: *mut AnyObject,
+    owner: *mut AnyObject,
+) -> isize {
+    before_write(this);
+    let system: unsafe extern "C-unwind" fn(
+        *mut AnyObject,
+        objc2::runtime::Sel,
+        *mut AnyObject,
+        *mut AnyObject,
+    ) -> isize = unsafe { std::mem::transmute(*DECLARE.get().expect("installed")) };
+    let count = unsafe { system(this, cmd, types, owner) };
+    after_write(this);
+    count
+}
+
+/// Test builds: the Mac clipboard is a clipboard of the build's own (`TEST_PASTEBOARD`) for everything in this app,
+/// WebKit's copies and pastes included, so that no test ever touches the user's.
+#[cfg(feature = "test-hooks")]
+mod test_board {
+    use objc2::runtime::{AnyObject, Imp, Sel};
+    use objc2_foundation::NSString;
+
+    static WITH_NAME: std::sync::OnceLock<Imp> = std::sync::OnceLock::new();
+
+    fn named(class: *mut AnyObject, name: *mut AnyObject) -> *mut AnyObject {
+        let system: unsafe extern "C-unwind" fn(
+            *mut AnyObject,
+            Sel,
+            *mut AnyObject,
+        ) -> *mut AnyObject = unsafe { std::mem::transmute(*WITH_NAME.get().expect("installed")) };
+        unsafe { system(class, objc2::sel!(pasteboardWithName:), name) }
+    }
+
+    fn test_name() -> objc2::rc::Retained<NSString> {
+        NSString::from_str(super::TEST_PASTEBOARD)
+    }
+
+    unsafe extern "C-unwind" fn general(class: *mut AnyObject, _cmd: Sel) -> *mut AnyObject {
+        let name = test_name();
+        named(class, objc2::rc::Retained::as_ptr(&name).cast_mut().cast())
+    }
+
+    unsafe extern "C-unwind" fn with_name(
+        class: *mut AnyObject,
+        _cmd: Sel,
+        name: *mut AnyObject,
+    ) -> *mut AnyObject {
+        let is_general = !name.is_null()
+            && unsafe { &*name.cast::<NSString>() }.to_string()
+                == unsafe { objc2_app_kit::NSPasteboardNameGeneral }.to_string();
+        if is_general {
+            let test = test_name();
+            return named(class, objc2::rc::Retained::as_ptr(&test).cast_mut().cast());
+        }
+        named(class, name)
+    }
+
+    pub fn install() {
+        let class = objc2::class!(NSPasteboard);
+        // SAFETY: NSPasteboard's own class methods, replaced by functions of the same signature.
+        unsafe {
+            let m = objc2::ffi::class_getClassMethod(class, objc2::sel!(pasteboardWithName:));
+            if m.is_null() || WITH_NAME.get().is_some() {
+                return;
+            }
+            let ours: Imp = std::mem::transmute(with_name as *const ());
+            if let Some(system) = objc2::ffi::method_setImplementation(m.cast_mut(), ours) {
+                let _ = WITH_NAME.set(system);
+            }
+            let g = objc2::ffi::class_getClassMethod(class, objc2::sel!(generalPasteboard));
+            if !g.is_null() {
+                let ours: Imp = std::mem::transmute(general as *const ());
+                objc2::ffi::method_setImplementation(g.cast_mut(), ours);
+            }
+        }
+    }
+}
+
+/// Test builds: the text on the build's own clipboard; `set` puts text there first.
+#[cfg(feature = "test-hooks")]
+pub fn test_text(set: Option<&str>) -> String {
+    let board = NSPasteboard::generalPasteboard();
+    if let Some(text) = set {
+        board.clearContents();
+        board.setString_forType(&NSString::from_str(text), unsafe {
+            objc2_app_kit::NSPasteboardTypeString
+        });
+    }
+    board
+        .stringForType(unsafe { objc2_app_kit::NSPasteboardTypeString })
+        .map(|s| s.to_string())
+        .unwrap_or_default()
+}
+
+/// Once, at launch: this app's writes to the Mac clipboard are noticed (`before_write`, `after_write`), so that only
+/// a copy made inside this app is ever undone, never another app's.
+pub fn install() {
+    #[cfg(feature = "test-hooks")]
+    test_board::install();
+    let class = objc2::class!(NSPasteboard);
+    for (name, ours, slot) in [
+        (
+            objc2::sel!(clearContents),
+            clear_contents as *const (),
+            &CLEAR,
+        ),
+        (
+            objc2::sel!(declareTypes:owner:),
+            declare_types as *const (),
+            &DECLARE,
+        ),
+    ] {
+        // SAFETY: NSPasteboard's own instance methods, replaced by functions of the same signature.
+        unsafe {
+            let method = objc2::ffi::class_getInstanceMethod(class, name);
+            if method.is_null() || slot.get().is_some() {
+                continue;
+            }
+            let ours: objc2::runtime::Imp = std::mem::transmute(ours);
+            if let Some(system) = objc2::ffi::method_setImplementation(method.cast_mut(), ours) {
+                let _ = slot.set(system);
+            }
+        }
+    }
 }
 
 fn items_of(board: &NSPasteboard) -> Items {
@@ -265,44 +441,27 @@ pub fn note_before_agent_input(now: f64) {
     if ARMED.with(|a| a.get()).is_none() {
         ARMED.with(|a| a.set(Some(now)));
     }
-    let board = NSPasteboard::generalPasteboard();
-    let count = board.changeCount();
-    USERS.with(|u| {
-        let stale = u.borrow().as_ref().is_none_or(|(c, _)| *c != count);
-        if stale {
-            *u.borrow_mut() = Some((count, items_of(&board)));
-        }
-    });
 }
 
-/// After an agent's action settled: puts back the user's clipboard if the page wrote it. `true`: it did. Main thread.
+/// After an agent's action settled: a copy its page made (written through this app while the action was under way)
+/// is undone, the clipboard holding again what it held right before. Never when another app wrote the clipboard after
+/// (the user's copy elsewhere stands), nor when the user clicked or typed in this app meanwhile (their copy). `true`:
+/// undone. Main thread.
 pub fn keep_users_after_agent_input(user_input_since: impl Fn(f64) -> bool) -> bool {
     let Some(since) = ARMED.with(|a| a.take()) else {
         return false;
     };
+    let Some(before) = BEFORE_OURS.with(|b| b.borrow_mut().take()) else {
+        return false;
+    };
     // An agent's own paste through the Mac clipboard (allowed by the user) puts things back itself.
-    if SAVED.with(|s| s.borrow().is_some()) {
+    if SAVED.with(|s| s.borrow().is_some()) || user_input_since(since) {
         return false;
     }
     let board = NSPasteboard::generalPasteboard();
-    let count = board.changeCount();
-    USERS.with(|u| {
-        let mut u = u.borrow_mut();
-        let Some((seen, items)) = u.as_ref() else {
-            return false;
-        };
-        if count == *seen {
-            return false;
-        }
-        if user_input_since(since) {
-            // The user copied something meanwhile: theirs now.
-            *u = Some((count, items_of(&board)));
-            return false;
-        }
-        write_items(&board, items);
-        let restored = board.changeCount();
-        let items = std::mem::take(&mut u.as_mut().unwrap().1);
-        *u = Some((restored, items));
-        true
-    })
+    if board.changeCount() != OURS.with(std::cell::Cell::get) {
+        return false;
+    }
+    write_items(&board, &before);
+    true
 }

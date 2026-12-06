@@ -247,6 +247,9 @@ fn handle(command: Command) -> Reply {
                 }
             }
         }),
+        Command::TestClipboardText { set } => {
+            on_main(move |_| Ok(Value::String(crate::clipboard::test_text(set.as_deref()))))
+        }
         Command::DragPasteboardTypes => on_main(move |_| {
             let pb = objc2_app_kit::NSPasteboard::pasteboardWithName(unsafe {
                 objc2_app_kit::NSPasteboardNameDrag

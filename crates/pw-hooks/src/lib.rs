@@ -67,6 +67,10 @@ pub enum Command {
     },
     /// The types on the system's shared drag pasteboard now.
     DragPasteboardTypes,
+    /// The text on the test build's own clipboard (it never uses the user's); `set` puts text there first.
+    TestClipboardText {
+        set: Option<String>,
+    },
     /// Whether WebKit's Web Inspector is connected to `tab`'s page (never connects it).
     InspectorConnected {
         tab: Option<u64>,

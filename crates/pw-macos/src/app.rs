@@ -1650,6 +1650,7 @@ pub fn run() -> ExitCode {
         crate::native_ui::install(mtm);
         crate::pointer::install();
         crate::popup::install(mtm);
+        crate::clipboard::install();
         crate::unseen::install(mtm);
         delegate
     });
