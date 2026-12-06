@@ -11661,15 +11661,21 @@ fn type_strokes(
         last_key = key.as_ref().map(|k| k.code);
         next_at = sent + crate::pointer::between(pace.key_gap);
         if key.is_some() {
-            // A key that can't roll into the next comes up before the way to the next is over.
-            let mut hold = crate::pointer::between(pace.key_dwell);
-            if !(may_overlap && key.as_ref().is_some_and(&rolls)) {
-                hold = hold.min(
+            let hold = crate::pointer::between(pace.key_dwell);
+            let hold = if may_overlap && key.as_ref().is_some_and(&rolls) {
+                hold
+            } else if pace.rollover {
+                // At a pace that rolls, a key that can't roll comes up before the way to the next is over.
+                hold.min(
                     next_at
                         .saturating_duration_since(sent)
                         .saturating_sub(Duration::from_millis(8)),
-                );
-            }
+                )
+            } else {
+                // At one that doesn't, the next key waits for this one to come up, as before.
+                next_at = next_at.max(sent + hold);
+                hold
+            };
             down = Some((stroke, sent + hold));
         }
         if i + 1 == count {
