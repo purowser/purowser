@@ -1700,16 +1700,55 @@ fn prefer_language(lang: &str) {
     }
 }
 
-/// Coming back to the app (its Dock icon, the app switcher), a page in full screen is where the user is taken, as in
-/// Safari. WebKit's full-screen window can be key but never main (its own choice), so the window the system brings
-/// back on activation is the browser window behind it, which only shows WebKit's "click to exit full screen" there.
-/// So when the app turns active with a full-screen window up that isn't key, it is made key and brought forward
-/// (taking the user to its Space); not when the user clicked another of the app's windows to come back, which is
-/// theirs to pick. Not in a run nobody watches (`unseen`).
+thread_local! {
+    /// WebKit's full-screen window, when it had the keyboard as the app stopped being the active one (its window
+    /// number; 0: none).
+    static FULL_SCREEN_AT_LEAVE: std::cell::Cell<isize> = const { std::cell::Cell::new(0) };
+}
+
+/// Whether `w` is WebKit's full-screen window (KVO may have subclassed it), not one of AppKit's own full-screen
+/// windows (the browser window in the system's full screen has some).
+fn is_webkit_full_screen(w: &objc2_app_kit::NSWindow) -> bool {
+    w.class()
+        .name()
+        .to_string_lossy()
+        .ends_with("WebCoreFullScreenWindow")
+}
+
+/// Coming back to the app (its Dock icon, the app switcher), the page the user left in full screen is where they are
+/// taken, as in Safari. WebKit's full-screen window can be key but never main (its own choice), so the window the
+/// system brings back on activation is the browser window behind it, which only shows WebKit's "click to exit full
+/// screen" there. So when the app turns active again, a full-screen window that had the keyboard as the user left
+/// is made key and brought forward (taking them to its Space). Only that one: a page they had left for another of
+/// the app's windows, or one that went full screen while they were away (an agent's), stays where it is; and not
+/// when they clicked one of the app's windows to come back, which is theirs to pick. Not in a run nobody watches
+/// (`unseen`).
 fn full_screen_comes_back(mtm: MainThreadMarker) {
     if crate::unseen::on() {
         return;
     }
+    let leaving = block2::RcBlock::new(
+        move |_: std::ptr::NonNull<objc2_foundation::NSNotification>| {
+            let app = NSApplication::sharedApplication(mtm);
+            let full = app
+                .keyWindow()
+                .filter(|w| is_webkit_full_screen(w))
+                .map_or(0, |w| w.windowNumber());
+            FULL_SCREEN_AT_LEAVE.with(|f| f.set(full));
+        },
+    );
+    let left = unsafe {
+        objc2_foundation::NSNotificationCenter::defaultCenter()
+            .addObserverForName_object_queue_usingBlock(
+                Some(&NSString::from_str(
+                    "NSApplicationWillResignActiveNotification",
+                )),
+                None,
+                None,
+                &leaving,
+            )
+    };
+    std::mem::forget(left);
     let block = block2::RcBlock::new(
         move |_: std::ptr::NonNull<objc2_foundation::NSNotification>| {
             // What brought the app forward is the event being handled now; the windows are looked at on the next turn.
@@ -1721,21 +1760,15 @@ fn full_screen_comes_back(mtm: MainThreadMarker) {
                         | objc2_app_kit::NSEventType::RightMouseDown
                 ) && e.windowNumber() > 0
             });
-            if clicked {
+            let left = FULL_SCREEN_AT_LEAVE.with(|f| f.replace(0));
+            if clicked || left == 0 {
                 return;
             }
             crate::window::defer(move || {
                 let app = NSApplication::sharedApplication(mtm);
-                // WebKit's window only (KVO may have subclassed it), not AppKit's own full-screen windows (the
-                // browser window in the system's full screen has some).
-                let full = app.windows().iter().find(|w| {
-                    w.isVisible()
-                        && w.class()
-                            .name()
-                            .to_string_lossy()
-                            .ends_with("WebCoreFullScreenWindow")
-                });
-                if let Some(full) = full
+                if let Some(full) = app.windowWithWindowNumber(left)
+                    && is_webkit_full_screen(&full)
+                    && full.isVisible()
                     && !full.isKeyWindow()
                 {
                     full.makeKeyAndOrderFront(None);
