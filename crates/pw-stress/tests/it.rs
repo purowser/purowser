@@ -10966,8 +10966,9 @@ fn it278_fill_form() {
     let took = t.elapsed();
     assert!(r["settled_ms"].as_u64().is_some(), "{r}");
     // One settle: two typed fields, two picks and a click one by one wait 0.6 + 0.6 + 1.5 + 1.5 + 1.5 s for a
-    // reaction at least; the city's 300 ms wait comes on top here.
-    assert!(took < Duration::from_millis(4000), "{took:?}");
+    // reaction at least, on top of the typing (about 2 s of keys at the default pace, the same either way); the
+    // city's 300 ms wait comes on top here. Filled as one it takes about 4 s on a debug build.
+    assert!(took < Duration::from_millis(5000), "{took:?}");
     let tree = a.ok("tree.view", json!({"page": p}));
     assert_eq!(
         node(&tree, "textbox", "Full name")["value"],
