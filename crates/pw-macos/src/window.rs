@@ -1571,10 +1571,12 @@ impl BrowserWindow {
 
     fn open_search(&mut self, query: &str) {
         // Test builds can point it at a fixture (`PUROWSER_TEST_SEARCH`, with `{query}`).
-        let template = std::env::var("PUROWSER_TEST_SEARCH")
-            .ok()
-            .filter(|_| cfg!(feature = "test-hooks"))
-            .unwrap_or_else(|| input::DEFAULT_SEARCH.to_string());
+        let fixture = if cfg!(feature = "test-hooks") {
+            std::env::var("PUROWSER_TEST_SEARCH").ok()
+        } else {
+            None
+        };
+        let template = fixture.unwrap_or_else(|| input::DEFAULT_SEARCH.to_string());
         let url = template.replace("{query}", &input::percent_encode(query));
         let from = self.model.active();
         let new = self.open_tab(Owner::Human, Some(&url), true);

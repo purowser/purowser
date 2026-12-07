@@ -1078,9 +1078,9 @@ pub fn background_mode() -> bool {
 /// control is always on. `--headless` or `PUROWSER_HEADLESS=1`.
 /// Whether anyone can answer an agent's question in the window's bar. Not in a headless host (its window is
 /// invisible), nor when automation started the browser without dialogs (`PUROWSER_NO_DIALOGS`): no one watches
-/// it. The test harness answers the bar itself and says so with `PUROWSER_TEST_ANSWERS=1`.
+/// it. The test harness answers the bar itself and says so with `PUROWSER_TEST_ANSWERS=1` (test builds).
 pub fn can_ask_user() -> bool {
-    std::env::var("PUROWSER_TEST_ANSWERS").is_ok_and(|v| v == "1")
+    (cfg!(feature = "test-hooks") && std::env::var("PUROWSER_TEST_ANSWERS").is_ok_and(|v| v == "1"))
         || (!headless() && std::env::var_os("PUROWSER_NO_DIALOGS").is_none())
 }
 

@@ -73,7 +73,7 @@ fn lookup(profile: &Path) -> Option<Vec<u8>> {
 ///   browser takes the item over at its next launch.
 /// - Tests never look at the real Keychain: their profiles start with a new key.
 fn legacy() -> Legacy {
-    if std::env::var_os("PUROWSER_TEST_KEYS").is_some() {
+    if cfg!(feature = "test-hooks") && std::env::var_os("PUROWSER_TEST_KEYS").is_some() {
         return Legacy::NotFound;
     }
     let Some(bundle) = objc2_foundation::NSBundle::mainBundle().bundleIdentifier() else {
