@@ -24282,6 +24282,40 @@ fn it405_requests_are_listed_before_their_bodies() {
     app.quit();
 }
 
+/// IT-409: an HTML5 drag at the `instant` pace takes, every time: the release waits until the page has answered the
+/// drag over its drop target (at once, its last answer was the one from where the drag set off, or none).
+#[test]
+#[ignore]
+fn it409_an_instant_drag_drops() {
+    use serde_json::json;
+    let fx = Fixtures::start();
+    let mut app = App::launch(&["--control", &fx.url("/page?title=Human")]);
+    app.wait(None, "finished", 0);
+    let mut a = Agent::connect(app.profile());
+    a.ok(
+        "hello",
+        json!({"protocol": "0.1", "token": "drag", "pace": "instant"}),
+    );
+    let p = a.ok("page.open", json!({"url": fx.url("/board")}))["page"].clone();
+    let mut missed = vec![];
+    for i in 0..6 {
+        let tree = a.ok("tree.view", json!({"page": p}));
+        let to = if i % 2 == 0 { "Shortlist" } else { "Applied" };
+        let target = node(&tree, "region", to)["ref"].clone();
+        let ken = node(&tree, "generic", "Ken Ito")["ref"].clone();
+        a.ok(
+            "act.drag",
+            json!({"page": p, "target": {"ref": ken}, "to": {"ref": target}}),
+        );
+        let tree = a.ok("tree.view", json!({"page": p}));
+        if node(&tree, "generic", "Ken Ito")["within"] != target {
+            missed.push(i);
+        }
+    }
+    assert!(missed.is_empty(), "drags that didn't take: {missed:?}");
+    app.quit();
+}
+
 /// IT-408 (D-45): a counter's button pressed again within a second: the number it changes is the press's reaction,
 /// not a node that keeps changing, so the answer comes once the page is quiet after it (as for the first press), not
 /// after the whole wait for a first sign. A clock that ticks by itself stays no reaction: a press that changes nothing

@@ -10434,6 +10434,10 @@ fn act_drag(agent: &AgentId, p: m::ActDragParams) -> Rpc<m::ActionResult> {
     )
 }
 
+/// The least and the most a drag's release waits on its target for the page to answer that it takes the drop.
+const DROP_ANSWER_MIN: Duration = Duration::from_millis(20);
+const DROP_ANSWER_MAX: Duration = Duration::from_millis(400);
+
 /// An HTML5 drag (a draggable element, a link, a picture, selected text) as a hand makes it: a press, a moment's
 /// hold, the way to the drop with the button held, a release. The drag the page
 /// starts is run by the browser instead of the system (`native_drag`): the page gets a person's drag events and no
@@ -10504,6 +10508,19 @@ fn html5_drag(
         if started {
             // The drag knows where the hand is now, however late it started.
             pointer_step(agent, page, to.0, to.1, Step::Drag)?;
+            // The release waits for the page's answer about the drag over its target: WebKit says what a drop would
+            // do from the page's last answer, and a release right on arrival (no pause at the instant pace) came
+            // before any, so the drop didn't take. A hand rests that long anyway; a page that takes no drop there
+            // never answers yes, and is let go of after a while.
+            let arrived = Instant::now();
+            loop {
+                let s = state(agent, page)?;
+                let waited = arrived.elapsed();
+                if s.over || (s.accepts && waited >= DROP_ANSWER_MIN) || waited >= DROP_ANSWER_MAX {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
         }
         std::thread::sleep(crate::pointer::between(pace.hold) + crate::pointer::between(pace.aim));
         pointer_step(agent, page, to.0, to.1, Step::Up(1))?;

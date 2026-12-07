@@ -184,6 +184,8 @@ pub enum Handover {
 #[derive(Debug, Clone, Copy, Default)]
 pub struct State {
     pub started: bool,
+    /// The pointer has got where it was going, and the page's last answer about the drag there would take a drop.
+    pub accepts: bool,
     /// Over for the page: ended with no drop, or its drop handled, and the release handed on.
     pub over: bool,
     pub dropped: bool,
@@ -246,6 +248,8 @@ pub fn state(view: &NSView) -> Option<State> {
     SESSIONS.with(|s| {
         s.borrow().get(&key(view)).map(|x| State {
             started: x.started,
+            accepts: x.moves.is_empty()
+                && x.running.as_ref().is_some_and(|r| r.entered && r.op != 0),
             over: x.refused
                 || (x.delivered
                     && (matches!(x.ended, Some(0)) || (x.ended.is_some() && x.handled))),
