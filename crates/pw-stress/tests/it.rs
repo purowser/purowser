@@ -24282,6 +24282,55 @@ fn it405_requests_are_listed_before_their_bodies() {
     app.quit();
 }
 
+/// IT-408 (D-45): a counter's button pressed again within a second: the number it changes is the press's reaction,
+/// not a node that keeps changing, so the answer comes once the page is quiet after it (as for the first press), not
+/// after the whole wait for a first sign. A clock that ticks by itself stays no reaction: a press that changes nothing
+/// beside it waits the whole wait.
+#[test]
+#[ignore]
+fn it408_a_counter_pressed_again_answers_as_quickly() {
+    use serde_json::json;
+    let fx = Fixtures::start();
+    let mut app = App::launch(&["--control", &fx.url("/page?title=Human")]);
+    app.wait(None, "finished", 0);
+    let mut a = Agent::connect(app.profile());
+    a.ok(
+        "hello",
+        json!({"protocol": "0.1", "token": "stepper", "pace": "instant"}),
+    );
+    let p = a.ok("page.open", json!({"url": fx.url("/stepper")}))["page"].clone();
+    // The clock has ticked by itself for a while: a press that changes nothing beside it waits the whole wait (first,
+    // before the site has earned a shorter one).
+    std::thread::sleep(Duration::from_secs(2));
+    let still = a.ok(
+        "act.click",
+        json!({"page": p, "target": {"selector": "#still"}}),
+    );
+    assert!(
+        still["settled_ms"].as_u64().unwrap() >= 580,
+        "the clock was taken for a reaction: {still}"
+    );
+    let mut times = vec![];
+    for _ in 0..4 {
+        let r = a.ok(
+            "act.click",
+            json!({"page": p, "target": {"selector": "#plus"}}),
+        );
+        times.push(r["settled_ms"].as_u64().unwrap());
+        std::thread::sleep(Duration::from_millis(150));
+    }
+    let n = app.call(Command::Eval {
+        tab: Some(page_tab(&p)),
+        js: "document.getElementById('n').textContent".into(),
+    });
+    assert_eq!(n, json!("4"));
+    assert!(
+        times[1..].iter().all(|t| *t < 540),
+        "presses after the first waited the whole first-sign wait: {times:?}"
+    );
+    app.quit();
+}
+
 /// IT-407: typed text goes as a person on this Mac types it: each character as the key, and the Shift and Option,
 /// that type it on the keyboard layout the Mac has (on a Turkish Q keyboard "." is the key a US one has "/" on, and
 /// "@" is Option+Q). Holds on any layout: what the page heard is set beside what the layout says.

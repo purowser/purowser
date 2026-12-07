@@ -1982,17 +1982,24 @@ if (!globalThis.__pw) {
     // From the document's first moment when an agent's tab tracked it (`activity_start.js`), else from now.
     const e = globalThis.__pwEarly;
     const t = performance.now();
-    activity = { dom: e ? e.dom : t, net: e ? e.net : t, data: e ? e.data : t, count: 0, raw: 0, last: new WeakMap() };
+    // `markAt`: when the last action began (`activityMark`); `lookAt`: the last look while one settles. `wild`: nodes
+    // that kept changing with no action on its way (a clock, a ticker): those are the hot ones. A node whose changes
+    // come only after presses (a counter's number pressed twice in a second) is no clock: its change is a reaction.
+    activity = { dom: e ? e.dom : t, net: e ? e.net : t, data: e ? e.data : t, count: 0, raw: 0, last: new WeakMap(),
+      markAt: -Infinity, lookAt: -Infinity, wild: new WeakSet() };
     activityObserver = new MutationObserver((ms) => {
       const now = performance.now();
       activity.raw++;
       let counted = false;
+      const settling = now - activity.lookAt < 300;
       for (const m of ms) {
         const node = changedNode(m);
         if (!node) continue;
         const prev = activity.last.get(node);
         activity.last.set(node, now);
-        if (prev === undefined || now - prev > HOT_WINDOW) counted = true;
+        if (!settling && prev !== undefined && now - prev <= 2 * HOT_WINDOW) activity.wild.add(node);
+        const afterAnEarlierAction = prev !== undefined && prev < activity.markAt && !activity.wild.has(node);
+        if (prev === undefined || now - prev > HOT_WINDOW || afterAnEarlierAction) counted = true;
       }
       if (counted) {
         activity.dom = now;
@@ -2077,6 +2084,7 @@ if (!globalThis.__pw) {
   // Right before an action: starts the tracker if needed and returns the baseline count.
   const activityMark = () => {
     startActivity();
+    activity.markAt = performance.now();
     markContent();
     return { count: activity.count, raw: activity.raw, doc: DOC };
   };
@@ -2086,6 +2094,7 @@ if (!globalThis.__pw) {
   const activitySince = (opts) => {
     startActivity();
     const now = performance.now();
+    activity.lookAt = now;
     const since = { dom: Math.round(now - activity.dom), net: Math.round(now - activity.net), count: activity.count,
       raw: activity.raw, doc: DOC };
     if (opts && opts.state) since.state = token();

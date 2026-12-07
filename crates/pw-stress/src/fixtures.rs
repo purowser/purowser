@@ -1051,6 +1051,16 @@ fn serve(stream: TcpStream, log: &Mutex<Vec<String>>, net: &Mutex<Vec<String>>) 
                    <button id=asks onclick="setTimeout(() => fetch('/slow?ms=400').then(() => { const p = document.createElement('p'); p.textContent = 'answered'; document.body.append(p) }), 300)">Asks</button>"#,
             ),
         ),
+        // A counter pressed again and again, beside a clock that ticks every half second (IT-408).
+        "/stepper" => (
+            200,
+            page(
+                "Stepper",
+                r#"<p>Count: <span id=n>0</span> <button id=plus onclick="n.textContent = +n.textContent + 1">+</button>
+                   <button id=still>Nothing</button></p><p>Time: <span id=clock></span></p>
+                   <script>setInterval(() => { clock.textContent = Date.now(); }, 500);</script>"#,
+            ),
+        ),
         // Which keys a page hears for typed text: each key down's key, code, Shift and Option (IT-407).
         "/layout" => (
             200,

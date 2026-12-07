@@ -72,3 +72,10 @@ more; the slowest reaction with nothing before it was 333 ms. Learning from one 
 slowest plus 150 or 250 ms, one and a half times plus 100), changed nothing on these runs. IT-406 holds it, a
 request set off 300 ms after the press included.
 
+## Refined: a press repeated within a second (2026-12-07)
+A node that changes twice within a second is "hot" (a clock, a ticker) and its changes are no sign. A counter's
+number pressed twice within a second was hot too, so the second press waited the whole 0.6 s instead of being
+answered once the page was quiet after its change. A node is now hot only if it changed by itself: twice within two
+seconds while no action was settling. A node whose changes come only after presses counts again when the next press
+changes it; a clock stays hot. IT-408.
+
