@@ -24284,7 +24284,7 @@ fn it405_requests_are_listed_before_their_bodies() {
 
 /// IT-406 (D-45): a site whose presses are answered quickly earns a shorter wait for a first sign: after three quick
 /// reactions, a press that changes nothing is answered sooner. A late reaction after such an answer sends the site
-/// back to the full wait.
+/// back to the full wait. A request the press sets off after the shorter wait is still waited for.
 #[test]
 #[ignore]
 fn it406_a_quick_site_earns_a_shorter_wait() {
@@ -24324,6 +24324,17 @@ fn it406_a_quick_site_earns_a_shorter_wait() {
     assert!(
         back >= 580,
         "back to the full wait after a late reaction: {back} ms"
+    );
+    // Earned again: a request the press sets off 300 ms after it (past the shorter wait) is still the press's, and
+    // what its answer brings (at about 700 ms) is in the answer.
+    for _ in 0..3 {
+        press(&mut a, "#now");
+    }
+    assert!(press(&mut a, "#never") < 450, "earned again");
+    let asked = press(&mut a, "#asks");
+    assert!(
+        asked >= 900,
+        "the press's request, set off after the shorter wait, wasn't waited for: {asked} ms"
     );
     app.quit();
 }

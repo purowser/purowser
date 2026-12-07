@@ -1039,14 +1039,16 @@ fn serve(stream: TcpStream, log: &Mutex<Vec<String>>, net: &Mutex<Vec<String>>) 
                 ),
             ),
         ),
-        // A page that answers a press at once, one that never does, and one that answers late (IT-406).
+        // A page that answers a press at once, one that never does, one that answers late, and one that asks its
+        // server a moment after the press and shows the answer (IT-406).
         "/answers" => (
             200,
             page(
                 "Answers",
                 r#"<button id=now onclick="const p = document.createElement('p'); p.textContent = 'now ' + Date.now(); document.body.append(p)">Now</button>
                    <button id=never>Never</button>
-                   <button id=late onclick="setTimeout(() => { const p = document.createElement('p'); p.textContent = 'late'; document.body.append(p) }, 450)">Late</button>"#,
+                   <button id=late onclick="setTimeout(() => { const p = document.createElement('p'); p.textContent = 'late'; document.body.append(p) }, 450)">Late</button>
+                   <button id=asks onclick="setTimeout(() => fetch('/slow?ms=400').then(() => { const p = document.createElement('p'); p.textContent = 'answered'; document.body.append(p) }), 300)">Asks</button>"#,
             ),
         ),
         // Keys as a page hears them: a text field that logs each key's down and up, and a code's four boxes that move

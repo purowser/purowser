@@ -4123,6 +4123,7 @@ fn page_navigate(agent: &AgentId, p: m::PageNavigateParams) -> Rpc<m::NavResult>
         crate::window::agent_blur(live_page(&a, &pg)?.0.webview());
         Ok(())
     })?;
+    forget_shortened(&p.page);
     load_url(agent, &p.page, &url)?;
     let readiness = settle_load(agent, &p.page, &url)?;
     let info = page_info(agent, &p.page)?;
@@ -4292,6 +4293,7 @@ fn ask_user(
 
 fn history_nav(agent: &AgentId, page: &PageId, step: &'static str) -> Rpc<m::NavResult> {
     not_taken_over(agent, page)?;
+    forget_shortened(page);
     // A stuck page never reloads (its process doesn't answer): asked first, and restarted if it doesn't.
     if step == "reload"
         && isolated_for(agent, page, "return 1".into(), RELOAD_PING)
@@ -6579,8 +6581,11 @@ struct Learned {
 
 static LEARNED: std::sync::LazyLock<Mutex<HashMap<String, Learned>>> =
     std::sync::LazyLock::new(Default::default);
-/// Per page: the last press answered "nothing changed" by a shorter wait (its site, its page's change count then).
-static SHORTENED: std::sync::LazyLock<Mutex<HashMap<PageId, (String, u64)>>> =
+/// A press answered "nothing changed" by a shorter wait: its site, and its page's change count and document then.
+type Shortened = (String, u64, u64);
+
+/// Per page: its last press answered "nothing changed" by a shorter wait.
+static SHORTENED: std::sync::LazyLock<Mutex<HashMap<PageId, Shortened>>> =
     std::sync::LazyLock::new(Default::default);
 const LEARNED_AFTER: usize = 3;
 const LEARNED_FLOOR: Duration = Duration::from_millis(250);
@@ -6618,20 +6623,29 @@ fn learn_sign(site: &str, ms: u64) {
 }
 
 /// Before the next action on `page`: a page that changed since a press was answered "nothing changed" by a shorter
-/// wait sends its site back to the full wait.
-fn check_shortened(page: &PageId, raw_now: u64) {
+/// wait (or went to another document by itself) sends its site back to the full wait.
+fn check_shortened(page: &PageId, raw_now: u64, doc_now: u64) {
     let last = SHORTENED
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .remove(page);
-    if let Some((site, raw_then)) = last
-        && raw_now > raw_then
+    if let Some((site, raw_then, doc_then)) = last
+        && (doc_now != doc_then || raw_now > raw_then)
     {
         LEARNED
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .remove(&site);
     }
+}
+
+/// The agent takes `page` elsewhere itself (an address, back, forward, reload): its new document isn't the page
+/// changing after a "nothing changed".
+fn forget_shortened(page: &PageId) {
+    SHORTENED
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .remove(page);
 }
 
 /// Waits for the page to settle; returns what changed, how long it took, and the page's state token as the loop
@@ -6647,7 +6661,7 @@ fn settle(
     // A page that changed since the last press was answered "nothing changed" by a shorter wait: its site waits in
     // full again (the baseline is taken before this action's input).
     if mark.doc != 0 {
-        check_shortened(page, mark.raw);
+        check_shortened(page, mark.raw, mark.doc);
     }
     let full = b.grace.wait();
     let learnable = b.grace == FirstSign::Press && grace_override().is_none();
@@ -6672,6 +6686,7 @@ fn settle(
     let mut held_at: Option<Instant> = None;
     let mut reacted = false;
     let mut last_raw = mark.raw;
+    let mut last_doc = mark.doc;
     let mut quiet_since: Option<Instant> = None;
     let mut state = None;
     // Whether the document changed since the mark: else nothing new can show, and that isn't asked.
@@ -6741,12 +6756,20 @@ fn settle(
                     } else {
                         s.dom <= since_input
                     };
-                if reacted && !was && learnable {
-                    // When the first sign came: the page changed `dom` ms ago (a new document: now).
-                    let at = if s.doc != mark.doc { 0 } else { s.dom };
-                    learn_sign(&site, since_input.saturating_sub(30).saturating_sub(at));
+                // What a site's scripts take to react, learned from reactions with nothing before them: a load or a
+                // request of the press's holds the wait whatever its length, so the time those take (the network's)
+                // isn't the site's.
+                if reacted
+                    && !was
+                    && learnable
+                    && held_at.is_none()
+                    && !loading
+                    && s.doc == mark.doc
+                {
+                    learn_sign(&site, since_input.saturating_sub(30).saturating_sub(s.dom));
                 }
                 last_raw = s.raw;
+                last_doc = s.doc;
             }
             match since {
                 // Nothing has reacted yet: give the page its grace period before calling it quiet. A new document
@@ -6795,7 +6818,7 @@ fn settle(
         if shortened.len() >= 256 {
             shortened.clear();
         }
-        shortened.insert(page.clone(), (site.clone(), last_raw));
+        shortened.insert(page.clone(), (site.clone(), last_raw, last_doc));
     }
     // What the action made the page show (images, lines in live regions), against the mark taken before it.
     #[derive(serde::Deserialize, Default)]
