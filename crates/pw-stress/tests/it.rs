@@ -24282,6 +24282,52 @@ fn it405_requests_are_listed_before_their_bodies() {
     app.quit();
 }
 
+/// IT-406 (D-45): a site whose presses are answered quickly earns a shorter wait for a first sign: after three quick
+/// reactions, a press that changes nothing is answered sooner. A late reaction after such an answer sends the site
+/// back to the full wait.
+#[test]
+#[ignore]
+fn it406_a_quick_site_earns_a_shorter_wait() {
+    use serde_json::json;
+    let fx = Fixtures::start();
+    let mut app = App::launch(&["--control", &fx.url("/page?title=Human")]);
+    app.wait(None, "finished", 0);
+    let mut a = Agent::connect(app.profile());
+    a.ok(
+        "hello",
+        json!({"protocol": "0.1", "token": "learn", "pace": "instant"}),
+    );
+    let p = a.ok("page.open", json!({"url": fx.url("/answers")}))["page"].clone();
+    let press = |a: &mut Agent, id: &str| -> u64 {
+        let r = a.ok("act.click", json!({"page": p, "target": {"selector": id}}));
+        // Presses more than a second apart: a node changed twice within a second counts as one that keeps changing.
+        std::thread::sleep(Duration::from_millis(1100));
+        r["settled_ms"].as_u64().unwrap()
+    };
+    let full = press(&mut a, "#never");
+    assert!(
+        full >= 580,
+        "the full wait before anything is learned: {full}"
+    );
+    for _ in 0..3 {
+        press(&mut a, "#now");
+    }
+    let earned = press(&mut a, "#never");
+    assert!(
+        earned < 450,
+        "a press that changes nothing, on a quick site: {earned} ms"
+    );
+    // A late reaction (450 ms after the press) is past the shorter wait: answered as nothing yet, and the page
+    // changing after that sends the site back to the full wait.
+    press(&mut a, "#late");
+    let back = press(&mut a, "#never");
+    assert!(
+        back >= 580,
+        "back to the full wait after a late reaction: {back} ms"
+    );
+    app.quit();
+}
+
 /// IT-401 (D-47): a page on this Mac's own address (a local development server; `127.0.0.1`, `localhost`, `[::1]`):
 /// the engine goes there past the proxy, so its requests are read from inside the browser once the page is watched, as a tunnelled site's are.
 #[test]

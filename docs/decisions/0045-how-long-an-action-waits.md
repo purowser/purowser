@@ -48,3 +48,24 @@ socket to their server):
 - IT-221 holds the waits (a click that changes nothing, answers by request, from another site and by timer, one
   that takes too long);
   IT-392 the press on a target that moved.
+
+## Refined: a quick site earns a shorter wait (2026-12-07)
+A press that changes nothing waits the whole 0.6 s; three in ten presses do. On sites whose reactions come quickly
+that is mostly waste, and a site's reactions take about as long each time (they are its own scripts). So once a
+press on a site (its scheme, host and port) has been answered by a reaction three times, the first-sign wait there is
+twice the slowest of its last twenty first signs, 250 ms at least and 0.6 s at most. Typing keeps its own wait (too
+few typings were measured to change it). A press answered "nothing changed" by such a shorter wait, whose page has
+changed by the next action (a reaction later than the wait, or something that keeps changing), sends the site back
+to the full wait until it earns a shorter one again.
+
+Quiet still counts from the input, so a press that changes nothing is answered after 0.4 s at the earliest: a site
+that has earned the shorter wait saves about 0.2 s on each such press, nothing on the others. A load, or a request
+the press sets off within the full 0.6 s, holds the wait as before (the shorter wait doesn't narrow which requests
+are the press's), so only a reaction with neither before it can be cut off.
+
+Scored on 140 recorded clicks on public pages (the product's own reaction flag, loads and requests in flight
+modelled): no reaction missed. Those runs visit each site for about six clicks, and most clicks that changed
+nothing came before their site had three reactions: 1 s saved over 75 clicks. An agent that stays on a site gains
+more; the slowest reaction with nothing before it was 333 ms. Learning from one reaction, or other margins (the
+slowest plus 150 or 250 ms, one and a half times plus 100), changed nothing on these runs. IT-406 holds it.
+
