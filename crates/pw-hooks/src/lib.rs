@@ -71,6 +71,11 @@ pub enum Command {
     TestClipboardText {
         set: Option<String>,
     },
+    /// How typed text goes on this Mac's keyboard layout: for each character of `text`, the key code and whether
+    /// Shift and Option are held (`null` where the layout has no key for it).
+    TestTypingKeys {
+        text: String,
+    },
     /// Whether WebKit's Web Inspector is connected to `tab`'s page (never connects it).
     InspectorConnected {
         tab: Option<u64>,

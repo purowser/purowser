@@ -24282,6 +24282,111 @@ fn it405_requests_are_listed_before_their_bodies() {
     app.quit();
 }
 
+/// IT-407: typed text goes as a person on this Mac types it: each character as the key, and the Shift and Option,
+/// that type it on the keyboard layout the Mac has (on a Turkish Q keyboard "." is the key a US one has "/" on, and
+/// "@" is Option+Q). Holds on any layout: what the page heard is set beside what the layout says.
+#[test]
+#[ignore]
+fn it407_typed_text_follows_the_keyboard_layout() {
+    use serde_json::json;
+    // Carbon virtual key codes → the `code` a page reads.
+    const CODES: [&str; 51] = [
+        "KeyA",
+        "KeyS",
+        "KeyD",
+        "KeyF",
+        "KeyH",
+        "KeyG",
+        "KeyZ",
+        "KeyX",
+        "KeyC",
+        "KeyV",
+        "IntlBackslash",
+        "KeyB",
+        "KeyQ",
+        "KeyW",
+        "KeyE",
+        "KeyR",
+        "KeyY",
+        "KeyT",
+        "Digit1",
+        "Digit2",
+        "Digit3",
+        "Digit4",
+        "Digit6",
+        "Digit5",
+        "Equal",
+        "Digit9",
+        "Digit7",
+        "Minus",
+        "Digit8",
+        "Digit0",
+        "BracketRight",
+        "KeyO",
+        "KeyU",
+        "BracketLeft",
+        "KeyI",
+        "KeyP",
+        "Enter",
+        "KeyL",
+        "KeyJ",
+        "Quote",
+        "KeyK",
+        "Semicolon",
+        "Backslash",
+        "Comma",
+        "Slash",
+        "KeyN",
+        "KeyM",
+        "Period",
+        "Tab",
+        "Space",
+        "Backquote",
+    ];
+    let fx = Fixtures::start();
+    let mut app = App::launch(&["--control", &fx.url("/page?title=Human")]);
+    app.wait(None, "finished", 0);
+    let mut a = Agent::connect(app.profile());
+    a.ok(
+        "hello",
+        json!({"protocol": "0.1", "token": "layout", "pace": "instant"}),
+    );
+    let p = a.ok("page.open", json!({"url": fx.url("/layout")}))["page"].clone();
+    let text = "Alex.Doe@example.com i-x'2";
+    a.ok(
+        "act.type",
+        json!({"page": p, "target": {"selector": "#t"}, "text": text}),
+    );
+    let value = app.call(Command::Eval {
+        tab: Some(page_tab(&p)),
+        js: "document.getElementById('t').value".into(),
+    });
+    assert_eq!(value, json!(text));
+    let downs = app.call(Command::Eval {
+        tab: Some(page_tab(&p)),
+        js: "JSON.stringify(__downs.filter((d) => !['Shift', 'Alt', 'Meta', 'Control'].includes(d[0])))"
+            .into(),
+    });
+    let downs: Vec<(String, String, bool, bool)> =
+        serde_json::from_str(downs.as_str().unwrap()).unwrap();
+    let keys = app.call(Command::TestTypingKeys { text: text.into() });
+    let keys = keys.as_array().unwrap();
+    assert_eq!(downs.len(), text.chars().count(), "{downs:?}");
+    for ((c, down), want) in text.chars().zip(&downs).zip(keys) {
+        assert_eq!(down.0, c.to_string(), "{downs:?}");
+        if want.is_null() {
+            continue; // no key for it on this layout: typed as before
+        }
+        let code = CODES[want["code"].as_u64().unwrap() as usize];
+        assert_eq!(
+            (down.1.as_str(), down.2, down.3),
+            (code, want["shift"] == true, want["option"] == true),
+            "{c:?}: the page heard {down:?}, the layout types it with {want}"
+        );
+    }
+    app.quit();
+}
+
 /// IT-406 (D-45): a site whose presses are answered quickly earns a shorter wait for a first sign: after three quick
 /// reactions, a press that changes nothing is answered sooner. A late reaction after such an answer sends the site
 /// back to the full wait. A request the press sets off after the shorter wait is still waited for.

@@ -1051,6 +1051,15 @@ fn serve(stream: TcpStream, log: &Mutex<Vec<String>>, net: &Mutex<Vec<String>>) 
                    <button id=asks onclick="setTimeout(() => fetch('/slow?ms=400').then(() => { const p = document.createElement('p'); p.textContent = 'answered'; document.body.append(p) }), 300)">Asks</button>"#,
             ),
         ),
+        // Which keys a page hears for typed text: each key down's key, code, Shift and Option (IT-407).
+        "/layout" => (
+            200,
+            page(
+                "Layout",
+                r#"<input id=t aria-label=Text>
+                   <script>window.__downs = []; document.getElementById('t').addEventListener('keydown', (e) => __downs.push([e.key, e.code, e.shiftKey, e.altKey]));</script>"#,
+            ),
+        ),
         // Keys as a page hears them: a text field that logs each key's down and up, and a code's four boxes that move
         // on as a key comes up (IT-404).
         "/rollover" => (

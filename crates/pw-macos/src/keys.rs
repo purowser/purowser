@@ -142,8 +142,29 @@ fn char_key(c: char) -> Option<Key> {
     })
 }
 
-/// Strokes for typing `text`: key events for US-layout ASCII, `insertText:` runs for everything else.
-pub fn strokes_for_text(text: &str) -> Vec<Stroke> {
+/// A character as a person on this Mac types it: the layout's own key, with Shift and Option as it needs them.
+fn layout_key(c: char, layout: &crate::keyboard::TypingMap) -> Option<Key> {
+    let k = layout.get(&c)?;
+    let mut flags = NSEventModifierFlags::empty();
+    if k.shift {
+        flags |= NSEventModifierFlags::Shift;
+    }
+    if k.option {
+        flags |= NSEventModifierFlags::Option;
+    }
+    Some(Key {
+        code: k.code,
+        chars: c.to_string(),
+        base: k.base.to_string(),
+        flags,
+    })
+}
+
+/// Strokes for typing `text` through the keyboard layout this Mac has (`keyboard::typing_map`): each character goes
+/// as the key that types it there, so a page that reads `code` sees the layout a person here types with. A character
+/// the layout doesn't type with one key (or with no layout given) goes as US-layout ASCII, and anything else through
+/// `insertText:` runs.
+pub fn strokes_for_text_on(text: &str, layout: Option<&crate::keyboard::TypingMap>) -> Vec<Stroke> {
     let mut out = Vec::new();
     for c in text.chars() {
         let key = match c {
@@ -159,7 +180,9 @@ pub fn strokes_for_text(text: &str) -> Vec<Stroke> {
                 base: ch.into(),
                 flags: NSEventModifierFlags::empty(),
             }),
-            c => char_key(c),
+            c => layout
+                .and_then(|l| layout_key(c, l))
+                .or_else(|| char_key(c)),
         };
         match (key, out.last_mut()) {
             (Some(k), _) => out.push(Stroke::Key(k)),
@@ -360,7 +383,7 @@ mod tests {
 
     #[test]
     fn text_splits_into_keys_and_insert_runs() {
-        let s = strokes_for_text("Hi é✓!");
+        let s = strokes_for_text_on("Hi é✓!", None);
         assert_eq!(s.len(), 5);
         assert!(
             matches!(&s[0], Stroke::Key(k) if k.chars == "H" && k.base == "h" && k.flags == NSEventModifierFlags::Shift)
@@ -368,6 +391,43 @@ mod tests {
         assert!(matches!(&s[2], Stroke::Key(k) if k.code == 49));
         assert_eq!(s[3], Stroke::Insert("é✓".into()));
         assert!(matches!(&s[4], Stroke::Key(k) if k.base == "1" && k.code == 18));
+    }
+
+    #[test]
+    fn typed_text_follows_the_layout_where_it_types_a_character() {
+        use crate::keyboard::{TypedKey, TypingMap};
+        let layout: TypingMap = [
+            (
+                '@',
+                TypedKey {
+                    code: 12,
+                    shift: false,
+                    option: true,
+                    base: 'q',
+                },
+            ),
+            (
+                'i',
+                TypedKey {
+                    code: 39,
+                    shift: false,
+                    option: false,
+                    base: 'i',
+                },
+            ),
+        ]
+        .into_iter()
+        .collect();
+        let s = strokes_for_text_on("i@x✓", Some(&layout));
+        assert!(
+            matches!(&s[0], Stroke::Key(k) if k.code == 39 && k.chars == "i" && k.flags.is_empty())
+        );
+        assert!(
+            matches!(&s[1], Stroke::Key(k) if k.code == 12 && k.chars == "@" && k.base == "q" && k.flags == NSEventModifierFlags::Option)
+        );
+        // Not in the layout: as before (the US key, or inserted).
+        assert!(matches!(&s[2], Stroke::Key(k) if k.code == 7));
+        assert_eq!(s[3], Stroke::Insert("✓".into()));
     }
 
     #[test]

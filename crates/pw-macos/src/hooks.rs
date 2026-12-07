@@ -250,6 +250,18 @@ fn handle(command: Command) -> Reply {
         Command::TestClipboardText { set } => {
             on_main(move |_| Ok(Value::String(crate::clipboard::test_text(set.as_deref()))))
         }
+        Command::TestTypingKeys { text } => on_main(move |_| {
+            let map = crate::keyboard::typing_map().unwrap_or_default();
+            Ok(Value::Array(
+                text.chars()
+                    .map(|c| {
+                        map.get(&c).map_or(Value::Null, |k| {
+                            serde_json::json!({ "code": k.code, "shift": k.shift, "option": k.option })
+                        })
+                    })
+                    .collect(),
+            ))
+        }),
         Command::DragPasteboardTypes => on_main(move |_| {
             let pb = objc2_app_kit::NSPasteboard::pasteboardWithName(unsafe {
                 objc2_app_kit::NSPasteboardNameDrag

@@ -11378,13 +11378,7 @@ fn select_by_key(agent: &AgentId, page: &PageId, target: &Target, arg: &Value) -
     if helper::<Filled>(agent, page, "focus", target_json(target)).is_err() {
         return Ok(None);
     }
-    type_strokes(
-        agent,
-        page,
-        None,
-        false,
-        crate::keys::strokes_for_text(&key),
-    )?;
+    type_strokes(agent, page, None, false, text_strokes(&key))?;
     let check = json!({ "target": target_json(target), "index": plan.index });
     let deadline = Instant::now() + Duration::from_millis(300);
     loop {
@@ -11463,7 +11457,7 @@ fn act_fill_form(agent: &AgentId, p: m::ActFillFormParams) -> Rpc<m::ActionResul
     let fill_one = |field: &m::FormField, fill: &Fill| -> Rpc<bool> {
         match fill {
             Fill::Text(t) => {
-                let strokes = crate::keys::strokes_for_text(t);
+                let strokes = text_strokes(t);
                 Ok(type_strokes(agent, &p.page, Some(&field.target), true, strokes)?.1)
             }
             Fill::Select(f) => {
@@ -11535,9 +11529,18 @@ fn act_fill_form(agent: &AgentId, p: m::ActFillFormParams) -> Rpc<m::ActionResul
 
 // ── Keyboard ────────────────────────────────────────────────────────────────────────────────────────────────────
 
+/// Strokes for typed text through the keyboard layout this Mac has now: each character goes as the key a person here
+/// types it with (a page reads which key it was).
+fn text_strokes(text: &str) -> Vec<crate::keys::Stroke> {
+    let layout = on_main(|_| Ok(crate::keyboard::typing_map()))
+        .ok()
+        .flatten();
+    crate::keys::strokes_for_text_on(text, layout.as_ref())
+}
+
 fn act_type(agent: &AgentId, p: m::ActTypeParams) -> Rpc<m::ActionResult> {
     mask_password(field_guard(agent, &p.page, p.target.as_ref())?, &p.text);
-    let strokes = crate::keys::strokes_for_text(&p.text);
+    let strokes = text_strokes(&p.text);
     keyboard(
         agent,
         &p.page,
