@@ -74,12 +74,16 @@ user's screen, keyboard or pointer.**
 - **The pointer** (`pointer.rs`). Each page has one. It travels to a target on a slightly bowed path of moves, the page
   sees it come, and `:hover` applies. It rests there a moment, then presses: a few pixels off the middle of its target,
   another point each time (the exact middle where the place of a press is its meaning: a slider, a picture, a canvas, a
-  field that holds text), holding the button for a moment and reporting it down. A key rests down as long as a
-  person's in Safari (at `quick`, 55 to 115 ms; a person's median was 80 to 100), with its modifier keys going down
-  before and coming up after (a capital letter is Shift, the letter, Shift). At `quick` a key held longer than the
-  way to the next is still down when the next goes down, as under a quick hand (two at most; not the same key twice,
-  a key that does something, a modifier, inserted text, or into a field that takes a few characters, where a code's
-  boxes move on as a key comes up): holds as long as a person's without typing slower. Each typed character is the key
+  field that holds text), holding the button for a moment and reporting it down. Keys come at a typist's rhythm,
+  measured against a person typing in Safari (`typing.rs`): every event of a text is planned before the first goes
+  out. The gaps between keys have a floor and a long tail, and are longer at a word's start, around marks and digits
+  and after a capital, with a pause now and then. Keys are held by kind (a capital longer, a space shorter). About
+  one key in eight is still down as the next goes down, where a hand rolls (a letter into a space or into the next
+  letter, at the shorter gaps), never from a space, a digit or a mark, two at most, and never into a field that takes
+  a few characters, where a code's boxes move on as a key comes up. Shift goes down a moment before its key, after
+  the last key came up, and mostly comes up while that key is still down, so the key comes up as its small letter,
+  as from a keyboard; capitals in a row share one Shift. Option goes down on the other hand's side from its key and
+  comes up after it; a chord's modifiers come up after its key. Each typed character is the key
   that types it on the Mac's own keyboard layout, with the Shift or Option it needs there (on a Turkish Q keyboard
   "i", "." and "@" are other keys than on a US one): a page reading `code` sees the keyboard a person here types on.
   A scroll by a
@@ -113,7 +117,7 @@ user's screen, keyboard or pointer.**
 - **Pace.** `quick` is the default: every part of an action is there and takes a time a practised hand takes, at
   its short end. `person` is a person's pace; `instant` waits for nothing (for runs that measure the
   browser and for sites that are one's own). The cost of the default is known and taken: a click that changes the
-  page is about 140 ms slower than at `instant`, a typed character 99 ms instead of 20. An agent asks for a pace of
+  page is about 140 ms slower than at `instant`, a typed character about 115 to 135 ms instead of 20. An agent asks for a pace of
   its own when it connects (`pace` in `hello`), for all its connections until the last one closes; the others keep
   the browser's (`PUROWSER_PACE`). The browser decides the timing because an agent names an element, not events.
 - **No gesture is made up.** The browser's own calls into a page (to read it, to find an element, to see whether

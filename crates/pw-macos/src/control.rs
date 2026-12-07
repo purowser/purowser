@@ -835,6 +835,9 @@ fn parsed_grace() -> Duration {
 const NAV_TIMEOUT: Duration = Duration::from_secs(30);
 /// Longest wait for the page to report a key / text stroke handled before sending the next anyway.
 const KEY_ACK: Duration = Duration::from_millis(1000);
+/// A key event this late against its plan moves the rest of the plan with it (a stall), rather than the rest coming
+/// bunched up to catch up.
+const KEY_LATE: Duration = Duration::from_millis(15);
 const SETTLE_QUIET: Duration = Duration::from_millis(400);
 const SETTLE_GRACE: Duration = Duration::from_millis(600);
 const SETTLE_GRACE_TYPING: Duration = Duration::from_millis(600);
@@ -11742,45 +11745,34 @@ fn type_strokes(
     }
     let counts = |agent: &AgentId| helper::<Counts>(agent, page, "keyCounts", Value::Null);
     let mut seen = counts(agent)?;
-    // The modifier keys held: one goes down before the key that needs it and comes up after, as under a hand
-    // (`keys::modifier_steps`). Each is waited for, so the page hears the keys in their order.
-    let mut held = objc2_app_kit::NSEventModifierFlags::empty();
-    let modifiers =
-        |agent: &AgentId, held: &mut objc2_app_kit::NSEventModifierFlags, wants| -> Rpc<()> {
-            for (code, after) in crate::keys::modifier_steps(*held, wants) {
-                let before = counts(agent).ok();
-                let (a, pg) = (agent.clone(), page.clone());
-                on_main(move |_| {
-                    let page = live_page(&a, &pg)?;
-                    crate::keys::send_modifier(page.0.webview(), code, after)
-                        .map_err(|e| RpcError::new(ErrorKind::EngineCrashed, e))
-                })?;
-                *held = after;
-                let deadline = Instant::now() + Duration::from_millis(60);
-                while let (Some(b), Ok(now)) = (before, counts(agent)) {
-                    if now.keydown + now.keyup != b.keydown + b.keyup || Instant::now() > deadline {
-                        break;
-                    }
-                    std::thread::sleep(Duration::from_millis(3));
+    // A modifier key goes down or comes up, waited for so the page hears the keys in their order.
+    let modifier =
+        |agent: &AgentId, code: u16, flags: objc2_app_kit::NSEventModifierFlags| -> Rpc<()> {
+            let before = counts(agent).ok();
+            let (a, pg) = (agent.clone(), page.clone());
+            on_main(move |_| {
+                let page = live_page(&a, &pg)?;
+                crate::keys::send_modifier(page.0.webview(), code, flags)
+                    .map_err(|e| RpcError::new(ErrorKind::EngineCrashed, e))
+            })?;
+            let deadline = Instant::now() + Duration::from_millis(60);
+            while let (Some(b), Ok(now)) = (before, counts(agent)) {
+                if now.keydown + now.keyup != b.keydown + b.keyup || Instant::now() > deadline {
+                    break;
                 }
-                let dwell = crate::pointer::pace().key_dwell;
-                std::thread::sleep(crate::pointer::between((dwell.0 / 2, dwell.1 / 2)));
+                std::thread::sleep(Duration::from_millis(3));
             }
             Ok(())
         };
-    // A key held longer than the way to the next stays down while the next goes down (`Pace::rollover`), for keys
-    // that a hand rolls over: plain characters, each a different key, into a field that takes more than a few.
-    let may_overlap = crate::pointer::pace().rollover
-        && helper::<MayOverlap>(agent, page, "keysMayOverlap", Value::Null).is_ok_and(|m| m.may);
+    // Keys roll (the next going down before the last comes up) only into a field that takes more than a few
+    // characters: a code's boxes move on as a key comes up.
     #[derive(serde::Deserialize)]
     struct MayOverlap {
         may: bool,
     }
-    let rolls = |k: &crate::keys::Key| {
-        k.flags.is_empty()
-            && k.chars.chars().count() == 1
-            && k.chars.chars().all(|c| !c.is_control())
-    };
+    let rhythm = crate::pointer::pace().keys;
+    let may_overlap = rhythm.rolls()
+        && helper::<MayOverlap>(agent, page, "keysMayOverlap", Value::Null).is_ok_and(|m| m.may);
     // Waits until the page has handled a stroke's half: a key's `keydown` (its text goes in then) or `keyup`, an
     // inserted text's `input`. WebKit queues key events, and out-of-order keys scramble text. `Some(true)`: a
     // dialog opened (the typing ends); `Some(false)`: a new document (nothing more to wait for).
@@ -11818,121 +11810,73 @@ fn type_strokes(
                     .map_err(|e| RpcError::new(ErrorKind::EngineCrashed, e))
             })
         };
-    // The key still down: its stroke, and when it comes up.
-    let mut down: Option<(crate::keys::Stroke, Instant)> = None;
-    // Lets the key still down come up (at its time), and waits for the page to hear it.
-    let lift = |agent: &AgentId,
-                down: &mut Option<(crate::keys::Stroke, Instant)>,
-                seen: &mut Counts|
-     -> Rpc<Option<bool>> {
-        let Some((stroke, at)) = down.take() else {
-            return Ok(None);
-        };
-        if let Some(rest) = at.checked_duration_since(Instant::now()) {
-            std::thread::sleep(rest);
-        }
-        input_now();
-        send(agent, &stroke, crate::keys::Half::Up)?;
-        Ok(acked(agent, seen, 1))
-    };
-    let mut next_at = Instant::now();
-    let mut last_key: Option<u16> = None;
-    let count = strokes.len();
-    for (i, stroke) in strokes.into_iter().enumerate() {
-        let key = match &stroke {
-            crate::keys::Stroke::Key(k) => Some(k.clone()),
-            crate::keys::Stroke::Insert(_) => None,
-        };
-        let pace = crate::pointer::pace();
-        let wants = key
-            .as_ref()
-            .map_or(objc2_app_kit::NSEventModifierFlags::empty(), |k| {
-                crate::keys::modifiers_of(k.flags)
-            });
-        // The key still down comes up first unless both roll: a modifier, a key that does something (Enter, Tab,
-        // Backspace), the same key again, inserted text.
-        let overlaps = may_overlap
-            && down.is_some()
-            && key
-                .as_ref()
-                .is_some_and(|k| rolls(k) && last_key != Some(k.code));
-        if (!overlaps || down.as_ref().is_some_and(|(_, at)| *at <= next_at))
-            && lift(agent, &mut down, &mut seen)? == Some(true)
+    // Every event planned first, at the pace's rhythm (`typing`), then each sent at its time once the page has heard
+    // the one before. One that goes out late moves the rest with it rather than the rest coming bunched up.
+    let plan = crate::typing::plan(&strokes, &rhythm, may_overlap, &mut crate::pointer::vary);
+    // The modifiers held and the keys they went down on: a dialog ends the typing with them up.
+    let mut held: Vec<(u16, objc2_app_kit::NSEventModifierFlags)> = Vec::new();
+    let mut flags = objc2_app_kit::NSEventModifierFlags::empty();
+    let start = Instant::now();
+    let mut carried = Duration::ZERO;
+    for step in plan {
+        let due = start + Duration::from_secs_f64(step.at / 1000.0) + carried;
+        if matches!(step.step, crate::typing::Step::Down(_))
+            && let Ok(now) = counts(agent)
         {
-            let _ = modifiers(
-                agent,
-                &mut held,
-                objc2_app_kit::NSEventModifierFlags::empty(),
-            );
-            return Ok((resolved, true));
-        }
-        modifiers(agent, &mut held, wants)?;
-        // The next key no sooner than a hand gets to it.
-        if let Some(rest) = next_at.checked_duration_since(Instant::now()) {
-            std::thread::sleep(rest);
-        }
-        if let Ok(now) = counts(agent) {
             seen = now;
         }
-        let sent = Instant::now();
-        input_now();
-        send(agent, &stroke, crate::keys::Half::Down)?;
-        match acked(agent, &mut seen, if key.is_some() { 0 } else { 2 }) {
-            Some(true) => {
-                let _ = modifiers(
-                    agent,
-                    &mut held,
-                    objc2_app_kit::NSEventModifierFlags::empty(),
-                );
-                return Ok((resolved, true));
-            }
-            // The key navigated (Enter submitted a form): a new document; its key still comes up.
-            Some(false) => {}
+        let now = Instant::now();
+        match due.checked_duration_since(now) {
+            Some(rest) => std::thread::sleep(rest),
+            None if now - due > KEY_LATE => carried += now - due,
             None => {}
         }
-        // The key that was still down comes up now, at its time (before the next goes down: two at most).
-        if lift(agent, &mut down, &mut seen)? == Some(true) {
-            let _ = modifiers(
-                agent,
-                &mut held,
-                objc2_app_kit::NSEventModifierFlags::empty(),
-            );
-            return Ok((resolved, true));
-        }
-        last_key = key.as_ref().map(|k| k.code);
-        next_at = sent + crate::pointer::between(pace.key_gap);
-        if key.is_some() {
-            let hold = crate::pointer::between(pace.key_dwell);
-            let hold = if may_overlap && key.as_ref().is_some_and(&rolls) {
-                hold
-            } else if pace.rollover {
-                // At a pace that rolls, a key that can't roll comes up before the way to the next is over.
-                hold.min(
-                    next_at
-                        .saturating_duration_since(sent)
-                        .saturating_sub(Duration::from_millis(8)),
-                )
-            } else {
-                // At one that doesn't, the next key waits for this one to come up, as before.
-                next_at = next_at.max(sent + hold);
-                hold
-            };
-            down = Some((stroke, sent + hold));
-        }
-        if i + 1 == count {
-            if lift(agent, &mut down, &mut seen)? == Some(true) {
-                let _ = modifiers(
-                    agent,
-                    &mut held,
-                    objc2_app_kit::NSEventModifierFlags::empty(),
-                );
-                return Ok((resolved, true));
+        let dialog = match step.step {
+            crate::typing::Step::Modifier {
+                code,
+                which,
+                flags: after,
+            } => {
+                modifier(agent, code, after)?;
+                if after.contains(which) {
+                    held.push((code, which));
+                } else {
+                    held.retain(|(_, m)| *m != which);
+                }
+                flags = after;
+                if let Ok(now) = counts(agent) {
+                    seen = now;
+                }
+                false
             }
-            modifiers(
-                agent,
-                &mut held,
-                objc2_app_kit::NSEventModifierFlags::empty(),
-            )?;
+            crate::typing::Step::Down(i) => {
+                input_now();
+                send(agent, &strokes[i], crate::keys::Half::Down)?;
+                let what = if matches!(strokes[i], crate::keys::Stroke::Key(_)) {
+                    0
+                } else {
+                    2
+                };
+                // A key that navigated (Enter submitted a form) is a new document: its key still comes up.
+                acked(agent, &mut seen, what) == Some(true)
+            }
+            crate::typing::Step::Up(i) => {
+                let crate::keys::Stroke::Key(k) = &strokes[i] else {
+                    continue;
+                };
+                input_now();
+                let up = crate::keys::Stroke::Key(crate::keys::up_half(k, flags));
+                send(agent, &up, crate::keys::Half::Up)?;
+                acked(agent, &mut seen, 1) == Some(true)
+            }
+        };
+        if dialog {
+            // A dialog opened: the typing ends there, the modifiers up.
+            while let Some((code, which)) = held.pop() {
+                flags.remove(which);
+                let _ = modifier(agent, code, flags);
+            }
+            return Ok((resolved, true));
         }
     }
     Ok((resolved, false))

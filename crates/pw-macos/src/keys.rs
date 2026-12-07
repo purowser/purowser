@@ -251,28 +251,23 @@ pub fn modifiers_of(flags: NSEventModifierFlags) -> NSEventModifierFlags {
         .fold(NSEventModifierFlags::empty(), |all, (m, _)| all | *m)
 }
 
-/// From the modifiers `held` to the ones a stroke `wants`: the keys that come up (last pressed first), then the
-/// ones that go down, each as (its key code, every modifier held after it). A capital letter is Shift down, the
-/// letter, Shift up: a page that listens to the keyboard hears the Shift key too, as from a hand.
-pub fn modifier_steps(
-    held: NSEventModifierFlags,
-    wants: NSEventModifierFlags,
-) -> Vec<(u16, NSEventModifierFlags)> {
-    let mut now = held;
-    let mut steps = Vec::new();
-    for (m, code) in MODIFIERS.iter().rev() {
-        if now.contains(*m) && !wants.contains(*m) {
-            now.remove(*m);
-            steps.push((*code, now));
-        }
+/// A key's up half as the modifiers held when it comes up (`held`) make it: their flags, and its characters with them
+/// or without. A capital whose Shift came up first comes up as its small letter, as from a keyboard.
+pub fn up_half(k: &Key, held: NSEventModifierFlags) -> Key {
+    let own = modifiers_of(k.flags);
+    let mut flags = k.flags;
+    flags.remove(own);
+    flags.insert(held);
+    Key {
+        code: k.code,
+        chars: if held.contains(own) {
+            k.chars.clone()
+        } else {
+            k.base.clone()
+        },
+        base: k.base.clone(),
+        flags,
     }
-    for (m, code) in MODIFIERS {
-        if wants.contains(m) && !now.contains(m) {
-            now.insert(m);
-            steps.push((code, now));
-        }
-    }
-    steps
 }
 
 /// A modifier key goes down or comes up: `code` is its key, `flags` every modifier held once it has.
@@ -431,24 +426,24 @@ mod tests {
     }
 
     #[test]
-    fn modifiers_go_down_before_a_key_and_come_up_after() {
+    fn a_key_comes_up_as_the_modifiers_held_then_make_it() {
         use NSEventModifierFlags as F;
-        // A capital letter: Shift down.
-        assert_eq!(modifier_steps(F::empty(), F::Shift), vec![(56, F::Shift)]);
-        // The next letter is a small one: Shift up.
-        assert_eq!(modifier_steps(F::Shift, F::empty()), vec![(56, F::empty())]);
-        // Two capitals in a row: Shift stays down.
-        assert!(modifier_steps(F::Shift, F::Shift).is_empty());
-        // From Shift to Command+Shift: only Command goes down; back to nothing: Command up first, then Shift.
-        assert_eq!(
-            modifier_steps(F::Shift, F::Shift | F::Command),
-            vec![(55, F::Shift | F::Command)]
-        );
-        assert_eq!(
-            modifier_steps(F::Shift | F::Command, F::empty()),
-            vec![(55, F::Shift), (56, F::empty())]
-        );
         assert_eq!(modifiers_of(F::Shift | F::Function), F::Shift);
+        let capital = char_key('A').unwrap();
+        // Shift still down: the capital; Shift up first: the small letter, as a keyboard sends it.
+        let up = up_half(&capital, F::Shift);
+        assert_eq!((up.chars.as_str(), up.flags), ("A", F::Shift));
+        let up = up_half(&capital, F::empty());
+        assert_eq!((up.chars.as_str(), up.flags), ("a", F::empty()));
+        // A key's own bits that aren't modifiers (an arrow's function-key bit) stay.
+        let arrow = Key {
+            code: 125,
+            chars: "\u{f701}".into(),
+            base: "\u{f701}".into(),
+            flags: F::Shift | F::Function,
+        };
+        assert_eq!(up_half(&arrow, F::empty()).flags, F::Function);
+        assert_eq!(up_half(&arrow, F::Shift).flags, F::Shift | F::Function);
     }
 
     #[test]

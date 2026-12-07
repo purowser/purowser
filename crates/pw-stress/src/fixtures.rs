@@ -1082,7 +1082,7 @@ fn serve(stream: TcpStream, log: &Mutex<Vec<String>>, net: &Mutex<Vec<String>>) 
                    <script>
                      window.__keys = [];
                      const t = document.getElementById('text');
-                     for (const type of ['keydown', 'keyup']) t.addEventListener(type, (e) => __keys.push([type, e.code, performance.now()]));
+                     for (const type of ['keydown', 'keyup']) t.addEventListener(type, (e) => __keys.push([type, e.code, performance.now(), e.key, e.shiftKey]));
                      for (const i of [1, 2, 3]) document.getElementById('c' + i).addEventListener('keyup', (e) => {
                        if (e.target.value.length === 1) document.getElementById('c' + (i + 1)).focus();
                      });

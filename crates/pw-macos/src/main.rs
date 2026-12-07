@@ -111,6 +111,8 @@ mod theme;
 #[cfg(target_os = "macos")]
 mod thumbnail;
 #[cfg(target_os = "macos")]
+mod typing;
+#[cfg(target_os = "macos")]
 mod ui;
 #[cfg(target_os = "macos")]
 mod unseen;

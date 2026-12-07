@@ -10966,9 +10966,9 @@ fn it278_fill_form() {
     let took = t.elapsed();
     assert!(r["settled_ms"].as_u64().is_some(), "{r}");
     // One settle: two typed fields, two picks and a click one by one wait 0.6 + 0.6 + 1.5 + 1.5 + 1.5 s for a
-    // reaction at least, on top of the typing (about 2 s of keys at the default pace, the same either way); the
-    // city's 300 ms wait comes on top here. Filled as one it takes about 4 s on a debug build.
-    assert!(took < Duration::from_millis(5000), "{took:?}");
+    // reaction at least, on top of the typing (about 3.3 s of keys at the default pace, the same either way); the
+    // city's 300 ms wait comes on top here. Filled as one it takes about 5 s on a debug build.
+    assert!(took < Duration::from_millis(6000), "{took:?}");
     let tree = a.ok("tree.view", json!({"page": p}));
     assert_eq!(
         node(&tree, "textbox", "Full name")["value"],
@@ -24110,13 +24110,15 @@ fn it402_the_keyboard_comes_as_in_safari() {
     app.quit();
 }
 
-/// IT-404 (D-44): keys as a quick hand types them. Each key is held as long as a person's (median 80 to 100 ms in
-/// Safari) without typing slower: a key held longer than the way to the next is still down when the next goes down
-/// (two at most), and the text comes out exact. Into a code's boxes that move on as a key comes up, no key overlaps
-/// and no digit is lost.
+/// IT-404 (D-44): keys at a quick typist's rhythm. About one key in eight is still down as the next goes down (a
+/// letter into a space or into the next letter), never from a space, two at most; keys are held a person's time and
+/// the gaps between them are uneven; the text comes out exact. Shift goes down a moment before its capital, after the
+/// last key came up, and comes up before the next key; a capital whose Shift came up first comes up as its small
+/// letter, as from a keyboard. Into a code's boxes that move on as a key comes up, no key overlaps and no digit is
+/// lost.
 #[test]
 #[ignore]
-fn it404_keys_roll_over_as_under_a_quick_hand() {
+fn it404_keys_at_a_typists_rhythm() {
     use serde_json::json;
     let fx = Fixtures::start();
     let mut app = App::launch(&["--control", &fx.url("/page?title=Human")]);
@@ -24133,7 +24135,14 @@ fn it404_keys_roll_over_as_under_a_quick_hand() {
         .unwrap_or_default()
         .to_string()
     };
-    let text = "the quick brown fox jumps over a lazy dog";
+    type Keys = Vec<(String, String, f64, String, bool)>;
+    let modifier = |code: &str| {
+        ["Shift", "Alt", "Meta", "Control"]
+            .iter()
+            .any(|m| code.starts_with(m))
+    };
+    let sentence = "the quick brown fox jumps over a lazy dog";
+    let text = format!("{sentence} {sentence}");
     let started = Instant::now();
     a.ok(
         "act.type",
@@ -24144,31 +24153,114 @@ fn it404_keys_roll_over_as_under_a_quick_hand() {
         eval(&mut app, "document.getElementById('text').value"),
         text
     );
-    let keys: Vec<(String, String, f64)> =
-        serde_json::from_str(&eval(&mut app, "JSON.stringify(__keys)")).unwrap();
-    let (mut holds, mut overlaps, mut most) = (Vec::new(), 0, 0);
+    let keys: Keys = serde_json::from_str(&eval(&mut app, "JSON.stringify(__keys)")).unwrap();
+    let (mut holds, mut overlaps, mut from_space, mut most) = (Vec::new(), 0, 0, 0);
+    let mut downs: Vec<f64> = Vec::new();
     let mut down: Vec<(String, f64)> = Vec::new();
-    for (kind, code, t) in &keys {
+    for (kind, code, t, _, _) in keys.iter().filter(|k| !modifier(&k.1)) {
         if kind == "keydown" {
-            if !down.is_empty() {
+            if let Some((earlier, _)) = down.last() {
                 overlaps += 1;
+                if earlier == "Space" {
+                    from_space += 1;
+                }
             }
             down.push((code.clone(), *t));
             most = most.max(down.len());
+            downs.push(*t);
         } else if let Some(i) = down.iter().position(|(c, _)| c == code) {
             holds.push(t - down.remove(i).1);
         }
     }
     holds.sort_by(f64::total_cmp);
     let median = holds[holds.len() / 2];
+    let mut gaps: Vec<f64> = downs.windows(2).map(|w| w[1] - w[0]).collect();
+    gaps.sort_by(f64::total_cmp);
+    let spread = gaps[gaps.len() * 9 / 10] / gaps[gaps.len() / 10];
     eprintln!(
-        "IT-404: {} keys in {took:?}, hold median {median:.0} ms, {overlaps} went down before the last came up",
+        "IT-404: {} keys in {took:?}, hold median {median:.0} ms, {overlaps} went down before the last came up, \
+         gaps p90/p10 {spread:.2}",
         holds.len()
     );
     assert_eq!(holds.len(), text.len(), "every key down and up: {keys:?}");
-    assert!((60.0..=110.0).contains(&median), "hold median {median}");
-    assert!(overlaps > 0, "no key rolled over: {keys:?}");
+    assert!((55.0..=100.0).contains(&median), "hold median {median}");
+    assert!(
+        (1..=30).contains(&overlaps),
+        "{overlaps} overlaps: {keys:?}"
+    );
+    assert_eq!(from_space, 0, "a space never rolls into the next key");
     assert!(most <= 2, "{most} keys down at once");
+    assert!(
+        spread >= 1.6,
+        "gaps as even as a machine's: p90/p10 {spread}"
+    );
+    // Capitals: Shift a moment before, up before the next key; the capital's own key-up as the keys held say.
+    eval(&mut app, "window.__keys = []; ''");
+    let names = "Alex Doe Alex Doe Alex Doe Alex Doe";
+    a.ok(
+        "act.type",
+        json!({"page": p, "target": {"selector": "#text"}, "text": names, "clear": true}),
+    );
+    assert_eq!(
+        eval(&mut app, "document.getElementById('text').value"),
+        names
+    );
+    let keys: Keys = serde_json::from_str(&eval(&mut app, "JSON.stringify(__keys)")).unwrap();
+    let mut capitals = 0;
+    for (i, (kind, code, t, key, shift)) in keys.iter().enumerate() {
+        if kind != "keydown" || !(code == "KeyA" || code == "KeyD") || !shift || key.len() != 1 {
+            continue;
+        }
+        capitals += 1;
+        let shift_down = keys[..i]
+            .iter()
+            .rposition(|k| k.0 == "keydown" && k.1 == "ShiftLeft")
+            .expect("Shift went down first");
+        let lead = t - keys[shift_down].2;
+        assert!(
+            (60.0..=500.0).contains(&lead),
+            "Shift {lead} ms ahead of {key}"
+        );
+        if let Some(last_up) = keys[..shift_down]
+            .iter()
+            .rfind(|k| k.0 == "keyup" && !modifier(&k.1))
+        {
+            assert!(
+                keys[shift_down].2 - last_up.2 >= 10.0,
+                "Shift went down {} ms after the last key came up",
+                keys[shift_down].2 - last_up.2
+            );
+        }
+        let shift_up = i + keys[i..]
+            .iter()
+            .position(|k| k.0 == "keyup" && k.1 == "ShiftLeft")
+            .expect("Shift came up");
+        assert!(
+            keys[shift_up].2 - t >= 10.0,
+            "Shift up too soon after {key}"
+        );
+        if let Some(next) = keys[i + 1..]
+            .iter()
+            .position(|k| k.0 == "keydown" && !modifier(&k.1))
+        {
+            assert!(shift_up < i + 1 + next, "Shift still down at the next key");
+        }
+        let own_up = i + keys[i..]
+            .iter()
+            .position(|k| k.0 == "keyup" && &k.1 == code)
+            .expect("the capital came up");
+        let (_, _, _, up_key, up_shift) = &keys[own_up];
+        if shift_up < own_up {
+            assert_eq!(
+                (up_key.as_str(), *up_shift),
+                (key.to_lowercase().as_str(), false),
+                "with Shift up first, its key comes up as the small letter"
+            );
+        } else {
+            assert_eq!((up_key, *up_shift), (key, true));
+        }
+    }
+    assert_eq!(capitals, 8, "{keys:?}");
     // A code's boxes: each digit in its box.
     a.ok(
         "act.type",
