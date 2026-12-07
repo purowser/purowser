@@ -79,7 +79,10 @@ user's screen, keyboard or pointer.**
   before and coming up after (a capital letter is Shift, the letter, Shift). At `quick` a key held longer than the
   way to the next is still down when the next goes down, as under a quick hand (two at most; not the same key twice,
   a key that does something, a modifier, inserted text, or into a field that takes a few characters, where a code's
-  boxes move on as a key comes up): holds as long as a person's without typing slower. A scroll by a
+  boxes move on as a key comes up): holds as long as a person's without typing slower. Each typed character is the key
+  that types it on the Mac's own keyboard layout, with the Shift or Option it needs there (on a Turkish Q keyboard
+  "i", "." and "@" are other keys than on a US one): a page reading `code` sees the keyboard a person here types on.
+  A scroll by a
   distance is a run of wheel steps over the page or over the list it is meant for, shaped as two fingers on a
   trackpad make them: a pixel or two, a fast rise, a long coast down to a pixel a step, now and then a pixel
   sideways, and no step faster than a quick flick's (a long scroll takes more steps). `act.hover`, `act.scroll` and
