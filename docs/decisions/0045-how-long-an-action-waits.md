@@ -77,5 +77,8 @@ A node that changes twice within a second is "hot" (a clock, a ticker) and its c
 number pressed twice within a second was hot too, so the second press waited the whole 0.6 s instead of being
 answered once the page was quiet after its change. A node is now hot only if it changed by itself: twice within two
 seconds while no action was settling. A node whose changes come only after presses counts again when the next press
-changes it; a clock stays hot. IT-408.
+changes it; a clock stays hot. IT-408. Its limit: a clock is told by its changes while nothing settles, so a ticker
+faster than a second first seen during actions that follow each other with no pause between them (the `instant`
+pace, a script's steps) has never been seen by itself: its tick counts as a reaction, and as a site's first sign, until
+it ticks once between two actions.
 

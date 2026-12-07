@@ -123,6 +123,8 @@ user's screen, keyboard or pointer.**
 - **Honest results.** Where an action still falls back to script, its result says `trusted: false`.
 
 ## What remains from script, or differs
+- A single character pressed as a key (`act.press`, a shortcut) goes as its key on a US keyboard; typed text follows
+  the Mac's layout.
 - An HTML5 drag while the user holds their own button down (their drag is the system's), one a page starts only
   after the hand has let go, and one a page starts through the session entry (an attachment's, whose data is not
   on the drag pasteboard): ended with no drop, then from script. Compared with a person's drags in Safari: a link,
