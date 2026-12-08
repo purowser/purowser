@@ -205,16 +205,18 @@ pub fn install_watchdog() {
             loop {
                 std::thread::sleep(Duration::from_millis(10));
                 let start = wd.busy_since_us.load(Relaxed);
-                // A stall being sampled: another look every 100 ms while the same pass runs, then the report.
+                // A stall being sampled: another look every 100 ms while the same pass runs (five at most), the
+                // report once it ends, with its whole length; one still running after 10 s is reported as such.
                 if samples.pass != 0 {
-                    if start == samples.pass && samples.len < stack::SAMPLES {
-                        if samples.due() {
+                    let ms = (wd.now_us() - samples.pass) / 1000;
+                    let running = start == samples.pass;
+                    if running && ms < stack::STILL_MS {
+                        if samples.len < stack::SAMPLES && samples.due() {
                             samples.take(&wd.busy_since_us);
                         }
                         continue;
                     }
-                    let ms = (wd.now_us() - samples.pass) / 1000;
-                    stack::report(&samples, ms);
+                    stack::report(&samples, ms, running);
                     samples = stack::Samples::new();
                 }
                 if start != 0 && start != warned_for && (wd.now_us() - start) / 1000 > 250 {

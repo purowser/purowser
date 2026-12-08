@@ -11,6 +11,8 @@ use std::time::{Duration, Instant};
 
 /// Samples taken per stall (one every 100 ms while the same run loop pass lasts).
 pub const SAMPLES: usize = 5;
+/// A stall still running after this long is reported without waiting for its end (ms).
+pub const STILL_MS: u64 = 10_000;
 /// Frames kept per sample.
 const FRAMES: usize = 48;
 /// Report files kept in the log folder.
@@ -200,16 +202,22 @@ fn named(samples: &Samples, i: usize) -> Vec<String> {
         .collect()
 }
 
-/// Writes the stall's report (if it got a sample) and keeps its first stack for the metrics hook.
-pub fn report(samples: &Samples, ms: u64) {
+/// Writes the stall's report (if it got a sample) and keeps its first stack for the metrics hook. `running`: the
+/// stall hadn't ended when reported (`ms` is how long it had lasted then).
+pub fn report(samples: &Samples, ms: u64, running: bool) {
     if samples.len == 0 {
         return;
     }
     LAST_REPORT_US.store(now_us(), Ordering::SeqCst);
     let stacks: Vec<Vec<String>> = (0..samples.len).map(|i| named(samples, i)).collect();
     let top: Vec<&str> = stacks[0].iter().take(6).map(String::as_str).collect();
+    let length = if running {
+        format!("{ms} ms and still running")
+    } else {
+        format!("{ms} ms")
+    };
     crate::log::log(format!(
-        "watchdog: main thread stalled {ms} ms; top frames: {}",
+        "watchdog: main thread stalled {length}; top frames: {}",
         top.join(" ← ")
     ));
     *LAST.lock().unwrap_or_else(|e| e.into_inner()) = Some(stacks[0].clone());
@@ -219,7 +227,7 @@ pub fn report(samples: &Samples, ms: u64) {
         .map(|d| d.as_millis())
         .unwrap_or(0);
     let mut text = format!(
-        "Purowser {} main thread stalled {ms} ms, {} samples 100 ms apart\n",
+        "Purowser {} main thread stalled {length}, {} samples 100 ms apart\n",
         env!("CARGO_PKG_VERSION"),
         samples.len
     );

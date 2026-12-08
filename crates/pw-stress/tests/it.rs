@@ -7726,8 +7726,9 @@ fn it120_corrupt_session_file() {
 }
 
 /// Watchdog self-test (1.8 "done when"): a deliberate 300 ms block is counted as one > 250 ms stall. A longer one
-/// (500 ms) is caught in the act: the main thread's stack names what blocks it (the hook's sleep), not the run
-/// loop's idle wait, as a tool started after the stall would see it.
+/// (1.2 s, past the five samples) is caught in the act: the main thread's stack names what blocks it (the hook's
+/// sleep), not the run loop's idle wait, as a tool started after the stall would see it, and the report gives the
+/// stall's whole length.
 #[test]
 #[ignore]
 fn it_watchdog_self_test() {
@@ -7741,7 +7742,7 @@ fn it_watchdog_self_test() {
     let max = stalls["max_ms"].as_u64().unwrap();
     assert!((300..400).contains(&max), "max {max}");
     app.call(Command::ResetStalls);
-    app.call(Command::StallMain { ms: 500 });
+    app.call(Command::StallMain { ms: 1200 });
     let start = Instant::now();
     let mut stack = Value::Null;
     while stack.is_null() && start.elapsed() < Duration::from_secs(3) {
@@ -7762,11 +7763,28 @@ fn it_watchdog_self_test() {
     );
     assert!(!frames[0].contains("mach_msg"), "{joined}");
     let logs = app.profile().join("logs");
-    let report = std::fs::read_dir(&logs)
+    // The newest report (the 300 ms stall has one too; their names carry the time).
+    let mut reports: Vec<_> = std::fs::read_dir(&logs)
         .unwrap()
         .flatten()
-        .any(|e| e.file_name().to_string_lossy().starts_with("stall-"));
-    assert!(report, "no stall report in {}", logs.display());
+        .map(|e| e.path())
+        .filter(|p| {
+            p.file_name()
+                .is_some_and(|n| n.to_string_lossy().starts_with("stall-"))
+        })
+        .collect();
+    reports.sort();
+    let report = reports
+        .last()
+        .map(|p| std::fs::read_to_string(p).unwrap())
+        .unwrap_or_else(|| panic!("no stall report in {}", logs.display()));
+    let ms: u64 = report
+        .split("stalled ")
+        .nth(1)
+        .and_then(|r| r.split(" ms").next())
+        .and_then(|n| n.parse().ok())
+        .unwrap_or_else(|| panic!("{report}"));
+    assert!((1100..2000).contains(&ms), "the stall's length: {report}");
     app.quit();
 }
 
