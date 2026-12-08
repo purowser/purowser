@@ -19,7 +19,8 @@ before it acts.**
 
 - **The rule.** A click on a button whose words name a send, post, purchase or deletion; a submit button of a form
   that posts, whatever it says (a sign-in has its own flow); Enter in a field of a form that has either. Enter by any
-  of its names (Return, the keypad's Enter) is Enter.
+  of its names (Return, the keypad's Enter) is Enter, with any key held with it, except one case: Shift+Enter alone
+  in a text area or an editable region is a new line, as in a message box, and isn't held.
 - **Seen ahead.** `tree.sends` answers, for a field, which button sends its form and what the form holds as it would
   go, by the same rule. The MCP server shows it after `type` into such a field (all of it once no text field of the
   form is empty, otherwise which button sends it) and after `fill_form`, so the model can check it and make its

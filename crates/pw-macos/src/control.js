@@ -1409,7 +1409,7 @@ if (!globalThis.__pw) {
     const el = target ? find(target).el : activeElement();
     if (!el) return { role: '', name: '', submit: false, form: null };
     return { role: role(el), name: name(el), submit: submits(el), form: formOf(el.form || el.closest('form')),
-      oneLine: el.tagName === 'INPUT' };
+      oneLine: el.tagName === 'INPUT', manyLines: el.tagName === 'TEXTAREA' || el.isContentEditable };
   };
 
   // What a step of the built-in assistant aims at, for the user's question before it: the element's role and

@@ -11654,18 +11654,7 @@ fn line_break_guard(
     if !text.contains(['\n', '\r']) || IN_WORKFLOW.with(std::cell::Cell::get) {
         return Ok(());
     }
-    #[derive(serde::Deserialize)]
-    struct Field {
-        #[serde(default, rename = "oneLine")]
-        one_line: bool,
-    }
-    let field: Field = helper(
-        agent,
-        page,
-        "sendsVia",
-        json!({ "target": target.map(target_json) }),
-    )?;
-    if field.one_line
+    if field_lines(agent, page, target)?.one_line
         && let Some(hold) = hold_for(agent, page, MaySend::Enter(target))?
     {
         return Err(RpcError::new(
@@ -11678,6 +11667,30 @@ fn line_break_guard(
         ));
     }
     Ok(())
+}
+
+/// What kind of field `target` is (the focused element without one), by the lines it takes.
+#[derive(serde::Deserialize)]
+struct FieldLines {
+    /// A one-line field: Enter there submits its form whatever else is held down.
+    #[serde(default, rename = "oneLine")]
+    one_line: bool,
+    /// A text area or an editable region: Shift+Enter there makes a new line.
+    #[serde(default, rename = "manyLines")]
+    many_lines: bool,
+}
+
+fn field_lines(
+    agent: &AgentId,
+    page: &PageId,
+    target: Option<&pw_protocol::types::Target>,
+) -> Rpc<FieldLines> {
+    helper(
+        agent,
+        page,
+        "sendsVia",
+        json!({ "target": target.map(target_json) }),
+    )
 }
 
 fn act_type(agent: &AgentId, p: m::ActTypeParams) -> Rpc<m::ActionResult> {
@@ -11701,8 +11714,17 @@ fn act_press(agent: &AgentId, p: m::ActPressParams) -> Rpc<m::ActionResult> {
     }
     let key = crate::keys::parse_chord(&p.key)
         .map_err(|e| RpcError::new(ErrorKind::InvalidRequest, e))?;
-    // Enter by any of its names (Return, the keypad's Enter) sends a form the same way.
-    if matches!(key.code, 36 | 76) {
+    // Enter by any of its names (Return, the keypad's Enter) sends a form the same way. Shift+Enter alone in a text
+    // area or an editable region is a new line, as people use it in a message box (Option+Enter isn't: a box that
+    // sends on Enter without Shift sends on it).
+    use objc2_app_kit::NSEventModifierFlags as Mods;
+    let shift_only = key.flags.contains(Mods::Shift)
+        && !key
+            .flags
+            .intersects(Mods::Option | Mods::Command | Mods::Control);
+    if matches!(key.code, 36 | 76)
+        && !(shift_only && field_lines(agent, &p.page, p.target.as_ref())?.many_lines)
+    {
         hold_send(
             agent,
             &p.page,

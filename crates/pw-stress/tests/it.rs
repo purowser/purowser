@@ -24689,10 +24689,53 @@ fn it410_a_typed_form_shows_its_send() {
         "{}",
         a.last_error
     );
-    // Enter by another of its names is held as Enter is.
+    // Enter by another of its names is held as Enter is, and so is Shift+Enter in a one-line field (it submits too).
     a.ok("act.click", json!({"page": p, "target": {"ref": amount}}));
     let r = a.call_raw("act.press", json!({"page": p, "key": "Return"}));
     assert_eq!(r.err().as_deref(), Some("needs_confirmation"));
+    let r = a.call_raw("act.press", json!({"page": p, "key": "Shift+Return"}));
+    assert_eq!(r.err().as_deref(), Some("needs_confirmation"));
+    // In a message box Shift+Enter is a new line and goes; Enter, ⌘Enter and Option+Enter there are held, and
+    // Shift+Enter on the form's button is.
+    let shop = a.ok("page.open", json!({"url": fx.url("/assistant/shop")}))["page"].clone();
+    let comment = json!({"selector": "textarea[name=comment]"});
+    a.ok(
+        "act.type",
+        json!({"page": shop, "target": comment, "text": "One"}),
+    );
+    a.ok(
+        "act.press",
+        json!({"page": shop, "target": comment, "key": "Shift+Return"}),
+    );
+    a.ok(
+        "act.type",
+        json!({"page": shop, "target": comment, "text": "Two"}),
+    );
+    let tree = a.ok("tree.view", json!({"page": shop}));
+    assert_eq!(node(&tree, "textbox", "Comment")["value"], "One\nTwo");
+    let post = json!({"selector": "form[action='/assistant/comment'] button"});
+    for (target, key) in [
+        (&comment, "Return"),
+        (&comment, "Cmd+Return"),
+        (&comment, "Option+Return"),
+        (&post, "Shift+Return"),
+    ] {
+        let r = a.call_raw(
+            "act.press",
+            json!({"page": shop, "target": target, "key": key}),
+        );
+        assert_eq!(
+            r.err().as_deref(),
+            Some("needs_confirmation"),
+            "{key} on {target}"
+        );
+    }
+    // Other tests post to the same fixture: none of these words arrived.
+    let posted = pw_stress::fixtures::ASSISTANT_COMMENTS
+        .lock()
+        .unwrap()
+        .clone();
+    assert!(!posted.iter().any(|c| c.contains("One")), "{posted:?}");
     // The first click, confirmed with what was shown, goes at once.
     let cont = ref_in(&view, "button", "Continue");
     let clicked = tool("click", json!({"page": page, "ref": cont, "confirm": true}));
