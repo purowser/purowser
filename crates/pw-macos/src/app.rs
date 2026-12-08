@@ -1708,7 +1708,7 @@ thread_local! {
 
 /// Whether `w` is WebKit's full-screen window (KVO may have subclassed it), not one of AppKit's own full-screen
 /// windows (the browser window in the system's full screen has some).
-fn is_webkit_full_screen(w: &objc2_app_kit::NSWindow) -> bool {
+pub fn is_webkit_full_screen(w: &objc2_app_kit::NSWindow) -> bool {
     w.class()
         .name()
         .to_string_lossy()

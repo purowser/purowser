@@ -1074,6 +1074,24 @@ impl Page {
             // than the window) while reading normal, and nothing set from outside held on a trackpad. Zoom In and
             // Zoom Out size a page.
             webview.setAllowsMagnification(false);
+            // No top inset of WebKit's own guessing: a web view takes one from its window's title bar when that bar
+            // isn't transparent. Ours is, but WebKit's full-screen window's isn't, so a page going full screen was
+            // laid out a bar lower and jumped up once the bar left. Setting the insets once turns the guess off
+            // (macOS 26 and later; before that the full-screen window's title bar is made transparent as the page
+            // goes full screen: `keep_full_screen_inset_off`).
+            let sets_insets: bool =
+                msg_send![&*webview, respondsToSelector: objc2::sel!(setObscuredContentInsets:)];
+            if sets_insets {
+                let none = objc2_foundation::NSEdgeInsets {
+                    top: 0.0,
+                    left: 0.0,
+                    bottom: 0.0,
+                    right: 0.0,
+                };
+                webview
+                    .setObscuredContentInsets(objc2_foundation::NSEdgeInsets { top: 1.0, ..none });
+                webview.setObscuredContentInsets(none);
+            }
             if cfg!(debug_assertions) {
                 webview.setInspectable(true);
             }

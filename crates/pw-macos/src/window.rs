@@ -2395,6 +2395,14 @@ impl BrowserWindow {
         if cfg!(debug_assertions) && !matches!(event, PageEvent::StateChanged) {
             eprintln!("[page {}] {event:?}", tab.0);
         }
+        // A page going into element full screen: before macOS 26, no top inset of WebKit's guessing there.
+        if matches!(event, PageEvent::StateChanged)
+            && let Some(page) = self.tabs.get(&tab).and_then(|t| t.page.as_ref())
+            && unsafe { page.webview().fullscreenState() }
+                == objc2_web_kit::WKFullscreenState::EnteringFullscreen
+        {
+            keep_full_screen_inset_off(page.webview());
+        }
         if let PageEvent::Password(message) = &event {
             return self.on_password_message(tab, message);
         }
@@ -6786,6 +6794,24 @@ fn snapshot_into(
         },
     );
     unsafe { view.takeSnapshotWithConfiguration_completionHandler(None, &block) };
+}
+
+/// Before macOS 26 a web view's top inset can't be set (`Page::with_configuration`), so WebKit guesses one from the
+/// title bar of its full-screen window as a page goes full screen, and the page jumps when the bar leaves. A
+/// transparent bar leaves nothing to guess. WebKit keeps that window for the page's later full screens, and it stays
+/// so (its bar only shows when the pointer reaches the top in full screen). Not yet seen on a Mac before 26.
+fn keep_full_screen_inset_off(wv: &WKWebView) {
+    let sets_insets: bool =
+        unsafe { msg_send![wv, respondsToSelector: objc2::sel!(setObscuredContentInsets:)] };
+    if sets_insets {
+        return;
+    }
+    if let Some(full) = wv.window()
+        && crate::app::is_webkit_full_screen(&full)
+        && !full.titlebarAppearsTransparent()
+    {
+        full.setTitlebarAppearsTransparent(true);
+    }
 }
 
 /// Ends a sheet without its close animation, which AppKit plays synchronously (~270 ms main-thread block,
