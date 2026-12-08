@@ -387,6 +387,9 @@ async fn get(
         b = b.header(*k, *v);
     }
     let req = b.body(Full::new(Bytes::from(body.to_string()))).unwrap();
+    // The connection takes the next request once it has finished with the last one: a request sent before that is
+    // given back as "operation was canceled" (the connection was not ready), though nothing is wrong.
+    send.ready().await.map_err(|e| e.to_string())?;
     let resp = send.send_request(req).await.map_err(|e| e.to_string())?;
     let status = resp.status().as_u16();
     let body = resp
