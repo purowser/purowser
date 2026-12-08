@@ -217,6 +217,11 @@ impl PageRef {
         self.write(|w, t| w.wake_tab(t, by))
     }
 
+    /// It woke and its page didn't come back: asleep again as it was (`Window::sleep_again`).
+    pub fn sleep_again(&self) -> Result<bool, Busy> {
+        self.write(|w, t| w.sleep_again(t))
+    }
+
     /// Its agent called on it: the sleep timer starts again.
     pub fn touch(&self) -> Result<(), Busy> {
         self.write(|w, t| w.touch_tab(t))

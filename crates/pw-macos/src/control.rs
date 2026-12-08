@@ -2348,10 +2348,14 @@ impl Exec {
             .map(|page| PageId(page.to_string()));
         // A page never sleeps while a call runs on it, and its timer counts from the call's end.
         let _calling = page.clone().map(InCall::start);
-        let woke = page.is_some_and(|page| before_call(agent, name, &page));
+        let woke = page.map(|page| before_call(agent, name, &page)).transpose();
         let logged = is_action(name).then(|| p.clone());
         mark_action_start();
-        let mut result = self.call(agent, name, p);
+        // A page that didn't come back from its sleep: the call isn't made on what is left of it.
+        let (woke, mut result) = match woke {
+            Ok(woke) => (woke.unwrap_or(false), self.call(agent, name, p)),
+            Err(e) => (false, Err(e)),
+        };
         if woke && let Ok(Value::Object(o)) = &mut result {
             o.insert("woke".into(), Value::Bool(true));
             o.insert("state_lost".into(), Value::Bool(true));
@@ -4009,10 +4013,12 @@ fn wakes(name: &str) -> bool {
 
 /// Before a call of `agent` on `page`: the page's sleep timer starts again, and a sleeping page wakes when the
 /// call needs it (then waits until it loaded again). Whether it woke. A page the agent may not use is left for
-/// the call to refuse.
-fn before_call(agent: &AgentId, name: &str, page: &PageId) -> bool {
+/// the call to refuse. A page that didn't come back (its load failed before anything came) is `nav_failed`: the
+/// call would act on an empty page. Not for a call that takes the page somewhere itself.
+fn before_call(agent: &AgentId, name: &str, page: &PageId) -> Rpc<bool> {
     let wake = wakes(name);
     let (a, pg) = (agent.clone(), page.clone());
+    let since = Instant::now();
     let woke = on_main(move |_| {
         let Ok(found) = owned(&a, &pg) else {
             return Ok(false);
@@ -4025,10 +4031,57 @@ fn before_call(agent: &AgentId, name: &str, page: &PageId) -> bool {
     })
     .unwrap_or(false);
     if woke {
-        // The call itself reports a page that doesn't come back.
-        let _ = wait_loaded(agent, page, NAV_TIMEOUT).and_then(|_| wait_ready(agent, page));
+        // The call itself reports a page that doesn't come back in time.
+        let loaded = wait_loaded(agent, page, NAV_TIMEOUT);
+        let goes_elsewhere = [
+            m::PageNavigate::NAME,
+            m::PageBack::NAME,
+            m::PageForward::NAME,
+            m::PageReload::NAME,
+        ]
+        .contains(&name);
+        if loaded.is_ok() && !goes_elsewhere {
+            still_asleep(agent, page, since)?;
+        }
+        let _ = loaded.and_then(|_| wait_ready(agent, page));
     }
-    woke
+    Ok(woke)
+}
+
+/// A page woken at `since` whose load failed before anything came: put back to sleep as it was (its address and
+/// history kept; the next call that needs it tries again) and `nav_failed` with the reason.
+fn still_asleep(agent: &AgentId, page: &PageId, since: Instant) -> Rpc<()> {
+    let failed = failed_since(
+        agent,
+        page,
+        since,
+        "the page was asleep and didn't load again",
+    );
+    if failed.is_err() {
+        let (a, pg) = (agent.clone(), page.clone());
+        let _ = on_main(move |_| owned(&a, &pg)?.sleep_again().map_err(|_| busy()));
+    }
+    failed
+}
+
+/// After a load of `page` that began at `since` (a wake, back, forward, reload) stopped: `nav_failed` with WebKit's
+/// reason if it failed before its document came. Only what WebKit reported: these loads have no address of the
+/// caller's to compare with (going back to a blank page is no failure).
+fn failed_since(agent: &AgentId, page: &PageId, since: Instant, what: &str) -> Rpc<()> {
+    let (a, pg) = (agent.clone(), page.clone());
+    let failure = on_main(move |_| {
+        Ok(live_page(&a, &pg)?
+            .0
+            .load_failure()
+            .filter(|f| f.at >= since))
+    })?;
+    match failure {
+        Some(f) => Err(RpcError::new(
+            ErrorKind::NavFailed,
+            format!("{what}: {}", f.message),
+        )),
+        None => Ok(()),
+    }
 }
 
 /// Sets how long one of the agent's own tabs may go without a call before it sleeps (`None`: never on a timer).
@@ -4059,9 +4112,11 @@ fn page_sleep_after(agent: &AgentId, p: m::PageSleepAfterParams) -> Rpc<m::Empty
 
 fn page_awake(agent: &AgentId, p: m::PageRef) -> Rpc<m::PageAwakeResult> {
     let (a, pg) = (agent.clone(), p.page.clone());
+    let since = Instant::now();
     let woke = on_main(move |_| owned(&a, &pg)?.wake("awake").map_err(|_| busy()))?;
     if woke {
         wait_loaded(agent, &p.page, NAV_TIMEOUT)?;
+        still_asleep(agent, &p.page, since)?;
         wait_ready(agent, &p.page)?;
     }
     Ok(m::PageAwakeResult {
@@ -4402,6 +4457,7 @@ fn history_nav(agent: &AgentId, page: &PageId, step: &'static str) -> Rpc<m::Nav
     {
         return restart_page(agent, page);
     }
+    let since = Instant::now();
     let (a, pg) = (agent.clone(), page.clone());
     on_main(move |_| {
         let page = live_page(&a, &pg)?;
@@ -4424,6 +4480,8 @@ fn history_nav(agent: &AgentId, page: &PageId, step: &'static str) -> Rpc<m::Nav
         Ok(())
     })?;
     wait_loaded(agent, page, NAV_TIMEOUT)?;
+    // The page keeps what it showed.
+    failed_since(agent, page, since, "the page didn't load")?;
     let readiness = wait_ready(agent, page)?;
     let info = page_info(agent, page)?;
     Ok(m::NavResult {
@@ -4456,12 +4514,14 @@ fn restart_page(agent: &AgentId, page: &PageId) -> Rpc<m::NavResult> {
     })?;
     // WebKit sees the process gone, then a load starts a new one.
     std::thread::sleep(Duration::from_millis(300));
+    let since = Instant::now();
     let (a, pg) = (agent.clone(), page.clone());
     on_main(move |_| {
         live_page(&a, &pg)?.0.load_url(&url);
         Ok(())
     })?;
     wait_loaded(agent, page, NAV_TIMEOUT)?;
+    failed_since(agent, page, since, "the page didn't load")?;
     let readiness = wait_ready(agent, page)?;
     let info = page_info(agent, page)?;
     Ok(m::NavResult {

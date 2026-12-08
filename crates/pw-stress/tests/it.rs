@@ -25281,7 +25281,10 @@ fn it406_a_quick_site_earns_a_shorter_wait() {
 fn it414_a_failed_load_says_so() {
     use serde_json::json;
     let fx = Fixtures::start();
-    let mut app = App::launch(&["--control", &fx.url("/page?title=Human")]);
+    let mut app = App::launch_env(
+        &["--control", &fx.url("/page?title=Human")],
+        &[("PUROWSER_SLEEP_CHECK_MS", "200")],
+    );
     app.wait(None, "finished", 0);
     let mut a = Agent::connect(app.profile());
     a.ok("hello", json!({"protocol": "0.1", "token": "it414"}));
@@ -25322,6 +25325,57 @@ fn it414_a_failed_load_says_so() {
     );
     assert_eq!(info["title"], "Came", "{info}");
     assert_eq!(fx.requests_matching("/drop-once").len(), 5);
+    // A page whose server went away: a reload says so, and the page keeps what it showed.
+    let gone = a.ok("page.open", json!({"url": fx.url("/dies?n=reload")}))["page"].clone();
+    let r = a.call_raw("page.reload", json!({"page": gone}));
+    assert_eq!(r.err().as_deref(), Some("nav_failed"), "{}", a.last_error);
+    let text = a.ok("tree.read", json!({"page": gone}))["text"].clone();
+    assert!(
+        text.as_str().unwrap().contains("Here while its server was"),
+        "{text}"
+    );
+    // Asleep, it can't come back: the call that wakes it says so instead of reading an empty page; a call that
+    // takes it elsewhere goes through.
+    let napper = a.ok(
+        "page.open",
+        json!({"url": fx.url("/dies?n=nap"), "sleep_after": 1}),
+    )["page"]
+        .clone();
+    until_asleep(&mut a, &napper, Duration::from_secs(10));
+    let r = a.call_raw("tree.read", json!({"page": napper}));
+    assert_eq!(r.err().as_deref(), Some("nav_failed"), "{}", a.last_error);
+    assert!(
+        a.last_error["message"]
+            .as_str()
+            .unwrap_or_default()
+            .starts_with("the page was asleep and didn't load again: "),
+        "{}",
+        a.last_error
+    );
+    // It sleeps on as it was, its address kept: the next call tries again (and fails again here).
+    assert!(asleep(&mut a, &napper), "back to sleep after a failed wake");
+    let listed = a.ok("page.list", json!({}));
+    assert!(listed.to_string().contains("/dies?n=nap"), "{listed}");
+    let r = a.call_raw("tree.read", json!({"page": napper}));
+    assert_eq!(r.err().as_deref(), Some("nav_failed"), "{}", a.last_error);
+    let nav = a.ok(
+        "page.navigate",
+        json!({"page": napper, "url": fx.url("/page?title=Elsewhere")}),
+    );
+    assert_eq!(nav["readiness"]["ready"], true, "{nav}");
+    // page.awake on one that can't come back says so too.
+    let second = a.ok(
+        "page.open",
+        json!({"url": fx.url("/dies?n=awake"), "sleep_after": 1}),
+    )["page"]
+        .clone();
+    until_asleep(&mut a, &second, Duration::from_secs(10));
+    let r = a.call_raw("page.awake", json!({"page": second}));
+    assert_eq!(r.err().as_deref(), Some("nav_failed"), "{}", a.last_error);
+    assert!(
+        asleep(&mut a, &second),
+        "back to sleep after a failed page.awake"
+    );
     // A page that is a file to download: that is what came, not a failure, and it is asked for once.
     a.ok("page.open", json!({"url": fx.url("/download")}));
     std::thread::sleep(Duration::from_millis(500));

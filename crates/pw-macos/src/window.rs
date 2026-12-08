@@ -151,6 +151,8 @@ struct TabEntry {
     pending: VecDeque<Pending>,
     /// Set while suspended: the page's history + scroll and its URL as a fallback.
     suspended: Option<Suspended>,
+    /// What it woke from, until its page commits: if the page doesn't come back, it sleeps again as it was.
+    woke_from: Option<Suspended>,
     /// When the tab was last the active tab (orders the user's tabs under memory pressure).
     last_selected: Instant,
     /// An agent's tab: its agent's last call on it (the sleep timer counts from here).
@@ -219,6 +221,7 @@ impl TabEntry {
             restarting: None,
             pending: VecDeque::new(),
             suspended: None,
+            woke_from: None,
             last_selected: Instant::now(),
             last_call: Instant::now(),
             sleep_after: Some(std::time::Duration::from_secs(
@@ -2500,6 +2503,10 @@ impl BrowserWindow {
         self.net_sync(tab);
         if matches!(event, PageEvent::Committed) {
             crate::control::count_commit(&crate::control::page_id(self.id, tab));
+            // The woken page is here: what it woke from is no longer what it would go back to.
+            if let Some(e) = self.tabs.get_mut(&tab) {
+                e.woke_from = None;
+            }
         }
         if let Some(Owner::Agent(agent)) = self.model.get(tab).map(|t| t.owner.clone()) {
             if let Some((kind, data)) = agent_event(&event) {
@@ -2990,6 +2997,7 @@ impl BrowserWindow {
             entry.page = Some(page);
             entry.loading = true;
             entry.last_call = Instant::now();
+            entry.woke_from = Some(suspended);
             entry.record("restored");
         }
         if let (Some(by), Some(Owner::Agent(agent))) =
@@ -3002,6 +3010,43 @@ impl BrowserWindow {
                 serde_json::json!({ "by": by, "state_lost": true }),
             );
         }
+        true
+    }
+
+    /// A background tab that woke and whose page didn't come back (its load failed before anything came): asleep
+    /// again as it was, its history and address kept, so that waking it later tries again. False if it didn't
+    /// just wake, or is the tab shown (the user sees the failure there).
+    pub fn sleep_again(&mut self, id: TabId) -> bool {
+        if self.model.active() == Some(id) {
+            return false;
+        }
+        let Some(entry) = self.tabs.get_mut(&id) else {
+            return false;
+        };
+        let (Some(was), Some(page)) = (entry.woke_from.take(), entry.page.take()) else {
+            return false;
+        };
+        entry.suspended = Some(was);
+        entry.loading = false;
+        entry.overlay = Overlay::None;
+        entry.record("suspended");
+        crate::control::page_left(&crate::control::page_id(self.id, id));
+        crate::net::page_gone(page.webview() as *const _ as usize);
+        page.webview().removeFromSuperview();
+        // As in `sleep_tab`: released outside callbacks.
+        defer(move || drop(page));
+        if self.shown_page == Some(id) {
+            self.shown_page = None;
+        }
+        if let Some(Owner::Agent(agent)) = self.model.get(id).map(|t| t.owner.clone()) {
+            crate::events::publish(
+                &agent,
+                crate::control::page_id(self.id, id),
+                "page.slept",
+                serde_json::json!({ "reason": "load_failed" }),
+            );
+        }
+        self.refresh_all();
         true
     }
 

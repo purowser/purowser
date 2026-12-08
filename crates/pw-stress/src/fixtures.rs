@@ -99,6 +99,29 @@ fn serve(stream: TcpStream, log: &Mutex<Vec<String>>, net: &Mutex<Vec<String>>) 
         .to_string();
     log.lock().unwrap().push(target.clone());
     let (path, query) = target.split_once('?').unwrap_or((&target, ""));
+    // A page that answers once per query and never again (IT-414): its server went away.
+    if path == "/dies" {
+        static SEEN: Mutex<Vec<String>> = Mutex::new(Vec::new());
+        let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
+        if seen.iter().any(|q| q == query) {
+            return;
+        }
+        seen.push(query.to_string());
+        drop(seen);
+        // Never kept: coming back to it (a wake, back) asks the server again.
+        let body =
+            "<!doctype html><title>Alive</title><main><p>Here while its server was.</p></main>";
+        let mut stream = stream;
+        let _ = stream.write_all(
+            format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nCache-Control: no-store\r\n\
+                 Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            )
+            .as_bytes(),
+        );
+        return;
+    }
     // Connections that end with no answer, the first `drops` times each query asks (IT-414): a network hiccup.
     // (The system's network layer tries four times by itself before it gives up.)
     if path == "/drop-once" {
