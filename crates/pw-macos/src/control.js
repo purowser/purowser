@@ -893,6 +893,8 @@ if (!globalThis.__pw) {
         if (hit.has(n.ref)) return true;
         if (!whole.has(n.within)) return false;
         per.set(n.within, (per.get(n.within) || 0) + 1);
+        // An element that came with its item, not for the words: kept within a budget only after the hits.
+        n._extra = true;
         return per.get(n.within) <= FIND_ITEM_ELEMENTS;
       });
       // And the page's text with the words, where no control has them.
@@ -906,7 +908,7 @@ if (!globalThis.__pw) {
       // theirs, so by distance alone it would be kept where they are cut.
       const at = new Map(nodes.map((n, i) => [n.ref, i]));
       const order = nodes.map((n, i) => i).filter((i) => !nodes[i]._item)
-        .sort((a, b) => distance(nodes[a]) - distance(nodes[b]));
+        .sort((a, b) => (!!nodes[a]._extra - !!nodes[b]._extra) || distance(nodes[a]) - distance(nodes[b]));
       const keep = new Set();
       let bytes = 0;
       for (const i of order) {
@@ -935,7 +937,7 @@ if (!globalThis.__pw) {
         }
       }
     }
-    for (const n of kept) delete n._item;
+    for (const n of nodes) { delete n._item; delete n._extra; }
     // Where the elements left out are: their headings, in page order, bounded.
     const outline = [];
     if (kept.length < nodes.length) {

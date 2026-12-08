@@ -11320,6 +11320,20 @@ fn it282_table_rows_are_items() {
     let nodes = found["nodes"].as_array().unwrap();
     let count = |role: &str| nodes.iter().filter(|n| n["role"] == role).count();
     assert_eq!((count("link"), count("button")), (3, 6), "{found}");
+    // Under a tight budget what has the words is kept before what only came with its item: no item's button while
+    // another item's link is cut.
+    for budget in (200..=2000).step_by(100) {
+        let found = a.ok(
+            "tree.view",
+            json!({"page": p, "find": "Rust Engineer", "budget_bytes": budget}),
+        );
+        let nodes = found["nodes"].as_array().unwrap();
+        let count = |role: &str| nodes.iter().filter(|n| n["role"] == role).count();
+        assert!(
+            count("button") == 0 || count("link") == 3,
+            "budget {budget}: {found}"
+        );
+    }
     // Many items hit: a scan of the list, each with what matched only.
     let found = a.ok("tree.view", json!({"page": p, "find": "Engineer"}));
     let nodes = found["nodes"].as_array().unwrap();
