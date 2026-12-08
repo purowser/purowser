@@ -72,7 +72,23 @@ fn release_next() {
     if RELEASES.with(|q| q.borrow().is_empty()) {
         RELEASING.set(false);
     } else {
-        after(RELEASE_GAP, release_next);
+        // In every mode of the run loop: a window being dragged or a menu held open doesn't keep closed pages'
+        // processes alive.
+        let next = Cell::new(Some(release_next as fn()));
+        let block = RcBlock::new(move |_t: std::ptr::NonNull<objc2_foundation::NSTimer>| {
+            if let Some(f) = next.take() {
+                f();
+            }
+        });
+        unsafe {
+            let timer = objc2_foundation::NSTimer::timerWithTimeInterval_repeats_block(
+                RELEASE_GAP,
+                false,
+                &block,
+            );
+            NSRunLoop::mainRunLoop()
+                .addTimer_forMode(&timer, objc2_foundation::NSRunLoopCommonModes);
+        }
     }
 }
 
