@@ -25244,3 +25244,37 @@ fn it403_a_pick_that_reloads_the_page_never_stalls() {
     }
     app.quit();
 }
+
+/// IT-413: a parked page's stage (a transparent window of its own behind the user's) goes as soon as its page
+/// leaves it, not when another page is parked next.
+#[test]
+#[ignore]
+fn it413_an_emptied_stage_goes_at_once() {
+    use serde_json::json;
+    let fx = Fixtures::start();
+    let mut app = App::launch(&["--control", &fx.url("/page?title=Human")]);
+    app.wait(None, "finished", 0);
+    let mut a = Agent::connect(app.profile());
+    a.ok("hello", json!({"protocol": "0.1", "token": "it413"}));
+    let windows = |app: &mut App| {
+        app.call(Command::VisibleWindows)
+            .as_array()
+            .map_or(0, Vec::len)
+    };
+    let first = a.ok("page.open", json!({"url": fx.url("/page?title=One")}))["page"].clone();
+    a.ok("page.open", json!({"url": fx.url("/page?title=Two")}));
+    let with_two = windows(&mut app);
+    a.ok("page.close", json!({"page": first}));
+    let start = Instant::now();
+    let mut now = windows(&mut app);
+    while now >= with_two && start.elapsed() < Duration::from_secs(3) {
+        std::thread::sleep(Duration::from_millis(100));
+        now = windows(&mut app);
+    }
+    assert_eq!(
+        now,
+        with_two - 1,
+        "the closed page's stage is still on screen"
+    );
+    app.quit();
+}

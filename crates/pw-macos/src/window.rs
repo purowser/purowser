@@ -2822,6 +2822,8 @@ impl BrowserWindow {
         self.refresh_password_bar();
         self.refresh_hang_bar();
         self.sync_glass();
+        // A stage whose page left (closed, asleep, shown here) goes now, not at the next park.
+        self.sweep_stages();
         self.present_next();
         if cfg!(debug_assertions) {
             debug_assert!(
