@@ -25389,6 +25389,41 @@ fn it406_a_quick_site_earns_a_shorter_wait() {
     app.quit();
 }
 
+/// IT-416: tabs put to sleep together let go of their pages one by one, a run loop pass apart. A web view's release
+/// asks the system about its process and waits for the answer: twelve in one pass add up to a stall.
+#[test]
+#[ignore]
+fn it416_pages_are_let_go_of_one_at_a_time() {
+    use serde_json::json;
+    let fx = Fixtures::start();
+    let mut app = App::launch(&["--control", &fx.url("/page?title=Human")]);
+    app.wait(None, "finished", 0);
+    let mut a = Agent::connect(app.profile());
+    a.ok("hello", json!({"protocol": "0.1", "token": "it416"}));
+    for i in 0..12 {
+        a.ok(
+            "page.open",
+            json!({"url": fx.url(&format!("/page?title=T{i}")), "sleep_after": 600}),
+        );
+    }
+    app.call(Command::ResetStalls);
+    let r = app.call(Command::SimulateMemoryPressure {
+        level: "critical".into(),
+    });
+    assert_eq!(r["suspended"], 12, "{r}");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let released = loop {
+        let m = app.call(Command::Metrics)["released"].clone();
+        if m["pages"].as_u64().unwrap_or(0) >= 12 {
+            break m;
+        }
+        assert!(Instant::now() < deadline, "not all let go of: {m}");
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    assert_eq!(released["most_in_a_pass"], 1, "{released}");
+    app.quit();
+}
+
 /// IT-415: a page that shows a spinner named `loader` while a section's data is on its way, with nothing else going
 /// on for most of a second, is handed over with that section; a part that only carries the name holds nothing.
 #[test]

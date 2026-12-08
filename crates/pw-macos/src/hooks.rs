@@ -445,6 +445,7 @@ fn handle(command: Command) -> Reply {
                     "over_250": wd.over_250.load(Relaxed), "max_ms": wd.max_ms.load(Relaxed),
                     "iterations": wd.iterations.load(Relaxed),
                 },
+                "released": { "pages": wd.released.load(Relaxed), "most_in_a_pass": wd.released_most.load(Relaxed) },
             }))
             .map(|mut v| {
                 // The main thread's stack in the last stall over 250 ms, when there was one.

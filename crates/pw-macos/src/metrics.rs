@@ -114,6 +114,11 @@ pub struct Watchdog {
     pub over_250: AtomicU64,
     pub max_ms: AtomicU64,
     pub iterations: AtomicU64,
+    /// Pages let go of (their web views released), and the most in one pass of the run loop.
+    pub released: AtomicU64,
+    pub released_most: AtomicU64,
+    released_pass: AtomicU64,
+    released_in_pass: AtomicU64,
 }
 
 pub static WATCHDOG: Watchdog = Watchdog {
@@ -124,11 +129,29 @@ pub static WATCHDOG: Watchdog = Watchdog {
     over_250: AtomicU64::new(0),
     max_ms: AtomicU64::new(0),
     iterations: AtomicU64::new(0),
+    released: AtomicU64::new(0),
+    released_most: AtomicU64::new(0),
+    released_pass: AtomicU64::new(u64::MAX),
+    released_in_pass: AtomicU64::new(0),
 };
 
 impl Watchdog {
     fn now_us(&self) -> u64 {
         self.epoch.get_or_init(Instant::now).elapsed().as_micros() as u64 + 1
+    }
+
+    /// A page is let go of now (main thread): counted by the pass it happens in. A web view's release asks the
+    /// system about its process and waits for the answer, so many in one pass add up to a stall.
+    pub fn note_release(&self) {
+        let pass = self.iterations.load(Relaxed);
+        let n = if self.released_pass.swap(pass, Relaxed) == pass {
+            self.released_in_pass.fetch_add(1, Relaxed) + 1
+        } else {
+            self.released_in_pass.store(1, Relaxed);
+            1
+        };
+        self.released.fetch_add(1, Relaxed);
+        self.released_most.fetch_max(n, Relaxed);
     }
 
     fn record(&self, ms: u64) {
@@ -152,9 +175,13 @@ impl Watchdog {
             &self.over_250,
             &self.max_ms,
             &self.iterations,
+            &self.released,
+            &self.released_most,
+            &self.released_in_pass,
         ] {
             c.store(0, Relaxed);
         }
+        self.released_pass.store(u64::MAX, Relaxed);
     }
 }
 

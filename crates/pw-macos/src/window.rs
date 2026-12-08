@@ -45,6 +45,37 @@ pub fn defer(f: impl FnOnce() + 'static) {
     unsafe { NSRunLoop::mainRunLoop().performBlock(&block) };
 }
 
+thread_local! {
+    /// Pages waiting to be let go of (`release_later`), and whether the releasing is under way.
+    static RELEASES: RefCell<VecDeque<Rc<Page>>> = const { RefCell::new(VecDeque::new()) };
+    static RELEASING: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Between two pages' releases: the run loop gets to its other work.
+const RELEASE_GAP: f64 = 0.01;
+
+/// Lets go of a page (its web view, and with it its process) on a later run loop turn, one page a turn. A web
+/// view's release asks the system about its process and waits for the answer; released together in one turn
+/// (twenty tabs put to sleep under memory pressure), the waits added up to a stall of the main thread.
+pub fn release_later(page: Rc<Page>) {
+    RELEASES.with(|q| q.borrow_mut().push_back(page));
+    if !RELEASING.replace(true) {
+        defer(release_next);
+    }
+}
+
+fn release_next() {
+    if let Some(page) = RELEASES.with(|q| q.borrow_mut().pop_front()) {
+        crate::metrics::WATCHDOG.note_release();
+        drop(page);
+    }
+    if RELEASES.with(|q| q.borrow().is_empty()) {
+        RELEASING.set(false);
+    } else {
+        after(RELEASE_GAP, release_next);
+    }
+}
+
 /// Runs `f` once, `secs` seconds from now, on the main run loop.
 pub fn after(secs: f64, f: impl FnOnce() + 'static) {
     let f = Cell::new(Some(f));
@@ -984,7 +1015,7 @@ impl BrowserWindow {
                 self.shown_page = None;
             }
             // Release outside the current callback.
-            defer(move || drop(page));
+            release_later(page);
         }
         if self.model.is_empty() {
             self.window.performClose(None);
@@ -2960,7 +2991,7 @@ impl BrowserWindow {
         crate::net::page_gone(page.webview() as *const _ as usize);
         page.webview().removeFromSuperview();
         // The WebContent process exits once the web view is gone; release outside callbacks.
-        defer(move || drop(page));
+        release_later(page);
         if self.shown_page == Some(id) {
             self.shown_page = None;
         }
@@ -3034,7 +3065,7 @@ impl BrowserWindow {
         crate::net::page_gone(page.webview() as *const _ as usize);
         page.webview().removeFromSuperview();
         // As in `sleep_tab`: released outside callbacks.
-        defer(move || drop(page));
+        release_later(page);
         if self.shown_page == Some(id) {
             self.shown_page = None;
         }
