@@ -409,6 +409,19 @@ fn serve(stream: TcpStream, log: &Mutex<Vec<String>>, net: &Mutex<Vec<String>>) 
         ));
         return;
     }
+    // A one-line field inside an editable region, in a form (IT-410): it inherits `isContentEditable`, and Enter
+    // in it sends the form.
+    if path == "/editor-form" {
+        let mut stream = stream;
+        let _ = stream.write_all(&plain(
+            200,
+            "text/html; charset=utf-8",
+            b"<!doctype html><title>Editor form</title><form method=\"post\" action=\"/assistant/comment\">\
+              <div contenteditable=\"true\" aria-label=\"Notes\">Notes <input id=\"editor-tag\" name=\"comment\" aria-label=\"Tag\"></div>\
+              <button>Post</button></form>",
+        ));
+        return;
+    }
     if path == "/assistant/shop" {
         let mut stream = stream;
         let _ = stream.write_all(&plain(

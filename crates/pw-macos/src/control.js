@@ -1442,7 +1442,9 @@ if (!globalThis.__pw) {
     const el = target ? find(target).el : activeElement();
     if (!el) return { role: '', name: '', submit: false, form: null };
     return { role: role(el), name: name(el), submit: submits(el), form: formOf(el.form || el.closest('form')),
-      oneLine: el.tagName === 'INPUT', manyLines: el.tagName === 'TEXTAREA' || el.isContentEditable };
+      oneLine: el.tagName === 'INPUT',
+      // An editable region's own field (an input inside it inherits `isContentEditable`) is still one line.
+      manyLines: el.tagName === 'TEXTAREA' || (el.isContentEditable && el.tagName !== 'INPUT') };
   };
 
   // What a step of the built-in assistant aims at, for the user's question before it: the element's role and

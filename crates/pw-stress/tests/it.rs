@@ -24808,18 +24808,14 @@ fn it410_a_typed_form_shows_its_send() {
     // Shift+Enter on the form's button is.
     let shop = a.ok("page.open", json!({"url": fx.url("/assistant/shop")}))["page"].clone();
     let comment = json!({"selector": "textarea[name=comment]"});
+    // Focused once: aimed again, each call would click a point of the box and could put the caret on the first
+    // line, before the new line.
     a.ok(
         "act.type",
         json!({"page": shop, "target": comment, "text": "One"}),
     );
-    a.ok(
-        "act.press",
-        json!({"page": shop, "target": comment, "key": "Shift+Return"}),
-    );
-    a.ok(
-        "act.type",
-        json!({"page": shop, "target": comment, "text": "Two"}),
-    );
+    a.ok("act.press", json!({"page": shop, "key": "Shift+Return"}));
+    a.ok("act.type", json!({"page": shop, "text": "Two"}));
     let tree = a.ok("tree.view", json!({"page": shop}));
     assert_eq!(node(&tree, "textbox", "Comment")["value"], "One\nTwo");
     let post = json!({"selector": "form[action='/assistant/comment'] button"});
@@ -24839,12 +24835,30 @@ fn it410_a_typed_form_shows_its_send() {
             "{key} on {target}"
         );
     }
+    // A one-line field inside an editable region is still one line: Shift+Enter there sends its form, and is held.
+    let editor = a.ok("page.open", json!({"url": fx.url("/editor-form")}))["page"].clone();
+    let tag = json!({"selector": "#editor-tag"});
+    a.ok(
+        "act.type",
+        json!({"page": editor, "target": tag, "text": "Three"}),
+    );
+    let r = a.call_raw("act.press", json!({"page": editor, "key": "Shift+Return"}));
+    assert_eq!(
+        r.err().as_deref(),
+        Some("needs_confirmation"),
+        "Shift+Return in a field inside an editable region"
+    );
     // Other tests post to the same fixture: none of these words arrived.
     let posted = pw_stress::fixtures::ASSISTANT_COMMENTS
         .lock()
         .unwrap()
         .clone();
-    assert!(!posted.iter().any(|c| c.contains("One")), "{posted:?}");
+    assert!(
+        !posted
+            .iter()
+            .any(|c| c.contains("One") || c.contains("Three")),
+        "{posted:?}"
+    );
     // The first click, confirmed with what was shown, goes at once.
     let cont = ref_in(&view, "button", "Continue");
     let clicked = tool("click", json!({"page": page, "ref": cont, "confirm": true}));
