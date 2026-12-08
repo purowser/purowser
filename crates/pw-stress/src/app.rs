@@ -302,13 +302,15 @@ pub fn remove_store(profile: &Path) {
         .join(id);
     let _ = std::fs::remove_dir_all(&store);
     // WebKit's network process outlives the app for a moment and can write the store again, making the folder
-    // anew (one run left seven behind): it goes once more a little later, while the run goes on.
-    std::thread::spawn(move || {
-        for wait in [2, 5] {
-            std::thread::sleep(Duration::from_secs(wait));
-            let _ = std::fs::remove_dir_all(&store);
-        }
-    });
+    // anew: it goes once more a little later. By a process of its own, not a thread: a run of one test is over
+    // before then, and its thread with it (250 stores, over a gigabyte, had gathered in a day of such runs).
+    let _ = std::process::Command::new("/bin/sh")
+        .args(["-c", r#"sleep 2; rm -rf "$0"; sleep 4; rm -rf "$0""#])
+        .arg(&store)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn();
 }
 
 /// `remove_store` for every session directory under a daemon's sessions root.
