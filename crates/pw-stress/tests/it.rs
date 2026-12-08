@@ -24822,14 +24822,20 @@ fn it410_a_typed_form_shows_its_send() {
     // Shift+Enter on the form's button is.
     let shop = a.ok("page.open", json!({"url": fx.url("/assistant/shop")}))["page"].clone();
     let comment = json!({"selector": "textarea[name=comment]"});
-    // Focused once: aimed again, each call would click a point of the box and could put the caret on the first
-    // line, before the new line.
+    // Aimed at the box every time, as a model does: the box already has the keys, so no call clicks it again (a
+    // click could put the caret on the first line, before the new line).
     a.ok(
         "act.type",
         json!({"page": shop, "target": comment, "text": "One"}),
     );
-    a.ok("act.press", json!({"page": shop, "key": "Shift+Return"}));
-    a.ok("act.type", json!({"page": shop, "text": "Two"}));
+    a.ok(
+        "act.press",
+        json!({"page": shop, "target": comment, "key": "Shift+Return"}),
+    );
+    a.ok(
+        "act.type",
+        json!({"page": shop, "target": comment, "text": "Two"}),
+    );
     let tree = a.ok("tree.view", json!({"page": shop}));
     assert_eq!(node(&tree, "textbox", "Comment")["value"], "One\nTwo");
     let post = json!({"selector": "form[action='/assistant/comment'] button"});
@@ -24862,6 +24868,24 @@ fn it410_a_typed_form_shows_its_send() {
         Some("needs_confirmation"),
         "Shift+Return in a field inside an editable region"
     );
+    // A box typed into is clicked once, to give it the keys; typing on into it, aimed at it, clicks no more.
+    let draft = json!({"selector": "#draft"});
+    a.ok(
+        "act.type",
+        json!({"page": editor, "target": draft, "text": "Four"}),
+    );
+    a.ok(
+        "act.press",
+        json!({"page": editor, "target": draft, "key": "Shift+Return"}),
+    );
+    a.ok(
+        "act.type",
+        json!({"page": editor, "target": draft, "text": "Five"}),
+    );
+    let tree = a.ok("tree.view", json!({"page": editor}));
+    assert_eq!(node(&tree, "textbox", "Draft")["value"], "Four\nFive");
+    // (Typing is done by now: the title is final.)
+    wait_title(&mut a, &editor, "clicks 1");
     // Other tests post to the same fixture: none of these words arrived.
     let posted = pw_stress::fixtures::ASSISTANT_COMMENTS
         .lock()

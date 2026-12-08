@@ -11926,19 +11926,26 @@ fn type_strokes(
     let mut resolved = None;
     if let Some(target) = target {
         let at = located(agent, page, "locate", target)?;
-        let at = pressed(agent, page, target, at, CLICK)?;
-        // The click travels in the mouse event queue; poll until focus moves (or clearly won't).
-        let deadline = Instant::now() + Duration::from_secs(1);
-        while helper::<Filled>(agent, page, "focused", Value::Null)?.node != at.node {
-            if Instant::now() > deadline {
-                return Err(RpcError::new(
-                    ErrorKind::NotActionable,
-                    "focus did not land on the target",
-                )
-                .with("reason", "not focusable"));
+        // Already where the keys go (typed into last): a person goes on typing. A second click would move the caret,
+        // onto a box's first line or into the middle of its text.
+        let at = if helper::<Filled>(agent, page, "focused", Value::Null)?.node == at.node {
+            at
+        } else {
+            let at = pressed(agent, page, target, at, CLICK)?;
+            // The click travels in the mouse event queue; poll until focus moves (or clearly won't).
+            let deadline = Instant::now() + Duration::from_secs(1);
+            while helper::<Filled>(agent, page, "focused", Value::Null)?.node != at.node {
+                if Instant::now() > deadline {
+                    return Err(RpcError::new(
+                        ErrorKind::NotActionable,
+                        "focus did not land on the target",
+                    )
+                    .with("reason", "not focusable"));
+                }
+                std::thread::sleep(Duration::from_millis(20));
             }
-            std::thread::sleep(Duration::from_millis(20));
-        }
+            at
+        };
         resolved = Some(pw_protocol::types::NodeRef(at.node));
     }
     if clear {

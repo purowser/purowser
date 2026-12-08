@@ -410,7 +410,7 @@ fn serve(stream: TcpStream, log: &Mutex<Vec<String>>, net: &Mutex<Vec<String>>) 
         return;
     }
     // A one-line field inside an editable region, in a form (IT-410): it inherits `isContentEditable`, and Enter
-    // in it sends the form.
+    // in it sends the form. And a box that counts the clicks it gets, in the title.
     if path == "/editor-form" {
         let mut stream = stream;
         let _ = stream.write_all(&plain(
@@ -418,7 +418,9 @@ fn serve(stream: TcpStream, log: &Mutex<Vec<String>>, net: &Mutex<Vec<String>>) 
             "text/html; charset=utf-8",
             b"<!doctype html><title>Editor form</title><form method=\"post\" action=\"/assistant/comment\">\
               <div contenteditable=\"true\" aria-label=\"Notes\">Notes <input id=\"editor-tag\" name=\"comment\" aria-label=\"Tag\"></div>\
-              <button>Post</button></form>",
+              <button>Post</button></form>\
+              <textarea id=\"draft\" aria-label=\"Draft\" rows=\"2\" \
+              onclick=\"this.dataset.n = (+this.dataset.n || 0) + 1; document.title = 'clicks ' + this.dataset.n\"></textarea>",
         ));
         return;
     }
