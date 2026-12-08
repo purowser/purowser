@@ -151,8 +151,18 @@ pub fn record(
 
 /// Hands an entry to the writer. Never waits (the main thread records): past `QUEUE` waiting entries it is dropped
 /// and the loss recorded.
+/// The writer's queue as this thread sees it: in unit tests a test's own channel, so entries other tests record
+/// meanwhile (an event published) never reach it.
+fn sender() -> Option<mpsc::Sender<Msg>> {
+    #[cfg(test)]
+    if let Some(tx) = tests::OWN_TX.with(|t| t.borrow().clone()) {
+        return Some(tx);
+    }
+    TX.lock().ok().and_then(|t| t.clone())
+}
+
 fn queue(entry: Entry) {
-    let Some(tx) = TX.lock().ok().and_then(|t| t.clone()) else {
+    let Some(tx) = sender() else {
         return;
     };
     if QUEUED.fetch_add(1, Ordering::SeqCst) >= QUEUE || tx.send(Msg::Entry(entry)).is_err() {
@@ -535,30 +545,35 @@ mod tests {
     /// Tests that run a writer or touch the queue's count, one at a time (the count is shared).
     static QUEUE_TESTS: Mutex<()> = Mutex::new(());
 
+    thread_local! {
+        /// This test's channel in place of the writer's (`sender`).
+        pub(super) static OWN_TX: std::cell::RefCell<Option<mpsc::Sender<Msg>>> =
+            const { std::cell::RefCell::new(None) };
+    }
+
     /// Past the bound an entry is dropped: nothing reaches the writer and the count of waiting entries stays at the
     /// bound.
     #[test]
     fn a_full_queue_drops_the_entry() {
         let _one = QUEUE_TESTS.lock().unwrap_or_else(|e| e.into_inner());
         let (tx, rx) = mpsc::channel();
-        let before = TX.lock().unwrap().replace(tx);
+        OWN_TX.with(|t| *t.borrow_mut() = Some(tx));
         let queued = QUEUED.swap(QUEUE, Ordering::SeqCst);
         queue(entry(1));
         let after = QUEUED.load(Ordering::SeqCst);
         QUEUED.store(queued, Ordering::SeqCst);
-        *TX.lock().unwrap() = before;
         assert_eq!(after, QUEUE);
         assert!(rx.try_recv().is_err(), "nothing reached the writer");
         // Below the bound it goes, and the writer's take brings the count back.
         let (tx, rx) = mpsc::channel();
-        let before = TX.lock().unwrap().replace(tx);
+        OWN_TX.with(|t| *t.borrow_mut() = Some(tx));
         let queued = QUEUED.swap(0, Ordering::SeqCst);
         queue(entry(2));
         let sent = QUEUED.load(Ordering::SeqCst);
         taken();
         let left = QUEUED.load(Ordering::SeqCst);
         QUEUED.store(queued, Ordering::SeqCst);
-        *TX.lock().unwrap() = before;
+        OWN_TX.with(|t| *t.borrow_mut() = None);
         assert!(matches!(rx.try_recv(), Ok(Msg::Entry(_))));
         assert_eq!((sent, left), (1, 0));
     }
