@@ -849,6 +849,24 @@ fn serve(stream: TcpStream, log: &Mutex<Vec<String>>, net: &Mutex<Vec<String>>) 
                    <tr><td>181</td><td><a href="/page?title=Gamma">Gamma</a></td><td>134,959</td><td>1,367</td></tr></table>"#,
             ),
         ),
+        // A list that jumps to its choice and shows its first line again (a "go to" menu). The page it jumps to
+        // answers after `ms`, and says how many picks the list took on the way there.
+        "/jump-pick" => {
+            std::thread::sleep(std::time::Duration::from_millis(
+                param("ms").and_then(|m| m.parse().ok()).unwrap_or(0),
+            ));
+            (
+                200,
+                page(
+                    "Jump",
+                    r#"<label>Go to <select id=jump onchange="const v = this.value; this.selectedIndex = 0; sessionStorage.picks = (+sessionStorage.picks || 0) + 1; if (v) location.href = v;">
+                         <option value="">Choose a page</option><option value="/jump-pick?ms=900&at=late">Late page</option>
+                         <option value="/jump-pick?at=quick">Quick page</option></select></label>
+                       <p id=out></p>
+                       <script>document.getElementById('out').textContent = 'at ' + (new URLSearchParams(location.search).get('at') || 'start') + ', picks ' + (sessionStorage.picks || 0);</script>"#,
+                ),
+            )
+        }
         // A pick that reloads the page (a year drop-down that navigates), next to one that doesn't.
         p if p.starts_with("/reload-pick") => (
             200,

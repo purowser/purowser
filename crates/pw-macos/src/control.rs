@@ -11555,22 +11555,84 @@ fn act_select(agent: &AgentId, p: m::ActSelectParams) -> Rpc<m::ActionResult> {
         || {
             let arg =
                 json!({ "target": target_json(&p.target), "value": p.value, "label": p.label });
-            if let Some(node) = select_by_pointer(agent, &p.page, &p.target, &arg)? {
-                ACT_TRUSTED.with(|t| t.set(Some(true)));
-                return Ok(Some(node));
+            // A pick whose `change` takes the page to another document was taken, whatever is asked of the page
+            // afterwards: the new document knows nothing of the list (its ref is stale there). Without this the
+            // next way picked again (the page saw its list chosen from two or three times), or the action failed
+            // with a stale ref, the page already where the pick had taken it.
+            let from = Departure::of(agent, &p.page);
+            let known = match &p.target {
+                Target::Ref(n) => Some(n.0),
+                _ => None,
+            };
+            type Way = fn(&AgentId, &PageId, &Target, &Value) -> Rpc<Option<u32>>;
+            for way in [select_by_pointer as Way, select_in_list, select_by_key] {
+                match way(agent, &p.page, &p.target, &arg) {
+                    Ok(Some(node)) => {
+                        ACT_TRUSTED.with(|t| t.set(Some(true)));
+                        return Ok(Some(node));
+                    }
+                    Ok(None) if !from.left(agent, &p.page) => {}
+                    Err(e) if !from.left_by_now(agent, &p.page) => return Err(e),
+                    _ => {
+                        ACT_TRUSTED.with(|t| t.set(Some(true)));
+                        return Ok(known);
+                    }
+                }
             }
-            if let Some(node) = select_in_list(agent, &p.page, &p.target, &arg)? {
-                ACT_TRUSTED.with(|t| t.set(Some(true)));
-                return Ok(Some(node));
+            match helper::<Filled>(agent, &p.page, "select", arg) {
+                Ok(f) => Ok(Some(f.node)),
+                Err(_) if from.left_by_now(agent, &p.page) => Ok(known),
+                Err(e) => Err(e),
             }
-            if let Some(node) = select_by_key(agent, &p.page, &p.target, &arg)? {
-                ACT_TRUSTED.with(|t| t.set(Some(true)));
-                return Ok(Some(node));
-            }
-            Ok(Some(helper::<Filled>(agent, &p.page, "select", arg)?.node))
         },
     )
 }
+
+/// Where a page was when a pick began, to tell whether the pick sent it elsewhere: the documents it had committed,
+/// and whether it was loading one.
+struct Departure {
+    commits: u64,
+    loading: bool,
+}
+
+impl Departure {
+    fn of(agent: &AgentId, page: &PageId) -> Self {
+        Self {
+            commits: commits_of(page),
+            loading: is_loading(agent, page),
+        }
+    }
+
+    /// The page has another document since, or has set off for one (it wasn't loading, and is).
+    fn left(&self, agent: &AgentId, page: &PageId) -> bool {
+        commits_of(page) != self.commits || (!self.loading && is_loading(agent, page))
+    }
+
+    /// `left`, with a moment for the browser to hear of it: a document's first answer (that a ref is stale there)
+    /// can come before its commit is counted.
+    fn left_by_now(&self, agent: &AgentId, page: &PageId) -> bool {
+        let until = Instant::now() + Duration::from_millis(200);
+        loop {
+            if self.left(agent, page) {
+                return true;
+            }
+            if Instant::now() > until {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+}
+
+/// Whether the page is loading a document (or has set off for one).
+fn is_loading(agent: &AgentId, page: &PageId) -> bool {
+    let (a, p) = (agent.clone(), page.clone());
+    on_main(move |_| Ok(live_page(&a, &p)?.0.is_loading())).unwrap_or(false)
+}
+
+/// How long a pick made in a list's menu has to show in the list. The menu's choice is made by then; only a page
+/// that takes it back, or one too busy to answer, leaves it unconfirmed, and the next way would pick again.
+const PICK_SHOWS: Duration = Duration::from_secs(2);
 
 /// How far apart a list menu's items lie, in CSS pixels (a regular menu's row).
 const MENU_ROW: f64 = 22.0;
@@ -11631,7 +11693,7 @@ fn select_by_pointer(
             Ok(())
         });
     };
-    let commits = commits_of(page);
+    let from = Departure::of(agent, page);
     if !mouse_at(
         agent,
         page,
@@ -11664,21 +11726,26 @@ fn select_by_pointer(
         return Ok(None);
     }
     let check = json!({ "target": target_json(target), "index": plan.index });
-    let deadline = Instant::now() + Duration::from_millis(500);
+    let deadline = Instant::now() + PICK_SHOWS;
     loop {
         match helper::<Is>(agent, page, "selectedIs", check.clone()) {
             Ok(Is { is: true }) => break,
             Ok(_) => {}
             // The pick's `change` took the page to another document: the pick was taken.
-            Err(_) if commits_of(page) != commits => return Ok(Some(at.node)),
+            Err(_) if from.left_by_now(agent, page) => return Ok(Some(at.node)),
             Err(e) => return Err(e),
+        }
+        // Taken too where the list doesn't show it: one that jumps to its choice and shows its first line again
+        // sets the page off for another document, with the old one still there to answer.
+        if from.left(agent, page) {
+            return Ok(Some(at.node));
         }
         if Instant::now() > deadline {
             return Ok(None);
         }
         std::thread::sleep(Duration::from_millis(10));
     }
-    if commits_of(page) != commits {
+    if from.left(agent, page) {
         return Ok(Some(at.node));
     }
     // Back from the menu: the hand is over the item it picked, which the menu laid over the list.
@@ -11750,7 +11817,7 @@ fn select_in_list(
                 }
             }
             Pick::At { node, index, x, y } => {
-                let commits = commits_of(page);
+                let from = Departure::of(agent, page);
                 if !mouse_at(
                     agent,
                     page,
@@ -11769,8 +11836,11 @@ fn select_in_list(
                         Ok(Is { is: true }) => return Ok(Some(node)),
                         Ok(_) => {}
                         // The click's `change` took the page to another document: the pick was taken.
-                        Err(_) if commits_of(page) != commits => return Ok(Some(node)),
+                        Err(_) if from.left_by_now(agent, page) => return Ok(Some(node)),
                         Err(e) => return Err(e),
+                    }
+                    if from.left(agent, page) {
+                        return Ok(Some(node));
                     }
                     if Instant::now() > deadline {
                         return Ok(None);
@@ -11811,11 +11881,19 @@ fn select_by_key(agent: &AgentId, page: &PageId, target: &Target, arg: &Value) -
     if helper::<Filled>(agent, page, "focus", target_json(target)).is_err() {
         return Ok(None);
     }
+    let from = Departure::of(agent, page);
     type_strokes(agent, page, None, false, text_strokes(&key))?;
     let check = json!({ "target": target_json(target), "index": plan.index });
     let deadline = Instant::now() + Duration::from_millis(300);
     loop {
-        if helper::<Is>(agent, page, "selectedIs", check.clone())?.is {
+        match helper::<Is>(agent, page, "selectedIs", check.clone()) {
+            Ok(Is { is: true }) => return Ok(Some(plan.node)),
+            Ok(_) => {}
+            // As with the pointer: a pick that sent the page elsewhere was taken.
+            Err(_) if from.left_by_now(agent, page) => return Ok(Some(plan.node)),
+            Err(e) => return Err(e),
+        }
+        if from.left(agent, page) {
             return Ok(Some(plan.node));
         }
         if Instant::now() > deadline {

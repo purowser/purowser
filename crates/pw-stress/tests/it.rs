@@ -25442,6 +25442,63 @@ fn it406_a_quick_site_earns_a_shorter_wait() {
     app.quit();
 }
 
+/// IT-419: a pick that sends the page elsewhere is taken once. A "go to" list jumps to its choice and shows its
+/// first line again, so the list never shows the pick; the page it jumps to answers at once, or 0.9 s later (the old
+/// document is there to ask meanwhile). The pick is done, the page saw one choice, and the answer comes with the
+/// page it led to; by a selector and by a ref (stale on the new document). Before, the pick was made again by the
+/// keyboard and by script when the list didn't show it in half a second (three choices), or the action failed with
+/// a stale ref on a page already where the pick had taken it.
+#[test]
+#[ignore]
+fn it419_a_pick_that_sends_the_page_elsewhere_is_taken_once() {
+    use serde_json::json;
+    let fx = Fixtures::start();
+    let mut app = App::launch(&["--control", &fx.url("/page?title=Human")]);
+    app.wait(None, "finished", 0);
+    let mut a = Agent::connect(app.profile());
+    a.ok("hello", json!({"protocol": "0.1", "token": "it419"}));
+    for (label, at, by_ref) in [
+        ("Late page", "late", false),
+        ("Quick page", "quick", false),
+        ("Late page", "late", true),
+        ("Quick page", "quick", true),
+    ] {
+        let p = a.ok("page.open", json!({"url": fx.url("/jump-pick")}))["page"].clone();
+        let target = if by_ref {
+            let view = a.ok("tree.view", json!({"page": p}));
+            let list = view["nodes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|n| n["role"] == "combobox")
+                .unwrap_or_else(|| panic!("no list in {view}"))["ref"]
+                .clone();
+            json!({"ref": list})
+        } else {
+            json!({"selector": "#jump"})
+        };
+        let r = a.ok(
+            "act.select",
+            json!({"page": p, "target": target, "label": label}),
+        );
+        assert!(
+            r["effects"]["nav"]
+                .as_str()
+                .is_some_and(|u| u.ends_with(&format!("at={at}"))),
+            "{label}: {r}"
+        );
+        let text = a.ok("tree.read", json!({"page": p}))["text"].clone();
+        assert!(
+            text.as_str()
+                .unwrap()
+                .contains(&format!("at {at}, picks 1")),
+            "{label} (by ref: {by_ref}): {text} after {r}"
+        );
+        a.ok("page.close", json!({"page": p}));
+    }
+    app.quit();
+}
+
 /// IT-418: a pick from a list answers as any action does (MCP). One that loads another page comes with that page's
 /// elements, so the next pick can be made from the answer; before, a pick answered with its bare line and every
 /// one was followed by a look.
