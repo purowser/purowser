@@ -18103,7 +18103,63 @@ fn it236_scripts() {
         a.call("script.cancel", json!({"script": script})).is_err(),
         "already gone"
     );
-    app.quit();
+    // A script's worker never outlives the browser: with a long script running, the browser is ended at once
+    // (`kill -9`); its worker goes too, though the script had most of a minute left. Before that, a worker ends on
+    // SIGTERM like any process (the browser itself has that signal ignored, to take it its own way).
+    let workers = |of: u32| -> Vec<u32> {
+        let out = std::process::Command::new("pgrep")
+            .args(["-P", &of.to_string(), "-f", "purowser-script"])
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .filter_map(|l| l.trim().parse().ok())
+            .collect()
+    };
+    let alive = |pid: u32| unsafe { libc::kill(pid as i32, 0) } == 0;
+    let gone_within = |pid: u32, secs: u64| {
+        let end = Instant::now() + Duration::from_secs(secs);
+        while alive(pid) && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        !alive(pid)
+    };
+    // Busy by itself (its own waits), not waiting for an answer of the browser's: an answer that never comes ends
+    // a script anyway.
+    let run_long = |path: std::path::PathBuf| {
+        std::thread::spawn(move || {
+            let mut b = Agent::connect(&path);
+            b.ok("hello", json!({"protocol": "0.1", "token": "scripter"}));
+            let _ = b.call(
+                "script.run",
+                json!({"timeout_ms": 50_000, "source": "for (let i = 0; i < 9; i++) await sleep(5000);"}),
+            );
+        })
+    };
+    let pid = app.pid();
+    let first = run_long(app.profile().to_path_buf());
+    let worker = loop {
+        if let Some(w) = workers(pid).first() {
+            break *w;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    unsafe { libc::kill(worker as i32, libc::SIGTERM) };
+    assert!(gone_within(worker, 3), "the worker ignored SIGTERM");
+    let _ = first.join();
+    let _second = run_long(app.profile().to_path_buf());
+    let worker = loop {
+        if let Some(w) = workers(pid).first() {
+            break *w;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    drop(a);
+    let _profile = app.kill_keep_profile();
+    assert!(
+        gone_within(worker, 3),
+        "the script's worker outlived the browser"
+    );
 }
 
 /// IT-290: a chat app whose conversation is in a shadow root, loading behind a progress bar (the steps of a real

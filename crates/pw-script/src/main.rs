@@ -66,6 +66,9 @@ fn sandbox() -> Result<(), String> {
 }
 
 fn main() {
+    // The browser takes SIGTERM itself and so has it ignored, and what a process ignores stays ignored in the
+    // processes it starts: a worker left behind could only be ended with SIGKILL.
+    unsafe { libc::signal(libc::SIGTERM, libc::SIG_DFL) };
     let mut stdin = std::io::stdin().lock();
     let mut first = String::new();
     if stdin.read_line(&mut first).unwrap_or(0) == 0 {
@@ -106,8 +109,10 @@ fn main() {
                 }
             }
         }
-        // The host went away: nothing will answer.
+        // The host went away (it quit, or was ended): nothing will answer and no one reads the outcome. A worker
+        // that went on until its script's time was up outlived its browser by hours.
         p.lock().unwrap().clear();
+        std::process::exit(0);
     });
 
     let tokio = tokio::runtime::Builder::new_current_thread()
