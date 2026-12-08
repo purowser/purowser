@@ -1175,7 +1175,15 @@ static DONE: std::sync::LazyLock<std::sync::Mutex<Recent>> =
 enum Slot {
     /// With the digest of its method and params.
     Running(String),
-    Done(String, Value),
+    /// With its result, unless that was too large to keep (as in the journal: a repeat hears it was done).
+    Done(String, Option<Value>),
+}
+
+fn too_large_to_keep() -> RpcError {
+    RpcError::new(
+        ErrorKind::InvalidRequest,
+        "this request_id was already done (its result was too large to keep)",
+    )
 }
 
 #[derive(Default)]
@@ -2269,7 +2277,7 @@ impl Exec {
                     Some(Slot::Done(was, _) | Slot::Running(was)) if was != *digest => {
                         return Err(reused());
                     }
-                    Some(Slot::Done(_, v)) => return Ok(v),
+                    Some(Slot::Done(_, v)) => return v.ok_or_else(too_large_to_keep),
                     Some(Slot::Running(_)) if Instant::now() < deadline => {
                         std::thread::sleep(Duration::from_millis(50))
                     }
@@ -2301,16 +2309,11 @@ impl Exec {
                 let answer = if was != *digest {
                     Err(reused())
                 } else {
-                    result.ok_or_else(|| {
-                        RpcError::new(
-                            ErrorKind::InvalidRequest,
-                            "this request_id was already done (its result was too large to keep)",
-                        )
-                    })
+                    result.ok_or_else(too_large_to_keep)
                 };
                 let mut d = DONE.lock().unwrap_or_else(|e| e.into_inner());
                 match &answer {
-                    Ok(v) => d.insert(key.clone(), Slot::Done(was, v.clone())),
+                    Ok(v) => d.insert(key.clone(), Slot::Done(was, Some(v.clone()))),
                     Err(_) => d.remove(key),
                 }
                 return answer;
@@ -2333,8 +2336,9 @@ impl Exec {
             o.insert("state_lost".into(), Value::Bool(true));
         }
         // Committed with the action's journal entry, before the response.
+        let mut kept = true;
         if let (Some(key), Some(digest), Ok(v)) = (&key, &digest, &result) {
-            crate::journal::record_request(&agent.0, &key.1, digest, v);
+            kept = crate::journal::record_request(&agent.0, &key.1, digest, v);
         }
         let journaled = match logged {
             Some(params) => journal_action_in(agent, name, &params, &result, script),
@@ -2349,7 +2353,7 @@ impl Exec {
             && let Ok(mut d) = DONE.lock()
         {
             match &result {
-                Ok(v) => d.insert(key, Slot::Done(digest, v.clone())),
+                Ok(v) => d.insert(key, Slot::Done(digest, kept.then(|| v.clone()))),
                 Err(_) => d.remove(&key),
             }
         }

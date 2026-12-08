@@ -13,6 +13,9 @@ use objc2::rc::Retained;
 use objc2_app_kit::NSImage;
 use objc2_foundation::{NSData, NSError, NSString, NSURL, NSURLResponse, NSURLSession};
 
+/// An icon larger than this is ignored (it would be decoded and kept whole).
+const LIMIT: usize = 1 << 20;
+
 thread_local! {
     static CACHE: RefCell<HashMap<String, Retained<NSImage>>> = RefCell::new(HashMap::new());
     /// Hosts whose icon was fetched this run.
@@ -164,7 +167,6 @@ fn decode(host: String, bytes: Vec<u8>, save: Option<PathBuf>) {
 /// it is that site's icon too, saved for the next launch: the icon a site swaps in as it starts (a dark one in dark
 /// mode). A `data:` address is read at once; an http(s) one is fetched off the main thread. Larger than 1 MB: ignored.
 pub fn fetch_page_icon(key: String, icon_url: &str, site: Option<String>) {
-    const LIMIT: usize = 1 << 20;
     let Some(url) = NSURL::URLWithString(&NSString::from_str(icon_url)) else {
         return;
     };
@@ -222,7 +224,7 @@ pub fn forget(key: &str) {
 
 /// Starts fetching the icon for `page_url` once per host per run. `icon_url` is the page's `<link rel=icon>` if
 /// any, otherwise `/favicon.ico` on the same origin. The bytes are saved for the next launch; windows refresh when
-/// the icon arrives.
+/// the icon arrives. Larger than 1 MB: ignored.
 pub fn request(page_url: &str, icon_url: Option<&str>) {
     let Some(host) = key(page_url) else { return };
     if !REQUESTED.with(|r| r.borrow_mut().insert(host.clone())) {
@@ -245,6 +247,7 @@ pub fn request(page_url: &str, icon_url: Option<&str>) {
         move |data: *mut NSData, _resp: *mut NSURLResponse, _err: *mut NSError| {
             // Called on a URLSession queue: copy the bytes and decode on the main thread.
             let Some(bytes) = (unsafe { data.as_ref() })
+                .filter(|d| d.len() <= LIMIT)
                 .map(|d| d.to_vec())
                 .filter(|b| !b.is_empty())
             else {

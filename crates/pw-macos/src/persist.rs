@@ -137,14 +137,16 @@ impl Store {
 
     /// Its latest bytes and profile, if it changed since the last save (main thread).
     fn take_dirty(self) -> Option<(Vec<u8>, PathBuf)> {
+        // Serialized only when it changed: this runs every second.
         crate::app::with_state(|s| {
-            let (dirty, bytes) = match self {
-                Store::History => (&mut s.history_dirty, s.history.to_json()),
-                Store::Origins => (&mut s.origins_dirty, s.origins.to_json()),
-                Store::Notes => (&mut s.site_notes_dirty, s.site_notes.to_json()),
-                Store::Settings => (&mut s.settings_dirty, s.settings.to_json()),
+            let bytes = match self {
+                Store::History if std::mem::take(&mut s.history_dirty) => s.history.to_json(),
+                Store::Origins if std::mem::take(&mut s.origins_dirty) => s.origins.to_json(),
+                Store::Notes if std::mem::take(&mut s.site_notes_dirty) => s.site_notes.to_json(),
+                Store::Settings if std::mem::take(&mut s.settings_dirty) => s.settings.to_json(),
+                _ => return None,
             };
-            std::mem::take(dirty).then(|| (bytes, s.profile.dir().to_path_buf()))
+            Some((bytes, s.profile.dir().to_path_buf()))
         })
         .flatten()
     }

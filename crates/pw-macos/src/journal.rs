@@ -7,7 +7,7 @@
 //! journaling instead of failing; it resumes when writing works again.
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Mutex, mpsc};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -43,10 +43,14 @@ enum Msg {
     Commit(mpsc::Sender<bool>),
 }
 
-static TX: Mutex<Option<mpsc::SyncSender<Msg>>> = Mutex::new(None);
+/// The writer's queue. It takes memory only for what is waiting (a bounded channel would hold room for all `QUEUE`
+/// entries, about 18 MB, from the moment the journal opens).
+static TX: Mutex<Option<mpsc::Sender<Msg>>> = Mutex::new(None);
 /// Entries waiting for the writer, at most: past it new entries are dropped (and the loss recorded), so a writer
 /// that can't keep up never grows memory without bound.
 const QUEUE: usize = 100_000;
+/// Entries queued and not yet taken by the writer.
+static QUEUED: AtomicUsize = AtomicUsize::new(0);
 /// Entries were dropped because the queue was full: the writer records the gap and the next commit hears false.
 static OVERFLOW: AtomicBool = AtomicBool::new(false);
 static PATH: Mutex<Option<PathBuf>> = Mutex::new(None);
@@ -108,7 +112,7 @@ pub fn open(profile: &Path) {
             return;
         }
     };
-    let (tx, rx) = mpsc::sync_channel(QUEUE);
+    let (tx, rx) = mpsc::channel();
     let spawned = std::thread::Builder::new()
         .name("pw-journal".into())
         .spawn(move || {
@@ -142,12 +146,26 @@ pub fn record(
         },
         request: None,
     };
-    if let Some(tx) = TX.lock().ok().and_then(|t| t.clone()) {
-        // Never waits (the main thread records): a full queue drops the entry.
-        if tx.try_send(Msg::Entry(entry)).is_err() {
-            OVERFLOW.store(true, Ordering::SeqCst);
-        }
+    queue(entry);
+}
+
+/// Hands an entry to the writer. Never waits (the main thread records): past `QUEUE` waiting entries it is dropped
+/// and the loss recorded.
+fn queue(entry: Entry) {
+    let Some(tx) = TX.lock().ok().and_then(|t| t.clone()) else {
+        return;
+    };
+    if QUEUED.fetch_add(1, Ordering::SeqCst) >= QUEUE || tx.send(Msg::Entry(entry)).is_err() {
+        taken();
+        OVERFLOW.store(true, Ordering::SeqCst);
     }
+}
+
+/// One queued entry fewer (taken by the writer, or never sent).
+fn taken() {
+    let _ = QUEUED.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| {
+        Some(n.saturating_sub(1))
+    });
 }
 
 /// How long a `request_id` is remembered across restarts.
@@ -155,28 +173,22 @@ const REQUEST_MAX_AGE_MS: u64 = 24 * 3600 * 1000;
 /// Results larger than this aren't kept: a retry learns the request was done, without its result.
 const REQUEST_MAX_RESULT: usize = 64 * 1024;
 
-/// Queues a completed request (committed with the next `commit`).
-pub fn record_request(agent: &str, id: &str, digest: &str, result: &Value) {
+/// Queues a completed request (committed with the next `commit`). False: its result is too large to keep (the
+/// same rule holds for the copy kept in memory).
+pub fn record_request(agent: &str, id: &str, digest: &str, result: &Value) -> bool {
     let data = result.to_string();
+    let kept = data.len() <= REQUEST_MAX_RESULT;
     let entry = Entry {
         ts: now_ms(),
         agent: agent.to_owned(),
         page: None,
         kind: String::new(),
         action: None,
-        data: if data.len() > REQUEST_MAX_RESULT {
-            String::new()
-        } else {
-            data
-        },
+        data: if kept { data } else { String::new() },
         request: Some((id.to_owned(), digest.to_owned())),
     };
-    if let Some(tx) = TX.lock().ok().and_then(|t| t.clone()) {
-        // Never waits (the main thread records): a full queue drops the entry.
-        if tx.try_send(Msg::Entry(entry)).is_err() {
-            OVERFLOW.store(true, Ordering::SeqCst);
-        }
-    }
+    queue(entry);
+    kept
 }
 
 /// A request done earlier (this launch or a previous one): its digest and result (`None` when too large to keep).
@@ -233,6 +245,7 @@ fn writer(mut c: Connection, rx: mpsc::Receiver<Msg>) {
         let wait = first.map_or(IDLE_WAIT, |t| FLUSH.saturating_sub(t.elapsed()));
         let closed = match rx.recv_timeout(wait) {
             Ok(Msg::Entry(e)) => {
+                taken();
                 first.get_or_insert_with(Instant::now);
                 pending.push(e);
                 false
@@ -248,6 +261,7 @@ fn writer(mut c: Connection, rx: mpsc::Receiver<Msg>) {
         while pending.len() < BATCH {
             match rx.try_recv() {
                 Ok(Msg::Entry(e)) => {
+                    taken();
                     first.get_or_insert_with(Instant::now);
                     pending.push(e);
                 }
@@ -518,9 +532,55 @@ mod tests {
         }
     }
 
+    /// Tests that run a writer or touch the queue's count, one at a time (the count is shared).
+    static QUEUE_TESTS: Mutex<()> = Mutex::new(());
+
+    /// Past the bound an entry is dropped: nothing reaches the writer and the count of waiting entries stays at the
+    /// bound.
+    #[test]
+    fn a_full_queue_drops_the_entry() {
+        let _one = QUEUE_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+        let (tx, rx) = mpsc::channel();
+        let before = TX.lock().unwrap().replace(tx);
+        let queued = QUEUED.swap(QUEUE, Ordering::SeqCst);
+        queue(entry(1));
+        let after = QUEUED.load(Ordering::SeqCst);
+        QUEUED.store(queued, Ordering::SeqCst);
+        *TX.lock().unwrap() = before;
+        assert_eq!(after, QUEUE);
+        assert!(rx.try_recv().is_err(), "nothing reached the writer");
+        // Below the bound it goes, and the writer's take brings the count back.
+        let (tx, rx) = mpsc::channel();
+        let before = TX.lock().unwrap().replace(tx);
+        let queued = QUEUED.swap(0, Ordering::SeqCst);
+        queue(entry(2));
+        let sent = QUEUED.load(Ordering::SeqCst);
+        taken();
+        let left = QUEUED.load(Ordering::SeqCst);
+        QUEUED.store(queued, Ordering::SeqCst);
+        *TX.lock().unwrap() = before;
+        assert!(matches!(rx.try_recv(), Ok(Msg::Entry(_))));
+        assert_eq!((sent, left), (1, 0));
+    }
+
+    /// A result over the limit is kept neither on disk nor (by the caller) in memory: the caller hears so.
+    #[test]
+    fn a_large_result_is_not_kept() {
+        let _one = QUEUE_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+        assert!(record_request(
+            "a",
+            "r1",
+            "d",
+            &serde_json::json!({"ok": true})
+        ));
+        let big = serde_json::json!({ "body": "x".repeat(REQUEST_MAX_RESULT) });
+        assert!(!record_request("a", "r2", "d", &big));
+    }
+
     /// A commit says whether the entries were written; a failed write isn't acknowledged as durable.
     #[test]
     fn a_commit_reports_a_failed_write() {
+        let _one = QUEUE_TESTS.lock().unwrap_or_else(|e| e.into_inner());
         let dir = std::env::temp_dir().join(format!("pw-journal-ack-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join(FILE);

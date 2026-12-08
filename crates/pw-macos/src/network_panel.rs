@@ -350,6 +350,14 @@ impl Panel {
     /// Reloads the table when the proxy recorded something since the last draw (or when `force`d).
     fn refresh(&self, force: bool) {
         if !self.window.isVisible() && !force {
+            // Closed: what it listed is let go (up to MAX_ROWS exchanges and a body's text); it is rebuilt on open.
+            if !self.rows.borrow().is_empty() {
+                self.rows.borrow_mut().clear();
+                self.table.reloadData();
+                self.detail.setString(&NSString::from_str(""));
+                self.shown.set(None);
+                self.drawn.set(0);
+            }
             return;
         }
         self.decrypt.setState(crate::net::decrypt() as NSInteger);
