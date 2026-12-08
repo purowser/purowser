@@ -11339,9 +11339,36 @@ fn it282_table_rows_are_items() {
     let nodes = found["nodes"].as_array().unwrap();
     let count = |role: &str| nodes.iter().filter(|n| n["role"] == role).count();
     assert_eq!((count("link"), count("button")), (6, 0), "{found}");
-    // An element of this page that went (its item hidden): its ref is stale as one of this page's, not said to be
-    // from an earlier page, whether its entry is still kept or went with the element.
+    // An element of this page that went (its item hidden) and was collected takes its entry with it; its ref is
+    // then still stale as one of this page's, not said to be from an earlier page.
+    let kept = |app: &mut App| -> u64 {
+        app.call(Command::EvalIsolated {
+            tab: Some(page_tab(&p)),
+            js: "return String(globalThis.__pw.refsKept().kept);".into(),
+        })
+        .as_str()
+        .and_then(|n| n.parse().ok())
+        .unwrap()
+    };
+    let before = kept(&mut app);
     a.ok("act.click", json!({"page": p, "target": {"ref": hide}}));
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        let has_call = app.call(Command::CollectGarbage {
+            tab: Some(page_tab(&p)),
+        });
+        assert_eq!(has_call, true, "this WebKit can't be asked to collect");
+        std::thread::sleep(Duration::from_millis(200));
+        let now = kept(&mut app);
+        // The item, its link and its two buttons had refs: four entries at least go.
+        if now + 4 <= before {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "entries of the removed item stayed: {before} before, {now} now"
+        );
+    }
     let r = a.call_raw(
         "act.click",
         json!({"page": p, "target": {"ref": save["ref"]}}),

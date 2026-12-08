@@ -1446,6 +1446,25 @@ impl Page {
         self.eval_as(js, false, done);
     }
 
+    /// WebKit's own call for tests: collect JavaScript garbage in this page's processes now. False where this
+    /// WebKit doesn't have it.
+    #[cfg(feature = "test-hooks")]
+    pub fn collect_garbage(&self) -> bool {
+        // (Asked by name: the typed accessor is marked deprecated, pools no longer being told apart.)
+        let config = unsafe { self.webview.configuration() };
+        let pool: Option<Retained<objc2::runtime::AnyObject>> =
+            unsafe { msg_send![&*config, processPool] };
+        let Some(pool) = pool else {
+            return false;
+        };
+        let sel = objc2::sel!(_garbageCollectJavaScriptObjectsForTesting);
+        let known: bool = unsafe { msg_send![&*pool, respondsToSelector: sel] };
+        if known {
+            let _: () = unsafe { msg_send![&*pool, _garbageCollectJavaScriptObjectsForTesting] };
+        }
+        known
+    }
+
     /// `eval` as the system's public call does it, with a user gesture made up: for tests that stand in for a person
     /// from script.
     #[cfg(feature = "test-hooks")]

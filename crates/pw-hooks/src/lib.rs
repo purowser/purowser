@@ -59,6 +59,16 @@ pub enum Command {
         tab: Option<u64>,
         js: String,
     },
+    /// Runs a function body in the browser's own world of `tab`'s page (where its helpers live); its string result.
+    EvalIsolated {
+        tab: Option<u64>,
+        js: String,
+    },
+    /// Asks WebKit to collect JavaScript garbage in the page processes now (its call for tests). Whether this
+    /// WebKit has the call.
+    CollectGarbage {
+        tab: Option<u64>,
+    },
     /// spike: connects WebKit's Web Inspector to `tab`'s page (not shown) and evaluates `js` in the inspector
     /// frontend; an error until the frontend exists.
     InspectorEval {

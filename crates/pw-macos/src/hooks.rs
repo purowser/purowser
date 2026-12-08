@@ -232,6 +232,32 @@ fn handle(command: Command) -> Reply {
                 std::thread::sleep(Duration::from_millis(25));
             }
         }
+        Command::EvalIsolated { tab, js } => {
+            on_main_async(Duration::from_secs(15), move |mtm, tx| {
+                let page = target_window(mtm).and_then(|w| {
+                    let w = w.try_borrow().map_err(|_| "window busy".to_string())?;
+                    let tab = tab.map(TabId).or(w.active_tab()).ok_or("no tab")?;
+                    w.page_of(tab).ok_or_else(|| "tab has no page".to_string())
+                });
+                match page {
+                    Ok(page) => page.call_isolated(&js, move |r| {
+                        let _ = tx.send(r.map(Value::String));
+                    }),
+                    Err(e) => {
+                        let _ = tx.send(Err(e));
+                    }
+                }
+            })
+        }
+        Command::CollectGarbage { tab } => on_main(move |mtm| {
+            let w = target_window(mtm)?;
+            let w = w.try_borrow().map_err(|_| "window busy".to_string())?;
+            let tab = tab.map(TabId).or(w.active_tab()).ok_or("no tab")?;
+            let page = w
+                .page_of(tab)
+                .ok_or_else(|| "tab has no page".to_string())?;
+            Ok(json!(page.collect_garbage()))
+        }),
         Command::Eval { tab, js } => on_main_async(Duration::from_secs(15), move |mtm, tx| {
             let page = target_window(mtm).and_then(|w| {
                 let w = w.try_borrow().map_err(|_| "window busy".to_string())?;
