@@ -40,6 +40,7 @@
     "notes.delete",
     "tree.view",
     "tree.describe",
+    "tree.sends",
     "tree.read",
     "tree.extract",
     "act.click",

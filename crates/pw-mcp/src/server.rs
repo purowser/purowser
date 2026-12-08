@@ -4570,11 +4570,13 @@ pub fn render_tree(t: &m::TreeViewResult) -> String {
                 .iter()
                 .map(|x| format!("[{}] {} \"{}\"", x.node.0, x.role, x.name))
                 .collect();
-            lines.push(format!(
-                "further down, form “{}”: {}",
-                f.name,
-                fields.join(", ")
-            ));
+            // A form with no name of its own is named "form".
+            let what = if f.name == "form" {
+                "a form".to_string()
+            } else {
+                format!("form “{}”", f.name)
+            };
+            lines.push(format!("further down, {what}: {}", fields.join(", ")));
         }
     }
     lines.join("\n")

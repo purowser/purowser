@@ -11751,7 +11751,16 @@ fn it286_elements_past_the_cut() {
     };
     let (_, opened) = call("open_page", json!({"url": fx.url("/directory")}));
     let page = opened.split_whitespace().nth(1).unwrap().to_string();
-    assert!(!opened.contains("Team name"), "{opened}");
+    // The form past the cut is offered with its refs (an unnamed one as "a form"); the list's items aren't.
+    assert!(
+        opened
+            .lines()
+            .any(|l| l.starts_with("further down, a form: ")
+                && l.contains("textbox \"Team name\"")
+                && l.contains("button \"Request access\"")),
+        "{opened}"
+    );
+    assert!(!opened.contains("Vendor 0299"), "{opened}");
     assert!(
         opened
             .contains("… more elements past the budget (under: Vendor directory · Request access)"),
