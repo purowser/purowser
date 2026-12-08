@@ -106,6 +106,8 @@ methods! {
     /// `not_found` if the tab closes, `timeout` if they haven't finished within `timeout_ms`: the request stays two
     /// more minutes, and calling again with the same page keeps waiting on it.
     PageAskHelp = "page.ask_help" (AskHelpParams) -> Empty;
+    /// Back, forward and reload: `nav_failed` with the reason if the load fails before its page comes (the page
+    /// keeps what it showed).
     PageBack = "page.back" (PageRef) -> NavResult;
     PageForward = "page.forward" (PageRef) -> NavResult;
     PageReload = "page.reload" (PageRef) -> NavResult;
@@ -115,7 +117,9 @@ methods! {
     /// lost), and that call's result carries `woke: true, state_lost: true`. Never asleep: a tab the user is
     /// looking at, playing media, using the camera / microphone / screen, showing a dialog, or with an open
     /// challenge. Under memory pressure agents' tabs sleep first, the user's only after them. `page.slept` and
-    /// `page.woke` events say when it happens.
+    /// `page.woke` events say when it happens. A page that can't load again when woken (its site is unreachable)
+    /// answers the call with `nav_failed` and sleeps on as it was (`page.slept`, reason `load_failed`): the next
+    /// call tries again. A call that takes it elsewhere (`page.navigate`, back, forward, reload) goes through.
     PageSleepAfter = "page.sleep_after" (PageSleepAfterParams) -> Empty;
     /// Wakes one of the caller's sleeping pages now (no-op if it is awake) and waits until it loaded again.
     PageAwake = "page.awake" (PageRef) -> PageAwakeResult;
@@ -521,9 +525,10 @@ pub struct NavResult {
     pub readiness: Option<Readiness>,
 }
 
-/// Whether a page that just loaded is ready: its content shown, not a skeleton. Ready = the document loaded, no
-/// data request of the page in flight, no DOM change for a moment, no busy marker shown (`aria-busy`, a progress
-/// bar, a skeleton), and the site's ready hooks (notes of kind `ready`) matched.
+/// Whether a page that just loaded is ready: its content shown, not a skeleton. Ready = the document loaded and
+/// its own scripts ran, no data request of the page in flight, no DOM change for a moment, no busy marker shown
+/// (`aria-busy`, a progress bar, a skeleton; a turning spinner while the page has little text), and the site's
+/// ready hooks (notes of kind `ready`) matched.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Readiness {
     pub ready: bool,

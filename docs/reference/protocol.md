@@ -762,6 +762,8 @@ Result: `PageAwakeResult`
 
 #### `page.back`
 
+Back, forward and reload: `nav_failed` with the reason if the load fails before its page comes (the page keeps what it showed).
+
 Parameters:
 
 | Name | Type | Required | Description |
@@ -896,7 +898,7 @@ Result: `ScreenshotResult`
 
 #### `page.sleep_after`
 
-How long one of the caller's own tabs may go without a call before it sleeps: its engine view and process are released, its history and URL kept. `secs: null` (or absent): never on a timer. Any call on a sleeping page wakes it first (the page loads again from its history: scroll, form input and media position are lost), and that call's result carries `woke: true, state_lost: true`. Never asleep: a tab the user is looking at, playing media, using the camera / microphone / screen, showing a dialog, or with an open challenge. Under memory pressure agents' tabs sleep first, the user's only after them. `page.slept` and `page.woke` events say when it happens.
+How long one of the caller's own tabs may go without a call before it sleeps: its engine view and process are released, its history and URL kept. `secs: null` (or absent): never on a timer. Any call on a sleeping page wakes it first (the page loads again from its history: scroll, form input and media position are lost), and that call's result carries `woke: true, state_lost: true`. Never asleep: a tab the user is looking at, playing media, using the camera / microphone / screen, showing a dialog, or with an open challenge. Under memory pressure agents' tabs sleep first, the user's only after them. `page.slept` and `page.woke` events say when it happens. A page that can't load again when woken (its site is unreachable) answers the call with `nav_failed` and sleeps on as it was (`page.slept`, reason `load_failed`): the next call tries again. A call that takes it elsewhere (`page.navigate`, back, forward, reload) goes through.
 
 Parameters:
 
