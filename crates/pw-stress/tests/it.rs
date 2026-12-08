@@ -25203,6 +25203,65 @@ fn it406_a_quick_site_earns_a_shorter_wait() {
         doubted >= 580,
         "a shorter answer its closed page never bore out: full wait next launch, {doubted} ms"
     );
+    // A save while a shorter answer is unconfirmed leaves its site out; one after the answer is borne out has it
+    // again. Another site (another port) gives the saves a reason to happen meanwhile.
+    let other = Fixtures::start();
+    let on = |a: &mut Agent, page: &Value, id: &str| -> u64 {
+        let r = a.ok(
+            "act.click",
+            json!({"page": page, "target": {"selector": id}}),
+        );
+        std::thread::sleep(Duration::from_millis(1100));
+        r["settled_ms"].as_u64().unwrap()
+    };
+    // Earned and saved, then a "nothing changed" by the shorter wait, unconfirmed, and a save (the other site
+    // learned something): the next launch has no shorter wait for the first site.
+    let earn = |a: &mut Agent, page: &Value| {
+        for _ in 0..3 {
+            on(a, page, "#now");
+        }
+        std::thread::sleep(Duration::from_millis(1500));
+        assert!(on(a, page, "#never") < 450, "earned");
+    };
+    let relaunch = |app: App| -> (App, Agent, Value, Value) {
+        let profile = app.quit_keep_profile();
+        let mut app = App::launch_in(profile, &["--control", &fx.url("/page?title=Human")]);
+        app.wait(None, "finished", 0);
+        let mut a = Agent::connect(app.profile());
+        a.ok(
+            "hello",
+            json!({"protocol": "0.1", "token": "learn", "pace": "instant"}),
+        );
+        let p = a.ok("page.open", json!({"url": fx.url("/answers")}))["page"].clone();
+        let q = a.ok("page.open", json!({"url": other.url("/answers")}))["page"].clone();
+        (app, a, p, q)
+    };
+    let q = a.ok("page.open", json!({"url": other.url("/answers")}))["page"].clone();
+    earn(&mut a, &p);
+    on(&mut a, &q, "#now");
+    std::thread::sleep(Duration::from_millis(1500));
+    drop(a);
+    let (app, mut a, p, q) = relaunch(app);
+    let unconfirmed = on(&mut a, &p, "#never");
+    assert!(
+        unconfirmed >= 580,
+        "saved while its shorter answer was unconfirmed: full wait next launch, {unconfirmed} ms"
+    );
+    // The same, then a press that bears the answer out (the page didn't change; its reaction is a request, which
+    // teaches nothing): saved with the site again, kept in the next launch.
+    earn(&mut a, &p);
+    on(&mut a, &q, "#now");
+    std::thread::sleep(Duration::from_millis(1500));
+    on(&mut a, &p, "#asks");
+    std::thread::sleep(Duration::from_millis(1500));
+    drop(a);
+    let (app, mut a, p, _) = relaunch(app);
+    let confirmed = on(&mut a, &p, "#never");
+    assert!(
+        confirmed < 450,
+        "borne out after a save that left it out: kept next launch, {confirmed} ms"
+    );
+    drop(a);
     app.quit();
 }
 
