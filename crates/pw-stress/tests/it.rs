@@ -25389,6 +25389,64 @@ fn it406_a_quick_site_earns_a_shorter_wait() {
     app.quit();
 }
 
+/// IT-418: a pick from a list answers as any action does (MCP). One that loads another page comes with that page's
+/// elements, so the next pick can be made from the answer; before, a pick answered with its bare line and every
+/// one was followed by a look.
+#[test]
+#[ignore]
+fn it418_a_pick_answers_with_the_page_it_led_to() {
+    use serde_json::json;
+    use std::io::{BufRead, BufReader, Write};
+    let fx = Fixtures::start();
+    let mut app = App::launch(&["--control", &fx.url("/page?title=Human")]);
+    app.wait(None, "finished", 0);
+    let socket = pw_mcp::client::socket_from_profile(app.profile()).unwrap();
+    let (in_rx, mut in_tx) = std::io::pipe().unwrap();
+    let (out_rx, out_tx) = std::io::pipe().unwrap();
+    std::thread::spawn(move || {
+        let client = pw_mcp::client::Client::new(socket, "it418");
+        pw_mcp::server::serve(BufReader::new(in_rx), out_tx, client).unwrap();
+    });
+    let mut out = BufReader::new(out_rx);
+    let mut id = 0;
+    let mut tool = |name: &str, arguments: Value| -> String {
+        id += 1;
+        let msg = json!({"jsonrpc": "2.0", "id": id, "method": "tools/call", "params": {"name": name, "arguments": arguments}});
+        writeln!(in_tx, "{msg}").unwrap();
+        let mut line = String::new();
+        out.read_line(&mut line).unwrap();
+        let v: Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(v["result"]["isError"], false, "{name}: {v}");
+        v["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    let ref_of = |text: &str, what: &str| -> u32 {
+        text.lines()
+            .find(|l| l.contains(what))
+            .and_then(|l| l.trim_start().strip_prefix('['))
+            .and_then(|l| l.split(']').next())
+            .and_then(|r| r.parse().ok())
+            .unwrap_or_else(|| panic!("no {what} in {text}"))
+    };
+    let opened = tool("open_page", json!({"url": fx.url("/reload-pick")}));
+    let page = opened.split_whitespace().nth(1).unwrap().to_string();
+    let seen = tool("view", json!({"page": page}));
+    let picked = tool(
+        "select",
+        json!({"page": page, "ref": ref_of(&seen, "\"Year\""), "label": "2027"}),
+    );
+    assert!(picked.contains("navigated to"), "{picked}");
+    // The page it led to, by its elements: the next list is picked from by the ref this answer gave.
+    let kind = ref_of(&picked, "\"Kind\"");
+    assert_ne!(kind, ref_of(&seen, "\"Kind\""), "the new page's own ref");
+    tool("select", json!({"page": page, "ref": kind, "label": "All"}));
+    let read = tool("read", json!({"page": page}));
+    assert!(read.contains("year 2027 kind All"), "{read}");
+    app.quit();
+}
+
 /// IT-417: an action that leads to another address answers once the page there is ready, as a navigation does.
 /// - An app changes its route: the new view's heading and a spinner at once, its table 1.2 s later, with nothing in
 ///   flight and nothing changing in between. The click's answer waits for the table.

@@ -3046,13 +3046,17 @@ const TOOLS: &[Tool] = &[
         run: |c, a| {
             let a: SelectArgs = args(a)?;
             let r = c.call::<m::ActSelect>(&m::ActSelectParams {
-                page: page(a.page),
+                page: page(a.page.clone()),
                 target: a.target.target()?,
                 value: None,
                 label: Some(a.label),
                 meta: CallMeta::default(),
             })?;
-            Out::ok(action_line("selected", &r))
+            // As any other action: what the pick made appear, or the page it led to (a year list that loads
+            // another page). Its bare line left every pick to be followed by a look.
+            let line = action_line("selected", &r);
+            let navigated = new_document(c, &a.page, &r);
+            Out::ok(after_action(c, line, &a.page, None, navigated)?)
         },
     },
     Tool {
