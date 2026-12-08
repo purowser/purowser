@@ -11268,19 +11268,16 @@ fn it282_table_rows_are_items() {
         json!({"page": p, "target": {"ref": save["ref"]}}),
     );
     wait_title(&mut a, &p, "saved Berlin");
-    // Many items hit: a scan of the list, each with what matched only.
+    // Words in the links of three items (and so in the items' own text too): three items, each whole.
     let found = a.ok("tree.view", json!({"page": p, "find": "Rust Engineer"}));
     let nodes = found["nodes"].as_array().unwrap();
-    assert_eq!(
-        nodes.iter().filter(|n| n["role"] == "link").count(),
-        6,
-        "{found}"
-    );
-    assert_eq!(
-        nodes.iter().filter(|n| n["role"] == "button").count(),
-        0,
-        "{found}"
-    );
+    let count = |role: &str| nodes.iter().filter(|n| n["role"] == role).count();
+    assert_eq!((count("link"), count("button")), (3, 6), "{found}");
+    // Many items hit: a scan of the list, each with what matched only.
+    let found = a.ok("tree.view", json!({"page": p, "find": "Engineer"}));
+    let nodes = found["nodes"].as_array().unwrap();
+    let count = |role: &str| nodes.iter().filter(|n| n["role"] == role).count();
+    assert_eq!((count("link"), count("button")), (6, 0), "{found}");
     // An element of this page that went (its item hidden): its ref is stale as one of this page's, not said to be
     // from an earlier page, whether its entry is still kept or went with the element.
     a.ok("act.click", json!({"page": p, "target": {"ref": hide}}));

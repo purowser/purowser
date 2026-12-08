@@ -884,8 +884,8 @@ if (!globalThis.__pw) {
       // When a few items have the words (in an element or in their own text), each comes whole, its other buttons
       // and links too (a row's "Save" beside the title that matched), so acting on it needs no second look. Many
       // items: a scan of a list; each comes with the elements that matched.
-      const own = nodes.filter((n) => n._item && has(n)).map((n) => n.ref);
-      const whole = new Set([...items, ...own].length <= FIND_WHOLE_ITEMS ? [...items, ...own] : []);
+      const matched = new Set([...items, ...nodes.filter((n) => n._item && has(n)).map((n) => n.ref)]);
+      const whole = matched.size <= FIND_WHOLE_ITEMS ? matched : new Set();
       for (const r of whole) items.add(r);
       const per = new Map();
       nodes = nodes.filter((n) => {

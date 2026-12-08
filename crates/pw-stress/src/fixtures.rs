@@ -1027,10 +1027,17 @@ fn serve(stream: TcpStream, log: &Mutex<Vec<String>>, net: &Mutex<Vec<String>>) 
                 "Job list",
                 &format!(
                     "<ul>{}</ul>",
-                    ["Munich", "Berlin", "Lisbon", "Paris", "Oslo", "Rome"]
-                        .map(|c| {
-                            format!(
-                                r#"<li><a href="/page?title={c}">Rust Engineer</a> {c}
+                    [
+                        ("Munich", "Rust"),
+                        ("Berlin", "Rust"),
+                        ("Lisbon", "Rust"),
+                        ("Paris", "Go"),
+                        ("Oslo", "Go"),
+                        ("Rome", "Go")
+                    ]
+                    .map(|(c, lang)| {
+                        format!(
+                                r#"<li><a href="/page?title={c}">{lang} Engineer</a> {c}
                                    <button onclick="document.title = 'saved {c}'">Save</button> <button onclick="this.closest('li').remove()">Hide</button></li>"#
                             )
                         })
