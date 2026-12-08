@@ -245,5 +245,25 @@ impl Driver {
         let path = format!("/session/{}", self.session);
         let _ = self.req("DELETE", &path, json!({}));
         let _ = self.child.kill();
+        let _ = self.child.wait();
+        // The Safari the driver started (`--automation`, never the user's own) can outlive the session: give it a
+        // few seconds, then end it.
+        const AUTOMATION: &str = "Safari.app/Contents/MacOS/Safari --automation";
+        let running = || {
+            Command::new("/usr/bin/pgrep")
+                .args(["-f", AUTOMATION])
+                .stdout(Stdio::null())
+                .status()
+                .is_ok_and(|s| s.success())
+        };
+        for _ in 0..50 {
+            if !running() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        let _ = Command::new("/usr/bin/pkill")
+            .args(["-f", AUTOMATION])
+            .status();
     }
 }
