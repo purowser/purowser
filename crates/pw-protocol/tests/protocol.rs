@@ -74,6 +74,14 @@ fn values_round_trip() {
             before: NodeRef(9),
             left_out: 4,
         }],
+        forms_beyond: vec![pw_protocol::methods::FormBeyond {
+            name: "Request access".into(),
+            fields: vec![pw_protocol::methods::FieldBeyond {
+                node: NodeRef(12),
+                role: "button".into(),
+                name: "Request access".into(),
+            }],
+        }],
         still_changing: true,
         notes: vec![],
         delta: None,

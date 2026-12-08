@@ -18053,11 +18053,12 @@ fn it290_attach_and_send_in_a_shadow_root_chat() {
     );
     let (err, no_what) = call("wait_for", json!({"page": page}));
     assert!(err && no_what.contains("already waited for"), "{no_what}");
-    // Many new elements at once: said, not left as a bare "clicked".
+    // Many new elements at once: the first of them, and how many more, not a bare "clicked".
     let contacts = ref_of(&opened, "button \"Show contacts\"");
     let (_, shown) = call("click", json!({"page": page, "ref": contacts}));
     assert!(
-        shown.contains("the page changed a lot (15 elements"),
+        shown.contains("new or changed on the page:")
+            && shown.contains("… and 3 more: view shows them"),
         "{shown}"
     );
     // It said to look: the look is the new baseline for what later actions report.
@@ -24373,6 +24374,120 @@ fn it405_requests_are_listed_before_their_bodies() {
         started.elapsed()
     );
     app.quit();
+}
+
+/// IT-411: answers that save the model a look: a page an action led to comes with its words when they are few; a
+/// form past a view's budget is offered with its refs (not a footer's); a list replaced in place comes as the view
+/// itself; `wait_for` with `then` shows the page right after.
+#[test]
+#[ignore]
+fn it411_answers_that_save_a_look() {
+    use serde_json::json;
+    use std::io::{BufRead, BufReader, Write};
+    let fx = Fixtures::start();
+    let mut app = App::launch(&["--control", &fx.url("/page?title=Start")]);
+    app.wait(None, "finished", 0);
+    let socket = pw_mcp::client::socket_from_profile(app.profile()).unwrap();
+    let (in_rx, mut in_tx) = std::io::pipe().unwrap();
+    let (out_rx, out_tx) = std::io::pipe().unwrap();
+    std::thread::spawn(move || {
+        let client = pw_mcp::client::Client::new(socket, "save-a-look");
+        pw_mcp::server::serve(BufReader::new(in_rx), out_tx, client).unwrap();
+    });
+    let mut out = BufReader::new(out_rx);
+    let mut id = 0;
+    let mut tool = |name: &str, arguments: Value| -> String {
+        id += 1;
+        let (method, params) = if name == "initialize" {
+            (
+                "initialize",
+                json!({"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "it", "version": "0"}}),
+            )
+        } else {
+            ("tools/call", json!({"name": name, "arguments": arguments}))
+        };
+        writeln!(
+            in_tx,
+            "{}",
+            json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params})
+        )
+        .unwrap();
+        // The reply to this call (notifications have no id).
+        let v: Value = loop {
+            let mut line = String::new();
+            out.read_line(&mut line).unwrap();
+            let v: Value = serde_json::from_str(&line).unwrap();
+            if v["id"] == id {
+                break v;
+            }
+        };
+        assert_ne!(v["result"]["isError"], true, "{name}: {v}");
+        v["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string()
+    };
+    let ref_in = |view: &str, role: &str, name: &str| -> u32 {
+        let line = view
+            .lines()
+            .find(|l| l.contains(&format!("{role} \"{name}\"")))
+            .unwrap_or_else(|| panic!("no {role} {name:?} in {view}"));
+        let at = line.find(&format!("{role} \"{name}\"")).unwrap();
+        let head = &line[..at];
+        head.rsplit('[')
+            .next()
+            .unwrap()
+            .split(']')
+            .next()
+            .unwrap()
+            .parse()
+            .unwrap()
+    };
+    tool("initialize", json!({}));
+    let page_of = |text: &str| text.split_whitespace().nth(1).unwrap().to_string();
+
+    // A form far down: offered with its refs, the footer's not; typed into and sent without a search.
+    let opened = tool("open_page", json!({"url": fx.url("/far-form")}));
+    let page = page_of(&opened);
+    assert!(
+        opened.contains("further down, form “Request access”"),
+        "{opened}"
+    );
+    assert!(!opened.contains("form “Newsletter”"), "{opened}");
+    let line = opened
+        .lines()
+        .find(|l| l.contains("further down, form “Request access”"))
+        .unwrap()
+        .to_string();
+    let team = ref_in(&line, "textbox", "Team name");
+    let send = ref_in(&line, "button", "Request access");
+    tool("type", json!({"page": page, "ref": team, "text": "Rust"}));
+    // Another page with few words: they come with the click.
+    let clicked = tool("click", json!({"page": page, "ref": send, "confirm": true}));
+    assert!(clicked.contains("its text:"), "{clicked}");
+    assert!(clicked.contains("Requested"), "{clicked}");
+
+    // A list replaced in place: the view itself, and wait_for with then shows the page at once.
+    let opened = tool("open_page", json!({"url": fx.url("/swap")}));
+    let page = page_of(&opened);
+    let go = ref_in(&opened, "button", "Show B");
+    tool("click", json!({"page": page, "ref": go}));
+    let waited = tool(
+        "wait_for",
+        json!({"page": page, "text": "Item B49", "then": "view"}),
+    );
+    assert!(waited.contains("button \"Item B0\""), "{waited}");
+    // Another address: the same one would be the tab already swapped.
+    let opened = tool("open_page", json!({"url": fx.url("/swap?again=1")}));
+    let page = page_of(&opened);
+    let go = ref_in(&opened, "button", "Show B");
+    tool("wait_for", json!({"page": page, "text": "Item A0"}));
+    let clicked = tool("click", json!({"page": page, "ref": go}));
+    // The swap comes a moment after the click; the settle waits for it, then says what the page is now.
+    assert!(
+        clicked.contains("it is now:") && clicked.contains("button \"Item B1\""),
+        "{clicked}"
+    );
 }
 
 /// IT-410: typed into a field of a form that posts through a button that names no send, the MCP answer shows what

@@ -722,6 +722,46 @@ fn serve(stream: TcpStream, log: &Mutex<Vec<String>>, net: &Mutex<Vec<String>>) 
         }
         // Fields and buttons that open the browser's own UI: menus, pickers, suggestions, the color panel.
         // A page that copies to the clipboard on a click: three ways, and text to select for a ⌘C.
+        // A long page with a form only at its end (past any view's budget), and a footer form a view never offers.
+        "/far-form" => {
+            let links: String = (0..1200)
+                .map(|i| {
+                    format!("<li><a href=\"/page?title=Item{i}\">Directory entry {i}</a></li>")
+                })
+                .collect();
+            (
+                200,
+                page(
+                    "Directory",
+                    &format!(
+                        r#"<h1>Directory</h1><ul>{links}</ul><h2>Request access</h2>
+                           <form method=post action="/page?title=Requested" aria-label="Request access">
+                             <label>Team name <input name=team></label> <button>Request access</button></form>
+                           <footer><form action="/page" aria-label="Newsletter"><label>Email <input name=email></label>
+                             <button>Subscribe</button></form></footer>"#
+                    ),
+                ),
+            )
+        }
+        // A list a click replaces with another of 50 (another view in the same document), a moment later.
+        "/swap" => {
+            let items: String = (0..50)
+                .map(|i| format!("<button>Item A{i}</button>"))
+                .collect();
+            (
+                200,
+                page(
+                    "Swap",
+                    &format!(
+                        r#"<button id=go>Show B</button><div id=list>{items}</div>
+                           <script>document.getElementById('go').onclick = () => setTimeout(() => {{
+                             document.getElementById('list').innerHTML =
+                               Array.from({{length: 50}}, (_, i) => `<button>Item B${{i}}</button>`).join('');
+                           }}, 50);</script>"#
+                    ),
+                ),
+            )
+        }
         // Forms whose buttons don't name a send: one that posts, a sign-in that posts, a search that gets.
         "/forms-by-method" => (
             200,

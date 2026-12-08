@@ -797,6 +797,11 @@ pub struct TreeViewResult {
     /// column's top items, on screen, over the first column's lower ones): before which node, and how many.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub gaps: Vec<ViewGap>,
+    /// When `truncated`: forms among the elements left out (a text field and a button, outside the page's header,
+    /// footer, navigation or search), at most two, with their fields and button: a form far down can be acted on
+    /// without a search.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub forms_beyond: Vec<FormBeyond>,
     /// The page had just loaded and was still changing when the look's wait (1.5 s at most) ended: parts may still
     /// be filling in; look again for them (or give the site a `ready` note).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -810,6 +815,20 @@ pub struct TreeViewResult {
     /// A CAPTCHA or 2FA check found on the page.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub challenge: Option<Challenge>,
+}
+
+/// A form a view left out (past its byte budget): its name and the elements to fill and send it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct FormBeyond {
+    pub name: String,
+    pub fields: Vec<FieldBeyond>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct FieldBeyond {
+    pub node: NodeRef,
+    pub role: String,
+    pub name: String,
 }
 
 /// Elements a view left out (past its byte budget) right before one it kept.

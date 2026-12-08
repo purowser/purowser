@@ -652,6 +652,9 @@ struct WaitArgs {
     /// Seconds (default 10, max 60).
     #[serde(default)]
     timeout_s: Option<f64>,
+    /// After it appeared: `view` (elements with refs), `read` (content) or `none` (default).
+    #[serde(default)]
+    then: Option<String>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -2013,11 +2016,14 @@ const TOOLS: &[Tool] = &[
     Tool {
         name: "wait_for",
         description: "Wait until text (or a CSS selector's element) appears, or with gone=true disappears: after \
-            an action whose result takes a while (search results, \"Order confirmed\").",
+            an action whose result takes a while (search results, \"Order confirmed\"). `then` shows the page \
+            right after (view or read).",
         schema: schema_of::<WaitArgs>,
         run: |c, a| {
             let a: WaitArgs = args(a)?;
+            check_then(a.then.as_deref())?;
             let timeout_ms = a.timeout_s.map(|s| (s * 1000.0) as u64);
+            let page_id = a.page.clone();
             let r = match (a.text, a.selector) {
                 (Some(text), _) => c.call::<m::WaitText>(&m::WaitTextParams {
                     page: page(a.page),
@@ -2045,6 +2051,13 @@ const TOOLS: &[Tool] = &[
                      later loads of these pages wait for it themselves",
                     serde_json::to_string(hook).unwrap_or_default()
                 ));
+            }
+            // What appeared, without another call.
+            if let Some(t) = a.then.as_deref().filter(|t| *t != "none") {
+                let (t, find) = split_then(t);
+                if let Some(shown) = shown(c, &page_id, t, find)? {
+                    text.push_str(&format!("\n\n{shown}"));
+                }
             }
             Out::ok(text)
         },
@@ -3698,8 +3711,8 @@ fn looks_like_thumbnail(src: &str) -> bool {
 }
 
 /// What an action made appear on the page (a Send button after pasting, a menu after a click), from the tree's
-/// delta against the agent's last look, so it needn't look again. Empty when nothing new showed, or when so much
-/// changed (a new page) that `view` is the way to see it.
+/// delta against the agent's last look, so it needn't look again: the first `APPEARED_MAX` of them, or the whole view
+/// when so much changed that it is another view. Empty when nothing new showed.
 fn appeared(c: &mut Client, page_id: &str) -> String {
     let Some(since) = c.last_view(page_id) else {
         return String::new();
@@ -3729,24 +3742,35 @@ fn appeared(c: &mut Client, page_id: &str) -> String {
     if changed.is_empty() {
         return String::new();
     }
-    // Too much to list (a dialog closed onto another view, a list replaced): said, so "done" isn't read as "nothing
-    // happened".
-    if changed.len() > APPEARED_MAX {
-        return format!(
-            "\nthe page changed a lot ({} elements new or changed): look with view (or give `then: view`)",
-            changed.len()
-        );
+    // So much changed that it is another view (a route within the page, a list replaced): the view itself, the
+    // look that would otherwise come next.
+    if changed.len() > APPEARED_VIEW {
+        let n = changed.len();
+        return match shown(c, page_id, "view", None) {
+            Ok(Some(v)) => {
+                format!("\nthe page changed a lot ({n} elements new or changed); it is now:\n{v}")
+            }
+            _ => format!("\nthe page changed a lot ({n} elements new or changed): look with view"),
+        };
     }
     note_needs(&changed, tree.challenge.as_ref());
     let mut lines = Vec::new();
-    for n in changed {
+    for n in changed.iter().take(APPEARED_MAX) {
         render_node(n, &Ctx::default(), None, &mut lines);
+    }
+    if changed.len() > APPEARED_MAX {
+        lines.push(format!(
+            "… and {} more: view shows them",
+            changed.len() - APPEARED_MAX
+        ));
     }
     format!("\nnew or changed on the page:\n{}", lines.join("\n"))
 }
 
-/// More new elements than this after an action: a new page, not a change worth listing.
+/// New or changed elements listed after an action, at most.
 const APPEARED_MAX: usize = 12;
+/// More than this: another view, given whole.
+const APPEARED_VIEW: usize = 40;
 
 /// The view an action's "new or changed" is computed from: more than an ordinary page's elements (their JSON).
 const APPEARED_BUDGET: u64 = 200_000;
@@ -4039,8 +4063,38 @@ fn after_action(
     if navigated && t != "view" {
         s.push_str("\n(another page now: refs from before it are gone; view gives its elements)");
     }
+    // Another page, shown by its elements: its words too when they are few (a confirmation, an error, an empty
+    // result), the read that would otherwise come next.
+    // Only where the view itself is short: a long page's text wouldn't be short, and reading it costs.
+    if navigated
+        && then.is_none()
+        && s.len() < SHORT_PAGE_VIEW
+        && let Some(text) = short_text(c, page_id)
+    {
+        s.push_str(&format!("\n\nits text:\n{text}"));
+    }
     Ok(s)
 }
+
+/// A page's whole main text when it is short (`SHORT_TEXT`), `None` otherwise.
+fn short_text(c: &mut Client, page_id: &str) -> Option<String> {
+    let r = c
+        .call::<m::TreeRead>(&m::TreeReadParams {
+            now: true,
+            page: page(page_id.to_string()),
+            format: m::ReadFormat::Markdown,
+            max_bytes: Some(SHORT_TEXT),
+            find: None,
+        })
+        .ok()?;
+    let text = r.text.trim();
+    (r.blob.is_none() && r.outline.is_empty() && !text.is_empty()).then(|| text.to_string())
+}
+
+/// A page's text up to this much comes with an action that led to it.
+const SHORT_TEXT: u64 = 800;
+/// Its text is read only when the answer with its view is shorter than this.
+const SHORT_PAGE_VIEW: usize = 3000;
 
 /// Whether an action left the page on another document, all of whose elements are new: the document its state
 /// is from against the one the agent's last view (its refs) came from; without such a view, whether the address
@@ -4510,6 +4564,18 @@ pub fn render_tree(t: &m::TreeViewResult) -> String {
             "… more elements past the budget{under}{holes}: view with find (words, or a heading) gives the ones \
              you need"
         ));
+        for f in &t.forms_beyond {
+            let fields: Vec<String> = f
+                .fields
+                .iter()
+                .map(|x| format!("[{}] {} \"{}\"", x.node.0, x.role, x.name))
+                .collect();
+            lines.push(format!(
+                "further down, form “{}”: {}",
+                f.name,
+                fields.join(", ")
+            ));
+        }
     }
     lines.join("\n")
 }

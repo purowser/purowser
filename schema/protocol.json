@@ -2143,6 +2143,25 @@
       ],
       "type": "object"
     },
+    "FieldBeyond": {
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "node": {
+          "$ref": "#/$defs/NodeRef"
+        },
+        "role": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "node",
+        "role",
+        "name"
+      ],
+      "type": "object"
+    },
     "ForkRequestParams": {
       "properties": {
         "timeout_ms": {
@@ -2155,6 +2174,25 @@
           ]
         }
       },
+      "type": "object"
+    },
+    "FormBeyond": {
+      "description": "A form a view left out (past its byte budget): its name and the elements to fill and send it.",
+      "properties": {
+        "fields": {
+          "items": {
+            "$ref": "#/$defs/FieldBeyond"
+          },
+          "type": "array"
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "fields"
+      ],
       "type": "object"
     },
     "FormField": {
@@ -5806,6 +5844,13 @@
             }
           ],
           "description": "Changes since the view named by `since`; apply with [`crate::delta::apply`]."
+        },
+        "forms_beyond": {
+          "description": "When `truncated`: forms among the elements left out (a text field and a button, outside the page's header,\nfooter, navigation or search), at most two, with their fields and button: a form far down can be acted on\nwithout a search.",
+          "items": {
+            "$ref": "#/$defs/FormBeyond"
+          },
+          "type": "array"
         },
         "gaps": {
           "description": "When `truncated`: where elements were left out between kept ones (a list laid out in columns keeps the next\ncolumn's top items, on screen, over the first column's lower ones): before which node, and how many.",

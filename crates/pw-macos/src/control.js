@@ -919,10 +919,32 @@ if (!globalThis.__pw) {
         bytes += h.length + 3;
       }
     }
+    // Forms among the elements left out (a text field and a button), outside a header, footer, navigation or search:
+    // at most two, so a form far down can be acted on without a search.
+    const forms_beyond = [];
+    if (kept.length < nodes.length) {
+      const shown = new Set(kept);
+      const byForm = new Map();
+      for (const n of nodes) {
+        if (shown.has(n) || !n.form) continue;
+        if (!byForm.has(n.form)) byForm.set(n.form, []);
+        byForm.get(n.form).push(n);
+      }
+      for (const [form, ns] of byForm) {
+        if (forms_beyond.length === 2) break;
+        const fields = ns.filter((n) => (n.ops || []).includes('fill')).slice(0, 5);
+        const button = ns.find((n) => n.role === 'button');
+        if (!fields.length || !button) continue;
+        const weak = els.get(button.ref);
+        const el = weak && weak.deref();
+        if (el && el.closest('header, footer, nav, search, [role=banner], [role=contentinfo], [role=navigation], [role=search]')) continue;
+        forms_beyond.push({ name: form, fields: [...fields, button].map((n) => ({ node: n.ref, role: n.role, name: n.name || '' })) });
+      }
+    }
     const state = token();
     const headings = indexHeadings(kept);
     const viewport = [innerWidth, innerHeight, scrollX, scrollY];
-    return { state, viewport, headings, nodes: kept, truncated: kept.length < nodes.length, outline, gaps };
+    return { state, viewport, headings, nodes: kept, truncated: kept.length < nodes.length, outline, gaps, forms_beyond };
   };
 
 
