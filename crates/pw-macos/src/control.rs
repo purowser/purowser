@@ -1231,10 +1231,31 @@ pub fn connected_agents() -> Vec<String> {
     v
 }
 
+/// When each agent's last connection closed (while it has none open).
+static GONE: std::sync::LazyLock<Mutex<HashMap<String, Instant>>> =
+    std::sync::LazyLock::new(Default::default);
+
+/// Seconds since `agent`'s last connection this launch closed, while it has none open. `None` while it is connected,
+/// and for one that hasn't connected this launch (the built-in assistant and workflow runs work without one).
+pub fn agent_gone_secs(agent: &str) -> Option<u64> {
+    if CONNECTED.lock().is_ok_and(|c| c.contains_key(agent)) {
+        return None;
+    }
+    let since = GONE.lock().ok().and_then(|g| g.get(agent).copied())?;
+    Some(since.elapsed().as_secs())
+}
+
 fn set_connected(agent: &str, delta: isize) {
     if let Ok(mut c) = CONNECTED.lock() {
         let n = c.entry(agent.to_owned()).or_insert(0);
         *n = n.saturating_add_signed(delta);
+        if let Ok(mut g) = GONE.lock() {
+            if *n == 0 {
+                g.insert(agent.to_owned(), Instant::now());
+            } else {
+                g.remove(agent);
+            }
+        }
         if *n == 0 {
             c.remove(agent);
             crate::pointer::set_agent(agent, None);
@@ -5942,6 +5963,16 @@ fn tree_view(agent: &AgentId, p: m::TreeViewParams) -> Rpc<m::TreeViewResult> {
 pub fn forget_page(agent: &str, page: &PageId) {
     // Its inspector goes with it.
     with_watches(|w| w.remove(page));
+    let key = (agent.to_string(), page.clone());
+    if let Ok(mut m) = SENT_TO.lock() {
+        m.remove(&key);
+    }
+    if let Ok(mut m) = LAST_LOAD.lock() {
+        m.remove(&key);
+    }
+    if let Ok(mut m) = MEMORY_STOPPED.lock() {
+        m.remove(page);
+    }
     DETACH_ON_COMMIT
         .lock()
         .unwrap_or_else(|e| e.into_inner())
@@ -8064,6 +8095,12 @@ fn watch_begin(agent: &AgentId, page: &PageId) -> Rpc<bool> {
     });
     sweep_watches_later();
     Ok(true)
+}
+
+/// A page went to sleep or closed: its watch, if any, ends with it, so its place is free at once (not after the
+/// idle sweep).
+pub fn page_left(page: &PageId) {
+    with_watches(|w| w.remove(page));
 }
 
 /// Ends `page`'s watch and detaches its inspector.

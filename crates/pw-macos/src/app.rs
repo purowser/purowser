@@ -1312,6 +1312,9 @@ pub fn forget_window(id: usize) {
     .flatten();
     if let Some(window) = removed {
         window::defer(move || {
+            if let Ok(mut w) = window.try_borrow_mut() {
+                w.forget_tabs();
+            }
             drop(window);
             // The last private window gone: its store goes too, and with it what its pages kept (D-43).
             let private_left = with_state(|s| {

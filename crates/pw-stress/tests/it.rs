@@ -24376,6 +24376,73 @@ fn it405_requests_are_listed_before_their_bodies() {
     app.quit();
 }
 
+/// IT-412: a page that slept and woke is still one page to the network side: what it loads after waking is listed
+/// under it (the sleeping view's entry used to stay beside the new one, and a request matching both had no page).
+#[test]
+#[ignore]
+fn it412_a_woken_pages_requests_are_its_own() {
+    use serde_json::json;
+    let fx = Fixtures::start();
+    let host = format!("fixture.test:{}", fx.port());
+    let hosts = format!("{host}=127.0.0.1:{}", fx.port());
+    let mut app = App::launch_env(
+        &["--control", &fx.url("/page?title=Human")],
+        &[
+            ("PUROWSER_SLEEP_CHECK_MS", "200"),
+            ("PUROWSER_NET_HOSTS", &hosts),
+        ],
+    );
+    app.wait(None, "finished", 0);
+    let mut a = Agent::connect(app.profile());
+    a.ok(
+        "hello",
+        json!({"protocol": "0.1", "token": "it412-sleeper"}),
+    );
+    let base = format!("http://{host}");
+    let p = a.ok(
+        "page.open",
+        json!({"url": format!("{base}/page?title=Before"), "sleep_after": 1}),
+    )["page"]
+        .clone();
+    // Asleep: its tab has no page process, and page.list says so.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let pages = a.ok("page.list", json!({}));
+        let asleep = pages["pages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|x| x["page"] == p && x["asleep"] == true);
+        if asleep {
+            break;
+        }
+        assert!(Instant::now() < deadline, "never slept: {pages}");
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    // A call wakes it; what it loads then is its own.
+    let r = a.ok(
+        "page.navigate",
+        json!({"page": p, "url": format!("{base}/page?title=After")}),
+    );
+    assert_eq!(r["woke"], true, "{r}");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let list = a.ok("net.list", json!({"page": p}));
+        let found = list["exchanges"].as_array().is_some_and(|x| {
+            x.iter()
+                .any(|e| e["url"].as_str().is_some_and(|u| u.contains("title=After")))
+        });
+        if found {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the woken page's load isn't listed under it: {list}"
+        );
+        std::thread::sleep(Duration::from_millis(200));
+    }
+}
+
 /// IT-411: answers that save the model a look: a page an action led to comes with its words when they are few; a
 /// form past a view's budget is offered with its refs (not a footer's); a list replaced in place comes as the view
 /// itself; `wait_for` with `then` shows the page right after.

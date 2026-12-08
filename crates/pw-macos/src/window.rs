@@ -915,7 +915,32 @@ impl BrowserWindow {
         self.refresh_all();
     }
 
+    /// The window closed: what other parts keep about its tabs goes (the network registry, an agent's state of its
+    /// pages), and their agents hear their pages closed, as when a tab closes.
+    pub fn forget_tabs(&mut self) {
+        let ids: Vec<TabId> = self.model.tabs().iter().map(|t| t.id).collect();
+        for id in ids {
+            let page_id = crate::control::page_id(self.id, id);
+            crate::control::page_left(&page_id);
+            if let Some(page) = self.tabs.get(&id).and_then(|e| e.page.as_ref()) {
+                crate::net::page_gone(page.webview() as *const _ as usize);
+            }
+            if let Some(agent) = self.access_holder(id) {
+                crate::control::forget_page(&agent, &page_id);
+            }
+            if let Some(Owner::Agent(agent)) = self.model.get(id).map(|t| t.owner.clone()) {
+                crate::control::forget_page(&agent, &page_id);
+                crate::events::publish(&agent, page_id, "page.close", serde_json::Value::Null);
+            }
+        }
+    }
+
     pub fn close_tab(&mut self, id: TabId) {
+        crate::control::page_left(&crate::control::page_id(self.id, id));
+        // A user's tab lent to an agent: what the agent's calls kept about it goes too.
+        if let Some(agent) = self.access_holder(id) {
+            crate::control::forget_page(&agent, &crate::control::page_id(self.id, id));
+        }
         if let Some(Owner::Agent(agent)) = self.model.get(id).map(|t| t.owner.clone()) {
             let page = crate::control::page_id(self.id, id);
             crate::control::forget_page(&agent, &page);
@@ -2921,6 +2946,9 @@ impl BrowserWindow {
         entry.typed = false;
         entry.media_progress = false;
         entry.record("suspended");
+        crate::control::page_left(&crate::control::page_id(self.id, id));
+        // The woken page comes back with another view: requests are told apart by page only if this one goes.
+        crate::net::page_gone(page.webview() as *const _ as usize);
         page.webview().removeFromSuperview();
         // The WebContent process exits once the web view is gone; release outside callbacks.
         defer(move || drop(page));
@@ -3150,6 +3178,12 @@ impl BrowserWindow {
                     }
                 })
             });
+            // What the user typed and whether media is part-way through: read for the user's tabs that may sleep. An
+            // agent's tab never holds the user's typing (and the assistant asks afresh before its tabs sleep); a pinned
+            // tab never sleeps.
+            if self.is_agent_tab(id) || self.model.get(id).is_some_and(|t| t.pinned) {
+                continue;
+            }
             let weak = self.me.clone();
             page.call_isolated(PAGE_STATE_JS, move |r| {
                 let bits = r
@@ -3228,6 +3262,10 @@ impl BrowserWindow {
                         .and_then(crate::metrics::footprint)
                         .unwrap_or(0),
                     loses_state: entry.is_some_and(|e| e.media_progress),
+                    agent_gone_secs: match &t.owner {
+                        Owner::Agent(a) => crate::control::agent_gone_secs(a),
+                        _ => None,
+                    },
                 }
             })
             .collect()
@@ -5802,6 +5840,8 @@ impl BrowserWindow {
             return;
         };
         let page = crate::control::page_id(self.id, tab);
+        // What the agent's calls kept about the tab goes with its access.
+        crate::control::forget_page(&grant.agent, &page);
         crate::events::publish(
             &grant.agent,
             page,
