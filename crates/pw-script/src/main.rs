@@ -236,3 +236,136 @@ async fn run(
     })
     .await
 }
+
+#[cfg(test)]
+mod tests {
+    use super::PRELUDE;
+    use rquickjs::{CatchResultExt, CaughtError, Context, Promise, Runtime};
+
+    /// `script` after the prelude, with a stand-in browser that records every call and answers it from `answers`
+    /// (a JS object: method → result). The script's result (or its error message), and `[calls, sleeps]` as JSON.
+    fn run(script: &str, answers: &str) -> (Result<String, String>, String) {
+        let rt = Runtime::new().unwrap();
+        let ctx = Context::full(&rt).unwrap();
+        ctx.with(|ctx| {
+            ctx.eval::<(), _>(format!(
+                r#"globalThis.__calls = []; globalThis.__slept = [];
+                const __answers = {answers};
+                globalThis.__pw_call = async (method, params) => {{
+                    __calls.push([method, JSON.parse(params)]);
+                    const r = __answers[method];
+                    return JSON.stringify(r === undefined
+                        ? {{ error: {{ message: 'no ' + method, data: {{ kind: 'invalid_request' }} }} }}
+                        : {{ result: r }});
+                }};
+                globalThis.__pw_log = () => {{}};
+                globalThis.__pw_sleep = ms => {{ __slept.push(ms); }};"#
+            ))
+            .unwrap();
+            let program = format!("{PRELUDE}\n(async () => {{\n{script}\n}})().then(() => __pw_result())");
+            let out = ctx
+                .eval::<Promise, _>(program)
+                .and_then(|p| p.finish::<String>())
+                .catch(&ctx)
+                .map_err(|e| match e {
+                    CaughtError::Exception(x) => x.message().unwrap_or_default(),
+                    e => e.to_string(),
+                });
+            let seen: String = ctx.eval("JSON.stringify([__calls, __slept])").unwrap();
+            (out, seen)
+        })
+    }
+
+    const PAGE: &str = r#"{
+        "page.open": { page: "p1.1" },
+        "page.list": { pages: [{ page: "p1.1", url: "https://example.com/", title: "Example" }] },
+        "tree.view": { nodes: [{ ref: 7, role: "button", name: "Send" }] },
+        "act.click": { state: "s:1" },
+        "wait.text": { waited_ms: 1 },
+    }"#;
+
+    #[test]
+    fn a_found_node_acts_by_itself_and_still_prints_as_the_view_gave_it() {
+        let (out, seen) = run(
+            "const p = await browser.open('https://example.com/');\n\
+             const b = await p.find('button', 'Send');\n\
+             await b.click();\n\
+             const all = await p.findAll('button');\n\
+             await all[0].click({ confirm: 'k' });\n\
+             result(b);",
+            PAGE,
+        );
+        assert_eq!(out.unwrap(), r#"{"ref":7,"role":"button","name":"Send"}"#);
+        assert!(
+            seen.contains(r#"["act.click",{"page":"p1.1","target":{"ref":7}}]"#),
+            "{seen}"
+        );
+        assert!(
+            seen.contains(r#"["act.click",{"page":"p1.1","target":{"ref":7},"confirm":"k"}]"#),
+            "{seen}"
+        );
+    }
+
+    #[test]
+    fn a_ref_as_a_view_writes_it_is_a_ref() {
+        let (out, seen) = run(
+            "const p = browser.page('p1.1');\n\
+             await p.click({ ref: '27' });\n\
+             await p.click({ ref: '[28]' });\n\
+             await p.click({ ref: 'Send' });",
+            PAGE,
+        );
+        assert!(
+            seen.contains(r#"{"ref":27}"#) && seen.contains(r#"{"ref":28}"#),
+            "{seen}"
+        );
+        assert!(out.unwrap_err().contains("is no ref number"));
+    }
+
+    #[test]
+    fn wait_for_a_number_is_a_bounded_plain_wait() {
+        let (out, seen) = run(
+            "const p = browser.page('p1.1');\n\
+             await p.waitFor(500);\n\
+             await p.waitFor(99999);\n\
+             await p.waitFor('Done');",
+            PAGE,
+        );
+        out.unwrap();
+        assert!(seen.ends_with("[500,10000]]"), "{seen}");
+        assert_eq!(seen.matches("wait.text").count(), 1, "{seen}");
+    }
+
+    #[test]
+    fn the_address_reads_with_or_without_the_call_and_says_so_unawaited() {
+        let (out, _) = run(
+            "const p = browser.page('p1.1');\n\
+             result([await p.url, await p.url(), await p.title]);",
+            PAGE,
+        );
+        assert_eq!(
+            out.unwrap(),
+            r#"["https://example.com/","https://example.com/","Example"]"#
+        );
+        let (out, _) = run("const p = browser.page('p1.1');\nlog(`at ${p.url}`);", PAGE);
+        assert!(out.unwrap_err().contains("await page.url()"));
+        let (out, _) = run("result(browser.page('p1.1').url);", PAGE);
+        assert!(out.unwrap_err().contains("await page.url()"));
+    }
+
+    #[test]
+    fn browser_call_with_a_tool_name_names_the_method() {
+        let (out, _) = run(
+            "await browser.call('click', { page: 'p1.1', ref: 7 });",
+            PAGE,
+        );
+        let why = out.unwrap_err();
+        assert!(why.contains(r#""click" is "act.click""#), "{why}");
+        let (out, seen) = run(
+            "result(await browser.call('act.click', { page: 'p1.1', target: { ref: 7 } }));",
+            PAGE,
+        );
+        assert_eq!(out.unwrap(), r#"{"state":"s:1"}"#);
+        assert!(seen.contains("act.click"), "{seen}");
+    }
+}

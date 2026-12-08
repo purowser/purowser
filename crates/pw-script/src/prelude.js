@@ -24,7 +24,8 @@
     return reply.result;
   }
 
-  const text = v => (typeof v === 'string' ? v : JSON.stringify(v));
+  // A function prints as itself (`page.url` without its await says how to read it).
+  const text = v => (typeof v === 'string' ? v : typeof v === 'function' ? String(v) : JSON.stringify(v));
   const lower = s => String(s || '').toLowerCase();
 
   // A node by role and name: exact name first, then a name containing it (case-insensitive).
@@ -49,8 +50,25 @@
       if (ref) return { ref: Number(ref[1]) };
       return { selector: t };
     }
-    if (t && t.ref !== undefined) return { ref: t.ref };
+    if (t && t.ref !== undefined) {
+      // `{ref: 27}`, or as a view writes it: `{ref: "27"}`, `{ref: "[27]"}`.
+      const ref = typeof t.ref === 'number' ? t.ref : String(t.ref).trim().match(/^\[?(\d+)\]?$/);
+      if (typeof ref === 'number') return { ref };
+      if (ref) return { ref: Number(ref[1]) };
+      throw new TypeError(`target: ref ${JSON.stringify(t.ref)} is no ref number (a view's [27] is ref 27)`);
+    }
     throw new TypeError('target: a node from find(), a ref number, or a CSS selector');
+  }
+
+  // A node from find() / findAll() acts by itself (`(await page.find('button', 'Send')).click()`), as models expect;
+  // the methods aren't enumerable, so the node still prints and serializes as the view gave it.
+  const NODE_ACTIONS = ['click', 'dblclick', 'hover', 'focus', 'fill', 'type', 'select', 'check', 'scroll'];
+  function acting(page, node) {
+    if (!node || typeof node !== 'object') return node;
+    for (const a of NODE_ACTIONS) {
+      Object.defineProperty(node, a, { value: (...rest) => page[a](node, ...rest), enumerable: false, configurable: true });
+    }
+    return node;
   }
 
   class Page {
@@ -80,9 +98,11 @@
         const there = named.length ? `; ${role} names here: ${named.join(', ')}` : '';
         throw new PurowserError({ message: `no ${role || 'element'}${name === undefined ? '' : ` named "${name}"`} on the page${there}`, data: { kind: 'ref_not_found' } });
       }
-      return node;
+      return acting(this, node);
     }
-    async findAll(role, name) { return pick((await this.view({ budget_bytes: 0 })).nodes, role, name, true); }
+    async findAll(role, name) {
+      return pick((await this.view({ budget_bytes: 0 })).nodes, role, name, true).map(n => acting(this, n));
+    }
     async exists(role, name) { return !!pick((await this.view({ budget_bytes: 0 })).nodes, role, name, false); }
     // A button that sends, posts, buys or deletes is held (`needs_confirmation`): check `e.data.preview`, then click
     // again with `{confirm: e.data.confirm}`.
@@ -102,7 +122,14 @@
     back() { return call('page.back', { page: this.id }); }
     forward() { return call('page.forward', { page: this.id }); }
     reload() { return call('page.reload', { page: this.id }); }
+    // `waitFor('Order confirmed')`: until the page shows the words. `waitFor(500)`: a plain wait of that many ms, at
+    // most 10 s (as `sleep`); a page is better waited for by what it will show.
     waitFor(textValue, options) {
+      if (typeof textValue === 'number') {
+        const ms = Math.max(0, Math.min(textValue, 10000));
+        rawSleep(ms);
+        return Promise.resolve({ waited_ms: ms });
+      }
       return call('wait.text', Object.assign({ page: this.id, text: textValue }, options || {}));
     }
     waitForSelector(selector, options) {
@@ -145,6 +172,47 @@
   for (const name of Object.getOwnPropertyNames(Page.prototype)) {
     if (name !== 'constructor') Page.prototype[name] = traced(Page.prototype[name]);
   }
+  // `await page.url()` and `await page.url` both give the address (models write either); used as a string without
+  // the await, it says so instead of printing a function.
+  for (const name of ['url', 'title']) {
+    const read = Page.prototype[name];
+    Object.defineProperty(Page.prototype, name, {
+      configurable: true,
+      get() {
+        const page = this;
+        const f = function () { return read.call(page); };
+        const misuse = () => {
+          throw new TypeError(`page.${name} is read from the browser: use \`await page.${name}()\``);
+        };
+        f.then = (ok, bad) => read.call(page).then(ok, bad);
+        f.toString = misuse;
+        f[Symbol.toPrimitive] = misuse;
+        return f;
+      },
+    });
+  }
+
+  // `browser.call` takes the protocol's methods; a tool's name (what an MCP client calls) gets the method it means.
+  const TOOL_METHODS = {
+    open_page: 'page.open', list_pages: 'page.list', close_page: 'page.close', navigate: 'page.navigate',
+    wake_page: 'page.awake', sleep_after: 'page.sleep_after', screenshot: 'page.screenshot', dialog: 'page.dialog',
+    view: 'tree.view', read: 'tree.read', extract: 'tree.extract', wait_for: 'wait.text', click: 'act.click',
+    type: 'act.type', press: 'act.press', hover: 'act.hover', select: 'act.select', check: 'act.check',
+    scroll: 'act.scroll', fill_form: 'act.fill_form', drag: 'act.drag', upload: 'act.upload', paste: 'act.paste',
+    copy_image: 'act.copy_image', run_script: 'script.run', send_request: 'net.send', network: 'net.list',
+  };
+  function protocolCall(method, params) {
+    if (typeof method === 'string' && !method.includes('.')) {
+      const meant = TOOL_METHODS[method];
+      throw new PurowserError({
+        message: `browser.call takes a protocol method (like "act.click"), not a tool name: ` +
+          (meant ? `"${method}" is "${meant}"` : `"${method}" is none`) +
+          `; a page's own methods are simpler (page.click(ref), page.type(ref, text), page.read(), page.view())`,
+        data: { kind: 'invalid_request' },
+      });
+    }
+    return call(method, params);
+  }
 
   let resultValue = null;
   Object.defineProperties(globalThis, {
@@ -162,7 +230,7 @@
           if (typeof id !== 'string') throw new TypeError('browser.page(id): a page id string like "p1.2" (from browser.open or browser.pages)');
           return new Page(id);
         },
-        call: traced(call),
+        call: traced(protocolCall),
       }),
     },
     log: { value: (...parts) => rawLog(parts.map(text).join(' ')) },
@@ -171,7 +239,12 @@
         if (!condition) throw new Error('assertion failed' + (message ? ': ' + message : ''));
       },
     },
-    result: { value: v => { resultValue = v === undefined ? null : v; } },
+    result: {
+      value: v => {
+        if (typeof v === 'function') String(v); // `page.url` without its await: says how to read it
+        resultValue = v === undefined ? null : v;
+      },
+    },
     // A plain wait, at most 10 s (a site's `Retry-After`); for the page, wait with `waitFor`.
     sleep: { value: ms => { rawSleep(Number(ms) || 0); } },
     __pw_result: { value: () => JSON.stringify(resultValue) },
