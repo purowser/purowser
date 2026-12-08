@@ -143,8 +143,9 @@ impl Store {
     fn take_dirty(self) -> Option<(Vec<u8>, PathBuf)> {
         // Serialized only when it changed: this runs every second.
         if self == Store::SiteWaits {
-            let bytes = crate::control::site_waits_to_save()?;
-            return crate::app::with_state(|s| (bytes, s.profile.dir().to_path_buf()));
+            // The profile first: taking the bytes clears their changed flag.
+            let dir = crate::app::with_state(|s| s.profile.dir().to_path_buf())?;
+            return crate::control::site_waits_to_save().map(|bytes| (bytes, dir));
         }
         crate::app::with_state(|s| {
             let bytes = match self {
