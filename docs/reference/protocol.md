@@ -828,6 +828,8 @@ Result: `PageListResult`
 
 #### `page.navigate`
 
+Sends the page to a URL or search text. A load that fails before its page comes answers `nav_failed` with the reason; a network hiccup is tried once more first.
+
 Parameters:
 
 | Name | Type | Required | Description |
@@ -854,7 +856,7 @@ Result: `Empty`
 
 #### `page.open`
 
-Opens a background tab for the caller (a URL or search text, or a blank one). An agent's tab sleeps once the agent hasn't called on it for `sleep_after` seconds (default 600; see `page.sleep_after`).
+Opens a background tab for the caller (a URL or search text, or a blank one). An agent's tab sleeps once the agent hasn't called on it for `sleep_after` seconds (default 600; see `page.sleep_after`). A load that fails before its page comes answers `nav_failed` with the reason (and the tab goes); a network hiccup is tried once more first.
 
 Parameters:
 

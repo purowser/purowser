@@ -99,6 +99,29 @@ fn serve(stream: TcpStream, log: &Mutex<Vec<String>>, net: &Mutex<Vec<String>>) 
         .to_string();
     log.lock().unwrap().push(target.clone());
     let (path, query) = target.split_once('?').unwrap_or((&target, ""));
+    // Connections that end with no answer, the first `drops` times each query asks (IT-414): a network hiccup.
+    // (The system's network layer tries four times by itself before it gives up.)
+    if path == "/drop-once" {
+        static SEEN: Mutex<Vec<String>> = Mutex::new(Vec::new());
+        let drops: usize = form_fields(query)
+            .get("drops")
+            .and_then(|d| d.parse().ok())
+            .unwrap_or(1);
+        let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
+        if seen.iter().filter(|q| *q == query).count() < drops {
+            seen.push(query.to_string());
+            // The stream goes unanswered: closed with nothing sent.
+            return;
+        }
+        drop(seen);
+        let mut stream = stream;
+        let _ = stream.write_all(&plain(
+            200,
+            "text/html; charset=utf-8",
+            b"<!doctype html><title>Came</title><main><p>It came the second time.</p></main>",
+        ));
+        return;
+    }
     // A site's files for machines (`site_files`).
     let machine: Option<(&str, &[u8])> = match path {
         "/llms.txt" => Some(("text/plain", b"# Fixture docs\n\n- [A page](/page?title=Doc)\n")),

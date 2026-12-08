@@ -3709,7 +3709,16 @@ fn page_open(agent: &AgentId, p: m::PageOpenParams) -> Rpc<m::PageInfo> {
     let readiness = match (&p.url, &requested) {
         (Some(_), Some(url)) => {
             calltrace::mark("created");
-            let r = settle_load(agent, &info.page, url)?;
+            let r = match settle_load(agent, &info.page, url) {
+                // Nothing came: the page this call made goes with it, not left empty for the agent to find.
+                Err(e) if e.kind() == ErrorKind::NavFailed => {
+                    forget_page(&agent.0, &info.page);
+                    let (a, pg) = (agent.clone(), info.page.clone());
+                    let _ = on_main(move |_| owned(&a, &pg)?.close().map_err(|_| busy()));
+                    return Err(e);
+                }
+                r => r?,
+            };
             calltrace::mark("ready");
             Some(r)
         }
@@ -4183,13 +4192,42 @@ const RELOADS_AFTER_REFUSAL: u32 = 2;
 /// at the slower pace, at most twice: a refused page is not what the script came for, and nothing in it says so
 /// (runs ended "done" with 2 to 28 of 60 results wrong). Still refused, it is handed over as it is, with its
 /// status and `refused` saying so.
+///
+/// A load that fails before its document comes (no such host, the connection lost) is `nav_failed`, with WebKit's
+/// reason, not an empty page handed over: asked for once more first when the network may have hiccuped.
 fn settle_load(agent: &AgentId, page: &PageId, url: &str) -> Rpc<m::Readiness> {
     let mut reloads = 0;
     // When the page was asked for. Asked again, it still counts from here: a page refused three times in a row
     // (a site that is down) slows its origin down once, not three times.
     let asked = Instant::now();
+    // When this load was asked for (a failure before it is another load's), and whether a failed one was again.
+    let mut since = asked;
+    let mut retried = false;
     loop {
         wait_loaded(agent, page, NAV_TIMEOUT)?;
+        if let Some(failure) = dropped_load(agent, page, url, since)? {
+            // Only what WebKit called a network failure: a load that went without a word (a scheme handed
+            // elsewhere) isn't asked for twice.
+            if !retried
+                && failure
+                    .as_ref()
+                    .is_some_and(|f| f.url_error && NETWORK_HICCUPS.contains(&f.code))
+            {
+                retried = true;
+                since = Instant::now();
+                load_url(agent, page, url)?;
+                continue;
+            }
+            let why = failure.map_or_else(
+                || "it stopped before anything came".to_string(),
+                |f| f.message,
+            );
+            return Err(RpcError::new(
+                ErrorKind::NavFailed,
+                format!("the page didn't load: {why}"),
+            )
+            .with("url", url));
+        }
         let readiness = wait_ready(agent, page)?;
         let (a, pg) = (agent.clone(), page.clone());
         let refusal = on_main(move |_| {
@@ -4222,8 +4260,42 @@ fn settle_load(agent: &AgentId, page: &PageId, url: &str) -> Rpc<m::Readiness> {
                 "the script was cancelled",
             ));
         }
+        since = Instant::now();
         load_url(agent, page, url)?;
     }
+}
+
+/// `NSURLErrorDomain` codes a second try may get past: timed out, no such host (a resolver's hiccup), couldn't
+/// connect, the connection lost, offline for a moment.
+const NETWORK_HICCUPS: [isize; 5] = [-1001, -1003, -1004, -1005, -1009];
+
+/// After a load of `url` asked for at `since` stopped: `Some` when nothing came, with WebKit's failure if it told one.
+/// A load that went without a word leaves the page with no address, or on a blank one (a port WebKit won't use).
+fn dropped_load(
+    agent: &AgentId,
+    page: &PageId,
+    url: &str,
+    since: Instant,
+) -> Rpc<Option<Option<crate::page::LoadFailure>>> {
+    let (a, pg) = (agent.clone(), page.clone());
+    let blank_asked = url == "about:blank";
+    on_main(move |_| {
+        let page = live_page(&a, &pg)?;
+        // It became a download: that is what came.
+        if page.0.downloaded_at().is_some_and(|t| t >= since) {
+            return Ok(None);
+        }
+        let failure = page.0.load_failure().filter(|f| f.at >= since);
+        let nowhere = page
+            .0
+            .url()
+            .is_none_or(|u| u.is_empty() || (u == "about:blank" && !blank_asked));
+        Ok(if failure.is_some() || nowhere {
+            Some(failure)
+        } else {
+            None
+        })
+    })
 }
 
 static NEXT_FORK: AtomicU64 = AtomicU64::new(1);

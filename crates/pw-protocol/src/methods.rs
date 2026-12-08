@@ -84,10 +84,14 @@ methods! {
     /// databases are replaced). In the user's browser this asks the user first.
     SessionImport = "session.import" (SessionImportParams) -> SessionDataCounts;
     /// Opens a background tab for the caller (a URL or search text, or a blank one). An agent's tab sleeps once
-    /// the agent hasn't called on it for `sleep_after` seconds (default 600; see `page.sleep_after`).
+    /// the agent hasn't called on it for `sleep_after` seconds (default 600; see `page.sleep_after`). A load that
+    /// fails before its page comes answers `nav_failed` with the reason (and the tab goes); a network hiccup is
+    /// tried once more first.
     PageOpen = "page.open" (PageOpenParams) -> PageInfo;
     PageList = "page.list" (PageListParams) -> PageListResult;
     PageClose = "page.close" (PageRef) -> Empty;
+    /// Sends the page to a URL or search text. A load that fails before its page comes answers `nav_failed` with
+    /// the reason; a network hiccup is tried once more first.
     PageNavigate = "page.navigate" (PageNavigateParams) -> NavResult;
     /// Asks the user for a copy of the tab they are looking at (same history and sign-ins). Waits for their
     /// answer: the new page (owned by the caller), `forbidden` if they decline, `timeout` if they don't answer.

@@ -1436,7 +1436,6 @@
           "enum": [
             "ref_not_found",
             "timeout",
-            "nav_failed",
             "engine_crashed",
             "limit_exceeded",
             "session_locked",
@@ -1472,6 +1471,11 @@
         {
           "const": "not_actionable",
           "description": "Invisible, disabled or covered; `data.reason` says which.",
+          "type": "string"
+        },
+        {
+          "const": "nav_failed",
+          "description": "A load failed before its page came (no such host, refused, the connection lost): the message has WebKit's\nreason, `data.url` the address. Also a download that failed.",
           "type": "string"
         },
         {
@@ -7073,7 +7077,7 @@
       }
     },
     "page.navigate": {
-      "doc": "",
+      "doc": "Sends the page to a URL or search text. A load that fails before its page comes answers `nav_failed` with the reason; a network hiccup is tried once more first.",
       "params": {
         "$ref": "#/$defs/PageNavigateParams"
       },
@@ -7091,7 +7095,7 @@
       }
     },
     "page.open": {
-      "doc": "Opens a background tab for the caller (a URL or search text, or a blank one). An agent's tab sleeps once the agent hasn't called on it for `sleep_after` seconds (default 600; see `page.sleep_after`).",
+      "doc": "Opens a background tab for the caller (a URL or search text, or a blank one). An agent's tab sleeps once the agent hasn't called on it for `sleep_after` seconds (default 600; see `page.sleep_after`). A load that fails before its page comes answers `nav_failed` with the reason (and the tab goes); a network hiccup is tried once more first.",
       "params": {
         "$ref": "#/$defs/PageOpenParams"
       },

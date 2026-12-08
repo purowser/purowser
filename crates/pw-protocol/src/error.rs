@@ -21,6 +21,8 @@ pub enum ErrorKind {
     /// Invisible, disabled or covered; `data.reason` says which.
     NotActionable,
     Timeout,
+    /// A load failed before its page came (no such host, refused, the connection lost): the message has WebKit's
+    /// reason, `data.url` the address. Also a download that failed.
     NavFailed,
     EngineCrashed,
     LimitExceeded,

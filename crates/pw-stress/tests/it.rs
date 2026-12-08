@@ -14841,7 +14841,17 @@ fn it232_https_capture() {
     // Decryption off: a new site connection is a tunnel; the engine sees the fixture's own (untrusted) certificate.
     a.ok("net.config", json!({"decrypt": false}));
     let before = tls.requests().len();
-    let q = a.ok("page.open", json!({"url": "https://fixture.test/other"}))["page"].clone();
+    // The untrusted page doesn't load, and the agent is told why.
+    let r = a.call_raw("page.open", json!({"url": "https://fixture.test/other"}));
+    assert_eq!(r.err().as_deref(), Some("nav_failed"), "{}", a.last_error);
+    assert!(
+        a.last_error["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("certificate"),
+        "{}",
+        a.last_error
+    );
     std::thread::sleep(Duration::from_millis(1500));
     let tunnels = a.ok("net.list", json!({"url": "fixture.test:443"}))["exchanges"].clone();
     let tunnel = tunnels
@@ -14855,7 +14865,6 @@ fn it232_https_capture() {
         tls.requests()[before..].iter().all(|r| r != "GET /other"),
         "the untrusted page never loads"
     );
-    let _ = q;
     app.quit();
 }
 
@@ -25262,6 +25271,61 @@ fn it406_a_quick_site_earns_a_shorter_wait() {
         "borne out after a save that left it out: kept next launch, {confirmed} ms"
     );
     drop(a);
+    app.quit();
+}
+
+/// IT-414: a load that fails before its page comes is `nav_failed` with WebKit's reason, not an empty page handed
+/// over; a network hiccup (the connection closed with no answer) is asked for once more.
+#[test]
+#[ignore]
+fn it414_a_failed_load_says_so() {
+    use serde_json::json;
+    let fx = Fixtures::start();
+    let mut app = App::launch(&["--control", &fx.url("/page?title=Human")]);
+    app.wait(None, "finished", 0);
+    let mut a = Agent::connect(app.profile());
+    a.ok("hello", json!({"protocol": "0.1", "token": "it414"}));
+    let count = |a: &mut Agent| {
+        a.ok("page.list", json!({}))["pages"]
+            .as_array()
+            .unwrap()
+            .len()
+    };
+    let before = count(&mut a);
+    // Nothing listens there: told why, and the page the call made is gone.
+    let closed = {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        format!("http://127.0.0.1:{}/", l.local_addr().unwrap().port())
+    };
+    let r = a.call_raw("page.open", json!({"url": closed}));
+    assert_eq!(r.err().as_deref(), Some("nav_failed"), "{}", a.last_error);
+    let message = a.last_error["message"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    assert!(message.starts_with("the page didn't load: "), "{message}");
+    assert_eq!(count(&mut a), before, "the failed page stayed open");
+    // Sent there from a page it has: told so too, and the page stays.
+    let p = a.ok("page.open", json!({"url": fx.url("/page?title=Here")}))["page"].clone();
+    let r = a.call_raw("page.navigate", json!({"page": p, "url": closed}));
+    assert_eq!(r.err().as_deref(), Some("nav_failed"), "{}", a.last_error);
+    assert_eq!(count(&mut a), before + 1);
+    // A port WebKit won't use: the load goes without a word (the page stays blank). Told too.
+    let r = a.call_raw("page.open", json!({"url": "http://127.0.0.1:1/"}));
+    assert_eq!(r.err().as_deref(), Some("nav_failed"), "{}", a.last_error);
+    assert_eq!(count(&mut a), before + 1);
+    // Connections closed with no answer, past the network layer's own tries (four, then "The network connection was
+    // lost."): asked again once, and the page comes.
+    let info = a.ok(
+        "page.open",
+        json!({"url": fx.url("/drop-once?n=it414&drops=4")}),
+    );
+    assert_eq!(info["title"], "Came", "{info}");
+    assert_eq!(fx.requests_matching("/drop-once").len(), 5);
+    // A page that is a file to download: that is what came, not a failure, and it is asked for once.
+    a.ok("page.open", json!({"url": fx.url("/download")}));
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(fx.requests_matching("/download").len(), 1);
     app.quit();
 }
 

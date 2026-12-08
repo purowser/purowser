@@ -413,6 +413,21 @@ pub struct DelegateIvars {
     loads: RefCell<Loads>,
     /// The link the pointer is over, as last told (`LinkHovered`).
     hovered: RefCell<Option<String>>,
+    /// The main frame's last navigation failed before its document came (`didFailProvisionalNavigation`, not a
+    /// cancel): when, WebKit's error code, and its message. Gone when the next navigation starts or commits.
+    failed: RefCell<Option<LoadFailure>>,
+    /// When a navigation of the main frame last became a download.
+    downloaded: std::cell::Cell<Option<std::time::Instant>>,
+}
+
+/// A navigation that failed before its document came (`Page::load_failure`).
+#[derive(Clone, Debug)]
+pub struct LoadFailure {
+    pub at: std::time::Instant,
+    /// `NSURLErrorDomain`'s code (-1003: no such host, -1005: connection lost…) or WebKit's.
+    pub code: isize,
+    pub url_error: bool,
+    pub message: String,
 }
 
 /// A page's content-bringing requests since its document committed.
@@ -650,6 +665,7 @@ define_class!(
 
         #[unsafe(method(webView:navigationResponse:didBecomeDownload:))]
         fn response_became_download(&self, _wv: &WKWebView, _r: &WKNavigationResponse, download: &WKDownload) {
+            self.ivars().downloaded.set(Some(std::time::Instant::now()));
             crate::requests::track_download(
                 self.mtm(),
                 download,
@@ -660,6 +676,7 @@ define_class!(
 
         #[unsafe(method(webView:navigationAction:didBecomeDownload:))]
         fn action_became_download(&self, _wv: &WKWebView, _a: &WKNavigationAction, download: &WKDownload) {
+            self.ivars().downloaded.set(Some(std::time::Instant::now()));
             crate::requests::track_download(
                 self.mtm(),
                 download,
@@ -671,6 +688,7 @@ define_class!(
         #[unsafe(method(webView:didStartProvisionalNavigation:))]
         fn did_start(&self, _wv: &WKWebView, _nav: Option<&WKNavigation>) {
             self.ivars().parsed.set(false);
+            self.ivars().failed.replace(None);
             // Its response comes next, if from the network (not from the cache or history).
             self.ivars().response.set(None);
             (self.ivars().sink)(PageEvent::Started);
@@ -679,6 +697,7 @@ define_class!(
         #[unsafe(method(webView:didCommitNavigation:))]
         fn did_commit(&self, _wv: &WKWebView, _nav: Option<&WKNavigation>) {
             self.ivars().parsed.set(false);
+            self.ivars().failed.replace(None);
             // The link the pointer was over went with the old document.
             if self.ivars().hovered.borrow_mut().take().is_some() {
                 (self.ivars().sink)(PageEvent::LinkHovered(None));
@@ -702,7 +721,9 @@ define_class!(
 
         #[unsafe(method(webView:didFailProvisionalNavigation:withError:))]
         fn did_fail_provisional(&self, _wv: &WKWebView, _nav: Option<&WKNavigation>, err: &NSError) {
-            self.report_failure(err);
+            if let Some(failure) = self.report_failure(err) {
+                self.ivars().failed.replace(Some(failure));
+            }
         }
 
         #[unsafe(method(webView:didFailNavigation:withError:))]
@@ -983,11 +1004,14 @@ impl PageDelegate {
             webview: std::cell::Cell::new(0),
             loads: RefCell::default(),
             hovered: RefCell::new(None),
+            failed: RefCell::new(None),
+            downloaded: std::cell::Cell::new(None),
         });
         unsafe { msg_send![super(this), init] }
     }
 
-    fn report_failure(&self, err: &NSError) {
+    /// Tells the window; the failure, unless it was a cancel.
+    fn report_failure(&self, err: &NSError) -> Option<LoadFailure> {
         // Cancellation (a new navigation interrupted this one) and "frame load interrupted" (a load that became a
         // download) are not errors.
         let code = err.code();
@@ -996,6 +1020,7 @@ impl PageDelegate {
             || (domain == "WebKitErrorDomain" && code == 102);
         if benign {
             (self.ivars().sink)(PageEvent::Cancelled);
+            None
         } else {
             let url = err
                 .userInfo()
@@ -1004,11 +1029,18 @@ impl PageDelegate {
                     let s: Retained<NSString> = unsafe { msg_send![&*v, description] };
                     s.to_string()
                 });
+            let message = err.localizedDescription().to_string();
             (self.ivars().sink)(PageEvent::Failed {
                 code,
-                message: err.localizedDescription().to_string(),
+                message: message.clone(),
                 url,
             });
+            Some(LoadFailure {
+                at: std::time::Instant::now(),
+                code,
+                url_error: domain == "NSURLErrorDomain",
+                message,
+            })
         }
     }
 }
@@ -1246,6 +1278,16 @@ impl Page {
     /// and when WebKit doesn't report it.
     pub fn is_parsed(&self) -> bool {
         self.delegate.ivars().parsed.get()
+    }
+
+    /// The main frame's last navigation, if it failed before its document came (and none started since).
+    pub fn load_failure(&self) -> Option<LoadFailure> {
+        self.delegate.ivars().failed.borrow().clone()
+    }
+
+    /// When a navigation of the main frame last became a download.
+    pub fn downloaded_at(&self) -> Option<std::time::Instant> {
+        self.delegate.ivars().downloaded.get()
     }
 
     /// The main frame's last HTTP response: status, and `Retry-After` seconds.
