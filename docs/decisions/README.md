@@ -51,3 +51,4 @@ One record per decision. Change a decision in its record and in this table; a ne
 | [D-45](0045-how-long-an-action-waits.md) | How long an action waits for the page | Decided |
 | [D-46](0046-frames-of-another-site.md) | Frames of another site | Decided |
 | [D-47](0047-requests-after-the-load.md) | Requests a page makes after its load | Decided |
+| [D-48](0048-a-send-is-shown-before-it-goes.md) | A send is shown before it goes | Decided |

@@ -148,6 +148,10 @@ methods! {
     /// One element's role and name, without a whole tree: what a client checks about the element it is about to
     /// act on.
     TreeDescribe = "tree.describe" (TreeDescribeParams) -> TreeDescribeResult;
+    /// What sending the form `target` (a field) belongs to would send, by the rule that holds a send for `confirm`:
+    /// its button and its fields as they would go (never the key that lets it go: only the held action's own answer
+    /// carries that). No `held`: the field is in no form, or the form doesn't send anything that can't be taken back.
+    TreeSends = "tree.sends" (TreeDescribeParams) -> TreeSendsResult;
     /// The page as text or Markdown (reading mode).
         TreeRead = "tree.read" (TreeReadParams) -> TreeReadResult;
     /// Structured data from the page (or inside `target`): tables, lists, forms with their fields, JSON-LD and
@@ -1265,6 +1269,23 @@ pub struct TreeDescribeParams {
 pub struct TreeDescribeResult {
     pub role: String,
     pub name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct TreeSendsResult {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub held: Option<HeldSend>,
+}
+
+/// A form's send, held until confirmed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct HeldSend {
+    /// The button that sends the form.
+    pub button: NodeRef,
+    pub role: String,
+    pub name: String,
+    /// Its form's other fields as they would go, one per line (`textbox “Email”: alex@example.com`).
+    pub fields: String,
 }
 
 // ── act ─────────────────────────────────────────────────────────────────────────────────────────────────────

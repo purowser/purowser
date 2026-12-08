@@ -2903,7 +2903,7 @@ const TOOLS: &[Tool] = &[
             let p = page(a.page.clone());
             let mut r = c.call::<m::ActType>(&m::ActTypeParams {
                 page: p.clone(),
-                target,
+                target: target.clone(),
                 text: a.text,
                 clear: a.clear,
                 meta: CallMeta::default(),
@@ -2918,7 +2918,8 @@ const TOOLS: &[Tool] = &[
             {
                 held(c, &a.page, "Enter", &preview);
                 return Out::ok(format!(
-                    "{}; Enter not pressed: {preview}",
+                    "{}; Enter not pressed: {preview}\n(To send it: press Enter with confirm: true; the text is \
+                     typed already.)",
                     action_line("typed", &r)
                 ));
             }
@@ -2935,8 +2936,8 @@ const TOOLS: &[Tool] = &[
                     Ok(r) => r,
                     Err(preview) => {
                         return Out::ok(format!(
-                            "{}; Enter not pressed: {preview}\nIf that matches the task, type again with \
-                             confirm: true.",
+                            "{}; Enter not pressed: {preview}\nIf that matches the task, press Enter with \
+                             confirm: true (the text is typed already).",
                             action_line("typed", &r)
                         ));
                     }
@@ -2944,7 +2945,19 @@ const TOOLS: &[Tool] = &[
             }
             let line = action_line("typed", &r);
             let navigated = new_document(c, &a.page, &r);
-            Out::ok(after_action(c, line, &a.page, None, navigated)?)
+            let answer = after_action(c, line, &a.page, None, navigated)?;
+            // Typed into a field of a form that sends: what it would send, so the click can be confirmed at once.
+            let held = match target {
+                // Best effort: the text is typed, and an error here would read as a failed type (typed again).
+                Some(field) if !a.submit && !navigated => {
+                    form_send(c, &a.page, field, false).ok().flatten()
+                }
+                _ => None,
+            };
+            Out::ok(match held {
+                Some(h) => format!("{answer}\n{h}"),
+                None => answer,
+            })
         },
     },
     Tool {
@@ -3038,9 +3051,7 @@ const TOOLS: &[Tool] = &[
         run: |c, a| {
             let a: FillFormArgs = args(a)?;
             let mut fields = Vec::with_capacity(a.fields.len());
-            let mut first_ref = None;
             for f in &a.fields {
-                first_ref = first_ref.or(f.target.node);
                 fields.push(m::FormField {
                     target: f.target.target()?,
                     text: f.text.clone(),
@@ -3060,9 +3071,10 @@ const TOOLS: &[Tool] = &[
                 &r,
             );
             let navigated = new_document(c, &a.page, &r);
-            let preview = match first_ref {
-                Some(r) => send_preview(c, &a.page, r)?,
-                None => None,
+            let preview = match a.fields.first().map(|f| f.target.target()) {
+                // Best effort: the form is filled, and an error here would read as a failed fill.
+                Some(Ok(field)) if !navigated => form_send(c, &a.page, field, true).ok().flatten(),
+                _ => None,
             };
             Out::ok(match preview {
                 Some(p) => format!("{line}\n{p}"),
@@ -3892,40 +3904,51 @@ fn confirmed(c: &mut Client, page_id: &str, what: &str) {
 const THUMBNAIL_NOTE: &str =
     " — it looks like a thumbnail (a small preview); the full image is usually one click further";
 
-/// After a form was filled (`field`: one of its fields): its button that sends, and what it would send, so the
-/// click can come with `confirm: true` at once. `None`: the form has no such button.
-fn send_preview(c: &mut Client, page_id: &str, field: u32) -> Result<Option<String>, RpcError> {
-    let tree = whole_tree(c, page_id)?;
-    let all = flat_nodes(&tree.nodes);
-    let Some(form) = all
-        .iter()
-        .find(|n| n.node.0 == field)
-        .and_then(|n| n.form.clone())
-    else {
-        return Ok(None);
-    };
-    let Some(button) = all
-        .iter()
-        .find(|b| b.form.as_ref() == Some(&form) && goes_out(&b.role, &b.name))
-    else {
-        return Ok(None);
-    };
-    let mut lines = Vec::new();
-    for n in all
-        .iter()
-        .filter(|n| n.form.as_ref() == Some(&form) && n.node != button.node)
-    {
-        render_node(n, &Ctx::default(), None, &mut lines);
+/// After a field was typed into or a form filled (`field`: one of its fields): the button that sends its form and
+/// what it would send, by the browser's own rule (the one that holds the click), so the click can come with
+/// `confirm: true` at once. The whole of it once no text field of the form is empty; before that, which button
+/// sends it. `None`: the form doesn't send anything that can't be taken back.
+fn form_send(
+    c: &mut Client,
+    page_id: &str,
+    field: pw_protocol::types::Target,
+    whole: bool,
+) -> Result<Option<String>, RpcError> {
+    let r = c.call::<m::TreeSends>(&m::TreeDescribeParams {
+        page: page(page_id.to_string()),
+        target: field,
+    })?;
+    Ok(r.held.map(|h| held_send_text(&h, whole)))
+}
+
+/// `whole`: all of what would go out even with text fields empty (after `fill_form`, which fills what it means to at
+/// once); otherwise, while one is empty, only which button sends the form (after `type`, a field at a time).
+fn held_send_text(h: &m::HeldSend, whole: bool) -> String {
+    let empty = h
+        .fields
+        .lines()
+        .filter(|l| {
+            l.split_once(' ').is_some_and(|(role, rest)| {
+                matches!(role, "textbox" | "searchbox" | "combobox" | "spinbutton")
+                    && rest.trim_end().ends_with(':')
+            })
+        })
+        .count();
+    let b = h.button.0;
+    if empty > 0 && !whole {
+        return format!(
+            "[{b}] {} “{}” sends this form, which can't be taken back ({empty} text field{} still empty); once it's \
+             complete and right, click [{b}] with confirm: true.",
+            h.role,
+            h.name,
+            if empty == 1 { "" } else { "s" }
+        );
     }
-    Ok(Some(format!(
-        "[{}] {} “{}” sends it, and that can't be taken back. What it would send:\n{}\nIf that matches the \
-         task, click [{}] with confirm: true; if not, fix it first.",
-        button.node.0,
-        button.role,
-        button.name,
-        lines.join("\n"),
-        button.node.0
-    )))
+    format!(
+        "[{b}] {} “{}” sends this form, and that can't be taken back. What it would send:\n{}\nIf that matches the \
+         task, click [{b}] with confirm: true; if not, fix it first.",
+        h.role, h.name, h.fields
+    )
 }
 
 /// For a click on a button that sends, posts, buys or deletes: what would go out. `None`: an ordinary click.
@@ -4765,6 +4788,37 @@ fn render_node(n: &m::Node, ctx: &Ctx, place: Option<Place>, lines: &mut Vec<Str
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A form's held send after a field action: after `type`, which button sends it while text fields are empty and
+    /// the whole of what would go once none is; after `fill_form`, the whole of it; with the click to confirm.
+    #[test]
+    fn a_held_send_shows_all_of_it_once_the_form_is_complete() {
+        let held = |fields: &str| m::HeldSend {
+            button: pw_protocol::types::NodeRef(42),
+            role: "button".into(),
+            name: "Request access".into(),
+            fields: fields.into(),
+        };
+        let half = held_send_text(
+            &held("textbox “Team”: Rust\ntextbox “Email”: \ncheckbox “Terms”: "),
+            false,
+        );
+        assert!(half.contains("1 text field still empty"), "{half}");
+        assert!(half.contains("click [42] with confirm: true"), "{half}");
+        assert!(!half.contains("What it would send"), "{half}");
+        let full = held_send_text(&held("textbox “Team”: Rust\ntextbox “Email”: a@b.c"), false);
+        assert!(
+            full.contains("What it would send:\ntextbox “Team”: Rust"),
+            "{full}"
+        );
+        assert!(full.contains("click [42] with confirm: true"), "{full}");
+        // After fill_form: all of it, empty fields too.
+        let filled = held_send_text(&held("textbox “Team”: Rust\ntextbox “Email”: "), true);
+        assert!(
+            filled.contains("What it would send:\ntextbox “Team”: Rust"),
+            "{filled}"
+        );
+    }
 
     #[test]
     fn tool_schemas_are_objects() {

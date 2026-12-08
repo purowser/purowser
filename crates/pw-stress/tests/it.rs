@@ -24375,6 +24375,141 @@ fn it405_requests_are_listed_before_their_bodies() {
     app.quit();
 }
 
+/// IT-410: typed into a field of a form that posts through a button that names no send, the MCP answer shows what
+/// the form would send and how to confirm, by the browser's own rule, so the first click goes with `confirm: true`;
+/// a form that only gets shows nothing; a line break in a one-line field can't send the form around the hold.
+#[test]
+#[ignore]
+fn it410_a_typed_form_shows_its_send() {
+    use serde_json::json;
+    use std::io::{BufRead, BufReader, Write};
+    let fx = Fixtures::start();
+    let mut app = App::launch(&["--control", &fx.url("/page?title=Start")]);
+    app.wait(None, "finished", 0);
+    let socket = pw_mcp::client::socket_from_profile(app.profile()).unwrap();
+    let (in_rx, mut in_tx) = std::io::pipe().unwrap();
+    let (out_rx, out_tx) = std::io::pipe().unwrap();
+    std::thread::spawn(move || {
+        let client = pw_mcp::client::Client::new(socket, "send-preview");
+        pw_mcp::server::serve(BufReader::new(in_rx), out_tx, client).unwrap();
+    });
+    let mut out = BufReader::new(out_rx);
+    let mut id = 0;
+    let mut tool = |name: &str, arguments: Value| -> String {
+        id += 1;
+        let (method, params) = if name == "initialize" {
+            (
+                "initialize",
+                json!({"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "it", "version": "0"}}),
+            )
+        } else {
+            ("tools/call", json!({"name": name, "arguments": arguments}))
+        };
+        writeln!(
+            in_tx,
+            "{}",
+            json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params})
+        )
+        .unwrap();
+        // The reply to this call (notifications have no id).
+        let v: Value = loop {
+            let mut line = String::new();
+            out.read_line(&mut line).unwrap();
+            let v: Value = serde_json::from_str(&line).unwrap();
+            if v["id"] == id {
+                break v;
+            }
+        };
+        assert_ne!(v["result"]["isError"], true, "{name}: {v}");
+        v["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string()
+    };
+    let ref_in = |view: &str, role: &str, name: &str| -> u32 {
+        let line = view
+            .lines()
+            .find(|l| l.contains(&format!("] {role} \"{name}\"")))
+            .unwrap_or_else(|| panic!("no {role} {name:?} in {view}"));
+        line.trim_start()
+            .trim_start_matches('[')
+            .split(']')
+            .next()
+            .unwrap()
+            .parse()
+            .unwrap()
+    };
+    tool("initialize", json!({}));
+    let opened = tool("open_page", json!({"url": fx.url("/forms-by-method")}));
+    let page = opened
+        .split_whitespace()
+        .nth(1)
+        .unwrap_or_else(|| panic!("open_page: {opened:?}"))
+        .to_string();
+    let view = tool("view", json!({"page": page}));
+    let amount = ref_in(&view, "textbox", "Amount");
+    let typed = tool(
+        "type",
+        json!({"page": page, "ref": amount, "text": "7", "clear": true}),
+    );
+    assert!(
+        typed.contains("“Continue” sends this form")
+            && typed.contains("What it would send:")
+            && typed.contains("“Amount”: 7")
+            && typed.contains("with confirm: true"),
+        "{typed}"
+    );
+    // A form that only gets (a search) has no send to show.
+    let search = ref_in(&view, "textbox", "Search");
+    let typed = tool("type", json!({"page": page, "ref": search, "text": "x"}));
+    assert!(!typed.contains("sends this form"), "{typed}");
+    // A line break where Enter would send the form: refused before a key goes, through the protocol too.
+    let mut a = Agent::connect(app.profile());
+    a.ok("hello", json!({"protocol": "0.1", "token": "send-preview"}));
+    let pages = a.ok("page.list", json!({}));
+    let p = pages["pages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|x| {
+            x["url"]
+                .as_str()
+                .is_some_and(|u| u.contains("forms-by-method"))
+        })
+        .map(|x| x["page"].clone())
+        .expect("the MCP server's page is the same agent's");
+    let r = a.call_raw(
+        "act.type",
+        json!({"page": p, "target": {"ref": amount}, "text": "9\n"}),
+    );
+    assert_eq!(r.err().as_deref(), Some("invalid_request"));
+    assert!(
+        a.last_error.to_string().contains("line break"),
+        "{}",
+        a.last_error
+    );
+    let r = a.call_raw(
+        "act.fill_form",
+        json!({"page": p, "fields": [{"target": {"ref": amount}, "text": "9\n"}]}),
+    );
+    assert_eq!(r.err().as_deref(), Some("invalid_request"));
+    assert!(
+        a.last_error.to_string().contains("line break"),
+        "{}",
+        a.last_error
+    );
+    // Enter by another of its names is held as Enter is.
+    a.ok("act.click", json!({"page": p, "target": {"ref": amount}}));
+    let r = a.call_raw("act.press", json!({"page": p, "key": "Return"}));
+    assert_eq!(r.err().as_deref(), Some("needs_confirmation"));
+    // The first click, confirmed with what was shown, goes at once.
+    let cont = ref_in(&view, "button", "Continue");
+    let clicked = tool("click", json!({"page": page, "ref": cont, "confirm": true}));
+    assert!(!clicked.contains("not done yet"), "{clicked}");
+    let read = tool("wait_for", json!({"page": page, "text": "Paid"}));
+    assert!(!read.is_empty(), "{read}");
+}
+
 /// IT-409: an HTML5 drag at the `instant` pace takes, every time: the release waits until the page has answered the
 /// drag over its drop target (at once, its last answer was the one from where the drag set off, or none).
 #[test]

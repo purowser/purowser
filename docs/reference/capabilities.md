@@ -50,6 +50,7 @@ Generated from the conformance runs (`docs/reference/capabilities/<platform>.jso
 | `notes.delete` | yes |
 | `tree.view` | yes |
 | `tree.describe` | yes |
+| `tree.sends` | — |
 | `tree.read` | yes |
 | `tree.extract` | yes |
 | `act.click` | yes |

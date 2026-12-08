@@ -2500,6 +2500,7 @@ impl Exec {
             n if n == m::EventsPoll::NAME => out(events_poll(&agent, params(p)?)?),
             n if n == m::TreeView::NAME => out(tree_view(&agent, params(p)?)?),
             n if n == m::TreeDescribe::NAME => out(tree_describe(&agent, params(p)?)?),
+            n if n == m::TreeSends::NAME => out(tree_sends(&agent, params(p)?)?),
             n if n == m::TreeRead::NAME => out(tree_read(&agent, params(p)?)?),
             n if n == m::TreeExtract::NAME => out(tree_extract(&agent, params(p)?)?),
             n if n == m::ActClick::NAME => out(act_click(&agent, params(p)?)?),
@@ -10002,22 +10003,20 @@ impl Drop for InWorkflow {
     }
 }
 
-/// What an action that may send aims at: a click on an element, or Enter in a field (`None`: the focused one).
-#[derive(Clone, Copy)]
-enum MaySend<'a> {
-    Click(&'a pw_protocol::types::Target),
-    Enter(Option<&'a pw_protocol::types::Target>),
+/// A send that would be held (`hold_send`): its button, the fields as they would go, and the key that lets it go.
+struct Hold {
+    /// The button's node (0: not found in the tree).
+    button: u32,
+    role: String,
+    name: String,
+    fields: String,
+    key: String,
 }
 
-/// A click on a button that sends, posts, buys or deletes, or Enter in a field of a form that has one, goes only
-/// with the key for what it would send: shown first (`needs_confirmation`) to every client, an agent's script
-/// included, not just to the MCP server's model. A learned workflow's own steps go (`InWorkflow`).
-fn hold_send(agent: &AgentId, page: &PageId, what: MaySend, confirm: Option<&str>) -> Rpc<()> {
+/// What `what` would send, by the rule `hold_send` holds it by. `None`: it doesn't send.
+fn hold_for(agent: &AgentId, page: &PageId, what: MaySend) -> Rpc<Option<Hold>> {
     use pw_protocol::sends::goes_out;
     use pw_protocol::types::Target;
-    if IN_WORKFLOW.with(std::cell::Cell::get) {
-        return Ok(());
-    }
     // The element first, in one small call (most clicks and most Enters don't send, and the whole tree costs).
     #[derive(serde::Deserialize, Default)]
     struct Button {
@@ -10038,7 +10037,7 @@ fn hold_send(agent: &AgentId, page: &PageId, what: MaySend, confirm: Option<&str
         form: Option<Form>,
     }
     let target = match what {
-        MaySend::Click(Target::Point(_)) => return Ok(()),
+        MaySend::Click(Target::Point(_)) => return Ok(None),
         MaySend::Click(t) => Some(t),
         MaySend::Enter(t) => t,
     };
@@ -10066,7 +10065,7 @@ fn hold_send(agent: &AgentId, page: &PageId, what: MaySend, confirm: Option<&str
         }),
     };
     if !sends {
-        return Ok(());
+        return Ok(None);
     }
     let described = Some(m::TreeDescribeResult {
         role: via.role,
@@ -10104,7 +10103,7 @@ fn hold_send(agent: &AgentId, page: &PageId, what: MaySend, confirm: Option<&str
                 _ => n.state.focused,
             });
             let Some(form) = field.and_then(|f| f.form.clone()) else {
-                return Ok(());
+                return Ok(None);
             };
             let named = via_buttons
                 .iter()
@@ -10115,7 +10114,7 @@ fn hold_send(agent: &AgentId, page: &PageId, what: MaySend, confirm: Option<&str
                     && named.is_some_and(|n| n.role == b.role && n.name == b.name)
             }) {
                 Some(b) => Some(*b),
-                None => return Ok(()),
+                None => return Ok(None),
             }
         }
     };
@@ -10138,6 +10137,48 @@ fn hold_send(agent: &AgentId, page: &PageId, what: MaySend, confirm: Option<&str
         .collect();
     let fields = fields.join("\n");
     let key = pw_protocol::sends::confirm_key(&page.0, id, &fields);
+    Ok(Some(Hold {
+        button: id,
+        role: button.map(|b| b.role.clone()).unwrap_or_default(),
+        name,
+        fields,
+        key,
+    }))
+}
+
+/// `tree.sends`: what sending the form a field belongs to would send, for a client to show before the click.
+fn tree_sends(agent: &AgentId, p: m::TreeDescribeParams) -> Rpc<m::TreeSendsResult> {
+    let held = hold_for(agent, &p.page, MaySend::Enter(Some(&p.target)))?
+        .filter(|h| h.button != 0)
+        .map(|h| m::HeldSend {
+            button: pw_protocol::types::NodeRef(h.button),
+            role: h.role,
+            name: h.name,
+            fields: h.fields,
+        });
+    Ok(m::TreeSendsResult { held })
+}
+
+/// What an action that may send aims at: a click on an element, or Enter in a field (`None`: the focused one).
+#[derive(Clone, Copy)]
+enum MaySend<'a> {
+    Click(&'a pw_protocol::types::Target),
+    Enter(Option<&'a pw_protocol::types::Target>),
+}
+
+/// A click on a button that sends, posts, buys or deletes, or Enter in a field of a form that has one, goes only
+/// with the key for what it would send: shown first (`needs_confirmation`) to every client, an agent's script
+/// included, not just to the MCP server's model. A learned workflow's own steps go (`InWorkflow`).
+fn hold_send(agent: &AgentId, page: &PageId, what: MaySend, confirm: Option<&str>) -> Rpc<()> {
+    if IN_WORKFLOW.with(std::cell::Cell::get) {
+        return Ok(());
+    }
+    let Some(hold) = hold_for(agent, page, what)? else {
+        return Ok(());
+    };
+    let Hold {
+        name, fields, key, ..
+    } = hold;
     if confirm == Some(key.as_str()) {
         return Ok(());
     }
@@ -11429,6 +11470,9 @@ fn act_fill_form(agent: &AgentId, p: m::ActFillFormParams) -> Rpc<m::ActionResul
             let password = field_guard(agent, &p.page, Some(&field.target))?;
             mask_password(password, field.text.as_deref().unwrap_or_default());
         }
+        if let Some(text) = &field.text {
+            line_break_guard(agent, &p.page, Some(&field.target), text)?;
+        }
     }
     enum Fill<'a> {
         Text(&'a str),
@@ -11562,8 +11606,46 @@ fn text_strokes(text: &str) -> Vec<crate::keys::Stroke> {
     crate::keys::strokes_for_text_on(text, layout.as_ref())
 }
 
+/// A line break typed into a one-line field is Enter: where Enter sends the form, it goes through the hold (`press`
+/// Enter), never around it, so text with one is refused there before a key goes.
+fn line_break_guard(
+    agent: &AgentId,
+    page: &PageId,
+    target: Option<&pw_protocol::types::Target>,
+    text: &str,
+) -> Rpc<()> {
+    if !text.contains(['\n', '\r']) || IN_WORKFLOW.with(std::cell::Cell::get) {
+        return Ok(());
+    }
+    #[derive(serde::Deserialize)]
+    struct Field {
+        #[serde(default, rename = "oneLine")]
+        one_line: bool,
+    }
+    let field: Field = helper(
+        agent,
+        page,
+        "sendsVia",
+        json!({ "target": target.map(target_json) }),
+    )?;
+    if field.one_line
+        && let Some(hold) = hold_for(agent, page, MaySend::Enter(target))?
+    {
+        return Err(RpcError::new(
+            ErrorKind::InvalidRequest,
+            format!(
+                "a line break in a one-line field presses Enter, and Enter here sends its form (“{}”), which can't \
+                 be taken back: type the text without it, then press Enter (what would go out is shown first)",
+                hold.name
+            ),
+        ));
+    }
+    Ok(())
+}
+
 fn act_type(agent: &AgentId, p: m::ActTypeParams) -> Rpc<m::ActionResult> {
     mask_password(field_guard(agent, &p.page, p.target.as_ref())?, &p.text);
+    line_break_guard(agent, &p.page, p.target.as_ref(), &p.text)?;
     let strokes = text_strokes(&p.text);
     keyboard(
         agent,
@@ -11580,7 +11662,10 @@ fn act_press(agent: &AgentId, p: m::ActPressParams) -> Rpc<m::ActionResult> {
     if p.key.chars().count() == 1 {
         field_guard(agent, &p.page, p.target.as_ref())?;
     }
-    if p.key.eq_ignore_ascii_case("enter") {
+    let key = crate::keys::parse_chord(&p.key)
+        .map_err(|e| RpcError::new(ErrorKind::InvalidRequest, e))?;
+    // Enter by any of its names (Return, the keypad's Enter) sends a form the same way.
+    if matches!(key.code, 36 | 76) {
         hold_send(
             agent,
             &p.page,
@@ -11588,8 +11673,6 @@ fn act_press(agent: &AgentId, p: m::ActPressParams) -> Rpc<m::ActionResult> {
             p.confirm.as_deref(),
         )?;
     }
-    let key = crate::keys::parse_chord(&p.key)
-        .map_err(|e| RpcError::new(ErrorKind::InvalidRequest, e))?;
     // ⌘V pastes the Mac clipboard: what the user copied (a password, from the passwords window too). Only with the
     // user's leave, and never what was copied as concealed.
     if key.code == 9

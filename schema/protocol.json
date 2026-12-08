@@ -2212,6 +2212,32 @@
       ],
       "type": "object"
     },
+    "HeldSend": {
+      "description": "A form's send, held until confirmed.",
+      "properties": {
+        "button": {
+          "$ref": "#/$defs/NodeRef",
+          "description": "The button that sends the form."
+        },
+        "fields": {
+          "description": "Its form's other fields as they would go, one per line (`textbox “Email”: alex@example.com`).",
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "role": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "button",
+        "role",
+        "name",
+        "fields"
+      ],
+      "type": "object"
+    },
     "HelloParams": {
       "properties": {
         "client": {
@@ -5696,6 +5722,21 @@
       ],
       "type": "object"
     },
+    "TreeSendsResult": {
+      "properties": {
+        "held": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/HeldSend"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "type": "object"
+    },
     "TreeViewParams": {
       "properties": {
         "budget_bytes": {
@@ -7164,6 +7205,15 @@
       },
       "result": {
         "$ref": "#/$defs/TreeReadResult"
+      }
+    },
+    "tree.sends": {
+      "doc": "What sending the form `target` (a field) belongs to would send, by the rule that holds a send for `confirm`: its button and its fields as they would go (never the key that lets it go: only the held action's own answer carries that). No `held`: the field is in no form, or the form doesn't send anything that can't be taken back.",
+      "params": {
+        "$ref": "#/$defs/TreeDescribeParams"
+      },
+      "result": {
+        "$ref": "#/$defs/TreeSendsResult"
       }
     },
     "tree.view": {

@@ -1090,6 +1090,19 @@ Parameters:
 
 Result: `TreeReadResult`
 
+#### `tree.sends`
+
+What sending the form `target` (a field) belongs to would send, by the rule that holds a send for `confirm`: its button and its fields as they would go (never the key that lets it go: only the held action's own answer carries that). No `held`: the field is in no form, or the form doesn't send anything that can't be taken back.
+
+Parameters:
+
+| Name | Type | Required | Description |
+|---|---|---|---|
+| `page` | string | yes |  |
+| `target` | `Target` | yes |  |
+
+Result: `TreeSendsResult`
+
 #### `tree.view`
 
 The interactive semantic tree (refs for `act.*`).
