@@ -58,6 +58,8 @@ pub(crate) struct Shared {
     /// One-shot responses the host staged (`Proxy::stage`): full URL → response. Their hosts are decrypted while
     /// a response is staged for them, whatever the decryption switch says.
     pub staged: std::sync::Mutex<HashMap<String, Mock>>,
+    /// Sites a tunnel couldn't be set up to, by `host:port`: when, and why (`Proxy::unreachable`).
+    pub unreachable: std::sync::Mutex<HashMap<String, (std::time::Instant, crate::Unreachable)>>,
     /// Values agents see as `⟦pw:secret⟧` (what the user typed through `act.fill_secret`).
     pub secrets: RwLock<Vec<String>>,
 }
@@ -203,6 +205,18 @@ async fn outer(req: Request<Incoming>, s: Arc<Shared>) -> Result<Resp, BoxError>
         let tcp = match connect_tcp(&s.overrides, &host, port).await {
             Ok(t) => t,
             Err(e) => {
+                // Kept for whoever reports the load's failure: the engine calls every refused tunnel "the
+                // connection was lost".
+                let why = crate::upstream::unreachable(&e);
+                let mut all = s.unreachable.lock().unwrap_or_else(|e| e.into_inner());
+                if all.len() >= 256 {
+                    all.clear();
+                }
+                all.insert(
+                    format!("{}:{port}", host.to_ascii_lowercase()),
+                    (std::time::Instant::now(), why),
+                );
+                drop(all);
                 failed_tunnel(&s, &authority, false, e.to_string());
                 return Ok(text(
                     StatusCode::BAD_GATEWAY,

@@ -25342,9 +25342,18 @@ fn it415_a_loader_holds_the_page_until_its_content() {
 fn it414_a_failed_load_says_so() {
     use serde_json::json;
     let fx = Fixtures::start();
+    // A made-up site whose address nothing listens on (only the profile's proxy resolves the name).
+    let nobody = {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        l.local_addr().unwrap().port()
+    };
+    let hosts = format!("refuses.test:80=127.0.0.1:{nobody}");
     let mut app = App::launch_env(
         &["--control", &fx.url("/page?title=Human")],
-        &[("PUROWSER_SLEEP_CHECK_MS", "200")],
+        &[
+            ("PUROWSER_SLEEP_CHECK_MS", "200"),
+            ("PUROWSER_NET_HOSTS", &hosts),
+        ],
     );
     app.wait(None, "finished", 0);
     let mut a = Agent::connect(app.profile());
@@ -25386,6 +25395,29 @@ fn it414_a_failed_load_says_so() {
     );
     assert_eq!(info["title"], "Came", "{info}");
     assert_eq!(fx.requests_matching("/drop-once").len(), 5);
+    // Sites elsewhere go through the profile's proxy, where the engine calls every failure "the connection was
+    // lost": the agent is told what was wrong. A name that doesn't resolve, a site that refuses.
+    let r = a.call_raw("page.open", json!({"url": "http://purowser-test.invalid/"}));
+    assert_eq!(r.err().as_deref(), Some("nav_failed"), "{}", a.last_error);
+    assert_eq!(
+        a.last_error["message"],
+        "the page didn't load: the name `purowser-test.invalid` didn't resolve (no such site, or no network)"
+    );
+    let r = a.call_raw("page.open", json!({"url": "http://refuses.test/"}));
+    assert_eq!(r.err().as_deref(), Some("nav_failed"), "{}", a.last_error);
+    assert_eq!(
+        a.last_error["message"],
+        "the page didn't load: `refuses.test` refused the connection"
+    );
+    // And not asked for a second time: the network layer's own tries (six or seven) are all the site saw.
+    let tunnels = a.ok("net.list", json!({"url": "refuses.test:80"}))["exchanges"]
+        .as_array()
+        .unwrap()
+        .len();
+    assert!(
+        (1..=9).contains(&tunnels),
+        "{tunnels} tunnels asked of a site that refuses"
+    );
     // A page whose server went away: a reload says so, and the page keeps what it showed.
     let gone = a.ok("page.open", json!({"url": fx.url("/dies?n=reload")}))["page"].clone();
     let r = a.call_raw("page.reload", json!({"page": gone}));

@@ -428,6 +428,8 @@ pub struct LoadFailure {
     pub code: isize,
     pub url_error: bool,
     pub message: String,
+    /// The address that failed, as WebKit names it.
+    pub url: Option<String>,
 }
 
 /// A page's content-bringing requests since its document committed.
@@ -1037,13 +1039,14 @@ impl PageDelegate {
             (self.ivars().sink)(PageEvent::Failed {
                 code,
                 message: message.clone(),
-                url,
+                url: url.clone(),
             });
             Some(LoadFailure {
                 at: std::time::Instant::now(),
                 code,
                 url_error: domain == "NSURLErrorDomain",
                 message,
+                url,
             })
         }
     }

@@ -118,6 +118,18 @@ pub(crate) fn provider() -> Arc<rustls::crypto::CryptoProvider> {
 }
 
 /// A running proxy. Dropping it stops it.
+/// Why a tunnel to a site couldn't be set up (`Proxy::unreachable`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Unreachable {
+    /// The name didn't resolve: no such site, or no network to ask.
+    Name,
+    /// The site refused the connection.
+    Refused,
+    /// The site didn't answer in time.
+    TimedOut,
+    Other,
+}
+
 pub struct Proxy {
     shared: Arc<server::Shared>,
     runtime: tokio::runtime::Runtime,
@@ -125,6 +137,23 @@ pub struct Proxy {
 }
 
 impl Proxy {
+    /// Why the last tunnel to `host:port` couldn't be set up, if that was at or after `since`. The engine reports
+    /// every such failure the same way ("the network connection was lost"): this is the reason behind it.
+    pub fn unreachable(
+        &self,
+        host: &str,
+        port: u16,
+        since: std::time::Instant,
+    ) -> Option<Unreachable> {
+        self.shared
+            .unreachable
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&format!("{}:{port}", host.to_ascii_lowercase()))
+            .filter(|(at, _)| *at >= since)
+            .map(|(_, why)| *why)
+    }
+
     pub fn start(config: Config, hooks: Arc<dyn Hooks>) -> std::io::Result<Proxy> {
         let ca = ca::Ca::load_or_create(&config.ca_dir)?;
         let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -165,6 +194,7 @@ impl Proxy {
                 refused: Default::default(),
                 handshake_cuts: Default::default(),
                 staged: Default::default(),
+                unreachable: Default::default(),
                 secrets: Default::default(),
             })
         };

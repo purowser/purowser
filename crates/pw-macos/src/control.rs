@@ -4076,11 +4076,49 @@ fn failed_since(agent: &AgentId, page: &PageId, since: Instant, what: &str) -> R
             .filter(|f| f.at >= since))
     })?;
     match failure {
-        Some(f) => Err(RpcError::new(
-            ErrorKind::NavFailed,
-            format!("{what}: {}", f.message),
-        )),
+        Some(f) => {
+            let why = f
+                .url
+                .as_deref()
+                .and_then(|url| unreachable(url, since))
+                .and_then(said_plainly)
+                .unwrap_or(f.message);
+            Err(RpcError::new(
+                ErrorKind::NavFailed,
+                format!("{what}: {why}"),
+            ))
+        }
         None => Ok(()),
+    }
+}
+
+/// Why the profile's proxy couldn't reach `url`'s site at or after `since`, with the site's name. Every load of a
+/// site that isn't this Mac goes through the proxy, and WebKit reports each tunnel it didn't get the same way
+/// ("the network connection was lost"), whatever was wrong.
+fn unreachable(url: &str, since: Instant) -> Option<(String, pw_net::Unreachable)> {
+    let (scheme, rest) = url.split_once("://")?;
+    let authority = rest.split(['/', '?', '#']).next()?;
+    let authority = authority.rsplit('@').next()?;
+    let (host, port) = match authority.rsplit_once(':') {
+        Some((h, p)) if !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()) => {
+            (h, p.parse().ok()?)
+        }
+        _ => (authority, if scheme == "https" { 443 } else { 80 }),
+    };
+    let host = host.trim_start_matches('[').trim_end_matches(']');
+    let why = net().ok()?.unreachable(host, port, since)?;
+    Some((host.to_string(), why))
+}
+
+/// The proxy's reason in words, where it has more to say than WebKit's message.
+fn said_plainly((host, why): (String, pw_net::Unreachable)) -> Option<String> {
+    match why {
+        pw_net::Unreachable::Name => Some(format!(
+            "the name `{host}` didn't resolve (no such site, or no network)"
+        )),
+        pw_net::Unreachable::Refused => Some(format!("`{host}` refused the connection")),
+        pw_net::Unreachable::TimedOut => Some(format!("`{host}` didn't answer")),
+        pw_net::Unreachable::Other => None,
     }
 }
 
@@ -4261,9 +4299,17 @@ fn settle_load(agent: &AgentId, page: &PageId, url: &str) -> Rpc<m::Readiness> {
     loop {
         wait_loaded(agent, page, NAV_TIMEOUT)?;
         if let Some(failure) = dropped_load(agent, page, url, since)? {
+            let upstream = unreachable(url, since);
             // Only what WebKit called a network failure: a load that went without a word (a scheme handed
-            // elsewhere) isn't asked for twice.
+            // elsewhere) isn't asked for twice. Nor one whose site has no such name or refused the connection:
+            // asking again gets the same answer.
             if !retried
+                && !upstream.as_ref().is_some_and(|(_, why)| {
+                    matches!(
+                        why,
+                        pw_net::Unreachable::Name | pw_net::Unreachable::Refused
+                    )
+                })
                 && failure
                     .as_ref()
                     .is_some_and(|f| f.url_error && NETWORK_HICCUPS.contains(&f.code))
@@ -4273,10 +4319,12 @@ fn settle_load(agent: &AgentId, page: &PageId, url: &str) -> Rpc<m::Readiness> {
                 load_url(agent, page, url)?;
                 continue;
             }
-            let why = failure.map_or_else(
-                || "it stopped before anything came".to_string(),
-                |f| f.message,
-            );
+            let why = upstream.and_then(said_plainly).unwrap_or_else(|| {
+                failure.map_or_else(
+                    || "it stopped before anything came".to_string(),
+                    |f| f.message,
+                )
+            });
             return Err(RpcError::new(
                 ErrorKind::NavFailed,
                 format!("the page didn't load: {why}"),
