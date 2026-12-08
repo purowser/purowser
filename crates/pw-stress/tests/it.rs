@@ -25185,6 +25185,38 @@ fn it406_a_quick_site_earns_a_shorter_wait() {
         cleared >= 580,
         "the full wait once the history is cleared: {cleared} ms"
     );
+    // The saved waits hold nothing of the site once cleared (the writer's tick is a second).
+    let site = fx.url("");
+    let saved = |app: &App| {
+        std::thread::sleep(Duration::from_millis(1500));
+        std::fs::read_to_string(app.profile().join("site-waits.json")).unwrap_or_default()
+    };
+    assert!(!saved(&app).contains(&site), "{}", saved(&app));
+    // A press still settling when the history is cleared puts nothing back: its reaction (450 ms after it) comes
+    // after the clearing.
+    let mut b = Agent::connect(app.profile());
+    b.ok(
+        "hello",
+        json!({"protocol": "0.1", "token": "learn", "pace": "instant"}),
+    );
+    std::thread::scope(|scope| {
+        let pressing = scope.spawn(|| {
+            b.ok(
+                "act.click",
+                json!({"page": p, "target": {"selector": "#late"}}),
+            )
+        });
+        std::thread::sleep(Duration::from_millis(200));
+        app.call(Command::ClearData {
+            history: true,
+            site_data: false,
+            cache: false,
+            range: "hour".into(),
+        });
+        pressing.join().unwrap();
+    });
+    assert!(!saved(&app).contains(&site), "{}", saved(&app));
+    drop(b);
     // Earned again and saved (the writer's tick is a second); then a shorter "nothing changed" whose page closes
     // before anything could bear it out: the site isn't trusted with the shorter wait in the next launch.
     for _ in 0..3 {

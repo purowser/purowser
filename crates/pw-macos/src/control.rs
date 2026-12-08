@@ -6872,9 +6872,13 @@ fn learned_grace(site: &str, full: Duration) -> Duration {
     }
 }
 
-fn learn_sign(site: &str, ms: u64) {
+fn learn_sign(site: &str, ms: u64, epoch: u64) {
     use pw_core::site_waits::{PER_SITE, SITES};
     let mut learned = LEARNED.lock().unwrap_or_else(|e| e.into_inner());
+    // Cleared since the press began: what it measured belongs to what was cleared.
+    if LEARN_EPOCH.load(Ordering::SeqCst) != epoch {
+        return;
+    }
     // A long-running browser visits many sites: past a thousand, all start again.
     if learned.len() >= SITES && !learned.contains_key(site) {
         learned.clear();
@@ -6932,11 +6936,21 @@ pub fn site_waits_unsaved() {
     LEARNED_CHANGED.store(true, Ordering::SeqCst);
 }
 
-/// History cleared: the sites an agent pressed on go with it.
+/// History cleared: the sites an agent pressed on go with it, and the answers still waiting to be borne out. A
+/// press settling right now learns nothing (`LEARN_EPOCH`).
 pub fn forget_site_waits() {
-    LEARNED.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    {
+        let mut learned = LEARNED.lock().unwrap_or_else(|e| e.into_inner());
+        LEARN_EPOCH.fetch_add(1, Ordering::SeqCst);
+        learned.clear();
+    }
+    // One lock at a time: elsewhere this one is taken first.
+    SHORTENED.lock().unwrap_or_else(|e| e.into_inner()).clear();
     LEARNED_CHANGED.store(true, Ordering::SeqCst);
 }
+
+/// Counts the clearings of the learned waits.
+static LEARN_EPOCH: AtomicU64 = AtomicU64::new(0);
 
 /// Before the next action on `page`: a page that changed since a press was answered "nothing changed" by a shorter
 /// wait (or went to another document by itself) sends its site back to the full wait.
@@ -6982,7 +6996,11 @@ fn settle(
         check_shortened(page, mark.raw, mark.doc);
     }
     let full = b.grace.wait();
-    let learnable = b.grace == FirstSign::Press && grace_override().is_none();
+    // A private window's page neither uses nor changes what sites earned: its presses wait in full, and nothing it
+    // does shows in the saved waits (a site taken out of them would be a trace too).
+    let learnable = b.grace == FirstSign::Press && grace_override().is_none() && !b.private;
+    // What was earned before a Clear History isn't put back by a press that was still settling through it.
+    let epoch = LEARN_EPOCH.load(Ordering::SeqCst);
     let grace = grace_override().unwrap_or(if learnable {
         learned_grace(&site, full)
     } else {
@@ -7080,12 +7098,15 @@ fn settle(
                 if reacted
                     && !was
                     && learnable
-                    && !b.private
                     && held_at.is_none()
                     && !loading
                     && s.doc == mark.doc
                 {
-                    learn_sign(&site, since_input.saturating_sub(30).saturating_sub(s.dom));
+                    learn_sign(
+                        &site,
+                        since_input.saturating_sub(30).saturating_sub(s.dom),
+                        epoch,
+                    );
                 }
                 last_raw = s.raw;
                 last_doc = s.doc;
@@ -7131,7 +7152,7 @@ fn settle(
         std::thread::sleep(Duration::from_millis(25));
     }
     calltrace::mark("settle");
-    if learnable && !reacted && grace < full {
+    if learnable && !reacted && grace < full && LEARN_EPOCH.load(Ordering::SeqCst) == epoch {
         let mut shortened = SHORTENED.lock().unwrap_or_else(|e| e.into_inner());
         // Pages closed since are never looked at again.
         if shortened.len() >= 256 {
