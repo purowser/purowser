@@ -11258,6 +11258,11 @@ fn it282_table_rows_are_items() {
         .iter()
         .find(|n| n["role"] == "button" && n["name"] == "Save")
         .unwrap();
+    let hide = nodes
+        .iter()
+        .find(|n| n["role"] == "button" && n["name"] == "Hide")
+        .unwrap()["ref"]
+        .clone();
     a.ok(
         "act.click",
         json!({"page": p, "target": {"ref": save["ref"]}}),
@@ -11275,6 +11280,19 @@ fn it282_table_rows_are_items() {
         nodes.iter().filter(|n| n["role"] == "button").count(),
         0,
         "{found}"
+    );
+    // An element of this page that went (its item hidden): its ref is stale as one of this page's, not said to be
+    // from an earlier page, whether its entry is still kept or went with the element.
+    a.ok("act.click", json!({"page": p, "target": {"ref": hide}}));
+    let r = a.call_raw(
+        "act.click",
+        json!({"page": p, "target": {"ref": save["ref"]}}),
+    );
+    assert_eq!(r.err().as_deref(), Some("ref_stale"), "{}", a.last_error);
+    assert!(
+        !a.last_error.to_string().contains("before it changed"),
+        "{}",
+        a.last_error
     );
     app.quit();
 }

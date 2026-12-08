@@ -11,6 +11,15 @@ if (!globalThis.__pw) {
     SECRET_AUTOCOMPLETE.test((el.getAttribute && el.getAttribute('autocomplete')) || '');
   const refs = new WeakMap(); // element -> ref
   const els = new Map(); // ref -> WeakRef(element)
+  // An element gone for good (collected) takes its entry with it: a feed or a chat hands out refs all day. What this
+  // document handed out is kept as ranges, so its ref still answers as one of its elements that went, not as
+  // another page's.
+  const collected = typeof FinalizationRegistry === 'function' ? new FinalizationRegistry((r) => {
+    const weak = els.get(r);
+    if (weak && !weak.deref()) els.delete(r);
+  }) : null;
+  const handedOut = []; // [first, end) ranges of the refs this document gave
+  const ownRef = (r) => handedOut.some(([a, b]) => r >= a && r < b);
   // Refs name one element for the life of the tab: every call raises `next` to the tab's floor (the highest ref
   // any of its documents handed out, `refsFrom`), so a new, reloaded or restored (back / forward) document never
   // reuses a number an agent may still hold. A ref below `next` that this document doesn't know is from another
@@ -198,6 +207,10 @@ if (!globalThis.__pw) {
       r = next++;
       refs.set(el, r);
       els.set(r, new WeakRef(el));
+      if (collected) collected.register(el, r);
+      const last = handedOut[handedOut.length - 1];
+      if (last && last[1] === r) last[1] = r + 1;
+      else handedOut.push([r, r + 1]);
     }
     return r;
   };
@@ -968,7 +981,10 @@ if (!globalThis.__pw) {
   const find = (target) => {
     if (target.ref !== undefined) {
       const weak = els.get(target.ref);
-      if (!weak) return target.ref < next ? { error: 'ref_stale', reason: FROM_BEFORE } : { error: 'ref_not_found' };
+      if (!weak) {
+        if (ownRef(target.ref)) return { error: 'ref_stale' };
+        return target.ref < next ? { error: 'ref_stale', reason: FROM_BEFORE } : { error: 'ref_not_found' };
+      }
       const el = weak.deref();
       if (!el || !el.isConnected) return { error: 'ref_stale' };
       return { el };

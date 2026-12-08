@@ -1031,7 +1031,7 @@ fn serve(stream: TcpStream, log: &Mutex<Vec<String>>, net: &Mutex<Vec<String>>) 
                         .map(|c| {
                             format!(
                                 r#"<li><a href="/page?title={c}">Rust Engineer</a> {c}
-                                   <button onclick="document.title = 'saved {c}'">Save</button> <button>Hide</button></li>"#
+                                   <button onclick="document.title = 'saved {c}'">Save</button> <button onclick="this.closest('li').remove()">Hide</button></li>"#
                             )
                         })
                         .join("")
