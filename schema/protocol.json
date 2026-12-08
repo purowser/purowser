@@ -713,7 +713,7 @@
           "description": "The ref a `point` / `selector` target resolved to."
         },
         "settled_ms": {
-          "description": "Time until the page settled after the action.",
+          "description": "Time until the page settled after the action (with the wait for the page it led to, see `Effects.nav`).",
           "format": "uint64",
           "minimum": 0,
           "type": "integer"
@@ -1372,7 +1372,7 @@
           "type": "array"
         },
         "nav": {
-          "description": "URL navigated to, if the action navigated.",
+          "description": "The address the action led to, if it led to another one: another document, or another address in the same\none (an app changed its route). The answer then waits for the page there as a navigation does: another\ndocument's load and readiness; after a route change only while the page says more is coming (a request of\nits own in flight, a busy marker, a ready hook not met), for a few seconds at most.",
           "type": [
             "string",
             "null"

@@ -2369,6 +2369,49 @@ audio.play().then(() => document.title = 'Sound playing', e => document.title = 
                 ),
             ),
         ),
+        // An app that changes its route by itself: a link puts another address there and the new view's frame (a
+        // heading, a spinner) at once, then nothing for `ms` (no request, no change), then the view's data. `Never`
+        // leaves the spinner there; `Part` changes the address and nothing else; `Document` is a plain link to
+        // another document whose section comes late too.
+        "/route" => (
+            200,
+            page(
+                "Route",
+                &format!(
+                    "<style>@keyframes spin {{ to {{ transform: rotate(360deg) }} }} \
+                     svg.loader {{ width: 24px; height: 24px; animation: spin 1s linear infinite }}</style>\
+                     <h1>Entry</h1><nav><a id=history href=\"/route?view=history\">History</a> \
+                     <a id=never href=\"/route?view=never\">Never</a> <a id=part href=\"#part\">Part</a> \
+                     <a id=doc href=\"/ready/loader?ms={ms}\">Document</a></nav>\
+                     <main id=view><p id=part>The entry.</p></main>\
+                     <script>const view = document.getElementById('view');\
+                     const frame = '<h2>History</h2><svg class=loader viewBox=\"0 0 10 10\">' + \
+                     '<circle cx=5 cy=5 r=4 fill=none stroke=gray></circle></svg>';\
+                     const table = '<table><tr><th>Entry version</th><th>Date</th></tr>' + \
+                     Array.from({{ length: 40 }}, (_, i) => '<tr><td>Version ' + (220 - i) + '</td><td>2026-01-' + \
+                     String(i % 28 + 1).padStart(2, '0') + '</td></tr>').join('') + '</table>';\
+                     for (const [id, comes] of [['history', true], ['never', false]]) \
+                     document.getElementById(id).addEventListener('click', (e) => {{ e.preventDefault(); \
+                     history.pushState({{}}, '', e.currentTarget.getAttribute('href')); view.innerHTML = frame; \
+                     if (comes) setTimeout(() => {{ view.innerHTML = '<h2>History</h2>' + table; }}, {ms}); }});\
+                     </script>",
+                    ms = param("ms").and_then(|m| m.parse::<u64>().ok()).unwrap_or(1200)
+                ),
+            ),
+        ),
+        // A page with no text at all (a drawing, a map) whose one control changes the address and redraws: the
+        // document changes (an empty element more), nothing to read comes.
+        "/route/bare" => (
+            200,
+            page(
+                "Bare",
+                "<a id=part href=\"#part\" aria-label=Part style=\"display:block;width:60px;height:40px;\
+                 background:#bbb\"></a><canvas width=300 height=150></canvas>\
+                 <script>const c = document.querySelector('canvas'); c.getContext('2d').fillRect(10, 10, 80, 40);\
+                 document.getElementById('part').addEventListener('click', () => { c.after(document.createElement('i')); \
+                 c.getContext('2d').fillRect(120, 10, 80, 40); });</script>",
+            ),
+        ),
         // A slow site: the document's own script (deferred) takes `ms`, past the load wait; until it has run the
         // page is its shell, which says a lot (a notice, a menu) and nothing of the page.
         "/ready/shell" => (

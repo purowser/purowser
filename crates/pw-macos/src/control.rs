@@ -4823,9 +4823,25 @@ const SHELL_SETTLE: Duration = Duration::from_secs(2);
 static LAST_LOAD: std::sync::LazyLock<Mutex<HashMap<(String, PageId), Instant>>> =
     std::sync::LazyLock::new(Default::default);
 
+/// What a page is waited for after.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Arrival {
+    /// Another document: a load.
+    Load,
+    /// Another address in the same document (an app changed its route), after the action that led there settled.
+    /// Only what the page itself says holds it (a request of its own in flight, a busy marker, a ready hook not
+    /// met), for `READY_MAX_GUESS` at most: how quiet it is was settling's to judge, and a click that only changed
+    /// the address must not cost the long waits an empty page or a hook get after a load.
+    Route,
+}
+
 /// After a load: waits until the page is ready (`m::Readiness`), applying the site's ready hooks (the agent's
 /// notes of kind `ready`), and tells subscribers (`page.ready`).
 fn wait_ready(agent: &AgentId, page: &PageId) -> Rpc<m::Readiness> {
+    wait_ready_after(agent, page, Arrival::Load)
+}
+
+fn wait_ready_after(agent: &AgentId, page: &PageId, arrival: Arrival) -> Rpc<m::Readiness> {
     #[derive(serde::Deserialize)]
     struct State {
         dom: u64,
@@ -4857,7 +4873,7 @@ fn wait_ready(agent: &AgentId, page: &PageId) -> Rpc<m::Readiness> {
         .ok()
         .and_then(|v| v.parse().ok())
         .map(Duration::from_millis)
-        .unwrap_or(if hooks.is_empty() {
+        .unwrap_or(if hooks.is_empty() || arrival == Arrival::Route {
             READY_MAX_GUESS
         } else {
             READY_MAX
@@ -4956,11 +4972,14 @@ fn wait_ready(agent: &AgentId, page: &PageId) -> Rpc<m::Readiness> {
                     Some(l) => l.quiet_ms.unwrap_or(s.net),
                     None => s.net,
                 });
-                empty_shell = hooks.is_empty()
+                empty_shell = arrival == Arrival::Load
+                    && hooks.is_empty()
                     && s.busy.is_some()
                     && quiet < READY_STALE_BUSY_MS
                     && s.content < READY_CONTENT_CHARS;
-                let needed = if loads.is_none() {
+                let needed = if arrival == Arrival::Route {
+                    0
+                } else if loads.is_none() {
                     READY_QUIET_BLIND_MS
                 } else if s.content == 0 && s.scripts > 0 {
                     READY_QUIET_EMPTY_MS
@@ -7219,8 +7238,14 @@ fn settle(
             ..Default::default()
         })
     })?;
-    // An action that loaded another page answers once that page is usable, as a navigation does: settling ends at
-    // `SETTLE_MAX`, and a heavy page may not even be parsed by then (its view came back empty, a read failed).
+    // An action that led to another address answers once the page there is ready, as a navigation does.
+    // - Another document: its load, then its readiness. Settling ends at `SETTLE_MAX`, and a heavy page may not
+    //   even be parsed by then (its view came back empty, a read failed); a light one is loaded and quiet while its
+    //   content is still on its way (an app's frame and a spinner).
+    // - The same document at another address (an app changed its route): the frame of the new view comes at once
+    //   and its data a moment later, often after a gap with nothing in flight and nothing changing, where settling
+    //   ends (seen: a history table 0.3 to 1 s after its heading; the answer had the heading alone, and the agent
+    //   looked again or waited). Held only while the page says more is coming (`Arrival::Route`).
     if effects.nav.is_some() {
         let (a, p) = (agent.clone(), page.clone());
         let loading = on_main(move |_| {
@@ -7228,10 +7253,15 @@ fn settle(
                 .map(|pg| pg.0.is_loading())
                 .unwrap_or(false))
         })?;
-        if loading {
-            let _ = wait_loaded(agent, page, NAV_TIMEOUT).and_then(|_| wait_ready(agent, page));
-            state = None;
-        }
+        let new_document = mark.doc != 0 && last_doc != mark.doc;
+        let _ = if loading {
+            wait_loaded(agent, page, NAV_TIMEOUT).and_then(|_| wait_ready(agent, page))
+        } else if new_document {
+            wait_ready(agent, page)
+        } else {
+            wait_ready_after(agent, page, Arrival::Route)
+        };
+        state = None;
     }
     let settled_ms = start.elapsed().as_millis() as u64;
     Ok((effects, settled_ms, state))

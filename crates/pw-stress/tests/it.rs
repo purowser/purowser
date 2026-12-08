@@ -25389,6 +25389,100 @@ fn it406_a_quick_site_earns_a_shorter_wait() {
     app.quit();
 }
 
+/// IT-417: an action that leads to another address answers once the page there is ready, as a navigation does.
+/// - An app changes its route: the new view's heading and a spinner at once, its table 1.2 s later, with nothing in
+///   flight and nothing changing in between. The click's answer waits for the table.
+/// - A plain link to another document that is loaded at once and gets its section 1.2 s later: the same.
+/// - A click that only changes the address (`#part`) costs nothing more, on a page with no text either (after a
+///   load such a page is given two quiet seconds to show something).
+/// - A view whose spinner never ends: the click answers at the wait's bound, done.
+#[test]
+#[ignore]
+fn it417_an_action_that_leads_elsewhere_waits_for_the_page() {
+    use serde_json::json;
+    let fx = Fixtures::start();
+    let mut app = App::launch_env(
+        &["--control", &fx.url("/page?title=Human")],
+        &[("PUROWSER_READY_MAX_MS", "3000")],
+    );
+    app.wait(None, "finished", 0);
+    let mut a = Agent::connect(app.profile());
+    a.ok("hello", json!({"protocol": "0.1", "token": "it417"}));
+    let open = |a: &mut Agent| a.ok("page.open", json!({"url": fx.url("/route")}))["page"].clone();
+    let click = |a: &mut Agent, p: &Value, id: &str| {
+        a.ok("act.click", json!({"page": p, "target": {"selector": id}}))
+    };
+    let text = |a: &mut Agent, p: &Value| {
+        a.ok("tree.read", json!({"page": p, "now": true}))["text"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    let ms = |r: &Value| r["settled_ms"].as_u64().unwrap();
+
+    let p = open(&mut a);
+    let r = click(&mut a, &p, "#history");
+    let read = text(&mut a, &p);
+    assert!(
+        r["effects"]["nav"]
+            .as_str()
+            .unwrap()
+            .ends_with("view=history"),
+        "{r}"
+    );
+    assert!(
+        read.contains("Version 181"),
+        "answered before the view's table came ({} ms): {read}",
+        ms(&r)
+    );
+    assert!(ms(&r) < 2800, "held past the table: {r}");
+
+    let p = open(&mut a);
+    let r = click(&mut a, &p, "#doc");
+    let read = text(&mut a, &p);
+    assert!(
+        read.contains("Entry version"),
+        "answered before the document's section came ({} ms): {read}",
+        ms(&r)
+    );
+
+    let p = open(&mut a);
+    let r = click(&mut a, &p, "#part");
+    assert!(
+        r["effects"]["nav"].as_str().unwrap().ends_with("#part"),
+        "{r}"
+    );
+    assert!(
+        ms(&r) < 1500,
+        "a click that only changed the address waited: {r}"
+    );
+    let p = a.ok("page.open", json!({"url": fx.url("/route/bare")}))["page"].clone();
+    let r = click(&mut a, &p, "#part");
+    assert!(
+        r["effects"]["nav"].as_str().unwrap().ends_with("#part"),
+        "{r}"
+    );
+    assert!(
+        ms(&r) < 1500,
+        "a click that only changed the address waited, on a page with no text: {r}"
+    );
+
+    let p = open(&mut a);
+    let r = click(&mut a, &p, "#never");
+    assert!(
+        r["effects"]["nav"]
+            .as_str()
+            .unwrap()
+            .ends_with("view=never"),
+        "{r}"
+    );
+    assert!(
+        (3000..6000).contains(&ms(&r)),
+        "a spinner that never ends holds the answer to the bound, no longer: {r}"
+    );
+    app.quit();
+}
+
 /// IT-416: tabs put to sleep together let go of their pages one by one, a run loop pass apart. A web view's release
 /// asks the system about its process and waits for the answer: twelve in one pass add up to a stall.
 #[test]

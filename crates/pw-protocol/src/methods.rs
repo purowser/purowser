@@ -1517,7 +1517,7 @@ pub struct FormField {
 pub struct ActionResult {
     pub action: crate::types::ActionId,
     pub state: StateToken,
-    /// Time until the page settled after the action.
+    /// Time until the page settled after the action (with the wait for the page it led to, see `Effects.nav`).
     pub settled_ms: u64,
     /// Whether the input arrived as trusted user input.
     pub trusted: bool,
@@ -1533,7 +1533,10 @@ pub struct ActionResult {
 /// What the action observably caused.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Effects {
-    /// URL navigated to, if the action navigated.
+    /// The address the action led to, if it led to another one: another document, or another address in the same
+    /// one (an app changed its route). The answer then waits for the page there as a navigation does: another
+    /// document's load and readiness; after a route change only while the page says more is coming (a request of
+    /// its own in flight, a busy marker, a ready hook not met), for a few seconds at most.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub nav: Option<String>,
     /// Pages the action opened.
