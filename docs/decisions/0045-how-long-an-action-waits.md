@@ -87,3 +87,30 @@ faster than a second first seen during actions that follow each other with no pa
 pace, a script's steps) has never been seen by itself: its tick counts as a reaction, and as a site's first sign, until
 it ticks once between two actions.
 
+
+## Refined: an action that leads to another address (2026-12-09)
+An action that took the page to another address answered once the page there was usable, but only if that page was
+still loading when settling ended. Two kinds fell through:
+
+- **A route change within the document.** An app puts the new view's frame there at once (a heading, a spinner) and
+  its data a moment later. Between the two nothing is in flight and nothing changes, and settling ended there. In
+  recorded runs, a click on such a link was answered with the heading alone in two runs of three (0.8 and 1.1 s
+  after the click; the view's table came 0.3 to 1 s later), and the agent looked again, or waited for 20 s.
+- **Another document, loaded and quiet while its content is still on its way.** Opened by its address it was waited
+  for; reached by a link it was not.
+
+Now:
+
+- **Another document gets its load and its readiness**, as when it is opened by its address.
+- **A route change is held only while the page says more is coming:** a request of its own in flight, a busy
+  marker (a spinner only while the page has less than its text), a ready hook not yet met. Five seconds at most,
+  whatever holds it.
+- **It has no rule of quiet of its own.** How quiet the page is was settling's to judge. A click that only changes
+  the address (a `#part`, a filter kept in the query) costs nothing more; after a load a page with no text is given
+  two quiet seconds to show something, which every such click on a drawing or a map would have paid.
+
+What it costs: where a view's spinner never ends on a page with little text, each click that leads to it waits the
+five seconds; a busy marker left behind costs two; a request the view keeps open from its start holds a view with
+little text for up to three. Opening those pages by their address costs the same. IT-417 holds it: a route click
+whose table comes 1.2 s after its heading, a link to a document whose section comes late, a click that only changes
+the address (also on a page with no text that redraws), and a spinner that never ends.
