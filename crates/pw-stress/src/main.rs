@@ -1184,6 +1184,16 @@ fn corpus_pass(
 
 const FOLLOW_JS: &str = "(() => { window.scrollBy(0, 2000); const a = [...document.querySelectorAll('a[href]')].filter(a => a.href.startsWith(location.origin) && a.offsetParent); if (a.length) location.href = a[Math.floor(a.length / 3)].href; return '' })()";
 
+/// An app's memory in its parts, for a note: `own 310 + WebContent ×11 2900 + GPU ×1 95 + Networking ×1 70`.
+fn in_parts(own: u64, kinds: &[(String, usize, u64)]) -> String {
+    let mb = |b: u64| b as f64 / 1_048_576.0;
+    let mut s = format!("own {:.0}", mb(own));
+    for (kind, n, bytes) in kinds {
+        s.push_str(&format!(" + {kind} ×{n} {:.0}", mb(*bytes)));
+    }
+    s
+}
+
 fn st14(run: &mut Run) -> Result<(), String> {
     let mut pw = Vec::new();
     let mut safari = Vec::new();
@@ -1218,9 +1228,28 @@ fn st14(run: &mut Run) -> Result<(), String> {
             });
             // Purowser's own attribution (responsible pid or shared launcher, see metrics.rs): when launched from
             // a test runner its WebKit processes are attributed to the runner, not the app.
+            let mut parts = String::new();
             let r = r.and_then(|_| {
-                app.try_call(Command::Metrics)
-                    .map(|m| m["total"].as_u64().unwrap_or(0) as f64 / 1_048_576.0)
+                app.try_call(Command::Metrics).map(|m| {
+                    // Where the memory is: the app's own process, then its WebKit processes by kind.
+                    let mut kinds: Vec<(String, usize, u64)> = Vec::new();
+                    for p in m["webkit"].as_array().into_iter().flatten() {
+                        let (kind, bytes) = (
+                            p["kind"].as_str().unwrap_or("?").to_string(),
+                            p["footprint"].as_u64().unwrap_or(0),
+                        );
+                        match kinds.iter_mut().find(|k| k.0 == kind) {
+                            Some(k) => {
+                                k.1 += 1;
+                                k.2 += bytes;
+                            }
+                            None => kinds.push((kind, 1, bytes)),
+                        }
+                    }
+                    kinds.sort();
+                    parts = in_parts(m["ui"].as_u64().unwrap_or(0), &kinds);
+                    m["total"].as_u64().unwrap_or(0) as f64 / 1_048_576.0
+                })
             });
             app.quit();
             // Safari
@@ -1239,6 +1268,9 @@ fn st14(run: &mut Run) -> Result<(), String> {
                     Ok(())
                 }
             });
+            let safari_parts = pw_stress::baseline::app_parts("Safari.app/Contents/MacOS/Safari")
+                .map(|(own, kinds)| in_parts(own, &kinds))
+                .unwrap_or_default();
             let rs = rs.and_then(|_| {
                 pw_stress::baseline::app_total("Safari.app/Contents/MacOS/Safari")
                     .map(|b| b as f64 / 1_048_576.0)
@@ -1247,7 +1279,9 @@ fn st14(run: &mut Run) -> Result<(), String> {
             d.quit();
             std::thread::sleep(Duration::from_secs(5));
             let (r, rs) = (r?, rs?);
-            run.note(format!("rep {rep}: Purowser {r:.0} MB, Safari {rs:.0} MB"));
+            run.note(format!(
+                "rep {rep}: Purowser {r:.0} MB ({parts}), Safari {rs:.0} MB ({safari_parts})"
+            ));
             pw.push(r);
             safari.push(rs);
         }

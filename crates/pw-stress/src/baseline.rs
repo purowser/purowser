@@ -87,6 +87,37 @@ mod process {
             .sum();
         Some(footprint(main) + webkit)
     }
+
+    /// `app_total` in its parts: the app's own process, then its WebKit processes summed by kind (`WebContent`,
+    /// `GPU`, `Networking`), each with how many there are. For saying where a difference between two browsers is.
+    pub fn app_parts(exe_suffix: &str) -> Option<super::Parts> {
+        let pids = all_pids();
+        let main = pids
+            .iter()
+            .copied()
+            .find(|&p| pid_path(p).is_some_and(|x| x.ends_with(exe_suffix)))?;
+        let mut kinds: Vec<(String, usize, u64)> = Vec::new();
+        for p in pids.iter().copied() {
+            let Some(path) = pid_path(p) else { continue };
+            let Some((_, kind)) = path.rsplit_once("com.apple.WebKit.") else {
+                continue;
+            };
+            if unsafe { responsibility_get_pid_responsible_for_pid(p) } != main {
+                continue;
+            }
+            // `…/com.apple.WebKit.WebContent.xpc/Contents/MacOS/com.apple.WebKit.WebContent`
+            let kind = kind.split(['.', '/']).next().unwrap_or(kind).to_string();
+            match kinds.iter_mut().find(|k| k.0 == kind) {
+                Some(k) => {
+                    k.1 += 1;
+                    k.2 += footprint(p);
+                }
+                None => kinds.push((kind, 1, footprint(p))),
+            }
+        }
+        kinds.sort();
+        Some((footprint(main), kinds))
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -155,9 +186,18 @@ mod process {
             .sum();
         Some(pss(main) + children)
     }
+
+    /// Not told apart here yet.
+    pub fn app_parts(_exe_suffix: &str) -> Option<super::Parts> {
+        None
+    }
 }
 
-pub use process::app_total;
+pub use process::{app_parts, app_total};
+
+/// An app's memory in its parts: its own process (bytes), then its helper processes by kind, each with how many
+/// there are and their bytes together.
+pub type Parts = (u64, Vec<(String, usize, u64)>);
 
 /// Minimal W3C WebDriver client over HTTP/1.1 (no dependencies).
 pub struct Driver {
