@@ -469,9 +469,23 @@ fn local_signing_identity() -> Option<String> {
         .then(|| NAME.to_string())
 }
 
+/// Keeps the Mac from going to sleep by itself for as long as this process lives: a test that runs across a sleep
+/// fails by its timeouts, and a measured run is void. The system's own tool holds the assertion and leaves with us.
+fn stay_awake() {
+    if cfg!(target_os = "macos") {
+        let _ = Command::new("caffeinate")
+            .args(["-i", "-w", &std::process::id().to_string()])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn();
+    }
+}
+
 /// Integration tests (IT-1xx): bundle with test hooks, then run the ignored `it` tests serially (Cocoa main-thread
 /// constraint). Extra arguments are passed to the test binary (e.g. a name filter).
 fn it(extra: &[String]) -> Result<(), String> {
+    stay_awake();
     let app = bundle(false, true)?;
     let mut args = vec![
         "test",
@@ -652,6 +666,7 @@ fn agent_facing_words() -> Result<(), String> {
 
 /// Stress scenarios (ST-xx): hook-enabled bundle + release-built runner. `cargo xtask stress ST-01 ST-09` or `all`.
 fn stress(ids: &[String]) -> Result<(), String> {
+    stay_awake();
     // Thresholds are judged on an optimized build.
     let app = bundle_profile(false, true, true)?;
     let mut args = vec!["run", "-q", "--release", "-p", "pw-stress", "--"];
