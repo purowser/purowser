@@ -5963,6 +5963,18 @@ fn tree_view(agent: &AgentId, p: m::TreeViewParams) -> Rpc<m::TreeViewResult> {
 pub fn forget_page(agent: &str, page: &PageId) {
     // Its inspector goes with it.
     with_watches(|w| w.remove(page));
+    // A shorter "nothing changed" answer there that can no longer be checked: its site waits in full again.
+    if let Some((site, _, _)) = SHORTENED
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .remove(page)
+    {
+        LEARNED
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&site);
+        LEARNED_CHANGED.store(true, Ordering::SeqCst);
+    }
     let key = (agent.to_string(), page.clone());
     if let Ok(mut m) = SENT_TO.lock() {
         m.remove(&key);
@@ -6643,7 +6655,8 @@ fn learned_grace(site: &str, full: Duration) -> Duration {
     match learned.get(site) {
         Some(l) if l.signs.len() >= LEARNED_AFTER => {
             let slowest = l.signs.iter().copied().max().unwrap_or(0);
-            Duration::from_millis(slowest * 2 + 50).clamp(LEARNED_FLOOR, full)
+            Duration::from_millis(slowest.saturating_mul(2).saturating_add(50))
+                .clamp(LEARNED_FLOOR, full)
         }
         _ => full,
     }
@@ -6687,9 +6700,18 @@ pub fn site_waits_to_save() -> Option<Vec<u8>> {
     if !LEARNED_CHANGED.swap(false, Ordering::SeqCst) {
         return None;
     }
+    // A site whose last shorter answer hasn't been borne out yet (its page may still change) isn't kept: if the
+    // browser quits before the next action, the next launch starts it at the full wait.
+    let unverified: std::collections::HashSet<String> = SHORTENED
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .values()
+        .map(|(site, _, _)| site.clone())
+        .collect();
     let learned = LEARNED.lock().unwrap_or_else(|e| e.into_inner());
     let sites = learned
         .iter()
+        .filter(|(site, _)| !unverified.contains(*site))
         .map(|(site, l)| (site.clone(), l.signs.iter().copied().collect()))
         .collect();
     Some(pw_core::site_waits::SiteWaits { sites }.to_json())
@@ -6713,13 +6735,14 @@ fn check_shortened(page: &PageId, raw_now: u64, doc_now: u64) {
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .remove(page);
-    if let Some((site, raw_then, doc_then)) = last
-        && (doc_now != doc_then || raw_now > raw_then)
-    {
-        LEARNED
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(&site);
+    if let Some((site, raw_then, doc_then)) = last {
+        if doc_now != doc_then || raw_now > raw_then {
+            LEARNED
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&site);
+        }
+        // Borne out or not, the site can be saved as it now is (a save while it was in doubt left it out).
         LEARNED_CHANGED.store(true, Ordering::SeqCst);
     }
 }

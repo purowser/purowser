@@ -25106,6 +25106,33 @@ fn it406_a_quick_site_earns_a_shorter_wait() {
         cleared >= 580,
         "the full wait once the history is cleared: {cleared} ms"
     );
+    // Earned again and saved (the writer's tick is a second); then a shorter "nothing changed" whose page closes
+    // before anything could bear it out: the site isn't trusted with the shorter wait in the next launch.
+    for _ in 0..3 {
+        press(&mut a, "#now");
+    }
+    std::thread::sleep(Duration::from_millis(1500));
+    assert!(press(&mut a, "#never") < 450, "earned after the clearing");
+    a.ok("page.close", json!({"page": p}));
+    drop(a);
+    let profile = app.quit_keep_profile();
+    let mut app = App::launch_in(profile, &["--control", &fx.url("/page?title=Human")]);
+    app.wait(None, "finished", 0);
+    let mut a = Agent::connect(app.profile());
+    a.ok(
+        "hello",
+        json!({"protocol": "0.1", "token": "learn", "pace": "instant"}),
+    );
+    let p = a.ok("page.open", json!({"url": fx.url("/answers")}))["page"].clone();
+    let r = a.ok(
+        "act.click",
+        json!({"page": p, "target": {"selector": "#never"}}),
+    );
+    let doubted = r["settled_ms"].as_u64().unwrap();
+    assert!(
+        doubted >= 580,
+        "a shorter answer its closed page never bore out: full wait next launch, {doubted} ms"
+    );
     app.quit();
 }
 

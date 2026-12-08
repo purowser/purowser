@@ -12,6 +12,8 @@ pub const FILE: &str = "site-waits.json";
 pub const PER_SITE: usize = 20;
 /// Sites kept.
 pub const SITES: usize = 1000;
+/// The longest first sign taken from the file.
+pub const MAX_SIGN_MS: u64 = 60_000;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SiteWaits {
@@ -29,6 +31,8 @@ impl SiteWaits {
             if signs.len() > PER_SITE {
                 signs.drain(..signs.len() - PER_SITE);
             }
+            // A first sign is a few hundred milliseconds; anything past a minute is a damaged file.
+            signs.retain(|&ms| ms <= MAX_SIGN_MS);
         }
         w.sites.retain(|_, signs| !signs.is_empty());
         if w.sites.len() > SITES {
@@ -57,6 +61,7 @@ mod tests {
         w.sites
             .insert("https://a.example".into(), (0..30).collect::<Vec<u64>>());
         w.sites.insert("https://b.example".into(), vec![]);
+        w.sites.insert("https://c.example".into(), vec![u64::MAX]);
         SiteWaits::save_bytes(dir.path(), &w.to_json()).unwrap();
         let back = SiteWaits::load(dir.path());
         assert_eq!(back.sites.keys().collect::<Vec<_>>(), ["https://a.example"]);
