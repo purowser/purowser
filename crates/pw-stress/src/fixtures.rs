@@ -2348,6 +2348,66 @@ audio.play().then(() => document.title = 'Sound playing', e => document.title = 
                  '<p id=content>Loaded content</p>'); }, 1500)</script>",
             ),
         ),
+        // A spinner by its commonest name (`class="loader"`, animated) while a section's data is fetched, with
+        // nothing else going on: no request, no change to the page for most of a second. Beside it a part that only
+        // carries the name (a chart's half, never animated) and stays.
+        "/ready/loader" => (
+            200,
+            page(
+                "Loader",
+                &format!(
+                    "<style>@keyframes spin {{ to {{ transform: rotate(360deg) }} }} \
+                     svg.loader {{ width: 24px; height: 24px; animation: spin 1s linear infinite }}</style>\
+                     <h1>Entry</h1><p>The entry's header is here at once.</p>\
+                     <span class=\"chart__half loader\" style=\"display:inline-block;width:12px;height:12px\"></span>\
+                     <div id=wait class=loader-container><svg class=loader viewBox=\"0 0 10 10\">\
+                     <circle cx=5 cy=5 r=4 fill=none stroke=gray></circle></svg></div>\
+                     <script>setTimeout(() => {{ wait.remove(); document.body.insertAdjacentHTML('beforeend', \
+                     '<table><tr><th>Entry version</th></tr><tr><td>220</td></tr></table>'); }}, {})</script>",
+                    // How long the section takes (`ms`): a second by default.
+                    param("ms").and_then(|m| m.parse::<u64>().ok()).unwrap_or(1000)
+                ),
+            ),
+        ),
+        // A slow site: the document's own script (deferred) takes `ms`, past the load wait; until it has run the
+        // page is its shell, which says a lot (a notice, a menu) and nothing of the page.
+        "/ready/shell" => (
+            200,
+            page(
+                "Shell",
+                &format!(
+                    "<main>{}</main><script>document.addEventListener('DOMContentLoaded', () => \
+                     document.querySelector('main').insertAdjacentHTML('afterbegin', '<h1>The app is here</h1>'))\
+                     </script><script defer src=\"/slow?ms={}\"></script>",
+                    "<p>A line of the shell every page of this site starts with, before its app runs.</p>"
+                        .repeat(12),
+                    param("ms").and_then(|m| m.parse::<u64>().ok()).unwrap_or(11500)
+                ),
+            ),
+        ),
+        // Only the part that carries the name: nothing is loading.
+        "/ready/loader-part" => (
+            200,
+            page(
+                "Loader part",
+                "<h1>Entry</h1><p>All of it is here.</p>\
+                 <span class=\"chart__half loader\" style=\"display:inline-block;width:12px;height:12px\"></span>",
+            ),
+        ),
+        // A page that has its text, with a part further down that spins until it is scrolled to: never waited for.
+        "/ready/loader-below" => (
+            200,
+            page(
+                "Loader below",
+                &format!(
+                    "<style>@keyframes spin {{ to {{ transform: rotate(360deg) }} }} \
+                     svg.loader {{ width: 24px; height: 24px; animation: spin 1s linear infinite }}</style>\
+                     <h1>Entry</h1><main>{}</main><div style=\"margin-top:1500px\"><svg class=loader \
+                     viewBox=\"0 0 10 10\"><circle cx=5 cy=5 r=4 fill=none stroke=gray></circle></svg></div>",
+                    "<p>A paragraph of the entry's own text, here from the start.</p>".repeat(20)
+                ),
+            ),
+        ),
         // Content that comes late with no busy marker: only a site ready hook knows to wait.
         "/ready/late" => (
             200,

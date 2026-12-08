@@ -2173,6 +2173,19 @@ if (!globalThis.__pw) {
   // been quiet, a busy marker still shown, and the first of the site's ready hooks (selectors) not there yet.
   const BUSY = '[aria-busy="true"], [role="progressbar"], [class*="skeleton" i], [class*="shimmer" i], ' +
     '[data-testid*="skeleton" i], [data-testid*="spinner" i], [class*="spinner" i], [class*="loading" i]';
+  // A spinner by its commonest name, `class="loader"` (the whole word), counts only while it animates: the name is
+  // also given to parts that stay (the halves of a chart, an image's wrapper), and those never move. It is told
+  // apart from the other markers (`a spinner`): on a page that has its text it belongs to a part further down
+  // that loads when scrolled to, and spins for good.
+  const LOADER = '[class~="loader" i]';
+  const animates = (el) => {
+    try {
+      return el.getAnimations({ subtree: true }).some((a) => a.playState === 'running') ||
+        !!el.querySelector('animate, animateTransform, animateMotion');
+    } catch (e) {
+      return false;
+    }
+  };
   // Shadow roots count as the page: an app that renders into one (a chat) loads there, its busy markers and its
   // changes too. The busy markers are looked for first: that finds the shadow roots, which activity then watches.
   // A message log or feed still empty counts as busy too: an app shows its frame and message box before its data
@@ -2183,11 +2196,16 @@ if (!globalThis.__pw) {
   // A busy-looking element saying this much is content that came in, whatever its class says.
   const STALE_MARKER_CHARS = 200;
   const readiness = ({ selectors, images }) => {
-    const markers = deepQuery(BUSY + ',' + LISTS);
+    const markers = deepQuery(BUSY + ',' + LOADER + ',' + LISTS);
     const since = activitySince();
     let busy = null;
+    let spinner = false;
     for (const el of markers) {
       if (!shown(el)) continue;
+      if (el.matches(LOADER) && !el.matches(BUSY)) {
+        spinner = spinner || ((el.innerText || '').trim().length < STALE_MARKER_CHARS && animates(el));
+        continue;
+      }
       // A class left on what already arrived isn't a placeholder: a table wrapper still named `datatable-loading`
       // around its rows, a tab link named `loading` that fetches its section when clicked.
       if (!el.matches(LISTS) && el.getAttribute('role') !== 'progressbar' && !el.getAttribute('aria-busy')) {
@@ -2202,6 +2220,7 @@ if (!globalThis.__pw) {
       busy = el.getAttribute('role') === 'progressbar' ? 'a progress bar' : el.getAttribute('aria-busy') ? 'aria-busy' : 'a loading placeholder';
       break;
     }
+    if (!busy && spinner) busy = 'a spinner';
     let missing = null;
     for (const sel of selectors || []) {
       let found = null;

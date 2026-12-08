@@ -25274,6 +25274,67 @@ fn it406_a_quick_site_earns_a_shorter_wait() {
     app.quit();
 }
 
+/// IT-415: a page that shows a spinner named `loader` while a section's data is on its way, with nothing else going
+/// on for most of a second, is handed over with that section; a part that only carries the name holds nothing.
+#[test]
+#[ignore]
+fn it415_a_loader_holds_the_page_until_its_content() {
+    use serde_json::json;
+    let fx = Fixtures::start();
+    let mut app = App::launch_env(
+        &["--control", &fx.url("/page?title=Human")],
+        &[("PUROWSER_READY_MAX_MS", "4000")],
+    );
+    app.wait(None, "finished", 0);
+    let mut a = Agent::connect(app.profile());
+    a.ok("hello", json!({"protocol": "0.1", "token": "it415"}));
+    let opened = a.ok("page.open", json!({"url": fx.url("/ready/loader")}));
+    let text = a.ok("tree.read", json!({"page": opened["page"]}))["text"].clone();
+    assert!(
+        text.as_str().unwrap().contains("Entry version"),
+        "handed over before the section came: {opened} {text}"
+    );
+    assert_eq!(opened["readiness"]["ready"], true, "{opened}");
+    // The part named so, alone: ready as any still page is, not after the two seconds a stale marker costs.
+    let opened = a.ok("page.open", json!({"url": fx.url("/ready/loader-part")}));
+    assert_eq!(opened["readiness"]["ready"], true, "{opened}");
+    assert!(
+        opened["readiness"]["ms"].as_u64().unwrap() < 1200,
+        "{opened}"
+    );
+    // A slow answer: the spinner turns over 2.6 s of nothing (no request seen, no change). Still waited for: only a
+    // marker that doesn't move is taken for one left behind.
+    let opened = a.ok("page.open", json!({"url": fx.url("/ready/loader?ms=2600")}));
+    let text = a.ok("tree.read", json!({"page": opened["page"]}))["text"].clone();
+    assert!(
+        text.as_str().unwrap().contains("Entry version"),
+        "{opened} {text}"
+    );
+    // One that never ends: handed over at the wait's bound, not ready, saying what it waited for.
+    let opened = a.ok(
+        "page.open",
+        json!({"url": fx.url("/ready/loader?ms=60000")}),
+    );
+    assert_eq!(opened["readiness"]["ready"], false, "{opened}");
+    assert_eq!(opened["readiness"]["waiting_for"], "a spinner", "{opened}");
+    // A slow site: the document's own script takes past the load wait. Its shell says a lot, and isn't the page:
+    // handed over once the script has run.
+    let opened = a.ok("page.open", json!({"url": fx.url("/ready/shell")}));
+    let text = a.ok("tree.read", json!({"page": opened["page"]}))["text"].clone();
+    assert!(
+        text.as_str().unwrap().contains("The app is here"),
+        "{opened} {text}"
+    );
+    // A page that has its text: a spinner further down (it spins until scrolled to) isn't waited for.
+    let opened = a.ok("page.open", json!({"url": fx.url("/ready/loader-below")}));
+    assert_eq!(opened["readiness"]["ready"], true, "{opened}");
+    assert!(
+        opened["readiness"]["ms"].as_u64().unwrap() < 1200,
+        "{opened}"
+    );
+    app.quit();
+}
+
 /// IT-414: a load that fails before its page comes is `nav_failed` with WebKit's reason, not an empty page handed
 /// over; a network hiccup (the connection closed with no answer) is asked for once more.
 #[test]

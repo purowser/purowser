@@ -4764,6 +4764,8 @@ const READY_TEXT_WAIT: Duration = Duration::from_millis(500);
 const READY_REQUEST_MAX_AGE: Duration = Duration::from_secs(3);
 /// Main content at least this long (characters) at load, nothing busy shown and no hook: ready right away.
 const READY_CONTENT_CHARS: usize = 600;
+/// The busy marker the page's helper reports for an animating element named `loader` (`readiness` in control.js).
+const SPINNER: &str = "a spinner";
 /// A busy marker still shown after this much quiet is a leftover, not loading.
 const READY_STALE_BUSY_MS: u64 = 2000;
 /// After an app's empty shell (a busy marker that keeps changing, almost no content) was last seen: how long its
@@ -4845,7 +4847,15 @@ fn wait_ready(agent: &AgentId, page: &PageId) -> Rpc<m::Readiness> {
             max
         };
         let left = cap.saturating_sub(start.elapsed()).max(MIN_CALL);
-        let state = helper_for::<State>(agent, page, "readiness", arg.clone(), left);
+        let state =
+            helper_for::<State>(agent, page, "readiness", arg.clone(), left).map(|mut s| {
+                // A spinner on a page that has its text is a part of it still loading (one further down that waits to
+                // be scrolled to spins for good), not the page: only a page without its text waits for one.
+                if s.busy.as_deref() == Some(SPINNER) && s.content >= READY_CONTENT_CHARS {
+                    s.busy = None;
+                }
+                s
+            });
         if record.is_some() {
             let loads = data_loads(agent, page);
             let flying_now = {
@@ -4882,6 +4892,7 @@ fn wait_ready(agent: &AgentId, page: &PageId) -> Rpc<m::Readiness> {
                 format!("{flying} data requests of the page still in flight")
             })
         };
+        let scripted = state.is_ok();
         let waiting_for = match state {
             // A page that came with its text (a search result, an article) and nothing marked busy is ready as
             // loaded, or once what it still asked for has come: but it doesn't wait long for that, since on a page
@@ -4913,8 +4924,12 @@ fn wait_ready(agent: &AgentId, page: &PageId) -> Rpc<m::Readiness> {
                 s.missing
                     .map(|m| format!("the site's ready hook `{m}`"))
                     .or_else(|| (flying > 0).then(waiting_for_requests).flatten())
-                    // A spinner that sits there while nothing changes isn't loading anything.
-                    .or(s.busy.filter(|_| quiet < READY_STALE_BUSY_MS))
+                    // A marker that sits there while nothing changes isn't loading anything: a class left behind.
+                    // Not a spinner that still turns: a slow answer is silent too (seen: 2.7 s of nothing, then
+                    // the table), and the wait's own bound ends it, saying so.
+                    .or(s
+                        .busy
+                        .filter(|b| b == SPINNER || quiet < READY_STALE_BUSY_MS))
                     .or_else(|| {
                         (quiet < needed).then(|| {
                             if s.content == 0 {
@@ -4929,6 +4944,14 @@ fn wait_ready(agent: &AgentId, page: &PageId) -> Rpc<m::Readiness> {
             Err(e) if is_no_scripts(&e) => None,
             Err(e) if is_dialog(&e) => Some("a dialog to be answered".into()),
             Err(_) => Some("the page to respond".into()),
+        };
+        // A document handed over still loading before its parse finished (a slow site: its own scripts took past
+        // the load wait) shows its shell, however much that says: not ready by any of the above.
+        let waiting_for = match waiting_for {
+            None if scripted && unparsed(agent, page) => {
+                Some("the document's own scripts to load".to_string())
+            }
+            w => w,
         };
         if empty_shell && !overridden {
             shell_until = Some((Instant::now() + SHELL_SETTLE).min(start + READY_MAX));
@@ -4974,6 +4997,12 @@ fn data_loads(agent: &AgentId, page: &PageId) -> Option<crate::page::DataLoads> 
     on_main(move |_| Ok(live_page(&a, &p)?.0.data_loads(READY_REQUEST_MAX_AGE)))
         .ok()
         .flatten()
+}
+
+/// `Page::is_unparsed`: the document was handed over still loading, before its parse finished.
+fn unparsed(agent: &AgentId, page: &PageId) -> bool {
+    let (a, p) = (agent.clone(), page.clone());
+    on_main(move |_| Ok(live_page(&a, &p)?.0.is_unparsed())).unwrap_or(false)
 }
 
 /// A wait that ended within this long of a page getting "ready" means the content came later: what it waited

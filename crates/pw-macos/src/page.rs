@@ -453,6 +453,9 @@ struct Load {
     sends: bool,
 }
 
+/// This WebKit says when a document is parsed (the private callback fired at least once in this launch).
+static PARSED_IS_TOLD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// `Page::data_loads`: the page's content-bringing requests, as of now.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct DataLoads {
@@ -511,6 +514,7 @@ define_class!(
         #[unsafe(method(_webView:navigationDidFinishDocumentLoad:))]
         fn did_finish_document(&self, wv: &WKWebView, _nav: Option<&WKNavigation>) {
             self.ivars().parsed.set(true);
+            PARSED_IS_TOLD.store(true, std::sync::atomic::Ordering::Relaxed);
             // An agent's page gets the keyboard once its document is parsed, or its load finished, whichever
             // comes first: a page whose load never ends (pictures, trackers) has it too (later, out of this
             // callback).
@@ -1278,6 +1282,14 @@ impl Page {
     /// and when WebKit doesn't report it.
     pub fn is_parsed(&self) -> bool {
         self.delegate.ivars().parsed.get()
+    }
+
+    /// The document is still loading and its parse hasn't finished (its own scripts haven't all run), on a
+    /// WebKit that says when one has: what it shows so far is its shell.
+    pub fn is_unparsed(&self) -> bool {
+        PARSED_IS_TOLD.load(std::sync::atomic::Ordering::Relaxed)
+            && self.is_loading()
+            && !self.is_parsed()
     }
 
     /// The main frame's last navigation, if it failed before its document came (and none started since).
