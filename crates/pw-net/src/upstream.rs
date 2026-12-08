@@ -49,23 +49,75 @@ pub(crate) async fn connect_tcp(
 ) -> std::io::Result<TcpStream> {
     let host = host.trim_start_matches('[').trim_end_matches(']');
     let addrs = resolve(overrides, host, port).await?;
+    connect_any(host, addrs).await
+}
+
+/// A host's addresses tried as a browser tries them (Happy Eyeballs): the first at once, the next when the one before
+/// hasn't connected within `NEXT_ATTEMPT` (or failed), the address families taking turns; the first to connect wins
+/// and the others are dropped. One after another with a long timeout each, a path that swallows packets (a broken
+/// IPv6 route) held a page for that timeout where a browser on its own moves on in a quarter of a second.
+async fn connect_any(host: &str, addrs: Vec<SocketAddr>) -> std::io::Result<TcpStream> {
+    let mut waiting = interleaved(addrs).into_iter();
     let mut last = std::io::Error::new(std::io::ErrorKind::NotFound, format!("{host}: no address"));
-    for a in addrs {
-        match tokio::time::timeout(CONNECT_TIMEOUT, TcpStream::connect(a)).await {
-            Ok(Ok(s)) => {
-                let _ = s.set_nodelay(true);
-                return Ok(s);
+    let mut attempts = tokio::task::JoinSet::new();
+    let start = |attempts: &mut tokio::task::JoinSet<_>, a: SocketAddr| {
+        attempts.spawn(async move {
+            tokio::time::timeout(CONNECT_TIMEOUT, TcpStream::connect(a)).await
+        });
+    };
+    match waiting.next() {
+        Some(a) => start(&mut attempts, a),
+        None => return Err(last),
+    }
+    loop {
+        let more = !waiting.as_slice().is_empty();
+        tokio::select! {
+            done = attempts.join_next() => {
+                match done {
+                    Some(Ok(Ok(Ok(s)))) => {
+                        let _ = s.set_nodelay(true);
+                        return Ok(s);
+                    }
+                    Some(Ok(Ok(Err(e)))) => last = e,
+                    Some(Ok(Err(_))) => {
+                        last = std::io::Error::new(
+                            std::io::ErrorKind::TimedOut,
+                            format!("{host}: connect timed out"),
+                        )
+                    }
+                    Some(Err(e)) => last = std::io::Error::other(e.to_string()),
+                    None => return Err(last),
+                }
+                // A failure starts the next address at once.
+                match waiting.next() {
+                    Some(a) => start(&mut attempts, a),
+                    None if attempts.is_empty() => return Err(last),
+                    None => {}
+                }
             }
-            Ok(Err(e)) => last = e,
-            Err(_) => {
-                last = std::io::Error::new(
-                    std::io::ErrorKind::TimedOut,
-                    format!("{host}: connect timed out"),
-                )
+            _ = tokio::time::sleep(NEXT_ATTEMPT), if more => {
+                if let Some(a) = waiting.next() {
+                    start(&mut attempts, a);
+                }
             }
         }
     }
-    Err(last)
+}
+
+/// How long an attempt has before the next address is tried beside it (RFC 8305's recommended delay).
+const NEXT_ATTEMPT: Duration = Duration::from_millis(250);
+
+/// The resolver's order, with the two address families taking turns from the first one's.
+fn interleaved(addrs: Vec<SocketAddr>) -> Vec<SocketAddr> {
+    let first_v6 = addrs.first().is_some_and(SocketAddr::is_ipv6);
+    let (mut same, mut other): (std::collections::VecDeque<_>, std::collections::VecDeque<_>) =
+        addrs.into_iter().partition(|a| a.is_ipv6() == first_v6);
+    let mut out = Vec::with_capacity(same.len() + other.len());
+    while !same.is_empty() || !other.is_empty() {
+        out.extend(same.pop_front());
+        out.extend(other.pop_front());
+    }
+    out
 }
 
 /// The platform's verifier; with `extra_roots` (tests), certificates chaining to those are accepted too.
@@ -275,5 +327,74 @@ impl hyper::rt::Write for Upstream {
     }
     fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
         Pin::new(&mut self.get_mut().io).poll_shutdown(cx)
+    }
+}
+
+#[cfg(test)]
+mod connect_tests {
+    use super::*;
+
+    /// An address of the documentation range: nothing answers it, a connection there waits out its timeout.
+    fn swallowed() -> SocketAddr {
+        "192.0.2.1:9".parse().unwrap()
+    }
+
+    #[test]
+    fn the_families_take_turns_from_the_first() {
+        let a = |s: &str| s.parse::<SocketAddr>().unwrap();
+        let got = interleaved(vec![
+            a("[::1]:1"),
+            a("[::2]:1"),
+            a("10.0.0.1:1"),
+            a("[::3]:1"),
+            a("10.0.0.2:1"),
+        ]);
+        assert_eq!(
+            got,
+            vec![
+                a("[::1]:1"),
+                a("10.0.0.1:1"),
+                a("[::2]:1"),
+                a("10.0.0.2:1"),
+                a("[::3]:1")
+            ]
+        );
+        assert!(interleaved(vec![]).is_empty());
+    }
+
+    /// An address that swallows the connection holds the next one back for a quarter of a second, not its timeout.
+    #[tokio::test]
+    async fn a_silent_address_holds_the_next_back_only_briefly() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let open = listener.local_addr().unwrap();
+        let started = std::time::Instant::now();
+        let s = connect_any("example.test", vec![swallowed(), open])
+            .await
+            .unwrap();
+        assert_eq!(s.peer_addr().unwrap(), open);
+        // Not the silent one's timeout (a network that refuses the documentation range at once is quicker still).
+        let took = started.elapsed();
+        assert!(took < Duration::from_secs(2), "{took:?}");
+    }
+
+    /// A refused address goes on to the next at once; the first address that answers is the one used.
+    #[tokio::test]
+    async fn a_refused_address_goes_on_at_once() {
+        let closed = {
+            let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            l.local_addr().unwrap()
+        };
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let open = listener.local_addr().unwrap();
+        let started = std::time::Instant::now();
+        let s = connect_any("example.test", vec![closed, open])
+            .await
+            .unwrap();
+        assert_eq!(s.peer_addr().unwrap(), open);
+        assert!(started.elapsed() < NEXT_ATTEMPT, "{:?}", started.elapsed());
+        let e = connect_any("example.test", vec![closed]).await.unwrap_err();
+        assert_eq!(e.kind(), std::io::ErrorKind::ConnectionRefused);
+        let e = connect_any("example.test", vec![]).await.unwrap_err();
+        assert_eq!(e.kind(), std::io::ErrorKind::NotFound);
     }
 }
