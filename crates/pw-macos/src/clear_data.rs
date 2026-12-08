@@ -60,6 +60,8 @@ pub fn clear(mtm: MainThreadMarker, what: What, range: Range, done: impl FnOnce(
             }
             s.history_dirty = true;
         });
+        // The sites an agent pressed on, by when they reacted: kept per site, not by time, so all of them go.
+        crate::control::forget_site_waits();
     }
     let Some(store) = crate::app::with_state(|s| crate::page::PageConfig::for_profile(&s.profile))
         .map(|c| c.data_store(mtm))

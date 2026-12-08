@@ -25051,6 +25051,35 @@ fn it406_a_quick_site_earns_a_shorter_wait() {
         asked >= 900,
         "the press's request, set off after the shorter wait, wasn't waited for: {asked} ms"
     );
+    // What the site earned outlives the launch, and goes with the history.
+    drop(a);
+    let profile = app.quit_keep_profile();
+    let mut app = App::launch_in(profile, &["--control", &fx.url("/page?title=Human")]);
+    app.wait(None, "finished", 0);
+    let mut a = Agent::connect(app.profile());
+    a.ok(
+        "hello",
+        json!({"protocol": "0.1", "token": "learn", "pace": "instant"}),
+    );
+    let p = a.ok("page.open", json!({"url": fx.url("/answers")}))["page"].clone();
+    let press = |a: &mut Agent, id: &str| -> u64 {
+        let r = a.ok("act.click", json!({"page": p, "target": {"selector": id}}));
+        std::thread::sleep(Duration::from_millis(1100));
+        r["settled_ms"].as_u64().unwrap()
+    };
+    let kept = press(&mut a, "#never");
+    assert!(kept < 450, "earned in the last launch: {kept} ms");
+    app.call(Command::ClearData {
+        history: true,
+        site_data: false,
+        cache: false,
+        range: "hour".into(),
+    });
+    let cleared = press(&mut a, "#never");
+    assert!(
+        cleared >= 580,
+        "the full wait once the history is cleared: {cleared} ms"
+    );
     app.quit();
 }
 

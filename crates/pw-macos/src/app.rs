@@ -1170,6 +1170,7 @@ pub fn clear_history() {
         s.history.clear();
         s.history_dirty = true;
     });
+    crate::control::forget_site_waits();
 }
 
 /// A find result for the page whose web view is at `key` (whichever window shows it).
@@ -1571,6 +1572,8 @@ pub fn run() -> ExitCode {
         Some(user) => crate::passwords::open(&user),
         None => crate::passwords::open(profile.dir()),
     }
+    // The waits sites earned in earlier launches (a small file, read once before the run loop starts).
+    crate::control::load_site_waits(pw_core::site_waits::SiteWaits::load(profile.dir()));
 
     STATE.with(|s| {
         *s.borrow_mut() = Some(AppState {

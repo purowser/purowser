@@ -197,6 +197,11 @@ impl PageRef {
         self.read(|w, t| w.access_holder(t))
     }
 
+    /// Whether it is in a private window.
+    pub fn private(&self) -> Result<bool, Busy> {
+        self.read(|w, _| w.is_private())
+    }
+
     /// The engine view, unless the page is suspended or gone.
     pub fn page(&self) -> Result<Option<Rc<Page>>, Busy> {
         self.read(|w, t| w.page_of(t))

@@ -100,21 +100,23 @@ pub fn snapshot() -> Vec<u8> {
     Session::new(states).to_json()
 }
 
-/// The small stores saved when they change: history, the origins list, site notes, settings.
+/// The small stores saved when they change: history, the origins list, site notes, settings, the waits sites earned.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Store {
     History,
     Origins,
     Notes,
     Settings,
+    SiteWaits,
 }
 
 impl Store {
-    const ALL: [Store; 4] = [
+    const ALL: [Store; 5] = [
         Store::History,
         Store::Origins,
         Store::Notes,
         Store::Settings,
+        Store::SiteWaits,
     ];
 
     fn save(self, dir: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
@@ -123,6 +125,7 @@ impl Store {
             Store::Origins => pw_core::origins::Origins::save_bytes(dir, bytes),
             Store::Notes => pw_core::site_notes::SiteNotes::save_bytes(dir, bytes),
             Store::Settings => pw_core::settings::Settings::save_bytes(dir, bytes),
+            Store::SiteWaits => pw_core::site_waits::SiteWaits::save_bytes(dir, bytes),
         }
     }
 
@@ -132,12 +135,17 @@ impl Store {
             Store::Origins => "origins",
             Store::Notes => "site notes",
             Store::Settings => "settings",
+            Store::SiteWaits => "site waits",
         }
     }
 
     /// Its latest bytes and profile, if it changed since the last save (main thread).
     fn take_dirty(self) -> Option<(Vec<u8>, PathBuf)> {
         // Serialized only when it changed: this runs every second.
+        if self == Store::SiteWaits {
+            let bytes = crate::control::site_waits_to_save()?;
+            return crate::app::with_state(|s| (bytes, s.profile.dir().to_path_buf()));
+        }
         crate::app::with_state(|s| {
             let bytes = match self {
                 Store::History if std::mem::take(&mut s.history_dirty) => s.history.to_json(),
@@ -157,6 +165,7 @@ impl Store {
             Store::Origins => s.origins_dirty = true,
             Store::Notes => s.site_notes_dirty = true,
             Store::Settings => s.settings_dirty = true,
+            Store::SiteWaits => crate::control::site_waits_unsaved(),
         });
     }
 }

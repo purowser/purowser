@@ -72,6 +72,11 @@ more; the slowest reaction with nothing before it was 333 ms. Learning from one 
 slowest plus 150 or 250 ms, one and a half times plus 100), changed nothing on these runs. IT-406 holds it, a
 request set off 300 ms after the press included.
 
+Since most runs visit a site for a few clicks, the first signs are kept in the profile across launches (the last
+twenty per site, a thousand sites at most): an agent coming back to a site starts with the wait it earned. The file
+names sites an agent pressed on, so clearing history clears it, whatever the range; nothing is learned on a page in
+a private window.
+
 ## Refined: a press repeated within a second (2026-12-07)
 A node that changes twice within a second is "hot" (a clock, a ticker) and its changes are no sign. A counter's
 number pressed twice within a second was hot too, so the second press waited the whole 0.6 s instead of being

@@ -6496,6 +6496,8 @@ struct Before {
     /// The baseline comes from the action itself (`locateMarked`), not from `activity_mark`.
     mark_in_act: bool,
     grace: FirstSign,
+    /// In a private window: nothing is learned there (what is learned outlives the window).
+    private: bool,
 }
 
 fn before(agent: &AgentId, page: &PageId, grace: FirstSign, mark_in_act: bool) -> Rpc<Before> {
@@ -6508,14 +6510,15 @@ fn before(agent: &AgentId, page: &PageId, grace: FirstSign, mark_in_act: bool) -
     };
     let (a, p) = (agent.clone(), page.clone());
     on_main(move |_| {
-        let url = owned(&a, &p)?.url().map_err(|_| busy())?;
+        let found = owned(&a, &p)?;
         Ok(Before {
-            url,
+            url: found.url().map_err(|_| busy())?,
             pages: crate::pages::ids_of(&a.0).map_err(|_| busy())?,
             events_from: crate::events::head(),
             mark,
             mark_in_act,
             grace,
+            private: found.private().map_err(|_| busy())?,
         })
     })
 }
@@ -6647,18 +6650,60 @@ fn learned_grace(site: &str, full: Duration) -> Duration {
 }
 
 fn learn_sign(site: &str, ms: u64) {
+    use pw_core::site_waits::{PER_SITE, SITES};
     let mut learned = LEARNED.lock().unwrap_or_else(|e| e.into_inner());
     // A long-running browser visits many sites: past a thousand, all start again.
-    if learned.len() >= 1000 && !learned.contains_key(site) {
+    if learned.len() >= SITES && !learned.contains_key(site) {
         learned.clear();
     }
     let l = learned.entry(site.to_string()).or_insert_with(|| Learned {
         signs: Default::default(),
     });
     l.signs.push_back(ms);
-    while l.signs.len() > 20 {
+    while l.signs.len() > PER_SITE {
         l.signs.pop_front();
     }
+    LEARNED_CHANGED.store(true, Ordering::SeqCst);
+}
+
+/// The learned waits changed since they were last saved.
+static LEARNED_CHANGED: AtomicBool = AtomicBool::new(false);
+
+/// At launch: what the profile kept from earlier launches.
+pub fn load_site_waits(saved: pw_core::site_waits::SiteWaits) {
+    let mut learned = LEARNED.lock().unwrap_or_else(|e| e.into_inner());
+    for (site, signs) in saved.sites {
+        learned.insert(
+            site,
+            Learned {
+                signs: signs.into(),
+            },
+        );
+    }
+}
+
+/// The learned waits to save, if they changed since the last time.
+pub fn site_waits_to_save() -> Option<Vec<u8>> {
+    if !LEARNED_CHANGED.swap(false, Ordering::SeqCst) {
+        return None;
+    }
+    let learned = LEARNED.lock().unwrap_or_else(|e| e.into_inner());
+    let sites = learned
+        .iter()
+        .map(|(site, l)| (site.clone(), l.signs.iter().copied().collect()))
+        .collect();
+    Some(pw_core::site_waits::SiteWaits { sites }.to_json())
+}
+
+/// A save that failed: offered again on the next tick.
+pub fn site_waits_unsaved() {
+    LEARNED_CHANGED.store(true, Ordering::SeqCst);
+}
+
+/// History cleared: the sites an agent pressed on go with it.
+pub fn forget_site_waits() {
+    LEARNED.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    LEARNED_CHANGED.store(true, Ordering::SeqCst);
 }
 
 /// Before the next action on `page`: a page that changed since a press was answered "nothing changed" by a shorter
@@ -6675,6 +6720,7 @@ fn check_shortened(page: &PageId, raw_now: u64, doc_now: u64) {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .remove(&site);
+        LEARNED_CHANGED.store(true, Ordering::SeqCst);
     }
 }
 
@@ -6801,6 +6847,7 @@ fn settle(
                 if reacted
                     && !was
                     && learnable
+                    && !b.private
                     && held_at.is_none()
                     && !loading
                     && s.doc == mark.doc
