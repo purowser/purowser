@@ -5787,7 +5787,7 @@
           ]
         },
         "find": {
-          "description": "Only the elements with these words (case-insensitive, a plural finds the singular) in their name, value,\ndescription, form, region or nearest heading: a heading's name gives its section's elements. Within the\nbudget as usual; never a delta, and not the base of the next one (it's a part of the page).",
+          "description": "Only the elements with these words (case-insensitive, a plural finds the singular) in their name, value,\ndescription, form, region or nearest heading: a heading's name gives its section's elements. When five items\n(rows, posts) or fewer have the words, in an element or in their own text, each comes whole with up to eight\nof its elements (a row's buttons beside the title that matched). Within the budget as usual; never a delta,\nand not the base of the next one (it's a part of the page).",
           "type": [
             "string",
             "null"

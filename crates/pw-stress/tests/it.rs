@@ -11229,6 +11229,53 @@ fn it282_table_rows_are_items() {
     for name in ["Docs", "Code", "Layout link"] {
         assert!(node(&tree, "link", name).get("within").is_none(), "{tree}");
     }
+    // A find that hits a few items lists each whole: the city is only in the item's own text, and its buttons come
+    // with it (not another item's), so "Save" can be pressed with no second look.
+    let p = a.ok("page.open", json!({"url": fx.url("/job-list")}))["page"].clone();
+    let found = a.ok("tree.view", json!({"page": p, "find": "Berlin"}));
+    let nodes = found["nodes"].as_array().unwrap();
+    let item = nodes
+        .iter()
+        .find(|n| {
+            n["name"].as_str().is_some_and(|t| t.contains("Berlin")) && n["role"] == "listitem"
+        })
+        .unwrap_or_else(|| panic!("{found}"));
+    let names = |role: &str| -> Vec<Value> {
+        nodes
+            .iter()
+            .filter(|n| n["role"] == role && n["within"] == item["ref"])
+            .map(|n| n["name"].clone())
+            .collect()
+    };
+    assert_eq!(names("button"), [json!("Save"), json!("Hide")], "{found}");
+    assert_eq!(names("link"), [json!("Rust Engineer")], "{found}");
+    assert_eq!(
+        nodes.iter().filter(|n| n["role"] == "button").count(),
+        2,
+        "{found}"
+    );
+    let save = nodes
+        .iter()
+        .find(|n| n["role"] == "button" && n["name"] == "Save")
+        .unwrap();
+    a.ok(
+        "act.click",
+        json!({"page": p, "target": {"ref": save["ref"]}}),
+    );
+    wait_title(&mut a, &p, "saved Berlin");
+    // Many items hit: a scan of the list, each with what matched only.
+    let found = a.ok("tree.view", json!({"page": p, "find": "Rust Engineer"}));
+    let nodes = found["nodes"].as_array().unwrap();
+    assert_eq!(
+        nodes.iter().filter(|n| n["role"] == "link").count(),
+        6,
+        "{found}"
+    );
+    assert_eq!(
+        nodes.iter().filter(|n| n["role"] == "button").count(),
+        0,
+        "{found}"
+    );
     app.quit();
 }
 

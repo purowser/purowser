@@ -848,6 +848,10 @@ if (!globalThis.__pw) {
     }).sort((a, b) => distance(a) - distance(b)).slice(0, TEXT_HITS);
   };
 
+  // A `find` that hits this many items or fewer lists each whole, up to this many of its elements.
+  const FIND_WHOLE_ITEMS = 5;
+  const FIND_ITEM_ELEMENTS = 8;
+
   // `arg`: the byte budget, or `{budget, find}`.
   const view = (arg) => {
     const budget = typeof arg === 'number' ? arg : arg && arg.budget;
@@ -864,7 +868,20 @@ if (!globalThis.__pw) {
       };
       const hit = new Set(nodes.filter((n) => !n._item && has(n)).map((n) => n.ref));
       const items = new Set(nodes.filter((n) => hit.has(n.ref) && n.within !== undefined).map((n) => n.within));
-      nodes = nodes.filter((n) => hit.has(n.ref) || (n._item && items.has(n.ref)));
+      // When a few items have the words (in an element or in their own text), each comes whole, its other buttons
+      // and links too (a row's "Save" beside the title that matched), so acting on it needs no second look. Many
+      // items: a scan of a list; each comes with the elements that matched.
+      const own = nodes.filter((n) => n._item && has(n)).map((n) => n.ref);
+      const whole = new Set([...items, ...own].length <= FIND_WHOLE_ITEMS ? [...items, ...own] : []);
+      for (const r of whole) items.add(r);
+      const per = new Map();
+      nodes = nodes.filter((n) => {
+        if (n._item) return items.has(n.ref);
+        if (hit.has(n.ref)) return true;
+        if (!whole.has(n.within)) return false;
+        per.set(n.within, (per.get(n.within) || 0) + 1);
+        return per.get(n.within) <= FIND_ITEM_ELEMENTS;
+      });
       // And the page's text with the words, where no control has them.
       const listed = new Set(nodes.map((n) => n.ref));
       for (const n of textHits(want, listed)) if (!listed.has(n.ref)) nodes.push(n);

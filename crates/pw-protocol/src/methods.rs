@@ -768,8 +768,10 @@ pub struct TreeViewParams {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub peek: bool,
     /// Only the elements with these words (case-insensitive, a plural finds the singular) in their name, value,
-    /// description, form, region or nearest heading: a heading's name gives its section's elements. Within the
-    /// budget as usual; never a delta, and not the base of the next one (it's a part of the page).
+    /// description, form, region or nearest heading: a heading's name gives its section's elements. When five items
+    /// (rows, posts) or fewer have the words, in an element or in their own text, each comes whole with up to eight
+    /// of its elements (a row's buttons beside the title that matched). Within the budget as usual; never a delta,
+    /// and not the base of the next one (it's a part of the page).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub find: Option<String>,
     /// As the page is now: no wait for a page that just loaded to finish filling itself in (see `still_changing`).

@@ -1020,6 +1020,24 @@ fn serve(stream: TcpStream, log: &Mutex<Vec<String>>, net: &Mutex<Vec<String>>) 
                  <table><tr><td><a href="/page?title=Layout">Layout link</a></td><td>beside it</td></tr></table>"#,
             ),
         ),
+        // A list whose items have buttons beside the title, the city only in the item's own text (IT-282's find).
+        "/job-list" => (
+            200,
+            page(
+                "Job list",
+                &format!(
+                    "<ul>{}</ul>",
+                    ["Munich", "Berlin", "Lisbon", "Paris", "Oslo", "Rome"]
+                        .map(|c| {
+                            format!(
+                                r#"<li><a href="/page?title={c}">Rust Engineer</a> {c}
+                                   <button onclick="document.title = 'saved {c}'">Save</button> <button>Hide</button></li>"#
+                            )
+                        })
+                        .join("")
+                ),
+            ),
+        ),
         // A form whose city list appears only after a country is picked (`act.fill_form`, IT-278).
         "/apply" => (
             200,
