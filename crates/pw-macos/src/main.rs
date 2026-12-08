@@ -101,6 +101,8 @@ mod site_data;
 #[cfg(target_os = "macos")]
 mod site_panel;
 #[cfg(target_os = "macos")]
+mod stall;
+#[cfg(target_os = "macos")]
 mod suggest;
 #[cfg(target_os = "macos")]
 mod tab_card;

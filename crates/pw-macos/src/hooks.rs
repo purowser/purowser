@@ -409,6 +409,13 @@ fn handle(command: Command) -> Reply {
                     "iterations": wd.iterations.load(Relaxed),
                 },
             }))
+            .map(|mut v| {
+                // The main thread's stack in the last stall over 250 ms, when there was one.
+                if let Some(stack) = crate::stall::last() {
+                    v["stalls"]["last_stack"] = json!(stack);
+                }
+                v
+            })
         }
         Command::StallMain { ms } => on_main(move |_| {
             std::thread::sleep(Duration::from_millis(ms));
@@ -416,6 +423,7 @@ fn handle(command: Command) -> Reply {
         }),
         Command::ResetStalls => {
             crate::metrics::WATCHDOG.reset();
+            crate::stall::reset();
             Ok(Value::Null)
         }
         Command::Key {

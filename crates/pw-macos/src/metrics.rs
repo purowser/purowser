@@ -13,6 +13,8 @@ use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::time::{Duration, Instant};
 
 use block2::RcBlock;
+
+use crate::stall as stack;
 use objc2_core_foundation::{
     CFRunLoop, CFRunLoopActivity, CFRunLoopObserver, kCFRunLoopCommonModes,
 };
@@ -194,45 +196,35 @@ pub fn install_watchdog() {
     // Lives for the whole process.
     std::mem::forget(observer);
 
+    stack::remember_main();
     let _ = std::thread::Builder::new()
         .name("pw-watchdog".into())
         .spawn(move || {
             let mut warned_for = 0;
+            let mut samples = stack::Samples::new();
             loop {
                 std::thread::sleep(Duration::from_millis(10));
                 let start = wd.busy_since_us.load(Relaxed);
+                // A stall being sampled: another look every 100 ms while the same pass runs, then the report.
+                if samples.pass != 0 {
+                    if start == samples.pass && samples.len < stack::SAMPLES {
+                        if samples.due() {
+                            samples.take(&wd.busy_since_us);
+                        }
+                        continue;
+                    }
+                    let ms = (wd.now_us() - samples.pass) / 1000;
+                    stack::report(&samples, ms);
+                    samples = stack::Samples::new();
+                }
                 if start != 0 && start != warned_for && (wd.now_us() - start) / 1000 > 250 {
                     warned_for = start;
                     crate::log::log("watchdog: main thread busy for more than 250 ms");
-                    if cfg!(debug_assertions) {
-                        capture_main_stack();
+                    if stack::may_report() {
+                        samples.pass = start;
+                        samples.take(&wd.busy_since_us);
                     }
                 }
             }
         });
-}
-
-/// Debug builds: records the stalled main thread's stack with `/usr/bin/sample` into the log directory, without
-/// waiting for it (the monitor thread keeps running).
-fn capture_main_stack() {
-    let Some(dir) = crate::log::dir() else { return };
-    let stamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
-    let file = dir.join(format!("stall-{stamp}.txt"));
-    let spawned = std::process::Command::new("/usr/bin/sample")
-        .arg(std::process::id().to_string())
-        .arg("1")
-        .arg("-file")
-        .arg(&file)
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn();
-    if let Ok(mut child) = spawned {
-        std::thread::spawn(move || {
-            let _ = child.wait();
-        });
-        crate::log::log(format!("watchdog: main thread stack → {}", file.display()));
-    }
 }
