@@ -222,11 +222,24 @@ async fn run(
                 }
                 FromWorker::Failed { message, line, column, stack }
             }
+            // Out of memory with no room left even for the error: the engine throws `null` then. (At the limit on
+            // a large allocation there is room, and the error comes with its message and line as any other.)
+            Err(CaughtError::Value(v)) if v.is_null() => failed(format!(
+                "out of memory (the script's limit is {memory_mb} MB), or the script threw null"
+            )),
             Err(CaughtError::Value(v)) => {
                 let message = v
                     .as_string()
                     .and_then(|s| s.to_string().ok())
-                    .unwrap_or_else(|| format!("thrown: {v:?}"));
+                    // Anything else thrown, as the script would write it.
+                    .or_else(|| {
+                        ctx.json_stringify(v.clone())
+                            .ok()
+                            .flatten()
+                            .and_then(|s| s.to_string().ok())
+                            .map(|s| format!("thrown: {s}"))
+                    })
+                    .unwrap_or_else(|| "thrown: a value that can't be shown".to_string());
                 failed(message)
             }
             Err(CaughtError::Error(e)) => {

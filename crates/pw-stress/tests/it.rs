@@ -18033,6 +18033,29 @@ fn it236_scripts() {
         "{data}"
     );
 
+    // Out of memory says so, whether the limit was reached on a large allocation (the engine still has room for
+    // the error) or on a small one (it has none, and throws nothing but `null`). Something else thrown shows as the
+    // script wrote it.
+    for (source, says) in [
+        (
+            "const a = []; while (true) a.push(new Array(100000).fill(1));",
+            "out of memory",
+        ),
+        (
+            "const a = []; while (true) a.push({k: 'v' + a.length});",
+            "out of memory",
+        ),
+        ("throw {code: 7};", "thrown: {\"code\":7}"),
+    ] {
+        let err = a.call(
+            "script.run",
+            json!({"source": source, "memory_mb": 16, "timeout_ms": 20_000}),
+        );
+        assert_eq!(err, Err("script_failed".into()), "{source}");
+        let message = a.last_error["message"].as_str().unwrap();
+        assert!(message.contains(says), "{source}: {message}");
+    }
+
     // Limits: actions, time.
     let limited = a.call(
         "script.run",
