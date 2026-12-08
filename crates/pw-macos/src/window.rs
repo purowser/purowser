@@ -5916,15 +5916,22 @@ impl BrowserWindow {
         })
     }
 
-    /// Closes the stages whose page left: shown in the window again, asleep, or closed.
+    /// Closes the stages whose page left: shown in the window again, asleep, or closed. A page still parked whose view
+    /// is elsewhere for a while (WebKit's element full screen window) keeps its stage: the view comes back to it.
     fn sweep_stages(&self) {
         let class = <WKWebView as objc2::ClassType>::class();
+        let parked = |tab: TabId| {
+            self.tabs.get(&tab).is_some_and(|e| e.page.is_some())
+                && self.staged(tab)
+                && self.shown_page != Some(tab)
+        };
         let empty: Vec<TabId> = self
             .agent_stages
             .borrow()
             .iter()
             .filter(|(tab, stage)| {
                 Some(**tab) != self.glass_tab
+                    && !parked(**tab)
                     && !stage
                         .contentView()
                         .is_some_and(|c| c.subviews().iter().any(|v| v.isKindOfClass(class)))
