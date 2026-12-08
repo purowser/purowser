@@ -21,10 +21,21 @@ use crate::window::Shared;
 
 type Reply = Result<Value, String>;
 
+/// The hooks' socket, to take away at quit: it is outside the profile (a short path), where nothing else clears it.
+static SOCKET: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+
+/// At quit: the socket goes (a browser ended at once leaves it; the test harness takes it then).
+pub fn stop() {
+    if let Some(socket) = SOCKET.get() {
+        let _ = std::fs::remove_file(socket);
+    }
+}
+
 pub fn start(profile: &Path) -> std::io::Result<()> {
     let socket = pw_hooks::socket_path(profile);
     let _ = std::fs::remove_file(&socket);
     let listener = UnixListener::bind(&socket)?;
+    let _ = SOCKET.set(socket.clone());
     std::fs::write(profile.join(PATH_FILE), socket.to_string_lossy().as_bytes())?;
     eprintln!("[hooks] listening on {}", socket.display());
     std::thread::Builder::new()

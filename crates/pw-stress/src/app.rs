@@ -284,6 +284,9 @@ impl Drop for App {
 /// Test profiles are thrown away, and so is their WebKit data store, which WebKit keeps outside the profile
 /// (`~/Library/WebKit/<bundle id>/WebsiteDataStore/<id>`); left alone, every test run leaves one behind.
 pub fn remove_store(profile: &Path) {
+    // And the test hooks' socket, which lives outside the profile too (a browser ended at once leaves it: thousands
+    // had gathered in the temporary folder).
+    let _ = std::fs::remove_file(pw_hooks::socket_path(profile));
     let Ok(id) = std::fs::read_to_string(profile.join("datastore.id")) else {
         return;
     };

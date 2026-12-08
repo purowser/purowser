@@ -337,6 +337,8 @@ define_class!(
 
         #[unsafe(method(applicationWillTerminate:))]
         fn will_terminate(&self, _n: &NSNotification) {
+            #[cfg(feature = "test-hooks")]
+            crate::hooks::stop();
             crate::persist::flush_on_quit();
             crate::passwords::drain();
             // What the journal holds but hasn't written yet (entries are written in batches): kept.
