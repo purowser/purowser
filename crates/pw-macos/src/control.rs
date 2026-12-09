@@ -11558,21 +11558,24 @@ fn act_select(agent: &AgentId, p: m::ActSelectParams) -> Rpc<m::ActionResult> {
             // A pick whose `change` takes the page to another document was taken, whatever is asked of the page
             // afterwards: the new document knows nothing of the list (its ref is stale there). Without this the
             // next way picked again (the page saw its list chosen from two or three times), or the action failed
-            // with a stale ref, the page already where the pick had taken it.
+            // with a stale ref, the page already where the pick had taken it. Only once a way has sent its pick
+            // (`sent`): a page that goes elsewhere by itself while nothing was picked took no pick.
             let from = Departure::of(agent, &p.page);
+            let sent = std::cell::Cell::new(false);
             let known = match &p.target {
                 Target::Ref(n) => Some(n.0),
                 _ => None,
             };
-            type Way = fn(&AgentId, &PageId, &Target, &Value) -> Rpc<Option<u32>>;
+            type Way =
+                fn(&AgentId, &PageId, &Target, &Value, &std::cell::Cell<bool>) -> Rpc<Option<u32>>;
             for way in [select_by_pointer as Way, select_in_list, select_by_key] {
-                match way(agent, &p.page, &p.target, &arg) {
+                match way(agent, &p.page, &p.target, &arg, &sent) {
                     Ok(Some(node)) => {
                         ACT_TRUSTED.with(|t| t.set(Some(true)));
                         return Ok(Some(node));
                     }
-                    Ok(None) if !from.left(agent, &p.page) => {}
-                    Err(e) if !from.left_by_now(agent, &p.page) => return Err(e),
+                    Ok(None) if !(sent.get() && from.left(agent, &p.page)) => {}
+                    Err(e) if !(sent.get() && from.left_by_now(agent, &p.page)) => return Err(e),
                     _ => {
                         ACT_TRUSTED.with(|t| t.set(Some(true)));
                         return Ok(known);
@@ -11581,7 +11584,10 @@ fn act_select(agent: &AgentId, p: m::ActSelectParams) -> Rpc<m::ActionResult> {
             }
             match helper::<Filled>(agent, &p.page, "select", arg) {
                 Ok(f) => Ok(Some(f.node)),
-                Err(_) if from.left_by_now(agent, &p.page) => Ok(known),
+                Err(_) if sent.get() && from.left_by_now(agent, &p.page) => {
+                    ACT_TRUSTED.with(|t| t.set(Some(true)));
+                    Ok(known)
+                }
                 Err(e) => Err(e),
             }
         },
@@ -11647,6 +11653,7 @@ fn select_by_pointer(
     page: &PageId,
     target: &Target,
     arg: &Value,
+    sent: &std::cell::Cell<bool>,
 ) -> Rpc<Option<u32>> {
     #[derive(serde::Deserialize)]
     struct Plan {
@@ -11725,6 +11732,7 @@ fn select_by_pointer(
     if answered.chosen.is_none() {
         return Ok(None);
     }
+    sent.set(true);
     let check = json!({ "target": target_json(target), "index": plan.index });
     let deadline = Instant::now() + PICK_SHOWS;
     loop {
@@ -11766,6 +11774,7 @@ fn select_in_list(
     page: &PageId,
     target: &Target,
     arg: &Value,
+    sent: &std::cell::Cell<bool>,
 ) -> Rpc<Option<u32>> {
     #[derive(serde::Deserialize)]
     struct Bring {
@@ -11829,6 +11838,7 @@ fn select_in_list(
                 )? {
                     return Ok(None);
                 }
+                sent.set(true);
                 let check = json!({ "target": target_json(target), "index": index });
                 let deadline = Instant::now() + Duration::from_millis(500);
                 loop {
@@ -11856,7 +11866,13 @@ fn select_in_list(
 /// Picks the option with the keyboard where one key does it: the list takes the focus and a letter typed at it
 /// goes to the next option starting with it, as for a person, with no menu and with the list's own `input` and
 /// `change`. `None`: not that kind of list or option, or the key didn't land on it (the caller sets it from script).
-fn select_by_key(agent: &AgentId, page: &PageId, target: &Target, arg: &Value) -> Rpc<Option<u32>> {
+fn select_by_key(
+    agent: &AgentId,
+    page: &PageId,
+    target: &Target,
+    arg: &Value,
+    sent: &std::cell::Cell<bool>,
+) -> Rpc<Option<u32>> {
     #[derive(serde::Deserialize)]
     struct Plan {
         #[serde(default, rename = "ref")]
@@ -11883,6 +11899,7 @@ fn select_by_key(agent: &AgentId, page: &PageId, target: &Target, arg: &Value) -
     }
     let from = Departure::of(agent, page);
     type_strokes(agent, page, None, false, text_strokes(&key))?;
+    sent.set(true);
     let check = json!({ "target": target_json(target), "index": plan.index });
     let deadline = Instant::now() + Duration::from_millis(300);
     loop {

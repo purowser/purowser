@@ -25496,6 +25496,21 @@ fn it419_a_pick_that_sends_the_page_elsewhere_is_taken_once() {
         );
         a.ok("page.close", json!({"page": p}));
     }
+    // A page that goes elsewhere by itself while nothing was picked took no pick: a line the list doesn't have is
+    // refused as ever, though the page is on another document by then.
+    let p = a.ok("page.open", json!({"url": fx.url("/jump-pick")}))["page"].clone();
+    app.call(Command::Eval {
+        tab: Some(page_tab(&p)),
+        js: "setTimeout(() => { location.href = '/page?title=Elsewhere'; }, 60); 'set'".into(),
+    });
+    let r = a.call(
+        "act.select",
+        json!({"page": p, "target": {"selector": "#jump"}, "label": "No such line"}),
+    );
+    assert!(
+        r.is_err(),
+        "a pick that was never made answered as done: {r:?}"
+    );
     app.quit();
 }
 
