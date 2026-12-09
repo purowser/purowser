@@ -25572,6 +25572,52 @@ fn it418_a_pick_answers_with_the_page_it_led_to() {
     app.quit();
 }
 
+/// The chrome's look, for showing a change before it lands: with `PW_SHOTS=<dir>` set, pictures of the window (taken
+/// from its own views, never the screen) in light and dark, with the active tab first, in the middle, and an
+/// agent's tab, and the pointer over another tab. Without the variable it does nothing.
+#[test]
+#[ignore]
+fn chrome_looks() {
+    let Some(dir) = std::env::var_os("PW_SHOTS").map(std::path::PathBuf::from) else {
+        return;
+    };
+    let fx = Fixtures::start();
+    let mut app = launch_with_page(&fx, "Alpha");
+    let mut tabs = vec![app.state()["windows"][0]["tabs"][0]["id"].as_u64().unwrap()];
+    for (title, owner) in [
+        ("Beta", None),
+        ("Booking a table", Some("agent:x")),
+        ("Gamma", None),
+    ] {
+        let t = app.call(Command::OpenTab {
+            url: Some(fx.url(&format!("/page?title={}", title.replace(' ', "+")))),
+            owner: owner.map(str::to_string),
+            background: Some(true),
+        });
+        let id = t["tab"].as_u64().unwrap();
+        app.wait(Some(id), "finished", 0);
+        tabs.push(id);
+    }
+    let shot = |app: &mut App, name: &str| {
+        std::thread::sleep(Duration::from_millis(400));
+        app.call(Command::Screenshot {
+            path: dir.join(format!("{name}.png")).display().to_string(),
+        });
+    };
+    for tone in ["light", "dark"] {
+        app.call(Command::Theme {
+            appearance: Some(tone.into()),
+            accent: None,
+            tint: None,
+        });
+        shot(&mut app, &format!("{tone}-first"));
+        app.call(Command::TabHover { tab: Some(tabs[1]) });
+        shot(&mut app, &format!("{tone}-hover"));
+        app.call(Command::TabHover { tab: None });
+    }
+    app.quit();
+}
+
 /// IT-422: the address suggestions have one selection. The arrows move it and the field shows the chosen row's
 /// address; Escape puts back what was typed and closes the list. The pointer over a row selects it without touching
 /// the field, gives it up on leaving, and the arrows go on from where the pointer was. A press on a row opens it.

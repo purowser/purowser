@@ -120,7 +120,7 @@ pub struct TabStrip {
     /// Strip layouts so far (test hooks: a change that moves no tab must not lay the strip out).
     layouts: Cell<u64>,
     /// Tabs in a column (side tabs) instead of a row.
-    vertical: Cell<bool>,
+    vertical: Rc<Cell<bool>>,
     /// A press on a tab (which, and where along the axis) until it ends or becomes a drag; the drag.
     press: Cell<Option<(TabId, f64)>>,
     drag: RefCell<Option<Drag>>,
@@ -161,7 +161,7 @@ impl TabStrip {
             scroll: Cell::new(0.0),
             layouts: Cell::new(0),
             user_input: Rc::new(Cell::new(None)),
-            vertical: Cell::new(false),
+            vertical: Rc::new(Cell::new(false)),
             press: Cell::new(None),
             drag: RefCell::new(None),
             me: RefCell::new(std::rc::Weak::new()),
@@ -392,8 +392,43 @@ impl TabStrip {
         // The fill is the layer's color, not drawing: a tab holds no bitmap of its size. A change the user's pointer
         // just caused (hover, a click) fades in; everything else, agents' changes included, snaps.
         let (s, hv, user) = (state.clone(), hover.clone(), self.user_input.clone());
-        view.on_layer(move |_, l| {
-            if user.get().is_some_and(|t| t.elapsed() < USER_INPUT_WINDOW) && ui::motion_allowed() {
+        let vertical = self.vertical.clone();
+        // In the top row the fill is a shape under the tab's contents: the active tab's outline runs into the sheet
+        // below it (its lower corners curve outward, past the tab's own bounds), the others get a soft plate under
+        // the pointer.
+        let shape: Rc<RefCell<Option<Retained<objc2::runtime::AnyObject>>>> =
+            Rc::new(RefCell::new(None));
+        view.on_layer(move |v, l| {
+            let by_user =
+                user.get().is_some_and(|t| t.elapsed() < USER_INPUT_WINDOW) && ui::motion_allowed();
+            if !vertical.get() {
+                ui::style_layer(l, None, None, 0.0);
+                let st = s.borrow();
+                let size = v.bounds().size;
+                let (path, fill) = if st.active {
+                    (joined_outline(size), colors::sheet())
+                } else {
+                    let fill = if hv.get() {
+                        colors::fill_hover()
+                    } else {
+                        NSColor::clearColor()
+                    };
+                    (plate_outline(size), fill)
+                };
+                let mut slot = shape.borrow_mut();
+                if slot.is_none() {
+                    *slot = ui::shape_sublayer(l);
+                }
+                if let Some(shape) = slot.as_ref() {
+                    ui::set_shape(shape, &path, &fill, by_user.then_some(FILL_FADE));
+                }
+                return;
+            }
+            // A column's rows: the layer's own fill, and no shape.
+            if let Some(shape) = shape.borrow_mut().take() {
+                let _: () = unsafe { objc2::msg_send![&*shape, removeFromSuperlayer] };
+            }
+            if by_user {
                 ui::fade_background(l, FILL_FADE);
             }
             let st = s.borrow();
@@ -715,12 +750,13 @@ impl TabStrip {
             o.clamp(0.0, total - avail)
         };
         self.scroll.set(offset);
-        let y = (b.size.height - metrics::TAB_HEIGHT) / 2.0;
+        // Standing on the sheet: no gap under the tabs.
+        let y = b.size.height - metrics::TAB_JOINED;
         for (i, id) in order.iter().enumerate() {
             if let Some(item) = items.get(id) {
                 let (px, w) = place(i);
                 let x = leading + px - offset;
-                item.view.setFrame(ui::rect(x, y, w, metrics::TAB_HEIGHT));
+                item.view.setFrame(ui::rect(x, y, w, metrics::TAB_JOINED));
                 item.view
                     .setHidden(x < leading - 1.0 || x + w > leading + avail + 1.0);
                 item.view.resizeSubviewsWithOldSize(item.view.bounds().size);
@@ -1070,6 +1106,44 @@ impl TabStrip {
 }
 
 /// Whether the press now being handled is on `view` (a few points of slack), while it shows.
+/// The active top tab's outline, in its view (y down): the upper corners rounded, the lower ones curving outward
+/// into the sheet the tab stands on, `TAB_FOOT` past the view on each side.
+fn joined_outline(size: objc2_foundation::NSSize) -> Retained<objc2_app_kit::NSBezierPath> {
+    use objc2_foundation::NSPoint;
+    let (w, h) = (size.width, size.height);
+    let (r, f) = (metrics::TAB_SHOULDER.min(w / 2.0), metrics::TAB_FOOT);
+    let p = objc2_app_kit::NSBezierPath::bezierPath();
+    p.moveToPoint(NSPoint::new(-f, h));
+    p.appendBezierPathWithArcFromPoint_toPoint_radius(
+        NSPoint::new(0.0, h),
+        NSPoint::new(0.0, h - f),
+        f,
+    );
+    p.appendBezierPathWithArcFromPoint_toPoint_radius(
+        NSPoint::new(0.0, 0.0),
+        NSPoint::new(r, 0.0),
+        r,
+    );
+    p.appendBezierPathWithArcFromPoint_toPoint_radius(NSPoint::new(w, 0.0), NSPoint::new(w, r), r);
+    p.appendBezierPathWithArcFromPoint_toPoint_radius(
+        NSPoint::new(w, h),
+        NSPoint::new(w + f, h),
+        f,
+    );
+    p.lineToPoint(NSPoint::new(w + f, h));
+    p.closePath();
+    p
+}
+
+/// The plate under the pointer on a top tab that isn't active: inside the tab, clear of the sheet.
+fn plate_outline(size: objc2_foundation::NSSize) -> Retained<objc2_app_kit::NSBezierPath> {
+    objc2_app_kit::NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(
+        ui::rect(2.0, 3.0, size.width - 4.0, size.height - 7.0),
+        8.0,
+        8.0,
+    )
+}
+
 fn hits(view: &NSImageView) -> bool {
     if view.isHidden() {
         return false;

@@ -68,7 +68,7 @@ impl SuggestPopup {
                 l,
                 Some(&NSColor::windowBackgroundColor()),
                 Some((&ui::colors::border(), 1.0)),
-                metrics::ADDRESS_RADIUS,
+                12.0,
             )
         });
         window.setContentView(Some(&list));

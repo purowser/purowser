@@ -31,6 +31,15 @@ Principles:
 - Background: `NSVisualEffectView` (`underWindowBackground`, behind-window blending, follows window active state).
 - The tab row starts after the traffic lights (8 pt from the left in full screen). Dragging empty space moves the window; double-click zooms it.
 
+## The sheet
+With tabs on top, the active tab, the toolbar and the page are one surface, the sheet: `controlBackgroundColor`
+(white) in light, a grey lighter than the strip in dark (`white 0.215`), with `content_radius` corners, from under the
+tab row to the window's lower inset. The page is its lower part (square at the top, its border the line under the
+toolbar). The active tab is filled with the sheet's color and its outline runs into the sheet: rounded shoulders,
+and feet that curve outward past the tab's own width. The other tabs have no plate; the pointer over one gives it a
+soft plate (`fill_hover`, radius 8, clear of the sheet). Beside a column of tabs there is no sheet: the page is a
+card of its own, as before.
+
 ## Metrics (pt)
 
 | Token | Value |
@@ -40,12 +49,14 @@ Principles:
 | `content_inset` | 8 |
 | `content_radius` | 10 |
 | `traffic_light_space` | 78 |
-| `tab_height` | 28 |
+| `tab_height` | 28 (a row of a tab column) |
+| `tab_joined` | 31: a top tab, standing on the sheet |
+| `tab_shoulder` / `tab_foot` | 10 / 8: the active top tab's upper corners, and the curve its lower corners make into the sheet |
 | `tab_radius` | 7 |
 | `tab_min_width` / `tab_max_width` | 96 / 220 |
 | `tab_gap` | 4 |
 | `icon_button` | 28 × 28, radius 6 |
-| `address_height` | 30, radius 8 |
+| `address_height` | 30, radius 15 (a capsule) |
 | `progress_height` | 2 |
 
 ## Colors (all derived from system semantic colors)
@@ -66,7 +77,7 @@ With Increase Contrast on, fills go to 16% and the border becomes 1 pt `labelCol
 ## Motion
 Only a change the user's own pointer caused moves, and only on layer properties run by Core Animation (nothing
 repeats, nothing per frame on our side). Everything else snaps, agents' changes and page updates included.
-- Tab fill (hover, selection by click): 0.12 s ease-out from the current color. It counts as the pointer's when it
+- Tab fill (hover, selection by click): 0.12 s from the current color (a top tab's shape, a column row's layer). It counts as the pointer's when it
   comes within 0.15 s of its event.
 - Nothing moves with Reduce Motion or in background mode. Test hooks count the fades started: IT-304 checks that
   agent tab changes start none.

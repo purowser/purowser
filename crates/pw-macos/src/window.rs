@@ -327,6 +327,8 @@ pub struct BrowserWindow {
     find_tab: Option<TabId>,
     /// Behind the toolbar when it sits in the title band (side tabs): drags the window, a double click zooms it.
     band: Retained<PwView>,
+    /// The sheet behind the toolbar and the page with tabs on top: the surface the active tab runs into.
+    sheet: Retained<PwView>,
     /// Side tabs (the View menu's tab layout), else tabs on top.
     side: Option<TabSide>,
     /// The side tabs' column is collapsed to icons.
@@ -610,6 +612,11 @@ impl BrowserWindow {
             band.setHidden(side.is_none());
             strip.set_vertical(side.is_some(), rail);
 
+            let sheet = PwView::new(mtm);
+            sheet.set_passthrough(true);
+            sheet.on_layer(|_, l| {
+                ui::style_layer(l, Some(&colors::sheet()), None, metrics::CONTENT_RADIUS)
+            });
             let root = PwView::new(mtm);
             root.setAutoresizingMask(
                 NSAutoresizingMaskOptions::ViewWidthSizable
@@ -617,6 +624,7 @@ impl BrowserWindow {
             );
             for v in [
                 &*band as &NSView,
+                &sheet,
                 &strip.view,
                 &address.container,
                 &back,
@@ -692,6 +700,7 @@ impl BrowserWindow {
                 shown_bookmarks: None,
                 shown_icons: 0,
                 band,
+                sheet,
                 side,
                 rail,
                 download_badge: None,
@@ -6645,16 +6654,26 @@ impl BrowserWindow {
             metrics::TRAFFIC_LIGHTS
         });
 
+        // The sheet: from under the tabs to the window's lower inset, behind the toolbar and the page.
+        self.sheet.setHidden(false);
+        self.sheet.setFrame(ui::rect(
+            metrics::CONTENT_INSET,
+            metrics::TAB_ROW,
+            w - 2.0 * metrics::CONTENT_INSET,
+            h - metrics::TAB_ROW - metrics::CONTENT_INSET,
+        ));
+        ui::round_corners(&self.content, true);
+
         let ty = metrics::TAB_ROW;
         let bh = metrics::ICON_BUTTON;
         let by = ty + (metrics::TOOLBAR - bh) / 2.0;
-        let mut x = metrics::CONTENT_INSET + 2.0;
+        let mut x = metrics::CONTENT_INSET + 4.0;
         for b in [&self.back, &self.forward, &self.reload] {
             b.setFrame(ui::rect(x, by, bh, bh));
             x += bh + 2.0;
         }
         let ay = ty + (metrics::TOOLBAR - metrics::ADDRESS_HEIGHT) / 2.0;
-        let star_x = w - metrics::CONTENT_INSET - bh;
+        let star_x = w - metrics::CONTENT_INSET - bh - 4.0;
         let star_x = if self.downloads.isHidden() {
             star_x
         } else {
@@ -6821,6 +6840,9 @@ impl BrowserWindow {
             TabSide::Right => (w - column, 0.0),
         };
         let area_w = w - column;
+        // No sheet beside a column of tabs: the page is a card of its own.
+        self.sheet.setHidden(true);
+        ui::round_corners(&self.content, false);
         self.strip.view.setFrame(ui::rect(column_x, 0.0, column, h));
         self.strip.set_leading(metrics::TRAFFIC_LIGHTS);
 
@@ -7428,13 +7450,15 @@ fn build_content(
 
     let border = PwView::new(mtm);
     border.set_passthrough(true);
-    border.on_layer(|_, l| {
+    border.on_layer(|v, l| {
         ui::style_layer(
             l,
             None,
             Some((&colors::border(), 1.0)),
             metrics::CONTENT_RADIUS,
-        )
+        );
+        // With tabs on top the page is the sheet's lower part: square at the top.
+        ui::round_corners(v, side_of(crate::app::tab_layout().0).is_none());
     });
 
     let progress_value = Rc::new(Cell::new(0.0));

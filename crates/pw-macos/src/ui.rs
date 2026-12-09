@@ -23,6 +23,11 @@ pub mod metrics {
     pub const CONTENT_RADIUS: f64 = 10.0;
     pub const TRAFFIC_LIGHTS: f64 = 78.0;
     pub const TAB_HEIGHT: f64 = 28.0;
+    /// A tab in the top row: it stands on the sheet (the toolbar and the page), so the active one can run into it.
+    pub const TAB_JOINED: f64 = 31.0;
+    /// The active top tab's upper corners, and the curve its lower corners make into the sheet.
+    pub const TAB_SHOULDER: f64 = 10.0;
+    pub const TAB_FOOT: f64 = 8.0;
     pub const TAB_RADIUS: f64 = 7.0;
     pub const TAB_MIN: f64 = 96.0;
     pub const TAB_MAX: f64 = 220.0;
@@ -31,7 +36,8 @@ pub mod metrics {
     pub const TAB_GAP: f64 = 4.0;
     pub const ICON_BUTTON: f64 = 28.0;
     pub const ADDRESS_HEIGHT: f64 = 30.0;
-    pub const ADDRESS_RADIUS: f64 = 8.0;
+    /// Half the height: a capsule.
+    pub const ADDRESS_RADIUS: f64 = 15.0;
     pub const PROGRESS: f64 = 2.0;
     pub const BOOKMARKS_BAR: f64 = 28.0;
 }
@@ -70,6 +76,25 @@ pub mod colors {
 
     pub fn agent() -> Retained<NSColor> {
         NSColor::systemPurpleColor()
+    }
+
+    /// The sheet: the one surface the active tab, the toolbar and the page share. White in light, the window's own
+    /// background in dark (lighter than the strip behind it either way).
+    /// Call while drawing or styling a layer: it follows the appearance being drawn in.
+    pub fn sheet() -> Retained<NSColor> {
+        use objc2_app_kit::{NSAppearance, NSAppearanceNameAqua, NSAppearanceNameDarkAqua};
+        let (light, dark) = unsafe { (NSAppearanceNameAqua, NSAppearanceNameDarkAqua) };
+        let names = objc2_foundation::NSArray::from_slice(&[light, dark]);
+        let dark = NSAppearance::currentDrawingAppearance()
+            .bestMatchFromAppearancesWithNames(&names)
+            .is_some_and(|n| n.isEqualToString(dark));
+        if dark {
+            // Lighter than the strip behind it, as a raised surface reads in dark (the system's window
+            // background is darker than the strip's material there).
+            NSColor::colorWithWhite_alpha(0.215, 1.0)
+        } else {
+            NSColor::controlBackgroundColor()
+        }
     }
 
     /// An agent that needs the user: the attention dot.
@@ -399,6 +424,53 @@ pub fn fade_background(layer: &AnyObject, seconds: f64) {
         let _: () = msg_send![layer, addAnimation: &*fade, forKey: &*NSString::from_str("fill")];
     }
     FADES.with(|f| f.set(f.get() + 1));
+}
+
+/// A shape layer under everything else `host` (a view's layer) draws. `None` if Core Animation's class is missing.
+pub fn shape_sublayer(host: &AnyObject) -> Option<Retained<AnyObject>> {
+    let class = objc2::runtime::AnyClass::get(c"CAShapeLayer")?;
+    unsafe {
+        let shape: Retained<AnyObject> = msg_send![class, layer];
+        let _: () = msg_send![host, insertSublayer: &*shape, atIndex: 0u32];
+        Some(shape)
+    }
+}
+
+/// Gives a shape layer its outline and fill. `fade`: the fill changes over that many seconds from what it shows now
+/// (Core Animation runs it; nothing per frame here); `None` snaps. The outline always snaps.
+pub fn set_shape(shape: &AnyObject, path: &NSBezierPath, fill: &NSColor, fade: Option<f64>) {
+    use std::ffi::c_void;
+    let Some(transaction) = objc2::runtime::AnyClass::get(c"CATransaction") else {
+        return;
+    };
+    unsafe {
+        let _: () = msg_send![transaction, begin];
+        let _: () = msg_send![transaction, setDisableActions: fade.is_none()];
+        if let Some(seconds) = fade {
+            let _: () = msg_send![transaction, setAnimationDuration: seconds];
+            FADES.with(|f| f.set(f.get() + 1));
+        }
+        // Untyped sends: a `CGPathRef` isn't an Objective-C object, and typed sends check the encoding.
+        let get: unsafe extern "C" fn(*const c_void, Sel) -> *const c_void =
+            std::mem::transmute(objc2::ffi::objc_msgSend as *const ());
+        let set: unsafe extern "C" fn(*const c_void, Sel, *const c_void) =
+            std::mem::transmute(objc2::ffi::objc_msgSend as *const ());
+        let cg_path = get(std::ptr::from_ref(path).cast(), sel!(CGPath)); // NSBezierPath.CGPath: macOS 14
+        set(std::ptr::from_ref(shape).cast(), sel!(setPath:), cg_path);
+        let color = fill.CGColor();
+        let _: () = msg_send![shape, setFillColor: &*color];
+        let _: () = msg_send![transaction, commit];
+    }
+}
+
+/// Which of a view's corners its layer rounds: all four, or the lower two only (`lower_only`; y runs down in our
+/// views, so those are Core Animation's max-y corners).
+pub fn round_corners(view: &NSView, lower_only: bool) {
+    let layer: Option<Retained<AnyObject>> = unsafe { msg_send![view, layer] };
+    if let Some(layer) = layer {
+        let mask: usize = if lower_only { 4 | 8 } else { 15 };
+        let _: () = unsafe { msg_send![&*layer, setMaskedCorners: mask] };
+    }
 }
 
 /// Whether the view shows in a dark appearance.
