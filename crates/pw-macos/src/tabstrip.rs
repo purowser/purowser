@@ -183,8 +183,8 @@ impl TabStrip {
                 s.layout();
             }
         });
-        // Keyboard: the strip is focusable (Tab key loop); ←/→ switch tabs (↑/↓ in a column), a focus ring shows it
-        // has focus.
+        // Keyboard: the strip is focusable (Tab key loop); ←/→ switch tabs (↑/↓ in a column). It draws no ring of its
+        // own around the strip: the active tab shows where the keys go.
         let h = strip.handler.clone();
         let weak = Rc::downgrade(&strip);
         strip.view.on_keys(move |_, code| {
@@ -210,30 +210,6 @@ impl TabStrip {
             s.wheeled.set(true);
             s.layout();
             true
-        });
-        let weak = Rc::downgrade(&strip);
-        strip.view.on_paint(move |v, _| {
-            if let Some(s) = weak.upgrade()
-                && s.view.has_focus()
-            {
-                let b = v.bounds();
-                let r = if s.vertical.get() {
-                    ui::rect(
-                        metrics::CONTENT_INSET - 3.0,
-                        metrics::TAB_ROW - 3.0,
-                        b.size.width - 2.0 * metrics::CONTENT_INSET + 6.0,
-                        b.size.height - metrics::TAB_ROW - metrics::CONTENT_INSET + 6.0,
-                    )
-                } else {
-                    ui::rect(
-                        s.leading.get() - 3.0,
-                        3.0,
-                        b.size.width - s.leading.get(),
-                        b.size.height - 6.0,
-                    )
-                };
-                ui::stroke_rounded(r, metrics::TAB_RADIUS + 2.0, 2.0, &colors::focus_ring());
-            }
         });
         let h = strip.handler.clone();
         strip.view.on_mouse(move |_, m| {
