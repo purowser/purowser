@@ -6773,7 +6773,10 @@ impl BrowserWindow {
     /// Opens the toolbar's menu under its button.
     fn show_toolbar_menu(&mut self) {
         let menu = crate::menu::toolbar_menu(self.mtm);
-        let at = objc2_foundation::NSPoint::new(0.0, self.menu_button.bounds().size.height + 4.0);
+        // Its right edge under the button's: the menu opens inward, over the window, not past its edge.
+        let b = self.menu_button.bounds();
+        let at =
+            objc2_foundation::NSPoint::new(b.size.width - menu.size().width, b.size.height + 4.0);
         menu.popUpMenuPositioningItem_atLocation_inView(None, at, Some(&self.menu_button));
     }
 
