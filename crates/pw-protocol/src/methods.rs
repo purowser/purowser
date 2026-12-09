@@ -1524,6 +1524,11 @@ pub struct ActionResult {
     /// The ref a `point` / `selector` target resolved to.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resolved: Option<NodeRef>,
+    /// The page was as asked already (`act.select` of the option its list shows): nothing was sent to it, so it
+    /// heard no input and no change, as when a person chooses the item a menu already shows. A page that acts on
+    /// the choice only hears one that changes: pick another option first, then this one.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub already: bool,
     pub effects: Effects,
     /// Notes the engine applied (pacing waits, `wait_for`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

@@ -868,16 +868,25 @@ fn serve(stream: TcpStream, log: &Mutex<Vec<String>>, net: &Mutex<Vec<String>>) 
             )
         }
         // A pick that reloads the page (a year drop-down that navigates), next to one that doesn't.
+        // A year list whose pick loads the page again, and a kind list that says each `change` it hears (how many,
+        // and whether a hand made it). `/reload-pick/twins`: a second list with the kind list's name.
         p if p.starts_with("/reload-pick") => (
             200,
             page(
                 "Pick",
-                r#"<label>Year <select id=year onchange="location.search = '?year=' + this.value + '&kind=' + document.getElementById('kind').value">
+                &format!(
+                    r#"<label>Year <select id=year onchange="location.search = '?year=' + this.value + '&kind=' + document.getElementById('kind').value">
                      <option>2026</option><option>2027</option></select></label>
-                   <label>Kind <select id=kind onchange="document.getElementById('out').textContent = 'year ' + new URLSearchParams(location.search).get('year') + ' kind ' + this.value">
-                     <option>Public</option><option>All</option></select></label>
+                   <label>Kind <select id=kind onchange="this.dataset.n = (+this.dataset.n || 0) + 1; document.getElementById('out').textContent = 'year ' + new URLSearchParams(location.search).get('year') + ' kind ' + this.value + ', changes ' + this.dataset.n + ', by hand ' + event.isTrusted">
+                     <option>Public</option><option>All</option></select></label>{twin}
                    <p id=out>idle</p>
                    <script>const q = new URLSearchParams(location.search); if (q.get('year')) document.getElementById('year').value = q.get('year');</script>"#,
+                    twin = if p.contains("twins") {
+                        "<label>Kind <select id=kind2><option>Public</option><option>All</option></select></label>"
+                    } else {
+                        ""
+                    }
+                ),
             ),
         ),
         "/copies" => (

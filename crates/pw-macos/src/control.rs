@@ -3506,7 +3506,7 @@ fn is_document_went(e: &RpcError) -> bool {
 }
 
 /// Helper questions that only read the page: asked again of a new document that came while they were asked.
-const READ_ONLY_OPS: [&str; 33] = [
+const READ_ONLY_OPS: [&str; 34] = [
     "locate",
     "locateMarked",
     "selectedIs",
@@ -3528,6 +3528,7 @@ const READ_ONLY_OPS: [&str; 33] = [
     "frameHost",
     "frameSelf",
     "selectPlan",
+    "selectShown",
     "readiness",
     "quietness",
     "activitySince",
@@ -6723,6 +6724,9 @@ thread_local! {
 struct Filled {
     #[serde(rename = "ref")]
     node: u32,
+    /// The list showed the option already: nothing was set, and the page heard nothing.
+    #[serde(default)]
+    already: bool,
 }
 
 /// What we compare before and after an action to report its effects.
@@ -7343,6 +7347,7 @@ fn action(
     let mark_in_act = MARK_IN_ACT.with(|m| m.replace(false));
     ACT_MARK.with(|m| m.set(None));
     ACT_TRUSTED.with(|t| t.set(None));
+    ACT_ALREADY.with(|a| a.set(false));
     ACT_DESC.with(|d| *d.borrow_mut() = None);
     not_taken_over(agent, page)?;
     check_state(agent, page, expect)?;
@@ -7367,6 +7372,11 @@ fn action(
     if b.mark_in_act {
         b.mark = ACT_MARK.with(|m| m.take()).unwrap_or_default();
     }
+    // Nothing was sent to the page: there is no first sign of a reaction to wait for.
+    let already = ACT_ALREADY.with(|a| a.replace(false));
+    if already {
+        b.grace = FirstSign::None;
+    }
     calltrace::mark("act");
     let settled = acted.and_then(|node| {
         record_notes(agent, page, &applied);
@@ -7386,6 +7396,7 @@ fn action(
         settled_ms,
         trusted: ACT_TRUSTED.with(std::cell::Cell::take).unwrap_or(trusted),
         resolved: node.filter(|n| *n != 0).map(pw_protocol::types::NodeRef),
+        already,
         effects,
         applied_notes: applied,
     })
@@ -10350,6 +10361,9 @@ thread_local! {
     /// Set by an action whose input turned out trusted or not, where that isn't known before it acts (a hover whose
     /// pointer arrived, a scroll the wheel took all the way): what its result says, instead of the action's default.
     static ACT_TRUSTED: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+    /// Set by an action that found the page as asked and sent it nothing: its result says so, and there is no
+    /// reaction to wait for.
+    static ACT_ALREADY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 thread_local! {
@@ -11560,6 +11574,14 @@ fn act_select(agent: &AgentId, p: m::ActSelectParams) -> Rpc<m::ActionResult> {
             // next way picked again (the page saw its list chosen from two or three times), or the action failed
             // with a stale ref, the page already where the pick had taken it. Only once a way has sent its pick
             // (`sent`): a page that goes elsewhere by itself while nothing was picked took no pick.
+            // The option the list shows already: a person choosing it again changes nothing and the page hears
+            // nothing. So nothing is sent, by any way (set by script it would hear a `change` no hand can make).
+            let shown: Filled = helper(agent, &p.page, "selectShown", arg.clone())?;
+            if shown.already {
+                ACT_ALREADY.with(|a| a.set(true));
+                ACT_TRUSTED.with(|t| t.set(Some(true)));
+                return Ok(Some(shown.node));
+            }
             let from = Departure::of(agent, &p.page);
             let sent = std::cell::Cell::new(false);
             let known = match &p.target {
@@ -12053,6 +12075,7 @@ fn act_fill_form(agent: &AgentId, p: m::ActFillFormParams) -> Rpc<m::ActionResul
         settled_ms,
         trusted: true,
         resolved: None,
+        already: false,
         effects,
         applied_notes: applied,
     })
@@ -12478,6 +12501,7 @@ fn finish_keyboard(
         settled_ms,
         trusted: true,
         resolved,
+        already: false,
         effects,
         applied_notes: Vec::new(),
     })

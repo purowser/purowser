@@ -154,17 +154,47 @@
       throw e;
     }
   };
-  // An action on a node from find() whose page changed since (a pick that reloaded it): the same role and name on
-  // the page as it is now, once. A ref number or a selector is taken as given.
+  // An action on an element from before the page changed (a pick that loaded another page): the same role and name
+  // on the page as it is now, once, and the log says so. A node from find() is found as find() finds it. A bare ref
+  // is known by what it was when the script first acted on that page by ref, and is taken only when exactly one
+  // element there now has that role and name (the script never named it): none or several fail as before. A selector
+  // is taken as given.
+  const known = new Map(); // page id → ref → what it was
+  const bareRef = t => {
+    if (t && typeof t === 'object' && t.role) return undefined;
+    try { return target(t).ref; } catch (_) { return undefined; }
+  };
   for (const name of ['click', 'dblclick', 'hover', 'focus', 'fill', 'type', 'select', 'check', 'scroll']) {
     const act = Page.prototype[name];
     Page.prototype[name] = async function (t, ...rest) {
+      const ref = bareRef(t);
+      if (ref !== undefined && !known.has(this.id)) {
+        // Before anything this script does can take the page elsewhere.
+        let nodes = [];
+        try { nodes = (await this.view({ budget_bytes: 0 })).nodes; } catch (_) { /* the action says what is wrong */ }
+        known.set(this.id, new Map(nodes.map(n => [Number(n.ref), { role: n.role, name: n.name }])));
+      }
       try {
-        return await act.call(this, t, ...rest);
+        const done = await act.call(this, t, ...rest);
+        if (done && done.already) {
+          rawLog(`${name}: the list shows that option already, so nothing was picked and the page heard no change ` +
+            `(if the page should act on it, pick another option first, then this one)`);
+        }
+        return done;
       } catch (e) {
-        if (!(e instanceof PurowserError) || e.kind !== 'ref_stale' || !t || typeof t !== 'object' || !t.role) throw e;
-        const fresh = pick((await this.view({ budget_bytes: 0 })).nodes, t.role, t.name, false);
+        if (!(e instanceof PurowserError) || e.kind !== 'ref_stale') throw e;
+        let fresh;
+        if (t && typeof t === 'object' && t.role) {
+          fresh = pick((await this.view({ budget_bytes: 0 })).nodes, t.role, t.name, false);
+        } else {
+          const was = ref !== undefined && known.get(this.id).get(ref);
+          if (!was) throw e;
+          const same = (await this.view({ budget_bytes: 0 })).nodes.filter(n => n.role === was.role && n.name === was.name);
+          if (same.length === 1) fresh = same[0];
+        }
         if (!fresh) throw e;
+        rawLog(`${name}: the page changed since ${ref === undefined ? 'that element was found' : `ref ${ref} was seen`}; ` +
+          `acted on the ${fresh.role} ${JSON.stringify(fresh.name)} there now [${fresh.ref}]`);
         return act.call(this, fresh, ...rest);
       }
     };

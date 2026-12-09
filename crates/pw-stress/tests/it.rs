@@ -25572,6 +25572,161 @@ fn it418_a_pick_answers_with_the_page_it_led_to() {
     app.quit();
 }
 
+/// IT-420: the option a list shows already, asked for again, picks nothing: the page hears no `input` or `change`
+/// (set by script it heard a `change` no hand can make, and a page that acts on it went off on one), the result
+/// says `already`, and the tool's answer says what a person would do. Through a form too. Another option is picked
+/// as before, by hand.
+#[test]
+#[ignore]
+fn it420_the_option_a_list_shows_picks_nothing() {
+    use serde_json::json;
+    use std::io::{BufRead, BufReader, Write};
+    let fx = Fixtures::start();
+    let mut app = App::launch(&["--control", &fx.url("/page?title=Human")]);
+    app.wait(None, "finished", 0);
+    let mut a = Agent::connect(app.profile());
+    a.ok("hello", json!({"protocol": "0.1"}));
+    let k = a.ok("page.open", json!({"url": fx.url("/reload-pick")}))["page"].clone();
+    let out = |a: &mut Agent| -> String {
+        a.ok("tree.read", json!({"page": k}))["text"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    let shown = a.ok(
+        "act.select",
+        json!({"page": k, "target": {"selector": "#kind"}, "label": "Public"}),
+    );
+    assert_eq!(shown["already"], true, "{shown}");
+    assert_eq!(shown["trusted"], true, "nothing reached the page: {shown}");
+    assert!(shown["effects"]["nav"].is_null(), "{shown}");
+    assert!(
+        out(&mut a).contains("idle"),
+        "the page heard nothing: {}",
+        out(&mut a)
+    );
+    // Another option: picked as a hand picks it, heard once.
+    let other = a.ok(
+        "act.select",
+        json!({"page": k, "target": {"selector": "#kind"}, "label": "All"}),
+    );
+    assert!(other.get("already").is_none(), "{other}");
+    let heard = out(&mut a);
+    assert!(
+        heard.contains("kind All, changes 1, by hand true"),
+        "{heard}"
+    );
+    // Shown now: asked for again it is left alone, as a single pick and as a form's field.
+    let again = a.ok(
+        "act.select",
+        json!({"page": k, "target": {"selector": "#kind"}, "label": "All"}),
+    );
+    assert_eq!(again["already"], true, "{again}");
+    a.ok(
+        "act.fill_form",
+        json!({"page": k, "fields": [{"target": {"selector": "#kind"}, "label": "All"}]}),
+    );
+    let heard = out(&mut a);
+    assert!(heard.contains("changes 1,"), "no second change: {heard}");
+
+    // The tool says it, with what a person would do next.
+    let socket = pw_mcp::client::socket_from_profile(app.profile()).unwrap();
+    let (in_rx, mut in_tx) = std::io::pipe().unwrap();
+    let (out_rx, out_tx) = std::io::pipe().unwrap();
+    std::thread::spawn(move || {
+        let client = pw_mcp::client::Client::new(socket, "it420");
+        pw_mcp::server::serve(BufReader::new(in_rx), out_tx, client).unwrap();
+    });
+    let mut lines = BufReader::new(out_rx);
+    let mut id = 0;
+    let mut tool = |name: &str, arguments: Value| -> String {
+        id += 1;
+        let msg = json!({"jsonrpc": "2.0", "id": id, "method": "tools/call", "params": {"name": name, "arguments": arguments}});
+        writeln!(in_tx, "{msg}").unwrap();
+        let mut line = String::new();
+        lines.read_line(&mut line).unwrap();
+        let v: Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(v["result"]["isError"], false, "{name}: {v}");
+        v["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    let opened = tool("open_page", json!({"url": fx.url("/reload-pick")}));
+    let page = opened.split_whitespace().nth(1).unwrap().to_string();
+    let said = tool(
+        "select",
+        json!({"page": page, "selector": "#kind", "label": "Public"}),
+    );
+    assert!(said.starts_with("already selected"), "{said}");
+    assert!(said.contains("another option first"), "{said}");
+    let read = tool("read", json!({"page": page}));
+    assert!(read.contains("idle"), "{read}");
+    app.quit();
+}
+
+/// IT-421: in a script, a ref from before a pick loaded another page is found again on the page as it is now, by
+/// what it was (its role and name), when exactly one element there has them; the log says so. With two such
+/// elements nothing is guessed: `ref_stale`, as before. A script written from the refs of a view (two picks in a
+/// row, the first loading the page again) failed its first run nearly every time.
+#[test]
+#[ignore]
+fn it421_a_script_finds_a_ref_again_after_the_page_changed() {
+    use serde_json::json;
+    let fx = Fixtures::start();
+    let mut app = App::launch(&["--control", &fx.url("/page?title=Human")]);
+    app.wait(None, "finished", 0);
+    let mut a = Agent::connect(app.profile());
+    a.ok("hello", json!({"protocol": "0.1"}));
+    let source = "const p = browser.page(args.page); await p.select(args.year, '2027'); \
+        await p.select(String(args.kind), 'All'); result(await p.read());";
+    let refs = |a: &mut Agent, k: &Value| -> (u64, u64) {
+        let view = a.ok("tree.view", json!({"page": k, "budget_bytes": 0}));
+        let of = |name: &str| {
+            view["nodes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|n| n["role"] == "combobox" && n["name"] == name)
+                .unwrap_or_else(|| panic!("no {name} in {view}"))["ref"]
+                .as_u64()
+                .unwrap()
+        };
+        (of("Year"), of("Kind"))
+    };
+    let k = a.ok("page.open", json!({"url": fx.url("/reload-pick")}))["page"].clone();
+    let (year, kind) = refs(&mut a, &k);
+    let r = a.ok(
+        "script.run",
+        json!({"source": source, "args": {"page": k, "year": year, "kind": kind}}),
+    );
+    assert!(
+        r["result"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("year 2027 kind All"),
+        "{r}"
+    );
+    let logs = r["logs"].to_string();
+    assert!(
+        logs.contains(&format!("ref {kind} was seen")) && logs.contains("combobox \\\"Kind\\\""),
+        "{logs}"
+    );
+    // Two lists with that name: nothing is guessed.
+    let t = a.ok("page.open", json!({"url": fx.url("/reload-pick/twins")}))["page"].clone();
+    let (year, kind) = refs(&mut a, &t);
+    let e = a
+        .call(
+            "script.run",
+            json!({"source": source, "args": {"page": t, "year": year, "kind": kind}}),
+        )
+        .unwrap_err();
+    assert_eq!(e, "script_failed");
+    let said = a.last_error.to_string();
+    assert!(said.contains("before it changed"), "{said}");
+    app.quit();
+}
+
 /// IT-417: an action that leads to another address answers once the page there is ready, as a navigation does.
 /// - An app changes its route: the new view's heading and a spinner at once, its table 1.2 s later, with nothing in
 ///   flight and nothing changing in between. The click's answer waits for the table.

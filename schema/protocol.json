@@ -691,6 +691,10 @@
         "action": {
           "$ref": "#/$defs/ActionId"
         },
+        "already": {
+          "description": "The page was as asked already (`act.select` of the option its list shows): nothing was sent to it, so it\nheard no input and no change, as when a person chooses the item a menu already shows. A page that acts on\nthe choice only hears one that changes: pick another option first, then this one.",
+          "type": "boolean"
+        },
         "applied_notes": {
           "description": "Notes the engine applied (pacing waits, `wait_for`).",
           "items": {

@@ -114,6 +114,8 @@ class Action:
     settled_ms: int
     resolved: Optional[int]
     effects: dict
+    # The page was as asked already (the option a list shows, picked again): nothing was sent to it.
+    already: bool = False
 
     @property
     def navigated_to(self) -> Optional[str]:
@@ -150,6 +152,7 @@ def _action(result: dict) -> Action:
         settled_ms=result["settled_ms"],
         resolved=result.get("resolved"),
         effects=result.get("effects", {}),
+        already=result.get("already", False),
     )
 
 

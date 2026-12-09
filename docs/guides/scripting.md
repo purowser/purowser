@@ -47,6 +47,19 @@ Top-level `await` works. The script sees only these names besides the JavaScript
 
 Errors from the browser are `PurowserError` with `kind` (`ref_not_found`, `not_actionable`, `timeout`, …) and `data`.
 
+### Elements from before the page changed
+A pick or a click can load another page, and what the script found before it is then of the old one (`ref_stale`).
+Within a script such an element is looked for again on the page as it is now, once, and a `log` line says so:
+- a node from `find()` as `find()` finds it (its role and name);
+- a ref number by what it was when the script first acted on that page by ref, and only when exactly one element
+  there now has that role and name. None or several: the action fails with `ref_stale` as before.
+
+A selector is used as given. Outside scripts nothing is looked for again: each call answers with the page as it is.
+
+### The option a list already shows
+`page.select` of the option its list shows picks nothing: the result has `already: true`, the page hears no
+`input` or `change` (a person's choice of the item a menu shows changes nothing either), and a `log` line says so.
+
 ## Limits
 | Parameter | Default | Exceeded |
 |---|---|---|

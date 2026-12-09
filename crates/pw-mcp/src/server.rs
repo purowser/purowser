@@ -664,7 +664,8 @@ struct ScriptArgs {
     /// name, else containing it; throws with the names there are), `page.findAll(role, name?)`,
     /// `page.exists(role, name)`. Acting (a node, a ref like `114` or a CSS selector): `click`, `dblclick`, `type(t,
     /// text, {submit: true})`, `fill(t, value)`, `select(t, label)`, `check(t, bool)`, `press(key)`, `hover`,
-    /// `scroll(t?)`, `navigate(url)`, `back()`. Reading: `page.read()` (text), `page.read({find: words})`, `page.view({find})`,
+    /// `scroll(t?)`, `navigate(url)`, `back()`. After a pick or click loads another page, an element from before
+    /// is found again by its role and name if exactly one has them. Reading: `page.read()` (text), `page.read({find: words})`, `page.view({find})`,
     /// `page.extract("tables")`, `page.waitFor(text)`, `page.waitForSelector(css)`. A button that sends, posts,
     /// buys or deletes throws `e.kind == "needs_confirmation"`: check `e.data.preview`, then `click(t, {confirm:
     /// e.data.confirm})`. Errors are `PurowserError` with `kind`. Pages in parallel: `Promise.all` (they load a few at a
@@ -3052,6 +3053,19 @@ const TOOLS: &[Tool] = &[
                 label: Some(a.label),
                 meta: CallMeta::default(),
             })?;
+            // The list showed that option already: nothing was picked, and the page heard nothing (a person's
+            // choice of the item a menu shows changes nothing either). Said with what a person would do next, or
+            // the model waits for a page that isn't coming.
+            if r.already {
+                let at = r
+                    .resolved
+                    .map(|n| format!(" [{}]", n.0))
+                    .unwrap_or_default();
+                return Out::ok(format!(
+                    "already selected{at}: the list shows that option, so nothing was picked and the page heard no \
+                     change. If the page should act on it, select another option first, then this one."
+                ));
+            }
             // As any other action: what the pick made appear, or the page it led to (a year list that loads
             // another page). Its bare line left every pick to be followed by a look.
             let line = action_line("selected", &r);

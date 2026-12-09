@@ -1994,6 +1994,20 @@ if (!globalThis.__pw) {
     return { is: !f.error && f.el.selectedIndex === index };
   };
 
+  // The list shows the option already: chosen again by a person it changes nothing, and the page hears nothing.
+  // (In a list that takes several, only when it is the one option chosen: a hand's plain press leaves it alone.)
+  const shownAlready = (el, opt) =>
+    el.multiple ? el.selectedOptions.length === 1 && el.selectedOptions[0] === opt : el.options[el.selectedIndex] === opt;
+  const selectShown = ({ target, value, label }) => {
+    const f = find(target);
+    if (f.error) return f;
+    const el = f.el;
+    if (el.tagName !== 'SELECT') return { ref: refOf(el), already: false };
+    const opt = [...el.options].find((o) =>
+      value !== undefined && value !== null ? o.value === value : clean(o.textContent) === clean(label));
+    return { ref: refOf(el), already: !!opt && shownAlready(el, opt) };
+  };
+
   const select = ({ target, value, label }) => {
     const f = find(target);
     if (f.error) return f;
@@ -2008,6 +2022,7 @@ if (!globalThis.__pw) {
       return { error: 'not_actionable', reason: `no such option; the options are ${shown}` };
     }
     if (opt.disabled) return { error: 'not_actionable', reason: 'option disabled' };
+    if (shownAlready(el, opt)) return { ref: refOf(el), already: true };
     el.value = opt.value;
     el.dispatchEvent(new Event('input', { bubbles: true }));
     el.dispatchEvent(new Event('change', { bubbles: true }));
@@ -2700,5 +2715,5 @@ if (!globalThis.__pw) {
 
   // How many of the elements it gave refs to this document still keeps an entry for.
   const refsKept = () => ({ kept: els.size });
-  globalThis.__pw = { refsKept, frameBox, frameHost, frameSelf, pointerSeen, refsFrom, contentSince, uploadPlan, setFiles, heldFiles, extract, noteTarget, noteRefs, drag, hasText, activityMark, activitySince, quietness, describe, sendsVia, stepFacts, exists, markdown, links, keyCounts, view, locate, locateMarked, focusPopsUp, hover, pointerOver, under, dragPlan, dragTold, gapless, wheelPlan, wheelLeft, wheelFinish, selectPlan, listPick, selectedIs, fill, read, state, focused, keysMayOverlap, selectContents, scroll, scrollMark, focus, checkedOf, select, imageOf, fileOf, pasteFile, readiness, challenge, record };
+  globalThis.__pw = { refsKept, frameBox, frameHost, frameSelf, pointerSeen, refsFrom, contentSince, uploadPlan, setFiles, heldFiles, extract, noteTarget, noteRefs, drag, hasText, activityMark, activitySince, quietness, describe, sendsVia, stepFacts, exists, markdown, links, keyCounts, view, locate, locateMarked, focusPopsUp, hover, pointerOver, under, dragPlan, dragTold, gapless, wheelPlan, wheelLeft, wheelFinish, selectPlan, selectShown, listPick, selectedIs, fill, read, state, focused, keysMayOverlap, selectContents, scroll, scrollMark, focus, checkedOf, select, imageOf, fileOf, pasteFile, readiness, challenge, record };
 }
