@@ -25572,6 +25572,115 @@ fn it418_a_pick_answers_with_the_page_it_led_to() {
     app.quit();
 }
 
+/// IT-422: the address suggestions have one selection. The arrows move it and the field shows the chosen row's
+/// address; Escape puts back what was typed and closes the list. The pointer over a row selects it without touching
+/// the field, gives it up on leaving, and the arrows go on from where the pointer was. A press on a row opens it.
+#[test]
+#[ignore]
+fn it422_address_suggestions_have_one_selection() {
+    let fx = Fixtures::start();
+    let mut app = launch_with_page(&fx, "Alpha");
+    for t in ["Beta", "Gamma"] {
+        let s = app.seq();
+        app.call(Command::Navigate {
+            text: fx.url(&format!("/page?title={t}")),
+        });
+        app.wait(None, "finished", s);
+    }
+    let key = |app: &mut App, key: &str, code: u16| {
+        app.call(Command::Key {
+            key: key.into(),
+            modifiers: String::new(),
+            key_code: Some(code),
+        });
+    };
+    app.call(Command::TypeAddress {
+        text: "127.0.0.1".into(),
+    });
+    let s = app.until("suggestions", |s| {
+        s["windows"][0]["suggestions"]
+            .as_array()
+            .is_some_and(|a| a.len() >= 3)
+    });
+    let urls: Vec<String> = s["windows"][0]["suggestions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|u| u.as_str().unwrap().to_string())
+        .collect();
+    assert!(s["windows"][0]["suggestion_selected"].is_null(), "{s}");
+
+    // ↓ twice: the second row is selected and the field shows its address.
+    key(&mut app, "\u{F701}", 125);
+    key(&mut app, "\u{F701}", 125);
+    let s = app.until("the second row", |s| {
+        s["windows"][0]["suggestion_selected"]["row"] == 1
+    });
+    assert_eq!(s["windows"][0]["address"], urls[1].as_str(), "{s}");
+    assert_eq!(s["windows"][0]["suggestion_selected"]["pointer"], false);
+    // Escape: what was typed is back, the list is gone, the field is still being edited.
+    key(&mut app, "\u{1b}", 53);
+    let s = app.until("the list closed", |s| {
+        s["windows"][0]["suggestions"]
+            .as_array()
+            .is_some_and(|a| a.is_empty())
+    });
+    assert_eq!(s["windows"][0]["address"], "127.0.0.1", "{s}");
+    assert_eq!(s["windows"][0]["address_editing"], true, "{s}");
+
+    // The pointer over the third row selects it; the field keeps the typed text.
+    app.call(Command::TypeAddress {
+        text: "127.0.0.1".into(),
+    });
+    app.until("suggestions again", |s| {
+        s["windows"][0]["suggestions"]
+            .as_array()
+            .is_some_and(|a| a.len() >= 3)
+    });
+    app.call(Command::PointAtSuggestion {
+        row: Some(2),
+        press: false,
+    });
+    let s = app.state();
+    assert_eq!(s["windows"][0]["suggestion_selected"]["row"], 2, "{s}");
+    assert_eq!(s["windows"][0]["suggestion_selected"]["pointer"], true);
+    assert_eq!(s["windows"][0]["address"], "127.0.0.1", "{s}");
+    // Leaving the rows gives the selection up.
+    app.call(Command::PointAtSuggestion {
+        row: None,
+        press: false,
+    });
+    let s = app.state();
+    assert!(s["windows"][0]["suggestion_selected"].is_null(), "{s}");
+    // The arrows go on from the pointer's row, and then it is theirs: the field follows.
+    app.call(Command::PointAtSuggestion {
+        row: Some(1),
+        press: false,
+    });
+    key(&mut app, "\u{F700}", 126);
+    let s = app.until("the first row", |s| {
+        s["windows"][0]["suggestion_selected"]["row"] == 0
+    });
+    assert_eq!(s["windows"][0]["suggestion_selected"]["pointer"], false);
+    assert_eq!(s["windows"][0]["address"], urls[0].as_str(), "{s}");
+    // The pointer leaving doesn't take the arrows' selection away.
+    app.call(Command::PointAtSuggestion {
+        row: None,
+        press: false,
+    });
+    assert_eq!(app.state()["windows"][0]["suggestion_selected"]["row"], 0);
+    // A press on a row opens that row.
+    let seq = app.seq();
+    app.call(Command::PointAtSuggestion {
+        row: Some(2),
+        press: true,
+    });
+    app.wait(None, "finished", seq);
+    let s = app.state();
+    assert_eq!(s["windows"][0]["tabs"][0]["url"], urls[2].as_str(), "{s}");
+    app.quit();
+}
+
 /// IT-420: the option a list shows already, asked for again, picks nothing: the page hears no `input` or `change`
 /// (set by script it heard a `change` no hand can make, and a page that acts on it went off on one), the result
 /// says `already`, and the tool's answer says what a person would do. Through a form too. Another option is picked

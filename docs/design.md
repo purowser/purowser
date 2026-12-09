@@ -206,6 +206,11 @@ A child window under the field (`windowBackgroundColor`, 1 pt `border`, `address
 the site's icon (`globe` until known), the title and the URL. Search suggestions follow in 30 pt rows with
 `magnifyingglass` and the text. The highlighted row is filled with `selectedContentBackgroundColor`.
 
+There is one selection. The arrows move it, and the field then shows the chosen row's address or words (what Return
+opens); Escape puts back what was typed and closes the list. The pointer over a row selects it without changing the
+field and gives it up on leaving; the arrows go on from the pointer's row. The selected row's words and symbol are
+drawn in `alternateSelectedControlTextColor`. A press on a row opens it.
+
 ## Downloads button
 - While the user's downloads run, a 2 pt ring in the accent color around the arrow fills with their combined
   progress, over a faint track; an arc turns (one turn a second) while a size is unknown, and stays still under

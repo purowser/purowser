@@ -1,6 +1,7 @@
 //! Address bar suggestions: a borderless child window under the address field listing history matches (site icon,
 //! title, URL) and then search suggestions (`search_suggest`: a magnifying glass and the text). It never becomes key,
-//! so the field keeps keyboard focus; ↑/↓ move the selection, Enter opens it, Esc closes.
+//! so the field keeps keyboard focus; ↑/↓ move the selection, Enter opens it, Esc closes. There is one selection:
+//! the pointer over a row takes it (and gives it up on leaving), the arrows move it on from where it is.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -40,6 +41,8 @@ pub struct SuggestPopup {
     items: RefCell<Vec<Entry>>,
     searches: RefCell<Vec<String>>,
     selected: Rc<Cell<Option<usize>>>,
+    /// The selection is the pointer's (a row it rests on), not the arrows': the field keeps what was typed.
+    hovered: Cell<bool>,
     on_pick: Rc<dyn Fn(String)>,
 }
 
@@ -77,6 +80,7 @@ impl SuggestPopup {
             items: RefCell::new(Vec::new()),
             searches: RefCell::new(Vec::new()),
             selected: Rc::new(Cell::new(None)),
+            hovered: Cell::new(false),
             on_pick: Rc::new(on_pick),
         })
     }
@@ -94,7 +98,60 @@ impl SuggestPopup {
             parent.removeChildWindow(&self.window);
         }
         self.window.orderOut(None);
-        self.selected.set(None);
+        self.select(None, false);
+    }
+
+    /// Sets the selection and shows it: the row's fill, and its words in the selection's text color.
+    fn select(&self, row: Option<usize>, by_pointer: bool) {
+        self.selected.set(row);
+        self.hovered.set(by_pointer && row.is_some());
+        for (i, r) in self.rows.borrow().iter().enumerate() {
+            let on = row == Some(i);
+            let (main, second) = if on {
+                (
+                    NSColor::alternateSelectedControlTextColor(),
+                    NSColor::alternateSelectedControlTextColor(),
+                )
+            } else {
+                (NSColor::labelColor(), NSColor::secondaryLabelColor())
+            };
+            r.title.setTextColor(Some(&main));
+            r.url.setTextColor(Some(&second));
+            // A site's own icon keeps its colors; a symbol follows the text.
+            if r.icon.contentTintColor().is_some() || r.search.get() {
+                r.icon.setContentTintColor(Some(&second));
+            }
+            r.view.setNeedsDisplay(true);
+        }
+    }
+
+    /// The pointer came over `row` (`None`: it left the rows).
+    pub fn hover(&self, row: Option<usize>) {
+        if !self.is_visible() || row.is_some_and(|r| r >= self.count()) {
+            return;
+        }
+        match row {
+            Some(_) => self.select(row, true),
+            // Leaving gives up only the pointer's own selection: one the arrows made stays.
+            None if self.hovered.get() => self.select(None, false),
+            None => {}
+        }
+    }
+
+    /// A press on `row`: opens it.
+    pub fn press(&self, row: usize) -> bool {
+        let Some(target) = self.is_visible().then(|| self.target(row)).flatten() else {
+            return false;
+        };
+        self.hide();
+        (self.on_pick)(target);
+        true
+    }
+
+    /// The selected row and whether the pointer chose it (test hooks).
+    #[cfg_attr(not(feature = "test-hooks"), allow(dead_code))]
+    pub fn selection(&self) -> Option<(usize, bool)> {
+        self.selected.get().map(|i| (i, self.hovered.get()))
     }
 
     /// What the row at `index` opens: a history entry's URL, or a search suggestion's text.
@@ -124,12 +181,12 @@ impl SuggestPopup {
         let n = items.len() + searches.len();
         *self.items.borrow_mut() = items;
         *self.searches.borrow_mut() = searches;
-        self.selected.set(None);
         if n == 0 {
             self.hide();
             return;
         }
         self.ensure_rows(mtm, n);
+        self.select(None, false);
         let mut height = PADDING;
         {
             let items = self.items.borrow();
@@ -207,16 +264,18 @@ impl SuggestPopup {
             None => n - 1,
             Some(i) => (i as isize + delta).rem_euclid(n as isize) as usize,
         };
-        self.selected.set(Some(next));
-        for row in self.rows.borrow().iter() {
-            row.view.setNeedsDisplay(true);
-        }
+        self.select(Some(next), false);
         true
     }
 
     /// What Enter opens: the highlighted history URL or search suggestion.
     pub fn selected_url(&self) -> Option<String> {
         self.target(self.selected.get()?)
+    }
+
+    /// The row the arrows chose, as the field shows it while it is chosen (not a row the pointer only rests on).
+    pub fn chosen_by_keys(&self) -> Option<String> {
+        (!self.hovered.get()).then(|| self.selected_url()).flatten()
     }
 
     fn ensure_rows(self: &Rc<Self>, mtm: MainThreadMarker, n: usize) {
@@ -255,11 +314,16 @@ impl SuggestPopup {
             });
             let weak = Rc::downgrade(self);
             view.on_mouse(move |_, m| {
-                if let (Mouse::Down { .. }, Some(popup)) = (m, weak.upgrade())
-                    && let Some(target) = popup.target(index)
-                {
-                    popup.hide();
-                    (popup.on_pick)(target);
+                let Some(popup) = weak.upgrade() else {
+                    return;
+                };
+                match m {
+                    Mouse::Down { .. } => {
+                        popup.press(index);
+                    }
+                    Mouse::Entered => popup.hover(Some(index)),
+                    Mouse::Exited if popup.selected.get() == Some(index) => popup.hover(None),
+                    _ => {}
                 }
             });
             self.list.addSubview(&view);

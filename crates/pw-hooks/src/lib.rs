@@ -150,6 +150,11 @@ pub enum Command {
     TypeAddress {
         text: String,
     },
+    /// The pointer over a row of the address suggestions (`None`: off the rows), or a press on that row.
+    PointAtSuggestion {
+        row: Option<usize>,
+        press: bool,
+    },
     /// Kills `tab`'s WebContent process (SIGKILL).
     KillWebProcess {
         tab: Option<u64>,

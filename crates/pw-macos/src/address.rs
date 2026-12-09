@@ -33,6 +33,30 @@ pub struct FieldDelegateIvars {
     /// Text shown when not editing; restored on Escape.
     shown: Rc<RefCell<String>>,
     suggestions: Rc<crate::suggest::SuggestPopup>,
+    /// What the user typed, while the field shows the row the arrows chose instead: Escape puts it back.
+    typed: RefCell<Option<String>>,
+}
+
+impl FieldDelegate {
+    /// The arrows moved the selection: the field shows the chosen row's address or words, as Return would open it.
+    fn follow_selection(&self, field: &NSTextField) {
+        let Some(chosen) = self.ivars().suggestions.chosen_by_keys() else {
+            return;
+        };
+        let mut typed = self.ivars().typed.borrow_mut();
+        if typed.is_none() {
+            *typed = Some(field.stringValue().to_string());
+        }
+        set_text(field, &chosen);
+    }
+}
+
+/// Sets what the field holds while it is being edited (its editor's text, the caret at the end).
+fn set_text(field: &NSTextField, text: &str) {
+    match field.currentEditor() {
+        Some(editor) => editor.setString(&NSString::from_str(text)),
+        None => field.setStringValue(&NSString::from_str(text)),
+    }
 }
 
 define_class!(
@@ -57,9 +81,11 @@ define_class!(
             };
             let popup = &self.ivars().suggestions;
             if command == sel!(moveDown:) && popup.move_selection(1) {
+                self.follow_selection(field);
                 return Bool::YES;
             }
             if command == sel!(moveUp:) && popup.move_selection(-1) {
+                self.follow_selection(field);
                 return Bool::YES;
             }
             if command == sel!(insertNewline:) {
@@ -68,10 +94,15 @@ define_class!(
                     .selected_url()
                     .unwrap_or_else(|| field.stringValue().to_string());
                 popup.hide();
+                self.ivars().typed.replace(None);
                 (self.ivars().handler)(AddressEvent::Submit(text));
                 return Bool::YES;
             }
             if command == sel!(cancelOperation:) && popup.is_visible() {
+                // What was typed comes back, and the list goes.
+                if let Some(typed) = self.ivars().typed.take() {
+                    set_text(field, &typed);
+                }
                 popup.hide();
                 return Bool::YES;
             }
@@ -96,6 +127,8 @@ define_class!(
             let Some(field) = n.object().and_then(|o| o.downcast::<NSTextField>().ok()) else {
                 return;
             };
+            // Typing on makes what the field shows the typed text again.
+            self.ivars().typed.replace(None);
             update_suggestions(self.mtm(), &field, &self.ivars().suggestions);
         }
 
@@ -236,6 +269,7 @@ impl AddressBar {
             editing: editing.clone(),
             shown: shown.clone(),
             suggestions: suggestions.clone(),
+            typed: RefCell::new(None),
         });
         let delegate: Retained<FieldDelegate> = unsafe { msg_send![super(delegate), init] };
         unsafe { field.setDelegate(Some(ProtocolObject::from_ref(&*delegate))) };
@@ -703,6 +737,24 @@ impl AddressBar {
             self.field.setStringValue(&NSString::from_str(text));
         }
         update_suggestions(mtm, &self.field, &self.suggestions);
+    }
+
+    /// The pointer over a row of the list, or a press on it (test hooks).
+    #[cfg_attr(not(feature = "test-hooks"), allow(dead_code))]
+    pub fn point_at_suggestion(&self, row: Option<usize>, press: bool) -> bool {
+        match (row, press) {
+            (Some(r), true) => self.suggestions.press(r),
+            _ => {
+                self.suggestions.hover(row);
+                true
+            }
+        }
+    }
+
+    /// The selected row and whether the pointer chose it (test hooks).
+    #[cfg_attr(not(feature = "test-hooks"), allow(dead_code))]
+    pub fn suggestion_selection(&self) -> Option<(usize, bool)> {
+        self.suggestions.selection()
     }
 
     #[cfg_attr(not(feature = "test-hooks"), allow(dead_code))]
