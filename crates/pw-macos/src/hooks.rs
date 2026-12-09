@@ -1116,6 +1116,12 @@ fn handle(command: Command) -> Reply {
                 Ok(Value::Null)
             }
             "state" => Ok(crate::settings_window::hook_state()),
+            other if other.starts_with("shot:") => {
+                match crate::settings_window::hook_shot(&other["shot:".len()..]) {
+                    true => Ok(Value::Null),
+                    false => Err("settings window: no picture".into()),
+                }
+            }
             other => match other.strip_prefix("pick:") {
                 Some(what) if crate::settings_window::hook_pick(what) => Ok(Value::Null),
                 _ => Err(format!("unknown settings window action: {other}")),
@@ -1131,7 +1137,7 @@ fn handle(command: Command) -> Reply {
                 match s.as_deref() {
                     None => Ok(None),
                     Some("none") => Ok(Some(None)),
-                    Some(name) => parse::<Swatch>(name)
+                    Some(name) => Swatch::named(name)
                         .map(|s| Some(Some(s)))
                         .ok_or_else(|| format!("unknown swatch: {name}")),
                 }
@@ -1596,7 +1602,7 @@ fn click_page(selector: String, modifiers: String, hover: bool) -> Reply {
 /// The theme in force and the app's appearance (`null`: the system's).
 fn theme_state(mtm: MainThreadMarker) -> Value {
     let (appearance, accent, tint) = crate::theme::current();
-    let name = |s: Option<pw_core::settings::Swatch>| s.map(|s| format!("{s:?}").to_lowercase());
+    let name = |s: Option<pw_core::settings::Swatch>| s.map(pw_core::settings::Swatch::name);
     let app = NSApplication::sharedApplication(mtm)
         .appearance()
         .map(|a| a.name().to_string());

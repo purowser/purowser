@@ -51,7 +51,40 @@ pub enum Appearance {
     Dark,
 }
 
-/// A theme color: for the accent and for the frame's tint. No purple or indigo (agents' color) and no red (failures).
+/// A color of the user's own choosing: sRGB bytes, `"#rrggbb"` in the file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Rgb(pub u8, pub u8, pub u8);
+
+impl Rgb {
+    pub fn parse(s: &str) -> Option<Self> {
+        let hex = s.strip_prefix('#')?;
+        if hex.len() != 6 || !hex.is_ascii() {
+            return None;
+        }
+        let byte = |i: usize| u8::from_str_radix(&hex[i..i + 2], 16).ok();
+        Some(Rgb(byte(0)?, byte(2)?, byte(4)?))
+    }
+
+    pub fn hex(self) -> String {
+        format!("#{:02x}{:02x}{:02x}", self.0, self.1, self.2)
+    }
+}
+
+impl Serialize for Rgb {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(&self.hex())
+    }
+}
+
+impl<'de> Deserialize<'de> for Rgb {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let s = String::deserialize(d)?;
+        Rgb::parse(&s).ok_or_else(|| serde::de::Error::custom("not #rrggbb"))
+    }
+}
+
+/// A theme color: for the accent and for the frame's tint. The fixed ones leave out purple and indigo (agents'
+/// color) and red (failures); `Custom` is whatever the user picked, theirs to choose.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Swatch {
@@ -60,6 +93,7 @@ pub enum Swatch {
     Orange,
     Pink,
     Graphite,
+    Custom(Rgb),
 }
 
 impl Swatch {
@@ -70,6 +104,22 @@ impl Swatch {
         Self::Pink,
         Self::Graphite,
     ];
+
+    /// By its name ("green") or, for a color of the user's own, its `#rrggbb`.
+    pub fn named(s: &str) -> Option<Self> {
+        match Rgb::parse(s) {
+            Some(rgb) => Some(Self::Custom(rgb)),
+            None => parse::<Swatch>(s).filter(|s| !matches!(s, Self::Custom(_))),
+        }
+    }
+
+    /// The name `named` reads back.
+    pub fn name(self) -> String {
+        match self {
+            Self::Custom(rgb) => rgb.hex(),
+            fixed => format!("{fixed:?}").to_lowercase(),
+        }
+    }
 }
 
 /// Parses a settings value by its name in the file ("dark", "green", "left").
@@ -214,6 +264,33 @@ mod tests {
         assert_eq!((s.tabs, s.tint), (TabLayout::Left, Some(Swatch::Orange)));
         assert!(Settings::from_json(b"[1]").is_err());
         assert_eq!(parse::<Swatch>("graphite"), Some(Swatch::Graphite));
+        // A color of the user's own: kept as `{"custom":"#rrggbb"}`, beside the fixed names.
+        let own = Settings {
+            accent: Some(Swatch::Custom(Rgb(0x33, 0x66, 0xcc))),
+            tint: Some(Swatch::Pink),
+            ..Settings::default()
+        };
+        let text = String::from_utf8(own.to_json()).unwrap();
+        assert!(
+            text.contains("\"#3366cc\"") && text.contains("\"pink\""),
+            "{text}"
+        );
+        assert_eq!(Settings::from_json(text.as_bytes()).unwrap(), own);
+        let s = Settings::from_json(br##"{"accent":{"custom":"blue"},"tint":"orange"}"##).unwrap();
+        assert_eq!((s.accent, s.tint), (None, Some(Swatch::Orange)));
+        assert_eq!(
+            Swatch::named("#3366CC"),
+            Some(Swatch::Custom(Rgb(0x33, 0x66, 0xcc)))
+        );
+        assert_eq!(
+            Swatch::named("green").map(Swatch::name).as_deref(),
+            Some("green")
+        );
+        assert_eq!(Swatch::Custom(Rgb(1, 2, 255)).name(), "#0102ff");
+        assert_eq!(
+            (Swatch::named("#12345"), Swatch::named("purple")),
+            (None, None)
+        );
         assert_eq!(parse::<Appearance>("sepia"), None);
     }
 

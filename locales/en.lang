@@ -22,6 +22,7 @@ settings.swatch.green = Green
 settings.swatch.orange = Orange
 settings.swatch.pink = Pink
 settings.swatch.graphite = Graphite
+settings.swatch.custom = Custom
 settings.tabs = Tabs
 settings.tabs.collapse = Collapse the side column
 settings.tabs.top = Top

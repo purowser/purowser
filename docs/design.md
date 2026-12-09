@@ -6,7 +6,7 @@ Principles:
 1. **The page comes first.** The chrome recedes; its colors come from the system or the user's theme, and accents only
    signal state.
 2. **Native to the system, themeable by the user.** macOS semantic colors (light/dark and Increase Contrast automatic),
-   SF Symbols, the system font. The user may force Light or Dark, pick an accent from fixed swatches and tint the
+   SF Symbols, the system font. The user may force Light or Dark, pick an accent from fixed swatches or the system's palette and tint the
    frame (Settings); by default everything follows the system. Agents' pages never follow the user's theme. Custom
    colors otherwise only for the agent marker.
 3. **Humans and agents are clearly distinct.** An agent tab is recognizable at a glance (color + icon + accessibility label).
@@ -197,11 +197,16 @@ pt in `secondaryLabelColor`. Then `memorychip` and "<n> MB memory", or `moon.zzz
 
 ## Theme and settings window
 - Purowser → Settings… (⌘,): Appearance (System / Light / Dark), Accent color, Window tint, and Tabs (the View menu's
-  layout and Collapse). A 470 pt window, labels at 28 pt, controls at 168 pt; swatches are 26 pt circles 48 pt
+  layout and Collapse). A 506 pt window, labels at 28 pt, controls at 168 pt; swatches are 26 pt circles 48 pt
   apart with their name under them, a 2.5 pt `labelColor` ring on the chosen one. Built on first opening and kept:
   a closed window's ~4 MB stays with macOS either way, and a new window per opening grew the app.
 - Swatches: Blue, Green, Orange, Pink, Graphite (`systemBlue`… `systemGray`). No purple or indigo (agents' color), no
   red (failures). The accent's "System" uses `controlAccentColor`; the tint's "None" adds no layer.
+- After the fixed swatches of each row, a color well (the system's minimal style): it opens the system's palette,
+  and from there the full colors panel. The color picked there is the user's own (`{"custom":"#rrggbb"}` in the
+  settings file), for the accent or for the tint, and may be any color, purple and red included: the fixed
+  swatches keep clear of those, a user who picks one has chosen it. No fixed swatch has the ring while a color of
+  the user's own is in force; the well shows it. The colors panel closes with the settings window.
 - A forced appearance is the app's (`NSApp.appearance`): chrome, menus, panels and the user's pages follow; agents' web
   views are pinned to the system's appearance.
 - The tint is a plain layer under the chrome at 10 % (the page covers it: only the frame shows it).

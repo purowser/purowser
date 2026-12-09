@@ -359,13 +359,13 @@ pub enum Command {
     Find {
         action: String,
     },
-    /// The settings window: "open", "close", "state", or "pick:accent:<swatch>" / "pick:tint:<swatch|none>" (as a
+    /// The settings window: "open", "close", "state", "shot:<path>" (its content drawn into a PNG), or "pick:accent:<swatch>" / "pick:tint:<swatch|none>" (as a
     /// click on a swatch).
     SettingsWindow {
         action: String,
     },
     /// The theme, as the settings window sets it: `appearance` "system" / "light" / "dark"; `accent` and `tint` a
-    /// swatch ("blue", "green", "orange", "pink", "graphite") or "none" (the system's accent; no tint). Absent:
+    /// swatch ("blue", "green", "orange", "pink", "graphite"), a color of the user's own ("#rrggbb") or "none" (the system's accent; no tint). Absent:
     /// unchanged.
     Theme {
         appearance: Option<String>,

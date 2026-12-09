@@ -8280,19 +8280,22 @@ fn it315_theme() {
         false,
         "no tint: no layer"
     );
-    theme(&mut app, None, None, Some("pink"));
+    theme(&mut app, None, Some("#3366cc"), Some("pink"));
+    assert_eq!(app.state()["theme"]["accent"], "#3366cc");
 
     // Remembered across launches, and in force before the first window.
     let profile = app.quit_keep_profile();
     let settings = std::fs::read_to_string(profile.path().join("settings.json")).unwrap();
     assert!(
-        settings.contains(&format!("\"{forced}\"")) && settings.contains("\"pink\""),
+        settings.contains(&format!("\"{forced}\""))
+            && settings.contains("\"pink\"")
+            && settings.contains("\"#3366cc\""),
         "{settings}"
     );
     let mut app = App::launch_in(profile, &[]);
     let st = app.state();
     assert_eq!(st["theme"]["appearance"], forced);
-    assert_eq!(st["theme"]["accent"], "green");
+    assert_eq!(st["theme"]["accent"], "#3366cc");
     assert_eq!(st["windows"][0]["tinted"], true);
     assert!(
         st["theme"]["app"].is_string(),
@@ -8339,6 +8342,37 @@ fn it316_settings_window() {
     assert_eq!(app.state()["windows"][0]["tinted"], true);
     settings(&mut app, "pick:tint:none");
     assert!(app.state()["theme"]["tint"].is_null());
+
+    // A color of the user's own, from the palette behind each row's well: in force at once, the well shows it,
+    // and a fixed swatch takes over again.
+    settings(&mut app, "pick:accent:#3366cc");
+    settings(&mut app, "pick:tint:#aa5500");
+    let st = app.state();
+    assert_eq!(
+        (&st["theme"]["accent"], &st["theme"]["tint"]),
+        (&"#3366cc".into(), &"#aa5500".into())
+    );
+    assert_eq!(st["windows"][0]["tinted"], true);
+    let st = settings(&mut app, "state");
+    assert_eq!(
+        (&st["accent_well"], &st["tint_well"]),
+        (&"#3366cc".into(), &"#aa5500".into())
+    );
+    app.call(Command::Theme {
+        appearance: None,
+        accent: Some("#10a0b0".into()),
+        tint: None,
+    });
+    assert_eq!(
+        settings(&mut app, "state")["accent_well"],
+        "#10a0b0",
+        "a color set elsewhere shows in the well"
+    );
+    settings(&mut app, "pick:accent:orange");
+    settings(&mut app, "pick:tint:none");
+    let theme = app.state()["theme"].clone();
+    assert_eq!(theme["accent"], "orange");
+    assert!(theme["tint"].is_null());
 
     // The frame takes no color from behind the window unless the user chose a translucent frame: its own
     // color under the chrome by default, in every window, new ones too; kept in the settings.
@@ -25614,6 +25648,31 @@ fn chrome_looks() {
         app.call(Command::TabHover { tab: Some(tabs[1]) });
         shot(&mut app, &format!("{tone}-hover"));
         app.call(Command::TabHover { tab: None });
+        // The settings window, with a color of the user's own in force.
+        app.call(Command::SettingsWindow {
+            action: "open".into(),
+        });
+        for pick in ["pick:accent:#7a3cff", "pick:tint:#ff3b6b"] {
+            app.call(Command::SettingsWindow {
+                action: pick.into(),
+            });
+        }
+        std::thread::sleep(Duration::from_millis(300));
+        app.call(Command::SettingsWindow {
+            action: format!(
+                "shot:{}",
+                dir.join(format!("{tone}-settings.png")).display()
+            ),
+        });
+        shot(&mut app, &format!("{tone}-own-colors"));
+        app.call(Command::SettingsWindow {
+            action: "close".into(),
+        });
+        app.call(Command::Theme {
+            appearance: None,
+            accent: Some("none".into()),
+            tint: Some("none".into()),
+        });
     }
     app.quit();
 }

@@ -52,7 +52,23 @@ pub fn color(s: Swatch) -> Retained<NSColor> {
         Swatch::Orange => NSColor::systemOrangeColor(),
         Swatch::Pink => NSColor::systemPinkColor(),
         Swatch::Graphite => NSColor::systemGrayColor(),
+        Swatch::Custom(pw_core::settings::Rgb(r, g, b)) => {
+            let part = |v: u8| f64::from(v) / 255.0;
+            NSColor::colorWithSRGBRed_green_blue_alpha(part(r), part(g), part(b), 1.0)
+        }
     }
+}
+
+/// `color` as sRGB bytes; `None` when it has no place in sRGB (a pattern color).
+pub fn rgb_of(color: &NSColor) -> Option<pw_core::settings::Rgb> {
+    // Converted first: asking a gray or a catalog color for its red raises.
+    let color = color.colorUsingColorSpace(&objc2_app_kit::NSColorSpace::sRGBColorSpace())?;
+    let byte = |v: f64| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+    Some(pw_core::settings::Rgb(
+        byte(color.redComponent()),
+        byte(color.greenComponent()),
+        byte(color.blueComponent()),
+    ))
 }
 
 /// The accent color the chrome draws with (focus rings, the loading ring, progress, links, selections).

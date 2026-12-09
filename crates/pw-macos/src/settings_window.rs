@@ -18,7 +18,7 @@ use pw_core::settings::{Appearance, Swatch, TabLayout};
 
 use crate::ui::{self, Mouse, PwView, Target};
 
-const WIDTH: f64 = 470.0;
+const WIDTH: f64 = 506.0;
 const LABEL_X: f64 = 28.0;
 const CONTROL_X: f64 = 168.0;
 const CONTROL_W: f64 = WIDTH - CONTROL_X - 28.0;
@@ -37,6 +37,9 @@ struct Open {
     translucent: Retained<NSButton>,
     accents: Vec<(Option<Swatch>, Retained<PwView>)>,
     tints: Vec<(Option<Swatch>, Retained<PwView>)>,
+    /// A color of the user's own, for the accent and for the tint: each opens the system's palette.
+    accent_well: Retained<objc2_app_kit::NSColorWell>,
+    tint_well: Retained<objc2_app_kit::NSColorWell>,
     _targets: Vec<Retained<Target>>,
 }
 
@@ -55,7 +58,20 @@ define_class!(
     unsafe impl NSWindowDelegate for Delegate {
         #[unsafe(method(windowWillClose:))]
         fn will_close(&self, _n: &NSNotification) {
-            // Kept for the next opening (see the module docs).
+            // Kept for the next opening (see the module docs). The colors panel a well opened goes with the window:
+            // later, not from inside this callback.
+            let mtm = self.mtm();
+            crate::window::defer(move || {
+                OPEN.with(|o| {
+                    if let Some(open) = o.borrow().as_ref() {
+                        open.accent_well.deactivate();
+                        open.tint_well.deactivate();
+                    }
+                });
+                if objc2_app_kit::NSColorPanel::sharedColorPanelExists(mtm) {
+                    objc2_app_kit::NSColorPanel::sharedColorPanel(mtm).close();
+                }
+            });
         }
     }
 
@@ -136,6 +152,12 @@ pub fn refresh() {
         // The rings: each swatch reads the theme in force when it draws.
         for (_, view) in open.accents.iter().chain(open.tints.iter()) {
             view.setNeedsDisplay(true);
+        }
+        // A well shows the user's own color while that is the one in force (else it keeps what it last showed).
+        for (value, well) in [(s.accent, &open.accent_well), (s.tint, &open.tint_well)] {
+            if let Some(own @ Swatch::Custom(_)) = value {
+                well.setColor(&crate::theme::color(own));
+            }
         }
     });
 }
@@ -298,9 +320,11 @@ fn build(mtm: MainThreadMarker) -> Open {
         Some(Swatch::Orange) => pw_i18n::SETTINGS_SWATCH_ORANGE,
         Some(Swatch::Pink) => pw_i18n::SETTINGS_SWATCH_PINK,
         Some(Swatch::Graphite) => pw_i18n::SETTINGS_SWATCH_GRAPHITE,
+        Some(Swatch::Custom(_)) => pw_i18n::SETTINGS_SWATCH_CUSTOM,
     };
     let values: Vec<Option<Swatch>> = std::iter::once(None).chain(Swatch::ALL.map(Some)).collect();
     let mut rows = Vec::new();
+    let mut wells = Vec::new();
     for (tint, title) in [
         (false, pw_i18n::SETTINGS_ACCENT),
         (true, pw_i18n::SETTINGS_TINT),
@@ -329,9 +353,49 @@ fn build(mtm: MainThreadMarker) -> Open {
             views.push((v, view));
         }
         rows.push(views);
+        // After the fixed ones: a well that opens the system's palette, for a color of the user's own.
+        let x = CONTROL_X + 4.0 + values.len() as f64 * SWATCH_STEP;
+        let well = objc2_app_kit::NSColorWell::colorWellWithStyle(
+            objc2_app_kit::NSColorWellStyle::Minimal,
+            mtm,
+        );
+        well.setFrame(ui::rect(x - 6.0, y + 1.0, SWATCH + 12.0, SWATCH - 2.0));
+        well.setColor(&NSColor::systemTealColor());
+        well.setToolTip(Some(&NSString::from_str(pw_i18n::SETTINGS_SWATCH_CUSTOM)));
+        let picked = well.clone();
+        let target = Target::new(mtm, move || {
+            let Some(rgb) = crate::theme::rgb_of(&picked.color()) else {
+                return;
+            };
+            let own = Some(Some(Swatch::Custom(rgb)));
+            if tint {
+                set_theme(None, None, own);
+            } else {
+                set_theme(None, own, None);
+            }
+        });
+        unsafe {
+            well.setTarget(Some(&target));
+            well.setAction(Some(Target::selector()));
+        }
+        targets.push(target);
+        root.addSubview(&well);
+        let caption = ui::label(mtm, pw_i18n::SETTINGS_SWATCH_CUSTOM, 10.5);
+        caption.setTextColor(Some(&NSColor::secondaryLabelColor()));
+        caption.setAlignment(objc2_app_kit::NSTextAlignment::Center);
+        caption.setFrame(ui::rect(
+            x + SWATCH / 2.0 - 30.0,
+            y + SWATCH + 3.0,
+            60.0,
+            14.0,
+        ));
+        root.addSubview(&caption);
+        wells.push(well);
     }
     let tints = rows.pop().unwrap_or_default();
     let accents = rows.pop().unwrap_or_default();
+    let tint_well = wells.pop().expect("the tint's well");
+    let accent_well = wells.pop().expect("the accent's well");
 
     // Whether the frame shows what is behind the window.
     y += 50.0;
@@ -494,6 +558,8 @@ fn build(mtm: MainThreadMarker) -> Open {
         translucent,
         accents,
         tints,
+        accent_well,
+        tint_well,
         _targets: targets,
     }
 }
@@ -515,9 +581,31 @@ pub fn hook_state() -> serde_json::Value {
                 "private_passwords": open.private_passwords.state() == 1,
                 "translucent": open.translucent.state() == 1,
                 "loop_guard": open.loop_guard.state() == 1,
+                "accent_well": crate::theme::rgb_of(&open.accent_well.color()).map(|c| c.hex()),
+                "tint_well": crate::theme::rgb_of(&open.tint_well.color()).map(|c| c.hex()),
             }),
         }
     })
+}
+
+/// Test hooks: the window's content drawn into a PNG at `path` (no screen capture: the views draw themselves).
+#[cfg_attr(not(feature = "test-hooks"), allow(dead_code))]
+pub fn hook_shot(path: &str) -> bool {
+    let view = OPEN.with(|o| o.borrow().as_ref().and_then(|o| o.window.contentView()));
+    let Some(view) = view else { return false };
+    let bounds = view.bounds();
+    let Some(rep) = view.bitmapImageRepForCachingDisplayInRect(bounds) else {
+        return false;
+    };
+    view.cacheDisplayInRect_toBitmapImageRep(bounds, &rep);
+    let png = unsafe {
+        rep.representationUsingType_properties(
+            objc2_app_kit::NSBitmapImageFileType::PNG,
+            &objc2_foundation::NSDictionary::new(),
+        )
+    };
+    // io-ok: test hook only, one picture for a person to look at
+    png.is_some_and(|d| std::fs::write(path, d.to_vec()).is_ok())
 }
 
 /// Test hooks: picks a swatch as a click would ("accent:green", "tint:none").
@@ -567,10 +655,27 @@ pub fn hook_pick(what: &str) -> bool {
             _ => false,
         };
     }
+    if let Some(Swatch::Custom(_)) = Swatch::named(name).filter(|_| name.starts_with('#')) {
+        // As a pick in the palette would: the well takes the color and sends its action. The palette isn't opened.
+        let well = OPEN.with(|o| {
+            let o = o.borrow();
+            let open = o.as_ref()?;
+            Some(if row == "tint" {
+                open.tint_well.clone()
+            } else {
+                open.accent_well.clone()
+            })
+        });
+        let (Some(well), Some(own)) = (well, Swatch::named(name)) else {
+            return false;
+        };
+        well.setColor(&crate::theme::color(own));
+        return unsafe { well.sendAction_to(well.action(), well.target().as_deref()) };
+    }
     let value = if name == "none" || name == "system" {
         None
     } else {
-        match pw_core::settings::parse::<Swatch>(name) {
+        match Swatch::named(name) {
             Some(s) => Some(s),
             None => return false,
         }
