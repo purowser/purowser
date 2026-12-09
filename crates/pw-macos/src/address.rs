@@ -17,7 +17,8 @@ use objc2_foundation::{NSNotification, NSObject, NSString};
 use crate::ui::{self, PwView, colors, metrics};
 
 /// The new tab page's search field corners (its plate in `newtab` has the same).
-pub const LARGE_RADIUS: f64 = 14.0;
+/// Half the new tab page's field height: a capsule.
+pub const LARGE_RADIUS: f64 = 26.0;
 
 pub enum AddressEvent {
     Submit(String),

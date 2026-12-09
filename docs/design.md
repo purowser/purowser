@@ -86,6 +86,8 @@ Only a change the user's own pointer caused moves, and only on layer properties 
 repeats, nothing per frame on our side). Everything else snaps, agents' changes and page updates included.
 - Tab fill (hover, selection by click): 0.12 s from the current color (a top tab's shape, a column row's layer). It counts as the pointer's when it
   comes within 0.15 s of its event.
+- A toolbar button has no bezel: a plate behind it (`fill_active`, radius 7) comes up under the pointer and goes
+  as it leaves, 0.15 s each way. A disabled button gets none.
 - Nothing moves with Reduce Motion or in background mode. Test hooks count the fades started: IT-304 checks that
   agent tab changes start none.
 
@@ -280,8 +282,8 @@ Built the first time a window shows it (`newtab.rs`); engine hosts never build i
 - The paw: the app icon's own shape (`icon.svg`) as one shape layer, 44 pt, in `labelColor`, on no plate.
 - Today's date, 13 pt medium, `secondaryLabelColor`, in the locale's weekday-day-month form.
 - The greeting, 40 pt bold.
-- The search field, the page's only raised surface: a plate in `card` with a 0.5 pt `border`, radius 14, a shadow
-  along its own path (opacity 0.10 in light, 0.45 in dark, radius 14, 4 pt down). It is 52 pt tall and up to 680 pt
+- The search field, the page's only raised surface: a plate in `card` with a 0.5 pt `border`, radius 26, a shadow
+  along its own path (opacity 0.10 in light, 0.45 in dark, 4 pt down). It is a capsule: 52 pt tall and up to 680 pt
   wide. The field draws only its focus ring.
 - The tiles: "Frequently visited" (hosts visited at least twice, ranked by recency-weighted visits), else
   "Bookmarks". Up to 8, left-aligned to the search field under a 12 pt semibold label; the columns follow the width.

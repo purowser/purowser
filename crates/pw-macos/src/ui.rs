@@ -1142,6 +1142,39 @@ pub fn icon_button(
     (button, target)
 }
 
+/// The plate that comes up behind a borderless toolbar button under the pointer, and goes as it leaves, fading
+/// both ways (Core Animation runs it). It takes no clicks: the button in front of it does. Give it the button's frame.
+pub fn hover_plate(mtm: MainThreadMarker, button: &NSButton) -> Retained<PwView> {
+    let plate = PwView::new(mtm);
+    plate.set_passthrough(true);
+    let hover = std::rc::Rc::new(std::cell::Cell::new(false));
+    let h = hover.clone();
+    plate.on_layer(move |_, l| {
+        let fill = h.get().then(colors::fill_active);
+        style_layer(l, fill.as_deref(), None, 7.0)
+    });
+    let button: Retained<NSButton> =
+        unsafe { Retained::retain(std::ptr::from_ref(button).cast_mut()) }.expect("a live button");
+    plate.on_mouse(move |v, m| {
+        let on = match m {
+            Mouse::Entered => button.isEnabled(),
+            Mouse::Exited => false,
+            _ => return,
+        };
+        if hover.replace(on) == on {
+            return;
+        }
+        if motion_allowed() {
+            let layer: Option<Retained<AnyObject>> = unsafe { msg_send![v, layer] };
+            if let Some(layer) = layer {
+                fade_background(&layer, 0.15);
+            }
+        }
+        v.setNeedsDisplay(true);
+    });
+    plate
+}
+
 pub fn set_button_symbol(button: &NSButton, symbol_name: &str, label: &str) {
     if let Some(img) = symbol(symbol_name, label) {
         button.setImage(Some(&img));

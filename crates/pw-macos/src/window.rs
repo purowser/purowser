@@ -370,6 +370,8 @@ pub struct BrowserWindow {
     downloads: Retained<NSButton>,
     /// The menu at the toolbar's end: the commands people look for there.
     menu_button: Retained<NSButton>,
+    /// The toolbar buttons with the plate behind each.
+    plates: Vec<(Retained<NSButton>, Retained<PwView>)>,
     bookmarks_bar: Retained<PwView>,
     /// Bookmark buttons in the bar and on the new tab page, rebuilt when the list changes.
     bar_buttons: Vec<(Retained<NSButton>, Retained<Target>)>,
@@ -483,10 +485,14 @@ impl BrowserWindow {
             });
 
             let mut targets = Vec::new();
+            // Each toolbar button has no bezel of its own: a plate behind it comes up under the pointer.
+            let mut plates: Vec<(Retained<NSButton>, Retained<PwView>)> = Vec::new();
             let mut nav_button = |symbol: &str, label: &str, f: fn(&mut BrowserWindow)| {
                 let weak = me.clone();
                 let (button, target) = ui::icon_button(mtm, symbol, label, move || with(&weak, f));
                 targets.push(target);
+                button.setBordered(false);
+                plates.push((button.clone(), ui::hover_plate(mtm, &button)));
                 button
             };
             let back = nav_button("chevron.left", pw_i18n::TOOLBAR_BACK, |w| w.go_back());
@@ -632,10 +638,10 @@ impl BrowserWindow {
                 NSAutoresizingMaskOptions::ViewWidthSizable
                     | NSAutoresizingMaskOptions::ViewHeightSizable,
             );
+            root.addSubview(&band);
+            root.addSubview(&sheet);
             for v in [
-                &*band as &NSView,
-                &sheet,
-                &strip.view,
+                &strip.view as &NSView,
                 &address.container,
                 &back,
                 &forward,
@@ -650,6 +656,14 @@ impl BrowserWindow {
                 &content,
             ] {
                 root.addSubview(v);
+            }
+            // Each plate right behind its button (the star's is then in front of the address field it sits in).
+            for (button, plate) in &plates {
+                root.addSubview_positioned_relativeTo(
+                    plate,
+                    objc2_app_kit::NSWindowOrderingMode::Below,
+                    Some(button),
+                );
             }
             let effect = window.contentView().expect("content view");
             root.setFrame(effect.bounds());
@@ -707,6 +721,7 @@ impl BrowserWindow {
                 assistant_asks: Vec::new(),
                 downloads,
                 menu_button,
+                plates,
                 bookmarks_bar,
                 bar_buttons: Vec::new(),
                 shown_bookmarks: None,
@@ -6784,6 +6799,10 @@ impl BrowserWindow {
         self.address.container.relayout();
         self.star
             .setFrame(ui::rect(field_end - bh - 1.0, by, bh, bh));
+        for (button, plate) in &self.plates {
+            plate.setFrame(button.frame());
+            plate.setHidden(button.isHidden());
+        }
     }
 
     /// Places the assistant's panel at the right of the page area (`right`: the area's right edge, `area_w` its
