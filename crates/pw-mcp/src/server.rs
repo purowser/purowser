@@ -3308,6 +3308,12 @@ impl Default for ToolGroups {
 }
 
 impl ToolGroups {
+    /// The script tools alone (`--tools code`): what `purowser-mcp` lists when it is told nothing. A task then takes
+    /// the fewest requests, and the list is under half of `core`'s.
+    pub fn code() -> Self {
+        Self(vec!["code"])
+    }
+
     /// `all`, or group names separated by commas (`core` is added).
     pub fn parse(spec: &str) -> Result<Self, String> {
         // `code` first: instead of `core`, not with it.
@@ -5365,6 +5371,11 @@ mod tests {
         assert!(ToolGroups::parse("core,network").is_ok() && ToolGroups::parse("core,x").is_err());
         // Code mode: its own few tools instead of core's, and `more_tools` for the rest.
         let code = ToolGroups::parse("code").unwrap();
+        assert_eq!(names(&ToolGroups::code()), names(&code));
+        assert_eq!(
+            names(&ToolGroups::parse("core").unwrap()),
+            names(&ToolGroups::default())
+        );
         let names: Vec<String> = tools_in(&code)
             .iter()
             .map(|t| t["name"].as_str().unwrap().to_string())

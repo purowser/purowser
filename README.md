@@ -38,7 +38,7 @@ MCP clients connect through `purowser-mcp`:
 cargo build --release -p pw-mcp
 claude mcp add purowser -- "$PWD/target/release/purowser-mcp" --agent claude
 ```
-The model is given the `core` tools (pages, elements, actions, forms, drag and drop, waiting, screenshots, sign-ins) and turns on other groups when a task needs them (`more_tools`: research, workflows, script, network, files, tabs, notes, credentials). Some come on by themselves: a site with saved workflows, a third page read, a refused user's tab. `--tools all` or e.g. `--tools core,workflows` lists them from the start.
+By default the model is given a few tools and does a task's steps in one script (`run_script`: the fewest requests, and the shortest tool list). `--tools core` gives it one tool per action instead (pages, elements, actions, forms, drag and drop, waiting, screenshots, sign-ins). Either way it turns on other groups when a task needs them (`more_tools`: research, workflows, network, files, tabs, notes, credentials), and some come on by themselves: a site with saved workflows, a third page read, a refused user's tab. `--tools all` or e.g. `--tools core,workflows` lists them from the start.
 
 ## Tests
 ```sh

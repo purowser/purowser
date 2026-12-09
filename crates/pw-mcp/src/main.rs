@@ -6,8 +6,9 @@
 //! ```
 //! `--agent` names the agent identity (default `mcp`); its tabs and notes are its own and survive reconnects. The
 //! name is claimed with a secret kept in `~/Library/Application Support/Purowser/agents/<name>.secret`.
-//! `--tools` names the tool groups listed from the start (`all`, or e.g. `core,workflows`; default `core`); the
-//! model turns on others with `more_tools`.
+//! `--tools` names the tool groups listed from the start: `code` (the default: a few tools, the work done in
+//! scripts), `core` (one tool per action), `all`, or e.g. `core,workflows`; the model turns on others with
+//! `more_tools`.
 //! `--speculative-workflows` turns that feature on (`pw_protocol::features`): `spawn_workflow` and `background_run`
 //! are then listed with the core tools, and the browser is asked for the feature. Without it neither exists here.
 
@@ -22,7 +23,8 @@ fn main() -> ExitCode {
     let mut profile: Option<PathBuf> = None;
     let mut agent = "mcp".to_string();
     let mut session: Option<String> = None;
-    let mut groups = ToolGroups::default();
+    // What a client gets when it names no tools: scripts (`code`).
+    let mut groups = ToolGroups::code();
     let mut speculative = false;
     let mut pace: Option<String> = None;
     let mut it = std::env::args().skip(1);
