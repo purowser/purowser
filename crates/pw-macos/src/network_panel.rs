@@ -440,6 +440,8 @@ fn build(mtm: MainThreadMarker) -> Rc<Panel> {
     let pin_top = NSAutoresizingMaskOptions::ViewMinYMargin;
 
     let filter = NSSearchField::new(mtm);
+
+    filter.setFocusRingType(objc2_app_kit::NSFocusRingType::None);
     filter.setFrame(ui::rect(10.0, HEIGHT - BAR + 8.0, 320.0, 24.0));
     filter.setPlaceholderString(Some(&NSString::from_str(l::NETWORK_FILTER)));
     filter.setAutoresizingMask(pin_top);
@@ -513,6 +515,8 @@ fn build(mtm: MainThreadMarker) -> Rc<Panel> {
     split.setAutoresizingMask(flex_w | NSAutoresizingMaskOptions::ViewHeightSizable);
 
     let table = NSTableView::new(mtm);
+
+    table.setFocusRingType(objc2_app_kit::NSFocusRingType::None);
     for (id, title, width) in COLUMNS {
         let column =
             NSTableColumn::initWithIdentifier(NSTableColumn::alloc(mtm), &NSString::from_str(id));

@@ -62,10 +62,6 @@ pub mod colors {
         NSColor::labelColor().colorWithAlphaComponent(if high_contrast() { 0.12 } else { 0.06 })
     }
 
-    pub fn focus_ring() -> Retained<NSColor> {
-        crate::theme::accent().colorWithAlphaComponent(0.7)
-    }
-
     pub fn border() -> Retained<NSColor> {
         if high_contrast() {
             NSColor::labelColor().colorWithAlphaComponent(0.4)
@@ -508,18 +504,6 @@ pub fn style_layer(
 pub fn fill_rounded(rect: NSRect, radius: f64, color: &NSColor) {
     color.setFill();
     NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(rect, radius, radius).fill();
-}
-
-pub fn stroke_rounded(rect: NSRect, radius: f64, width: f64, color: &NSColor) {
-    let inset = width / 2.0;
-    let r = NSRect::new(
-        NSPoint::new(rect.origin.x + inset, rect.origin.y + inset),
-        NSSize::new(rect.size.width - width, rect.size.height - width),
-    );
-    let path = NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(r, radius, radius);
-    path.setLineWidth(width);
-    color.setStroke();
-    path.stroke();
 }
 
 pub fn symbol(name: &str, description: &str) -> Option<Retained<NSImage>> {

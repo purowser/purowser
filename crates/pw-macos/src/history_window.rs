@@ -270,6 +270,8 @@ fn build(mtm: MainThreadMarker) -> Open {
     let mut targets = Vec::new();
 
     let search = NSSearchField::new(mtm);
+
+    search.setFocusRingType(objc2_app_kit::NSFocusRingType::None);
     search.setPlaceholderString(Some(&NSString::from_str(pw_i18n::HISTORY_SEARCH)));
     search.setSendsSearchStringImmediately(true);
     search.setFrame(ui::rect(PAD, 16.0, WIDTH - 2.0 * PAD - 150.0, 26.0));

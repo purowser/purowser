@@ -338,6 +338,7 @@ fn draw_detail(mtm: MainThreadMarker, open: &Open) {
             &NSString::from_str(values.get(p).map_or("", String::as_str)),
             mtm,
         );
+        field.setFocusRingType(objc2_app_kit::NSFocusRingType::None);
         field.setFrame(ui::rect(PAD + 136.0, y, inner - 136.0, 24.0));
         field.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable);
         field.setEnabled(!running);
@@ -411,6 +412,7 @@ fn draw_detail(mtm: MainThreadMarker, open: &Open) {
                     }
                     None => {
                         let field = NSTextField::textFieldWithString(&NSString::from_str(""), mtm);
+                        field.setFocusRingType(objc2_app_kit::NSFocusRingType::None);
                         field.setFrame(ui::rect(PAD, y, inner.min(420.0), 24.0));
                         open.detail.addSubview(&field);
                         *open.answer.borrow_mut() = Some(field);
@@ -630,6 +632,8 @@ fn build(mtm: MainThreadMarker) -> Open {
     let mut fixed = Vec::new();
 
     let search = NSSearchField::new(mtm);
+
+    search.setFocusRingType(objc2_app_kit::NSFocusRingType::None);
     search.setPlaceholderString(Some(&NSString::from_str(pw_i18n::WORKFLOWS_WINDOW_SEARCH)));
     search.setSendsSearchStringImmediately(true);
     search.setFrame(ui::rect(PAD, 16.0, LIST_W - 2.0 * PAD, 26.0));

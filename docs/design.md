@@ -47,6 +47,11 @@ field's end. The menu holds copies of the menu bar's own items, in groups: new t
 passwords, workflows; zoom; find, print, save; settings. A private window shows its mark in place of the notes and
 assistant buttons, and no star.
 
+## No focus rings
+A field that has the keys shows it by its caret and selection, never by a ring in the accent color: the address
+field, the new tab page's field, the find bar, the search fields and text fields of the windows and panels, the
+assistant's composer, and the tab strip (the active tab shows where the arrow keys go).
+
 ## Metrics (pt)
 
 | Token | Value |
@@ -73,7 +78,6 @@ assistant buttons, and no star.
 | `fill_active` | `labelColor` 10% | selected tab, pressed button |
 | `fill_hover` | `labelColor` 6% | hover |
 | `fill_field` | `labelColor` 6% | address bar |
-| `focus_ring` | `controlAccentColor` 70% | focused address bar border |
 | `border` | `separatorColor` | content border |
 | `text` / `text_secondary` | `labelColor` / `secondaryLabelColor` | |
 | `progress` | `controlAccentColor` | progress line |
@@ -284,7 +288,7 @@ Built the first time a window shows it (`newtab.rs`); engine hosts never build i
 - The greeting, 40 pt bold.
 - The search field, the page's only raised surface: a plate in `card` with a 0.5 pt `border`, radius 26, a shadow
   along its own path (opacity 0.10 in light, 0.45 in dark, 4 pt down). It is a capsule: 52 pt tall and up to 680 pt
-  wide. The field draws only its focus ring.
+  wide. The field draws nothing of its own.
 - The tiles: "Frequently visited" (hosts visited at least twice, ranked by recency-weighted visits), else
   "Bookmarks". Up to 8, left-aligned to the search field under a 12 pt semibold label; the columns follow the width.
   - Each tile is a 56 pt plate (radius 14) holding the site's icon (never scaled up past its size) or a monogram,

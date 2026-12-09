@@ -6788,8 +6788,13 @@ impl BrowserWindow {
         }
         // `rx` is where a further button would start: the field ends a little before the last one placed.
         let field_end = rx + step - 6.0;
-        self.address
-            .set_trailing(if self.config.private { 0.0 } else { bh });
+        // The star stands clear of the field's rounded end.
+        let star_inset = 7.0;
+        self.address.set_trailing(if self.config.private {
+            0.0
+        } else {
+            bh + star_inset - 2.0
+        });
         self.address.container.setFrame(ui::rect(
             left,
             ay,
@@ -6798,7 +6803,7 @@ impl BrowserWindow {
         ));
         self.address.container.relayout();
         self.star
-            .setFrame(ui::rect(field_end - bh - 1.0, by, bh, bh));
+            .setFrame(ui::rect(field_end - bh - star_inset, by, bh, bh));
         for (button, plate) in &self.plates {
             plate.setFrame(button.frame());
             plate.setHidden(button.isHidden());

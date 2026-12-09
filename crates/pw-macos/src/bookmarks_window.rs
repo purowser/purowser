@@ -381,6 +381,7 @@ pub fn edit_sheet(mtm: MainThreadMarker, window: &NSWindow, url: &str) {
         label.setFrame(ui::rect(0.0, y + 3.0, 64.0, 16.0));
         view.addSubview(&label);
         let f = NSTextField::new(mtm);
+        f.setFocusRingType(objc2_app_kit::NSFocusRingType::None);
         f.setStringValue(&NSString::from_str(value));
         f.setFrame(ui::rect(72.0, y, 248.0, 22.0));
         if let Some(cell) = f.cell() {

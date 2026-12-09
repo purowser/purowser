@@ -277,24 +277,18 @@ impl AddressBar {
         let delegate: Retained<FieldDelegate> = unsafe { msg_send![super(delegate), init] };
         unsafe { field.setDelegate(Some(ProtocolObject::from_ref(&*delegate))) };
 
-        let paint_field = field.clone();
         let large = Rc::new(Cell::new(false));
         let trailing = Rc::new(Cell::new(0.0));
         let layout_trailing = trailing.clone();
         let paint_large = large.clone();
+        // The field's own fill; no ring when it has the keys (the caret and the selection show that).
         container.on_paint(move |view, _| {
-            let b = view.bounds();
-            // Large (new tab page): the page's raised plate behind it is the field, so only the focus ring draws here;
-            // toolbar: the compact rounded field.
-            if paint_large.get() {
-                if paint_field.currentEditor().is_some() {
-                    ui::stroke_rounded(b, LARGE_RADIUS, 1.5, &colors::focus_ring());
-                }
-                return;
-            }
-            ui::fill_rounded(b, metrics::ADDRESS_RADIUS, &colors::fill_field());
-            if paint_field.currentEditor().is_some() {
-                ui::stroke_rounded(b, metrics::ADDRESS_RADIUS, 1.5, &colors::focus_ring());
+            if !paint_large.get() {
+                ui::fill_rounded(
+                    view.bounds(),
+                    metrics::ADDRESS_RADIUS,
+                    &colors::fill_field(),
+                );
             }
         });
 
