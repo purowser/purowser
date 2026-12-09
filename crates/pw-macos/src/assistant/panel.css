@@ -151,7 +151,8 @@ body {
 .compose .account .out:hover { background: var(--press); color: var(--ink); }
 [hidden] { display: none !important; }
 
-:focus-visible { outline: 2px solid color-mix(in srgb, var(--accent) 70%, transparent); outline-offset: 1px; }
+/* Keys on a button: a quiet line in the text's own color, never the accent. */
+:focus-visible { outline: 1.5px solid color-mix(in srgb, currentColor 30%, transparent); outline-offset: 1px; }
 @media (prefers-reduced-motion: no-preference) {
   .sight .dot { transition: background-color 160ms ease, box-shadow 160ms ease; }
 }
