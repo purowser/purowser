@@ -4909,7 +4909,36 @@ fn it363_pinch_does_not_magnify() {
         assert_eq!(pinch(&mut app, steps), (1.0, 1.0), "with Paw open, {what}");
         unmoved(&mut app, what);
     }
-    app.quit();
+
+    // The user may turn the pinch on in Settings: then it magnifies their page, and turned off again the page
+    // goes back to its size and stays there. Kept in the settings file.
+    let settings = |app: &mut App, action: &str| {
+        app.call(Command::SettingsWindow {
+            action: action.into(),
+        })
+    };
+    settings(&mut app, "open");
+    assert_eq!(
+        settings(&mut app, "state")["pinch_zoom"],
+        false,
+        "off by default"
+    );
+    settings(&mut app, "pick:pinch_zoom:on");
+    assert_eq!(settings(&mut app, "state")["pinch_zoom"], true);
+    let (_, highest) = pinch(&mut app, vec![0.0, 0.12, 0.12, 0.12, 0.12, 0.0]);
+    assert!(highest > 1.2, "turned on, a pinch magnifies: {highest}");
+    settings(&mut app, "pick:pinch_zoom:off");
+    assert_eq!(magnification(&mut app), 1.0, "turned off: back to its size");
+    assert_eq!(
+        pinch(&mut app, vec![0.0, 0.12, 0.12, 0.12, 0.12, 0.0]),
+        (1.0, 1.0),
+        "off again"
+    );
+    settings(&mut app, "pick:pinch_zoom:on");
+    settings(&mut app, "close");
+    let profile = app.quit_keep_profile();
+    let text = std::fs::read_to_string(profile.path().join("settings.json")).unwrap();
+    assert!(text.contains("\"pinch_zoom\": true"), "{text}");
 }
 
 /// IT-364: the chat never scrolls sideways: a long address, a long word, a wide code
@@ -8355,7 +8384,7 @@ fn it316_settings_window() {
     assert_eq!(st["windows"][0]["tinted"], true);
     let st = settings(&mut app, "state");
     assert_eq!(
-        (&st["accent_well"], &st["tint_well"]),
+        (&st["accent_own"], &st["tint_own"]),
         (&"#3366cc".into(), &"#aa5500".into())
     );
     app.call(Command::Theme {
@@ -8364,15 +8393,20 @@ fn it316_settings_window() {
         tint: None,
     });
     assert_eq!(
-        settings(&mut app, "state")["accent_well"],
+        settings(&mut app, "state")["accent_own"],
         "#10a0b0",
-        "a color set elsewhere shows in the well"
+        "a color set elsewhere shows in the swatch"
     );
     settings(&mut app, "pick:accent:orange");
     settings(&mut app, "pick:tint:none");
     let theme = app.state()["theme"].clone();
     assert_eq!(theme["accent"], "orange");
     assert!(theme["tint"].is_null());
+    let st = settings(&mut app, "state");
+    assert!(
+        st["accent_own"].is_null() && st["tint_own"].is_null(),
+        "{st}"
+    );
 
     // The frame takes no color from behind the window unless the user chose a translucent frame: its own
     // color under the chrome by default, in every window, new ones too; kept in the settings.
@@ -9887,7 +9921,7 @@ fn it311_address_field_clicks() {
     let (field, content) = (&w["layout"]["address"], &w["layout"]["content"]);
     let y = num(field, 1) + num(field, 3) / 2.0;
     // Past the end of the URL, inside the field.
-    let end_x = num(field, 0) + num(field, 2) - 40.0;
+    let end_x = num(field, 0) + num(field, 2) - 70.0; // left of the bookmark star at the field's end
     let click = |app: &mut App, x: f64, y: f64| {
         app.call(Command::WindowClick {
             x,
@@ -20682,7 +20716,7 @@ fn it378_address_follows_the_page() {
     std::thread::sleep(Duration::from_millis(300));
     click(
         &mut app,
-        num(&field, 0) + num(&field, 2) - 40.0,
+        num(&field, 0) + num(&field, 2) - 70.0,
         num(&field, 1) + num(&field, 3) / 2.0,
     );
     app.until("the field focused", |s| {

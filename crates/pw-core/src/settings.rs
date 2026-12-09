@@ -160,6 +160,9 @@ pub struct Settings {
     /// A page whose observers call each other without end is made to let go of its thread between turns, so its
     /// memory stays flat, and what looped is kept in the profile's logs. An experiment: off by default.
     pub loop_guard: bool,
+    /// A trackpad pinch magnifies the user's pages. Off by default: the engine may leave a page drawn wrong after
+    /// a hard pinch, and Zoom In and Zoom Out size a page without that.
+    pub pinch_zoom: bool,
 }
 
 impl Settings {
@@ -195,6 +198,7 @@ impl Settings {
             assistant_provider: field(obj, "assistant_provider"),
             assistant_yolo: field(obj, "assistant_yolo"),
             loop_guard: field(obj, "loop_guard"),
+            pinch_zoom: field(obj, "pinch_zoom"),
         })
     }
 
@@ -239,6 +243,7 @@ mod tests {
             assistant_provider: Some("openrouter".into()),
             assistant_yolo: true,
             loop_guard: true,
+            pinch_zoom: true,
         };
         assert_eq!(Settings::from_json(&s.to_json()).unwrap(), s);
         let text = String::from_utf8(s.to_json()).unwrap();

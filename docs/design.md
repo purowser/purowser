@@ -202,11 +202,13 @@ pt in `secondaryLabelColor`. Then `memorychip` and "<n> MB memory", or `moon.zzz
   a closed window's ~4 MB stays with macOS either way, and a new window per opening grew the app.
 - Swatches: Blue, Green, Orange, Pink, Graphite (`systemBlue`… `systemGray`). No purple or indigo (agents' color), no
   red (failures). The accent's "System" uses `controlAccentColor`; the tint's "None" adds no layer.
-- After the fixed swatches of each row, a color well (the system's minimal style): it opens the system's palette,
-  and from there the full colors panel. The color picked there is the user's own (`{"custom":"#rrggbb"}` in the
-  settings file), for the accent or for the tint, and may be any color, purple and red included: the fixed
-  swatches keep clear of those, a user who picks one has chosen it. No fixed swatch has the ring while a color of
-  the user's own is in force; the well shows it. The colors panel closes with the settings window.
+- After the fixed swatches of each row, a swatch of the same size in the spectrum's colors, "Custom": it opens the
+  system's colors panel. The color picked there is the user's own (`{"custom":"#rrggbb"}` in the settings file),
+  for the accent or for the tint, and may be any color, purple and red included: the fixed swatches keep clear
+  of those, a user who picks one has chosen it. While such a color is in force no fixed swatch has the ring: the
+  spectrum swatch has it, with the color in its middle. The colors panel closes with the settings window.
+- Under Experiments, "Zoom pages with a trackpad pinch", off by default: on, a pinch magnifies the user's pages
+  (never an agent's); turned off again, a magnified page goes back to its size.
 - A forced appearance is the app's (`NSApp.appearance`): chrome, menus, panels and the user's pages follow; agents' web
   views are pinned to the system's appearance.
 - The tint is a plain layer under the chrome at 10 % (the page covers it: only the frame shows it).

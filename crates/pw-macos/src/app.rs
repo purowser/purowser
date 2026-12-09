@@ -1104,6 +1104,28 @@ pub fn set_web_inspector_item(item: Retained<NSMenuItem>) {
     INSPECTOR_ITEM.with(|i| *i.borrow_mut() = Some(item));
 }
 
+/// Whether a trackpad pinch magnifies the user's pages (Settings).
+pub fn pinch_zoom() -> bool {
+    try_with_state(|s| s.settings.pinch_zoom).unwrap_or(false)
+}
+
+/// Lets a trackpad pinch magnify the user's pages (or stops it), in every window, and remembers it.
+pub fn set_pinch_zoom(on: bool) {
+    with_state(|s| {
+        if s.settings.pinch_zoom != on {
+            s.settings.pinch_zoom = on;
+            s.settings_dirty = true;
+        }
+    });
+    let windows = with_state(|s| s.windows.clone()).unwrap_or_default();
+    for w in windows {
+        if let Ok(w) = w.try_borrow() {
+            w.apply_pinch_zoom(on);
+        }
+    }
+    crate::settings_window::refresh();
+}
+
 /// Allows (or stops) inspecting the user's pages, in every window, and remembers it.
 pub fn set_web_inspector(on: bool) {
     with_state(|s| {

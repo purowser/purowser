@@ -1111,7 +1111,7 @@ impl Page {
             webview.setAllowsBackForwardNavigationGestures(true);
             // No pinch to magnify: WebKit's own left pages drawn broken after hard pinches (small, in pieces, wider
             // than the window) while reading normal, and nothing set from outside held on a trackpad. Zoom In and
-            // Zoom Out size a page.
+            // Zoom Out size a page. The user may turn it on for their own pages in Settings (`set_pinch_zoom`).
             webview.setAllowsMagnification(false);
             // No top inset of WebKit's own guessing: a web view takes one from its window's title bar when that bar
             // isn't transparent. Ours is, but WebKit's full-screen window's isn't, so a page going full screen was
@@ -1172,6 +1172,16 @@ impl Page {
     }
 
     /// Whether Safari's Web Inspector may attach (macOS 13.3+, which the baseline covers).
+    /// Whether a trackpad pinch magnifies the page (the user's setting). Turned off, the page goes back to its size.
+    pub fn set_pinch_zoom(&self, on: bool) {
+        unsafe {
+            self.webview.setAllowsMagnification(on);
+            if !on && self.webview.magnification() != 1.0 {
+                self.webview.setMagnification(1.0);
+            }
+        }
+    }
+
     pub fn set_inspectable(&self, on: bool) {
         unsafe { self.webview.setInspectable(on) };
     }

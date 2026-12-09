@@ -1874,6 +1874,10 @@ impl BrowserWindow {
         if !self.is_agent_tab(tab) && crate::app::web_inspector_allowed() {
             page.set_inspectable(true);
         }
+        // A pinch magnifies the user's pages when they asked for it in Settings; never an agent's.
+        if !self.is_agent_tab(tab) && crate::app::pinch_zoom() {
+            page.set_pinch_zoom(true);
+        }
         // The user's passwords are saved and filled on their tabs only; an agent's never runs the script.
         // Not in a private window unless the user asked for it in Settings (D-43).
         if !self.is_agent_tab(tab)
@@ -4496,6 +4500,17 @@ impl BrowserWindow {
             self.model.move_tab(id, i + 1);
         }
         self.refresh_all();
+    }
+
+    /// Settings → a trackpad pinch magnifies: the user's pages (never an agent's).
+    pub fn apply_pinch_zoom(&self, on: bool) {
+        for (id, e) in &self.tabs {
+            if !self.is_agent_tab(*id)
+                && let Some(p) = &e.page
+            {
+                p.set_pinch_zoom(on);
+            }
+        }
     }
 
     /// View → Developer → Allow Web Inspector: the user's pages (never an agent's) can be inspected.

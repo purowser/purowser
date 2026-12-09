@@ -34,12 +34,13 @@ struct Open {
     share_passwords: Retained<NSButton>,
     private_passwords: Retained<NSButton>,
     loop_guard: Retained<NSButton>,
+    pinch_zoom: Retained<NSButton>,
     translucent: Retained<NSButton>,
     accents: Vec<(Option<Swatch>, Retained<PwView>)>,
     tints: Vec<(Option<Swatch>, Retained<PwView>)>,
-    /// A color of the user's own, for the accent and for the tint: each opens the system's palette.
-    accent_well: Retained<objc2_app_kit::NSColorWell>,
-    tint_well: Retained<objc2_app_kit::NSColorWell>,
+    /// A color of the user's own, for the accent and for the tint: each opens the system's colors panel.
+    accent_own: Retained<PwView>,
+    tint_own: Retained<PwView>,
     _targets: Vec<Retained<Target>>,
 }
 
@@ -62,14 +63,10 @@ define_class!(
             // later, not from inside this callback.
             let mtm = self.mtm();
             crate::window::defer(move || {
-                OPEN.with(|o| {
-                    if let Some(open) = o.borrow().as_ref() {
-                        open.accent_well.deactivate();
-                        open.tint_well.deactivate();
-                    }
-                });
                 if objc2_app_kit::NSColorPanel::sharedColorPanelExists(mtm) {
-                    objc2_app_kit::NSColorPanel::sharedColorPanel(mtm).close();
+                    let panel = objc2_app_kit::NSColorPanel::sharedColorPanel(mtm);
+                    unsafe { panel.setTarget(None) };
+                    panel.close();
                 }
             });
         }
@@ -149,16 +146,13 @@ pub fn refresh() {
             .setState(if s.private_passwords { 1 } else { 0 });
         open.translucent.setState(if s.translucent { 1 } else { 0 });
         open.loop_guard.setState(if s.loop_guard { 1 } else { 0 });
+        open.pinch_zoom.setState(if s.pinch_zoom { 1 } else { 0 });
         // The rings: each swatch reads the theme in force when it draws.
         for (_, view) in open.accents.iter().chain(open.tints.iter()) {
             view.setNeedsDisplay(true);
         }
-        // A well shows the user's own color while that is the one in force (else it keeps what it last showed).
-        for (value, well) in [(s.accent, &open.accent_well), (s.tint, &open.tint_well)] {
-            if let Some(own @ Swatch::Custom(_)) = value {
-                well.setColor(&crate::theme::color(own));
-            }
-        }
+        open.accent_own.setNeedsDisplay(true);
+        open.tint_own.setNeedsDisplay(true);
     });
 }
 
@@ -197,6 +191,81 @@ fn segmented(
     *cell.borrow_mut() = Some(control.clone());
     targets.push(target);
     control
+}
+
+/// The user's own color in force for a row (the accent's, or the tint's), if that is what is in force.
+fn own_color(tint: bool) -> Option<Swatch> {
+    let (_, accent, current_tint) = crate::theme::current();
+    let value = if tint { current_tint } else { accent };
+    value.filter(|v| matches!(v, Swatch::Custom(_)))
+}
+
+/// A pick in the colors panel, for a row.
+fn pick_own(mtm: MainThreadMarker, tint: bool, rgb: pw_core::settings::Rgb) {
+    let own = Some(Some(Swatch::Custom(rgb)));
+    if tint {
+        crate::app::set_theme(mtm, None, None, own);
+    } else {
+        crate::app::set_theme(mtm, None, own, None);
+    }
+}
+
+/// The swatch for a color of the user's own: a disc in the spectrum's colors (it opens the colors panel). While
+/// such a color is in force it has the ring the chosen swatch has, and that color in its middle.
+fn paint_own(bounds: objc2_foundation::NSRect, chosen: Option<Swatch>) {
+    use objc2_app_kit::NSBezierPath;
+    use objc2_foundation::NSPoint;
+    let center = NSPoint::new(
+        bounds.origin.x + bounds.size.width / 2.0,
+        bounds.origin.y + bounds.size.height / 2.0,
+    );
+    let radius = bounds.size.width.min(bounds.size.height) / 2.0;
+    let wedges = 72;
+    let step = 360.0 / wedges as f64;
+    for i in 0..wedges {
+        let path = NSBezierPath::bezierPath();
+        path.moveToPoint(center);
+        // A little past its end: no seams between wedges.
+        path.appendBezierPathWithArcWithCenter_radius_startAngle_endAngle_clockwise(
+            center,
+            radius - 0.5,
+            i as f64 * step,
+            (i + 1) as f64 * step + 0.6,
+            false,
+        );
+        path.closePath();
+        NSColor::colorWithHue_saturation_brightness_alpha(i as f64 / wedges as f64, 0.78, 1.0, 1.0)
+            .setFill();
+        path.fill();
+    }
+    let disc = |r: f64| {
+        NSBezierPath::bezierPathWithOvalInRect(ui::rect(
+            center.x - r,
+            center.y - r,
+            2.0 * r,
+            2.0 * r,
+        ))
+    };
+    match chosen {
+        Some(own) => {
+            let ring = disc(radius - 1.25);
+            ring.setLineWidth(2.5);
+            NSColor::labelColor().setStroke();
+            ring.stroke();
+            let middle = disc(radius - 6.5);
+            crate::theme::color(own).setFill();
+            middle.fill();
+            middle.setLineWidth(1.5);
+            NSColor::whiteColor().setStroke();
+            middle.stroke();
+        }
+        None => {
+            let edge = disc(radius - 0.25);
+            edge.setLineWidth(0.5);
+            ui::colors::border().setStroke();
+            edge.stroke();
+        }
+    }
 }
 
 /// A round swatch with its name under it; a ring marks the chosen one. `None` is "System" (accent) or "None" (tint).
@@ -263,7 +332,7 @@ fn swatch(
 }
 
 fn build(mtm: MainThreadMarker) -> Open {
-    let height = 622.0;
+    let height = 664.0;
     let window = unsafe {
         NSWindow::initWithContentRect_styleMask_backing_defer(
             NSWindow::alloc(mtm),
@@ -353,33 +422,47 @@ fn build(mtm: MainThreadMarker) -> Open {
             views.push((v, view));
         }
         rows.push(views);
-        // After the fixed ones: a well that opens the system's palette, for a color of the user's own.
+        // After the fixed ones: a round swatch in the spectrum's colors, which opens the system's colors panel.
         let x = CONTROL_X + 4.0 + values.len() as f64 * SWATCH_STEP;
-        let well = objc2_app_kit::NSColorWell::colorWellWithStyle(
-            objc2_app_kit::NSColorWellStyle::Minimal,
-            mtm,
+        let own = PwView::new(mtm);
+        own.setFrame(ui::rect(x, y, SWATCH, SWATCH));
+        own.on_paint(move |v, _| paint_own(v.bounds(), own_color(tint)));
+        own.set_accessibility(
+            unsafe { NSAccessibilityRadioButtonRole },
+            pw_i18n::SETTINGS_SWATCH_CUSTOM,
         );
-        well.setFrame(ui::rect(x - 6.0, y + 1.0, SWATCH + 12.0, SWATCH - 2.0));
-        well.setColor(&NSColor::systemTealColor());
-        well.setToolTip(Some(&NSString::from_str(pw_i18n::SETTINGS_SWATCH_CUSTOM)));
-        let picked = well.clone();
+        // The panel's picks come here while this row's swatch was the one pressed last.
         let target = Target::new(mtm, move || {
-            let Some(rgb) = crate::theme::rgb_of(&picked.color()) else {
-                return;
-            };
-            let own = Some(Some(Swatch::Custom(rgb)));
-            if tint {
-                set_theme(None, None, own);
-            } else {
-                set_theme(None, own, None);
+            let panel = objc2_app_kit::NSColorPanel::sharedColorPanel(mtm);
+            if let Some(rgb) = crate::theme::rgb_of(&panel.color()) {
+                pick_own(mtm, tint, rgb);
             }
         });
-        unsafe {
-            well.setTarget(Some(&target));
-            well.setAction(Some(Target::selector()));
-        }
+        let panel_target = target.clone();
+        let open_panel = move || {
+            let panel = objc2_app_kit::NSColorPanel::sharedColorPanel(mtm);
+            unsafe {
+                // Not this row's yet: the color set next must not come back as a pick.
+                panel.setTarget(None);
+            }
+            if let Some(own) = own_color(tint) {
+                panel.setColor(&crate::theme::color(own));
+            }
+            unsafe {
+                panel.setTarget(Some(&panel_target));
+                panel.setAction(Some(Target::selector()));
+            }
+            panel.makeKeyAndOrderFront(None);
+        };
+        let press = open_panel.clone();
+        own.on_mouse(move |_, m| {
+            if let Mouse::Down { .. } = m {
+                press();
+            }
+        });
+        own.on_press(open_panel);
         targets.push(target);
-        root.addSubview(&well);
+        root.addSubview(&own);
         let caption = ui::label(mtm, pw_i18n::SETTINGS_SWATCH_CUSTOM, 10.5);
         caption.setTextColor(Some(&NSColor::secondaryLabelColor()));
         caption.setAlignment(objc2_app_kit::NSTextAlignment::Center);
@@ -390,12 +473,12 @@ fn build(mtm: MainThreadMarker) -> Open {
             14.0,
         ));
         root.addSubview(&caption);
-        wells.push(well);
+        wells.push(own);
     }
     let tints = rows.pop().unwrap_or_default();
     let accents = rows.pop().unwrap_or_default();
-    let tint_well = wells.pop().expect("the tint's well");
-    let accent_well = wells.pop().expect("the accent's well");
+    let tint_own = wells.pop().expect("the tint's own swatch");
+    let accent_own = wells.pop().expect("the accent's own swatch");
 
     // Whether the frame shows what is behind the window.
     y += 50.0;
@@ -545,6 +628,28 @@ fn build(mtm: MainThreadMarker) -> Open {
     loop_hint.setFrame(ui::rect(CONTROL_X + 20.0, y + 22.0, CONTROL_W - 20.0, 30.0));
     root.addSubview(&loop_hint);
 
+    // A trackpad pinch magnifies (off unless the user turns it on).
+    y += 60.0;
+    let pinch_target = Target::new(mtm, move || {
+        crate::app::set_pinch_zoom(!crate::app::pinch_zoom());
+    });
+    let pinch_zoom = unsafe {
+        NSButton::checkboxWithTitle_target_action(
+            &NSString::from_str(pw_i18n::SETTINGS_PINCH_ZOOM),
+            Some(&pinch_target),
+            Some(Target::selector()),
+            mtm,
+        )
+    };
+    pinch_zoom.setFrame(ui::rect(CONTROL_X, y, CONTROL_W, 20.0));
+    root.addSubview(&pinch_zoom);
+    targets.push(pinch_target);
+    let pinch_hint = ui::label(mtm, pw_i18n::SETTINGS_PINCH_ZOOM_HINT, 11.0);
+    pinch_hint.setTextColor(Some(&objc2_app_kit::NSColor::secondaryLabelColor()));
+    pinch_hint.setLineBreakMode(objc2_app_kit::NSLineBreakMode::ByWordWrapping);
+    pinch_hint.setFrame(ui::rect(CONTROL_X + 20.0, y + 22.0, CONTROL_W - 20.0, 30.0));
+    root.addSubview(&pinch_hint);
+
     window.setContentView(Some(&root));
     Open {
         window,
@@ -555,11 +660,12 @@ fn build(mtm: MainThreadMarker) -> Open {
         share_passwords,
         private_passwords,
         loop_guard,
+        pinch_zoom,
         translucent,
         accents,
         tints,
-        accent_well,
-        tint_well,
+        accent_own,
+        tint_own,
         _targets: targets,
     }
 }
@@ -581,8 +687,9 @@ pub fn hook_state() -> serde_json::Value {
                 "private_passwords": open.private_passwords.state() == 1,
                 "translucent": open.translucent.state() == 1,
                 "loop_guard": open.loop_guard.state() == 1,
-                "accent_well": crate::theme::rgb_of(&open.accent_well.color()).map(|c| c.hex()),
-                "tint_well": crate::theme::rgb_of(&open.tint_well.color()).map(|c| c.hex()),
+                "pinch_zoom": open.pinch_zoom.state() == 1,
+                "accent_own": own_color(false).map(Swatch::name),
+                "tint_own": own_color(true).map(Swatch::name),
             }),
         }
     })
@@ -628,6 +735,20 @@ pub fn hook_pick(what: &str) -> bool {
             _ => false,
         };
     }
+    if row == "pinch_zoom" {
+        // As a click on the checkbox would.
+        let button = OPEN.with(|o| o.borrow().as_ref().map(|o| o.pinch_zoom.clone()));
+        let on = crate::app::pinch_zoom();
+        return match (button, name) {
+            (Some(b), "on" | "off") => {
+                if on != (name == "on") {
+                    unsafe { b.performClick(None) };
+                }
+                true
+            }
+            _ => false,
+        };
+    }
     if row == "private_passwords" {
         let button = OPEN.with(|o| o.borrow().as_ref().map(|o| o.private_passwords.clone()));
         let on = crate::app::private_passwords();
@@ -656,21 +777,18 @@ pub fn hook_pick(what: &str) -> bool {
         };
     }
     if let Some(Swatch::Custom(_)) = Swatch::named(name).filter(|_| name.starts_with('#')) {
-        // As a pick in the palette would: the well takes the color and sends its action. The palette isn't opened.
-        let well = OPEN.with(|o| {
-            let o = o.borrow();
-            let open = o.as_ref()?;
-            Some(if row == "tint" {
-                open.tint_well.clone()
-            } else {
-                open.accent_well.clone()
-            })
-        });
-        let (Some(well), Some(own)) = (well, Swatch::named(name)) else {
+        // As a pick in the colors panel would. The panel isn't opened.
+        let Some(Swatch::Custom(rgb)) = Swatch::named(name) else {
             return false;
         };
-        well.setColor(&crate::theme::color(own));
-        return unsafe { well.sendAction_to(well.action(), well.target().as_deref()) };
+        let Some(mtm) = MainThreadMarker::new() else {
+            return false;
+        };
+        if OPEN.with(|o| o.borrow().is_none()) {
+            return false;
+        }
+        pick_own(mtm, row == "tint", rgb);
+        return true;
     }
     let value = if name == "none" || name == "system" {
         None
