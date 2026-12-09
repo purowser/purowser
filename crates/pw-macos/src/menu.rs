@@ -40,6 +40,66 @@ fn submenu(mtm: MainThreadMarker, title: &str, entries: &[Entry]) -> Retained<NS
 /// layout where "+" and "=" both need Shift (Turkish Q: "+" is ⇧4, and ⌘⇧4 is the system's screenshot) neither can
 /// work: there the unshifted key beside "-" stands in (`keyboard::zoom_in_stand_in`), and the menu shows that one.
 /// As the layout was at launch.
+/// The toolbar's menu: the commands people look for at the toolbar's end, as copies of the menu bar's own items
+/// (their actions, keys and states), in groups. An item the menu bar doesn't have is left out.
+pub fn toolbar_menu(mtm: MainThreadMarker) -> Retained<NSMenu> {
+    use pw_i18n as l;
+    fn find(menu: &NSMenu, title: &str) -> Option<Retained<NSMenuItem>> {
+        if let Some(item) = menu.itemWithTitle(&NSString::from_str(title)) {
+            return Some(item);
+        }
+        menu.itemArray()
+            .iter()
+            .filter_map(|i| i.submenu())
+            .find_map(|sub| find(&sub, title))
+    }
+    let out = NSMenu::new(mtm);
+    let Some(main) = NSApplication::sharedApplication(mtm).mainMenu() else {
+        return out;
+    };
+    let groups: [&[&str]; 5] = [
+        &[
+            l::MENU_FILE_NEW_TAB,
+            l::MENU_FILE_NEW_WINDOW,
+            l::MENU_FILE_NEW_PRIVATE_WINDOW,
+        ],
+        &[
+            l::MENU_HISTORY_SHOW_ALL,
+            l::MENU_BOOKMARKS_EDIT_ALL,
+            l::MENU_APP_PASSWORDS,
+            l::MENU_WINDOW_WORKFLOWS,
+        ],
+        &[
+            l::MENU_VIEW_ZOOM_IN,
+            l::MENU_VIEW_ZOOM_OUT,
+            l::MENU_VIEW_ACTUAL_SIZE,
+        ],
+        &[
+            l::MENU_EDIT_FIND_FIND,
+            l::MENU_FILE_PRINT,
+            l::MENU_FILE_SAVE_PAGE,
+        ],
+        &[l::MENU_APP_SETTINGS],
+    ];
+    for group in groups {
+        let items: Vec<Retained<NSMenuItem>> = group
+            .iter()
+            .filter_map(|title| find(&main, title))
+            .map(|item| objc2_foundation::NSCopying::copy(&*item))
+            .collect();
+        if items.is_empty() {
+            continue;
+        }
+        if out.numberOfItems() > 0 {
+            out.addItem(&NSMenuItem::separatorItem(mtm));
+        }
+        for item in items {
+            out.addItem(&item);
+        }
+    }
+    out
+}
+
 fn zoom_in_keys(mtm: MainThreadMarker, view: &NSMenu) {
     let items = view.itemArray();
     let Some((index, item)) = items

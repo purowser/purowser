@@ -25618,6 +25618,43 @@ fn chrome_looks() {
     app.quit();
 }
 
+/// IT-423: the toolbar's end. The bookmark star sits inside the address field's end, then the notes button, the
+/// assistant's, and the menu last; the menu holds the menu bar's own commands in groups.
+#[test]
+#[ignore]
+fn it423_the_toolbar_ends_with_its_menu() {
+    let fx = Fixtures::start();
+    let mut app = launch_with_page(&fx, "Alpha");
+    let end = app.call(Command::ToolbarEnd);
+    let x = |k: &str| end[k].as_f64().unwrap();
+    assert!(
+        x("star") < x("field_end") && x("star") + 28.0 <= x("field_end"),
+        "{end}"
+    );
+    assert!(x("field_end") <= x("notes"), "{end}");
+    assert!(x("notes") < x("menu"), "{end}");
+    let items = end["items"].as_array().unwrap();
+    let titles: Vec<&str> = items.iter().filter_map(|i| i.as_str()).collect();
+    for want in [
+        "New Tab",
+        "New Private Window",
+        "Show All History",
+        "Zoom In",
+        "Print…",
+        "Settings…",
+    ] {
+        assert!(titles.contains(&want), "{want} missing from {titles:?}");
+    }
+    assert_eq!(titles.first(), Some(&"New Tab"));
+    assert_eq!(titles.last(), Some(&"Settings…"));
+    assert!(
+        items.iter().filter(|i| i.is_null()).count() >= 3,
+        "groups: {items:?}"
+    );
+    assert!(!items[0].is_null() && !items[items.len() - 1].is_null());
+    app.quit();
+}
+
 /// IT-422: the address suggestions have one selection. The arrows move it and the field shows the chosen row's
 /// address; Escape puts back what was typed and closes the list. The pointer over a row selects it without touching
 /// the field, gives it up on leaving, and the arrows go on from where the pointer was. A press on a row opens it.

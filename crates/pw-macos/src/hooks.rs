@@ -534,6 +534,7 @@ fn handle(command: Command) -> Reply {
             w.address_bar().type_text(mtm, &text);
             Ok(Value::Null)
         }),
+        Command::ToolbarEnd => with_window(|w| Ok(w.toolbar_end())),
         Command::PointAtSuggestion { row, press } => on_main(move |mtm| {
             let w = target_window(mtm)?;
             let w = w.try_borrow().map_err(|_| "window busy".to_string())?;

@@ -223,6 +223,8 @@ define_class!(
 pub struct AddressBar {
     pub container: Retained<PwView>,
     large: Rc<Cell<bool>>,
+    /// Room kept free at the field's end for what the window puts there (the bookmark star).
+    trailing: Rc<Cell<f64>>,
     submit: Retained<PwView>,
     suggestions: Rc<crate::suggest::SuggestPopup>,
     field: Retained<NSTextField>,
@@ -276,6 +278,8 @@ impl AddressBar {
 
         let paint_field = field.clone();
         let large = Rc::new(Cell::new(false));
+        let trailing = Rc::new(Cell::new(0.0));
+        let layout_trailing = trailing.clone();
         let paint_large = large.clone();
         container.on_paint(move |view, _| {
             let b = view.bounds();
@@ -363,7 +367,12 @@ impl AddressBar {
                 field_l.setFrame(ui::rect(22.0, fy, b.size.width - 22.0 - bs - 16.0, line));
             } else {
                 icon_l.setFrame(ui::rect(10.0, (b.size.height - 14.0) / 2.0, 14.0, 14.0));
-                field_l.setFrame(ui::rect(34.0, fy, b.size.width - 44.0, line));
+                field_l.setFrame(ui::rect(
+                    34.0,
+                    fy,
+                    b.size.width - 44.0 - layout_trailing.get(),
+                    line,
+                ));
             }
         });
 
@@ -371,6 +380,7 @@ impl AddressBar {
             container,
             suggestions,
             large,
+            trailing,
             submit,
             field,
             icon,
@@ -418,6 +428,11 @@ impl AddressBar {
         let editor = self.field.currentEditor()?;
         let r = editor.selectedRange();
         Some((r.location, r.length))
+    }
+
+    /// Keeps `width` free at the field's end (laid out by the caller's next `relayout`).
+    pub fn set_trailing(&self, width: f64) {
+        self.trailing.set(width);
     }
 
     /// Whether the user is editing the field.

@@ -150,6 +150,9 @@ pub enum Command {
     TypeAddress {
         text: String,
     },
+    /// The toolbar's end: its menu's item titles in order (`null` for a separator), and the buttons' left edges
+    /// (`star`, `notes`, `assistant`, `menu`) with the address field's right edge.
+    ToolbarEnd,
     /// The pointer over a row of the address suggestions (`None`: off the rows), or a press on that row.
     PointAtSuggestion {
         row: Option<usize>,

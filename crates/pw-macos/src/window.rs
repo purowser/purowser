@@ -368,6 +368,8 @@ pub struct BrowserWindow {
     /// The browser's questions to the user that wait in the panel (withdrawn when it closes).
     assistant_asks: Vec<u64>,
     downloads: Retained<NSButton>,
+    /// The menu at the toolbar's end: the commands people look for there.
+    menu_button: Retained<NSButton>,
     bookmarks_bar: Retained<PwView>,
     /// Bookmark buttons in the bar and on the new tab page, rebuilt when the list changes.
     bar_buttons: Vec<(Retained<NSButton>, Retained<Target>)>,
@@ -516,6 +518,14 @@ impl BrowserWindow {
                 w.toggle_downloads()
             });
             downloads.setHidden(true);
+            let menu_button =
+                nav_button("ellipsis", pw_i18n::TOOLBAR_MENU, |w| w.show_toolbar_menu());
+            // The dots stand upright.
+            if let Some(dots) =
+                ui::upright(ui::symbol("ellipsis", pw_i18n::TOOLBAR_MENU).as_deref())
+            {
+                menu_button.setImage(Some(&dots));
+            }
 
             let bookmarks_bar = PwView::new(mtm);
             {
@@ -635,6 +645,7 @@ impl BrowserWindow {
                 &assistant_button,
                 &private_badge,
                 &downloads,
+                &menu_button,
                 &*bookmarks_bar,
                 &content,
             ] {
@@ -695,6 +706,7 @@ impl BrowserWindow {
                 assistant_mode: crate::assistant::Mode::Ask,
                 assistant_asks: Vec::new(),
                 downloads,
+                menu_button,
                 bookmarks_bar,
                 bar_buttons: Vec::new(),
                 shown_bookmarks: None,
@@ -6673,36 +6685,7 @@ impl BrowserWindow {
             x += bh + 2.0;
         }
         let ay = ty + (metrics::TOOLBAR - metrics::ADDRESS_HEIGHT) / 2.0;
-        let star_x = w - metrics::CONTENT_INSET - bh - 4.0;
-        let star_x = if self.downloads.isHidden() {
-            star_x
-        } else {
-            self.downloads.setFrame(ui::rect(star_x, by, bh, bh));
-            star_x - bh - 2.0
-        };
-        let notes_x = star_x - bh - 2.0;
-        // The assistant's button, left of the notes button, while the assistant is on. A private window: its mark
-        // instead of the three.
-        let first_x = if self.config.private {
-            self.private_badge.setFrame(ui::rect(star_x, by, bh, bh));
-            star_x
-        } else if self.assistant_button.isHidden() {
-            notes_x
-        } else {
-            let assistant_x = notes_x - bh - 2.0;
-            self.assistant_button
-                .setFrame(ui::rect(assistant_x, by, bh, bh));
-            assistant_x
-        };
-        self.address.container.setFrame(ui::rect(
-            x + 6.0,
-            ay,
-            first_x - x - 10.0,
-            metrics::ADDRESS_HEIGHT,
-        ));
-        self.address.container.relayout();
-        self.notes_button.setFrame(ui::rect(notes_x, by, bh, bh));
-        self.star.setFrame(ui::rect(star_x, by, bh, bh));
+        self.place_toolbar_end(x + 6.0, w - metrics::CONTENT_INSET - 4.0, by, ay);
 
         let mut cy = metrics::TAB_ROW + metrics::TOOLBAR;
         if !self.bookmarks_bar.isHidden() {
@@ -6729,6 +6712,78 @@ impl BrowserWindow {
         ));
         self.content.relayout();
         self.layout_content();
+    }
+
+    /// The toolbar's end as it is laid out, and its menu's items (test hooks).
+    #[cfg_attr(not(feature = "test-hooks"), allow(dead_code))]
+    pub fn toolbar_end(&self) -> serde_json::Value {
+        let menu = crate::menu::toolbar_menu(self.mtm);
+        let items: Vec<serde_json::Value> = menu
+            .itemArray()
+            .iter()
+            .map(|i| {
+                if i.isSeparatorItem() {
+                    serde_json::Value::Null
+                } else {
+                    serde_json::json!(i.title().to_string())
+                }
+            })
+            .collect();
+        let field = self.address.container.frame();
+        serde_json::json!({
+            "items": items,
+            "field_end": field.origin.x + field.size.width,
+            "star": self.star.frame().origin.x,
+            "notes": self.notes_button.frame().origin.x,
+            "assistant": self.assistant_button.frame().origin.x,
+            "menu": self.menu_button.frame().origin.x,
+        })
+    }
+
+    /// Opens the toolbar's menu under its button.
+    fn show_toolbar_menu(&mut self) {
+        let menu = crate::menu::toolbar_menu(self.mtm);
+        let at = objc2_foundation::NSPoint::new(0.0, self.menu_button.bounds().size.height + 4.0);
+        menu.popUpMenuPositioningItem_atLocation_inView(None, at, Some(&self.menu_button));
+    }
+
+    /// The toolbar's end, from `right_edge` inward: the menu, the downloads button while it shows, the assistant's and
+    /// the notes' buttons (a private window: its mark instead of those two); then the address field from `left` up to
+    /// them, with the bookmark star inside its end.
+    fn place_toolbar_end(&self, left: f64, right_edge: f64, by: f64, ay: f64) {
+        let bh = metrics::ICON_BUTTON;
+        let step = bh + 2.0;
+        let mut rx = right_edge - bh;
+        self.menu_button.setFrame(ui::rect(rx, by, bh, bh));
+        rx -= step;
+        if !self.downloads.isHidden() {
+            self.downloads.setFrame(ui::rect(rx, by, bh, bh));
+            rx -= step;
+        }
+        if self.config.private {
+            self.private_badge.setFrame(ui::rect(rx, by, bh, bh));
+            rx -= step;
+        } else {
+            if !self.assistant_button.isHidden() {
+                self.assistant_button.setFrame(ui::rect(rx, by, bh, bh));
+                rx -= step;
+            }
+            self.notes_button.setFrame(ui::rect(rx, by, bh, bh));
+            rx -= step;
+        }
+        // `rx` is where a further button would start: the field ends a little before the last one placed.
+        let field_end = rx + step - 6.0;
+        self.address
+            .set_trailing(if self.config.private { 0.0 } else { bh });
+        self.address.container.setFrame(ui::rect(
+            left,
+            ay,
+            field_end - left,
+            metrics::ADDRESS_HEIGHT,
+        ));
+        self.address.container.relayout();
+        self.star
+            .setFrame(ui::rect(field_end - bh - 1.0, by, bh, bh));
     }
 
     /// Places the assistant's panel at the right of the page area (`right`: the area's right edge, `area_w` its
@@ -6862,30 +6917,8 @@ impl BrowserWindow {
             x += bh + 2.0;
         }
         let right_edge = area_x + area_w - metrics::CONTENT_INSET;
-        let mut rx = right_edge - bh;
-        if !self.downloads.isHidden() {
-            self.downloads.setFrame(ui::rect(rx, by, bh, bh));
-            rx -= bh + 2.0;
-        }
-        if self.config.private {
-            self.private_badge.setFrame(ui::rect(rx, by, bh, bh));
-        } else {
-            self.star.setFrame(ui::rect(rx, by, bh, bh));
-            rx -= bh + 2.0;
-            self.notes_button.setFrame(ui::rect(rx, by, bh, bh));
-            if !self.assistant_button.isHidden() {
-                rx -= bh + 2.0;
-                self.assistant_button.setFrame(ui::rect(rx, by, bh, bh));
-            }
-        }
         let ay = (band_h - metrics::ADDRESS_HEIGHT) / 2.0;
-        self.address.container.setFrame(ui::rect(
-            x + 6.0,
-            ay,
-            rx - x - 10.0,
-            metrics::ADDRESS_HEIGHT,
-        ));
-        self.address.container.relayout();
+        self.place_toolbar_end(x + 6.0, right_edge, by, ay);
 
         let mut cy = band_h;
         if !self.bookmarks_bar.isHidden() {

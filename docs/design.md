@@ -40,6 +40,13 @@ and feet that curve outward past the tab's own width. The other tabs have no pla
 soft plate (`fill_hover`, radius 8, clear of the sheet). Beside a column of tabs there is no sheet: the page is a
 card of its own, as before.
 
+## The toolbar's end
+After the address field, from the left: the notes button, the assistant's, the downloads button while something
+downloads or waits to be seen, and the menu (`ellipsis`, its dots upright). The bookmark star sits inside the address
+field's end. The menu holds copies of the menu bar's own items, in groups: new tab and windows; history, bookmarks,
+passwords, workflows; zoom; find, print, save; settings. A private window shows its mark in place of the notes and
+assistant buttons, and no star.
+
 ## Metrics (pt)
 
 | Token | Value |

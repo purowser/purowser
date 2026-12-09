@@ -124,6 +124,7 @@ toolbar.forward = Forward
 toolbar.reload = Reload
 toolbar.stop = Stop Loading
 toolbar.new_tab = New Tab
+toolbar.menu = Menu
 address.placeholder = Search or enter address
 address.paste_and_go = Paste and Go
 address.paste_and_search = Paste and Search
