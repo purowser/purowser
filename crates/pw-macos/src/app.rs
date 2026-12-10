@@ -252,8 +252,44 @@ fn window_for(event: &NSEvent) -> Option<Shared> {
     .flatten()
 }
 
+/// The pointer's events: moves, hover, presses, drags, scrolling, gestures.
+fn is_pointer_event(event: &NSEvent) -> bool {
+    use objc2_app_kit::NSEventType as T;
+    matches!(
+        event.r#type(),
+        T::MouseMoved
+            | T::MouseEntered
+            | T::MouseExited
+            | T::CursorUpdate
+            | T::LeftMouseDown
+            | T::LeftMouseUp
+            | T::LeftMouseDragged
+            | T::RightMouseDown
+            | T::RightMouseUp
+            | T::RightMouseDragged
+            | T::OtherMouseDown
+            | T::OtherMouseUp
+            | T::OtherMouseDragged
+            | T::ScrollWheel
+            | T::Magnify
+            | T::SmartMagnify
+            | T::Swipe
+            | T::Rotate
+            | T::BeginGesture
+            | T::EndGesture
+            | T::Pressure
+            | T::QuickLook
+    )
+}
+
 /// Watch mode: a real event meant for a locked agent's page is dropped there (the window decides).
 fn watch_lock(_mtm: MainThreadMarker, event: &NSEvent) -> bool {
+    // A parked or watched agent's page lives in a stage window of its own. Nothing of the real pointer belongs
+    // there: its moves reach that window through the page's tracking areas even though it ignores the mouse, and
+    // the page would show hover. An agent's own input never comes this way (it is handed to its web view).
+    if is_agent_stage(event.windowNumber()) && is_pointer_event(event) {
+        return true;
+    }
     let Some(w) = window_for(event) else {
         return false;
     };
