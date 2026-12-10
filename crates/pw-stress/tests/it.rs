@@ -25750,7 +25750,7 @@ fn it423_the_toolbar_ends_with_its_menu() {
 
 /// IT-425: the docked Web Inspector gives the page its room back. Shown, it takes part of the page area; the page
 /// navigates while it is there; closed, the page has the whole area again and Reload loads it, each time. And when
-/// the room isn't given back, the user's next press in the window takes it back.
+/// the room isn't given back, the user's next press anywhere in the window takes it back.
 #[test]
 #[ignore]
 fn it425_closing_the_inspector_gives_the_page_its_room_back() {
@@ -25824,10 +25824,28 @@ fn it425_closing_the_inspector_gives_the_page_its_room_back() {
     // press in the window puts it back, whatever left it so.
     dev(&mut app, "squeeze");
     assert!(width(&mut app) < whole);
-    app.call(Command::Click {
-        control: "reload".into(),
+    // A press on the toolbar's empty part (not Reload, which lays the page out on its own).
+    let st = app.state();
+    let field = &st["windows"][0]["layout"]["address"];
+    let num = |i: usize| field.as_array().unwrap()[i].as_f64().unwrap();
+    app.call(Command::WindowClick {
+        x: num(0) + num(2) - 70.0,
+        y: num(1) + num(3) / 2.0,
+        clicks: None,
+        drag_to_y: None,
+        window: None,
+        drag_to: None,
+        hold_ms: Some(90),
     });
-    assert_eq!(width(&mut app), whole, "Reload puts the page's view back");
+    let start = Instant::now();
+    while width(&mut app) != whole {
+        assert!(
+            start.elapsed() < Duration::from_secs(3),
+            "a press in the window didn't put the page's view back: {}",
+            width(&mut app)
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
     app.quit();
 }
 
