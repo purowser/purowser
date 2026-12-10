@@ -19349,8 +19349,8 @@ fn it303_script_errors_say_what_to_do() {
         r["result"].as_str().unwrap().contains("year 2027 kind All"),
         "{r}"
     );
-    // No timers in scripts: the error says how to wait instead.
-    let m = run(&mut a, "await new Promise(r => setTimeout(r, 10));");
+    // No interval in scripts: the error says how to wait instead.
+    let m = run(&mut a, "setInterval(() => 0, 10);");
     assert!(m.contains("waitFor"), "{m}");
     let j = a.ok("journal.query", json!({"kind": "script.failed"}));
     let text = j.to_string();
@@ -26219,9 +26219,11 @@ fn it420_the_option_a_list_shows_picks_nothing() {
 }
 
 /// IT-421: in a script, a ref from before a pick loaded another page is found again on the page as it is now, by
-/// what it was (its role and name), when exactly one element there has them; the log says so. With two such
-/// elements nothing is guessed: `ref_stale`, as before. A script written from the refs of a view (two picks in a
-/// row, the first loading the page again) failed its first run nearly every time.
+/// what it was (its role, name and the id the markup gives it), when exactly one element there has them; the log
+/// says so. Two lists with one name but ids of their own are told apart by the id. A list the page renamed (its name
+/// counts rows) is found by its id; a renamed button is not pressed that way; with two shown lists of that id nothing
+/// is guessed: `ref_stale`, as before. A script written from the refs of a view (two picks in a row, the first
+/// loading the page again) failed its first run nearly every time.
 #[test]
 #[ignore]
 fn it421_a_script_finds_a_ref_again_after_the_page_changed() {
@@ -26265,9 +26267,81 @@ fn it421_a_script_finds_a_ref_again_after_the_page_changed() {
         logs.contains(&format!("ref {kind} was seen")) && logs.contains("combobox \\\"Kind\\\""),
         "{logs}"
     );
-    // Two lists with that name: nothing is guessed.
+    // Two lists with that name and ids of their own: the id tells them apart, so the one the script saw is found.
     let t = a.ok("page.open", json!({"url": fx.url("/reload-pick/twins")}))["page"].clone();
     let (year, kind) = refs(&mut a, &t);
+    let r = a.ok(
+        "script.run",
+        json!({"source": source, "args": {"page": t, "year": year, "kind": kind}}),
+    );
+    assert!(
+        r["result"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("year 2027 kind All"),
+        "{r}"
+    );
+
+    // The list's name counts what the year has, so picking the year renames it; its id stays: found by that.
+    let by_name = |a: &mut Agent, k: &Value, role: &str, starts: &str| -> u64 {
+        let view = a.ok("tree.view", json!({"page": k, "budget_bytes": 0}));
+        view["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|n| {
+                n["role"] == role && n["name"].as_str().is_some_and(|s| s.starts_with(starts))
+            })
+            .unwrap_or_else(|| panic!("no {role} {starts} in {view}"))["ref"]
+            .as_u64()
+            .unwrap()
+    };
+    let c = a.ok("page.open", json!({"url": fx.url("/reload-pick/count")}))["page"].clone();
+    let (year, kind) = (
+        by_name(&mut a, &c, "combobox", "Year"),
+        by_name(&mut a, &c, "combobox", "Showing"),
+    );
+    let r = a.ok(
+        "script.run",
+        json!({"source": source, "args": {"page": c, "year": year, "kind": kind}}),
+    );
+    assert!(
+        r["result"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("year 2027 kind All"),
+        "{r}"
+    );
+    let logs = r["logs"].to_string();
+    assert!(
+        logs.contains("its name was \\\"Showing: 94\\\"; the same id kind"),
+        "{logs}"
+    );
+    // A press acts only on what is surely the same: the renamed button isn't pressed by its id.
+    let c = a.ok("page.open", json!({"url": fx.url("/reload-pick/count")}))["page"].clone();
+    let (year, go) = (
+        by_name(&mut a, &c, "combobox", "Year"),
+        by_name(&mut a, &c, "button", "Show"),
+    );
+    let press = "const p = browser.page(args.page); await p.select(args.year, '2027'); await p.click(args.go);";
+    let e = a
+        .call(
+            "script.run",
+            json!({"source": press, "args": {"page": c, "year": year, "go": go}}),
+        )
+        .unwrap_err();
+    assert_eq!(e, "script_failed");
+    assert!(a.last_error.to_string().contains("before it changed"));
+    // Two shown lists with that id: nothing is guessed.
+    let t = a.ok(
+        "page.open",
+        json!({"url": fx.url("/reload-pick/count/twins")}),
+    )["page"]
+        .clone();
+    let (year, kind) = (
+        by_name(&mut a, &t, "combobox", "Year"),
+        by_name(&mut a, &t, "combobox", "Showing"),
+    );
     let e = a
         .call(
             "script.run",
@@ -26275,8 +26349,63 @@ fn it421_a_script_finds_a_ref_again_after_the_page_changed() {
         )
         .unwrap_err();
     assert_eq!(e, "script_failed");
-    let said = a.last_error.to_string();
-    assert!(said.contains("before it changed"), "{said}");
+    assert!(a.last_error.to_string().contains("before it changed"));
+    app.quit();
+}
+
+/// IT-427: a script's `setTimeout`. Its function runs after the wait while the script's calls go on; a timeout
+/// cleared never runs; no wait outlasts the script's time; there is no interval.
+#[test]
+#[ignore]
+fn it427_a_script_has_timeouts_but_no_interval() {
+    use serde_json::json;
+    let fx = Fixtures::start();
+    let mut app = App::launch(&["--control", &fx.url("/page?title=Human")]);
+    app.wait(None, "finished", 0);
+    let mut a = Agent::connect(app.profile());
+    a.ok("hello", json!({"protocol": "0.1"}));
+    let k = a.ok("page.open", json!({"url": fx.url("/page?title=Timed")}))["page"].clone();
+    let source = "const p = browser.page(args.page); const order = []; const t0 = Date.now(); \
+        setTimeout(() => order.push('late'), 400); const gone = setTimeout(() => order.push('cleared'), 100); \
+        clearTimeout(gone); order.push(await p.title()); \
+        await new Promise((r) => setTimeout(r, 600)); result({ order, waited: Date.now() - t0 });";
+    let r = a.ok("script.run", json!({"source": source, "args": {"page": k}}));
+    assert_eq!(r["result"]["order"], json!(["Timed", "late"]), "{r}");
+    let waited = r["result"]["waited"].as_f64().unwrap();
+    assert!((550.0..3000.0).contains(&waited), "{r}");
+    // A wait longer than the script may run ends with the script's time.
+    let start = Instant::now();
+    let e = a
+        .call(
+            "script.run",
+            json!({"source": "await new Promise((r) => setTimeout(r, 60000)); result(1);", "timeout_ms": 2000}),
+        )
+        .unwrap_err();
+    assert_eq!(e, "script_failed", "{}", a.last_error);
+    // At its time, not when the browser's watchdog ends the worker two seconds later.
+    assert!(
+        start.elapsed() < Duration::from_millis(3500),
+        "{:?}",
+        start.elapsed()
+    );
+    assert!(
+        a.last_error.to_string().contains("ran out of time"),
+        "{}",
+        a.last_error
+    );
+    // No interval, and the answer says how to wait instead.
+    let e = a
+        .call(
+            "script.run",
+            json!({"source": "setInterval(() => 0, 100);"}),
+        )
+        .unwrap_err();
+    assert_eq!(e, "script_failed");
+    assert!(
+        a.last_error.to_string().contains("page.waitFor"),
+        "{}",
+        a.last_error
+    );
     app.quit();
 }
 

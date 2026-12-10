@@ -6138,9 +6138,10 @@ fn view_into_frames(
 fn tree_view(agent: &AgentId, p: m::TreeViewParams) -> Rpc<m::TreeViewResult> {
     // 0 = no limit, on request only; the default keeps a typical page view small for model context.
     let budget = p.budget_bytes.unwrap_or(DEFAULT_TREE_BUDGET);
-    let arg = match &p.find {
-        Some(find) => json!({ "budget": budget, "find": find }),
-        None => json!(budget),
+    let arg = match (&p.find, p.keys) {
+        (Some(find), keys) => json!({ "budget": budget, "find": find, "keys": keys }),
+        (None, true) => json!({ "budget": budget, "keys": true }),
+        (None, false) => json!(budget),
     };
     let still_changing = !p.now && settle_young(agent, &p.page);
     calltrace::mark("young");
@@ -10462,6 +10463,7 @@ fn hold_for(agent: &AgentId, page: &PageId, what: MaySend) -> Rpc<Option<Hold>> 
             peek: true,
             find: None,
             now: true,
+            keys: false,
         },
     )?;
     fn walk<'a>(nodes: &'a [m::Node], out: &mut Vec<&'a m::Node>) {
@@ -10767,9 +10769,7 @@ fn script_hint(message: String) -> String {
             message.contains(&format!("{g} is not defined"))
                 || message == format!("Can't find variable: {g}")
         });
-    let timer = ["setTimeout", "setInterval"]
-        .iter()
-        .any(|g| message.contains(&format!("{g} is not defined")));
+    let timer = message.contains("setInterval is not defined");
     if in_page {
         format!(
             "{message}: scripts run beside your pages, not in them; read a page with page.read() / page.view() / \
@@ -10777,8 +10777,8 @@ fn script_hint(message: String) -> String {
         )
     } else if timer {
         format!(
-            "{message}: scripts have no timers; wait for what you expect instead: page.waitFor(text) or \
-             page.waitForSelector(css)"
+            "{message}: scripts have setTimeout but no interval; wait for what you expect instead: \
+             page.waitFor(text) or page.waitForSelector(css)"
         )
     } else {
         message

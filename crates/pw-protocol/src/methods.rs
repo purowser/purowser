@@ -786,6 +786,10 @@ pub struct TreeViewParams {
     /// As the page is now: no wait for a page that just loaded to finish filling itself in (see `still_changing`).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub now: bool,
+    /// Each element's `key` too, where the page gives it one: for finding the same element again once the page has
+    /// changed (a script does), not for a model to read.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub keys: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -1076,6 +1080,11 @@ pub struct Node {
     pub option_count: Option<u32>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub kids: Vec<Node>,
+    /// With `keys` only: the element's own `id` (`id:…`) or, without a usable one, its `name` (`name:…`), as the
+    /// page's markup gives it. Left out when it looks made up for the moment (a long run of digits, a generated
+    /// prefix): it is meant to survive the page loading again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

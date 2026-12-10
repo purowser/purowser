@@ -880,9 +880,23 @@ fn serve(stream: TcpStream, log: &Mutex<Vec<String>>, net: &Mutex<Vec<String>>) 
                    <label>Kind <select id=kind onchange="this.dataset.n = (+this.dataset.n || 0) + 1; document.getElementById('out').textContent = 'year ' + new URLSearchParams(location.search).get('year') + ' kind ' + this.value + ', changes ' + this.dataset.n + ', by hand ' + event.isTrusted">
                      <option>Public</option><option>All</option></select></label>{twin}
                    <p id=out>idle</p>
-                   <script>const q = new URLSearchParams(location.search); if (q.get('year')) document.getElementById('year').value = q.get('year');</script>"#,
-                    twin = if p.contains("twins") {
-                        "<label>Kind <select id=kind2><option>Public</option><option>All</option></select></label>"
+                   <script>const q = new URLSearchParams(location.search); if (q.get('year')) document.getElementById('year').value = q.get('year');{count}</script>"#,
+                    twin = match (p.contains("twins"), p.contains("count")) {
+                        (true, false) => {
+                            "<label>Kind <select id=kind2><option>Public</option><option>All</option></select></label>"
+                        }
+                        // The same id twice, both shown: which one is meant can't be told.
+                        (true, true) => {
+                            "<label>Kind <select id=kind><option>Public</option><option>All</option></select></label>"
+                        }
+                        _ => "",
+                    },
+                    // `/reload-pick/count`: the kind list's name counts what the year has, so it changes when the
+                    // year does (its id stays), and a button beside it is named the same way.
+                    count = if p.contains("count") {
+                        " const n = q.get('year') === '2027' ? 91 : 94; \
+                         for (const k of document.querySelectorAll('#kind')) k.setAttribute('aria-label', 'Showing: ' + n); \
+                         document.body.insertAdjacentHTML('beforeend', '<button id=go onclick=\"document.getElementById(\\'out\\').textContent = \\'pressed\\'\">Show ' + n + '</button>');"
                     } else {
                         ""
                     }

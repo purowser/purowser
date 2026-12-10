@@ -188,6 +188,14 @@ async fn run(
                     std::thread::sleep(Duration::from_millis(ms.clamp(0.0, 10_000.0) as u64))
                 })?,
             )?;
+            // A timeout's wait: the script goes on meanwhile (its calls are answered). The script's time ends it like
+            // anything else the script waits for (below).
+            g.set(
+                "__pw_wait",
+                Function::new(ctx.clone(), Async(|ms: f64| async move {
+                    tokio::time::sleep(Duration::from_millis(ms.clamp(0.0, 86_400_000.0) as u64)).await;
+                })),
+            )?;
             g.set("args", ctx.json_parse(serde_json::to_string(&args).unwrap_or_else(|_| "null".into()))?)?;
             Ok::<_, rquickjs::Error>(())
         })();
@@ -203,12 +211,16 @@ async fn run(
         };
         let offset = head.matches('\n').count() as u32;
         let program = format!("{head}{source}{tail}");
-        let outcome = async {
+        let script = async {
             let promise: Promise = ctx.eval(program)?;
             promise.into_future::<String>().await
-        }
-        .await
-        .catch(&ctx);
+        };
+        // The interrupt handler ends a script that computes past its time; one that waits past it (a timeout, an
+        // answer from the browser) ends here.
+        let outcome = tokio::select! {
+            outcome = script => outcome.catch(&ctx),
+            _ = tokio::time::sleep_until(deadline.into()) => return failed("the script ran out of time"),
+        };
         match outcome {
             Ok(json) => FromWorker::Done {
                 result: serde_json::from_str(&json).unwrap_or_default(),
@@ -261,23 +273,27 @@ mod tests {
     use rquickjs::{CatchResultExt, CaughtError, Context, Promise, Runtime};
 
     /// `script` after the prelude, with a stand-in browser that records every call and answers it from `answers`
-    /// (a JS object: method → result). The script's result (or its error message), and `[calls, sleeps]` as JSON.
+    /// (a JS object: method → result, or a function of the call's params giving it; `{ __error: kind }` fails the
+    /// call). The script's result (or its error message), and `[calls, sleeps, timeout waits, log lines]` as JSON.
     fn run(script: &str, answers: &str) -> (Result<String, String>, String) {
         let rt = Runtime::new().unwrap();
         let ctx = Context::full(&rt).unwrap();
         ctx.with(|ctx| {
             ctx.eval::<(), _>(format!(
-                r#"globalThis.__calls = []; globalThis.__slept = [];
+                r#"globalThis.__calls = []; globalThis.__slept = []; globalThis.__waited = []; globalThis.__logs = [];
                 const __answers = {answers};
                 globalThis.__pw_call = async (method, params) => {{
                     __calls.push([method, JSON.parse(params)]);
-                    const r = __answers[method];
+                    const a = __answers[method];
+                    const r = typeof a === 'function' ? a(JSON.parse(params)) : a;
+                    if (r && r.__error) return JSON.stringify({{ error: {{ message: r.__error, data: {{ kind: r.__error }} }} }});
                     return JSON.stringify(r === undefined
                         ? {{ error: {{ message: 'no ' + method, data: {{ kind: 'invalid_request' }} }} }}
                         : {{ result: r }});
                 }};
-                globalThis.__pw_log = () => {{}};
-                globalThis.__pw_sleep = ms => {{ __slept.push(ms); }};"#
+                globalThis.__pw_log = line => {{ __logs.push(line); }};
+                globalThis.__pw_sleep = ms => {{ __slept.push(ms); }};
+                globalThis.__pw_wait = async ms => {{ __waited.push(ms); }};"#
             ))
             .unwrap();
             let program = format!("{PRELUDE}\n(async () => {{\n{script}\n}})().then(() => __pw_result())");
@@ -289,7 +305,7 @@ mod tests {
                     CaughtError::Exception(x) => x.message().unwrap_or_default(),
                     e => e.to_string(),
                 });
-            let seen: String = ctx.eval("JSON.stringify([__calls, __slept])").unwrap();
+            let seen: String = ctx.eval("JSON.stringify([__calls, __slept, __waited, __logs])").unwrap();
             (out, seen)
         })
     }
@@ -350,7 +366,7 @@ mod tests {
             PAGE,
         );
         out.unwrap();
-        assert!(seen.ends_with("[500,10000]]"), "{seen}");
+        assert!(seen.ends_with("[500,10000],[],[]]"), "{seen}");
         assert_eq!(seen.matches("wait.text").count(), 1, "{seen}");
     }
 
@@ -385,5 +401,107 @@ mod tests {
         );
         assert_eq!(out.unwrap(), r#"{"state":"s:1"}"#);
         assert!(seen.contains("act.click"), "{seen}");
+    }
+
+    /// A calendar page whose lists load the page again: before the year is picked, the kind list is "Showing: 94"
+    /// [199]; after it, the page has new refs and the list is "Showing: 91" [729]. `extra` adds nodes to the page as
+    /// it is after; `origin` is where the page is after.
+    fn calendar(extra: &str, origin: &str) -> String {
+        format!(
+            r#"(() => {{
+            let after = false;
+            const before = [
+                {{ ref: 199, role: "combobox", name: "Showing: 94", key: "id:hol", state: {{ visible: true }} }},
+                {{ ref: 200, role: "combobox", name: "For:", key: "id:year", state: {{ visible: true }} }},
+                {{ ref: 201, role: "button", name: "Show 94", key: "id:go", state: {{ visible: true }} }},
+            ];
+            const now = [
+                {{ ref: 729, role: "combobox", name: "Showing: 91", key: "id:hol", state: {{ visible: true }} }},
+                {{ ref: 730, role: "combobox", name: "For:", key: "id:year", state: {{ visible: true }} }},
+                {{ ref: 731, role: "button", name: "Show 91", key: "id:go", state: {{ visible: true }} }},
+                {extra}
+            ];
+            const old = new Set([199, 200, 201]);
+            const act = p => {{
+                if (after && old.has(p.target.ref)) return {{ __error: "ref_stale" }};
+                if (p.target.ref === 200) after = true;
+                return {{ state: "s:2" }};
+            }};
+            return {{
+                "tree.view": () => ({{ nodes: after ? now : before }}),
+                "page.list": () => ({{ pages: [{{ page: "p1.1", url: after ? "{origin}/2027" : "https://cal.example/2026", title: "Cal" }}] }}),
+                "act.select": act,
+                "act.click": act,
+            }};
+        }})()"#
+        )
+    }
+
+    #[test]
+    fn a_list_renamed_by_the_page_loading_again_is_found_by_its_key() {
+        let (out, seen) = run(
+            "const p = browser.page('p1.1');\n\
+             await p.select(200, '2027');\n\
+             await p.select(199, 'All');",
+            &calendar("", "https://cal.example"),
+        );
+        out.map_err(|e| format!("{e} {seen}")).unwrap();
+        assert!(
+            seen.contains(r#"["act.select",{"page":"p1.1","target":{"ref":729},"label":"All"}]"#)
+                || seen.contains(r#""target":{"ref":729}"#),
+            "{seen}"
+        );
+        assert!(
+            seen.contains(r#"its name was \"Showing: 94\"; the same id hol"#),
+            "the log says how it was found: {seen}"
+        );
+        // Every look for this was a peek with keys: the agent's own next view still shows it the change.
+        assert!(seen.contains(r#""keys":true,"peek":true"#), "{seen}");
+    }
+
+    #[test]
+    fn a_renamed_element_is_not_guessed_when_it_is_unsure_or_a_press() {
+        // Two shown lists with that key now: nothing is guessed.
+        let twin = r#"{ ref: 740, role: "combobox", name: "Showing: 91", key: "id:hol", state: { visible: true } },"#;
+        let (out, _) = run(
+            "const p = browser.page('p1.1');\nawait p.select(200, '2027');\nawait p.select(199, 'All');",
+            &calendar(twin, "https://cal.example"),
+        );
+        assert!(out.unwrap_err().contains("ref_stale"));
+        // The other one hidden: the shown one is the only one.
+        let hidden = r#"{ ref: 740, role: "combobox", name: "Showing: 91", key: "id:hol", state: { visible: false } },"#;
+        let (out, _) = run(
+            "const p = browser.page('p1.1');\nawait p.select(200, '2027');\nawait p.select(199, 'All');",
+            &calendar(hidden, "https://cal.example"),
+        );
+        out.unwrap();
+        // A press acts only on what is surely the same: a renamed button isn't pressed by its key.
+        let (out, _) = run(
+            "const p = browser.page('p1.1');\nawait p.select(200, '2027');\nawait p.click(201);",
+            &calendar("", "https://cal.example"),
+        );
+        assert!(out.unwrap_err().contains("ref_stale"));
+        // Another site now: nothing there is the element the script saw.
+        let (out, _) = run(
+            "const p = browser.page('p1.1');\nawait p.select(200, '2027');\nawait p.select(199, 'All');",
+            &calendar("", "https://elsewhere.example"),
+        );
+        assert!(out.unwrap_err().contains("ref_stale"));
+    }
+
+    #[test]
+    fn a_timeout_waits_without_holding_the_script_and_can_be_cleared() {
+        let (out, seen) = run(
+            "const order = [];\n\
+             setTimeout((what) => order.push(what), 50, 'later');\n\
+             const gone = setTimeout(() => order.push('cleared'), 10);\n\
+             clearTimeout(gone);\n\
+             order.push('now');\n\
+             await new Promise((r) => setTimeout(r, 2000));\n\
+             result([order, typeof setInterval]);",
+            PAGE,
+        );
+        assert_eq!(out.unwrap(), r#"[["now","later"],"undefined"]"#);
+        assert!(seen.contains("[50,10,2000]"), "{seen}");
     }
 }

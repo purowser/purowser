@@ -134,7 +134,9 @@ fn values_round_trip() {
                 options: vec![],
                 option_count: None,
                 kids: vec![],
+                key: Some("id:email".into()),
             }],
+            key: None,
         }],
     });
     round_trip(TreeReadResult {

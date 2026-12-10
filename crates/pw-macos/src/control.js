@@ -445,6 +445,18 @@ if (!globalThis.__pw) {
   // The nearest enclosing region outside the main content. Results are memoized per view (`regionMemo`), so
   // siblings share their ancestors' answers instead of walking up again.
   let regionMemo = new Map();
+  // Whether this view gives each element its `key` (`view({keys})`).
+  let keysWanted = false;
+  // An element's own name in the markup, for finding it again after the page loaded anew: its id, else its form
+  // name. One that looks made for the moment (a framework's counter, a long run of digits) is no name at all.
+  const madeUp = (s) => /^[:_]|\d{4,}|^(?:radix|headlessui|react|mui|ember|ext-gen|yui_|j_id)/i.test(s);
+  const keyOf = (el) => {
+    const id = el.getAttribute('id');
+    if (id && !madeUp(id)) return 'id:' + id;
+    const name = el.getAttribute('name');
+    if (name && !madeUp(name)) return 'name:' + name;
+    return null;
+  };
   const region = (el) => {
     const path = [];
     let found = null;
@@ -572,6 +584,10 @@ if (!globalThis.__pw) {
     if (f.form) n.form = f.form;
     if (f.region) n.region = f.region;
     if (f.description) n.description = f.description;
+    if (keysWanted) {
+      const k = keyOf(el);
+      if (k) n.key = k;
+    }
     return n;
   };
 
@@ -869,6 +885,7 @@ if (!globalThis.__pw) {
   const view = (arg) => {
     const budget = typeof arg === 'number' ? arg : arg && arg.budget;
     regionMemo = new Map();
+    keysWanted = !!(arg && typeof arg === 'object' && arg.keys);
     const want = arg && typeof arg === 'object' && arg.find ? findWords(arg.find) : null;
     let nodes = all();
     if (want && want.length) {

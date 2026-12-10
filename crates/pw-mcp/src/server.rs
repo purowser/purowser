@@ -665,7 +665,8 @@ struct ScriptArgs {
     /// `page.exists(role, name)`. Acting (a node, a ref like `114` or a CSS selector): `click`, `dblclick`, `type(t,
     /// text, {submit: true})`, `fill(t, value)`, `select(t, label)`, `check(t, bool)`, `press(key)`, `hover`,
     /// `scroll(t?)`, `navigate(url)`, `back()`. After a pick or click loads another page, an element from before
-    /// is found again by its role and name if exactly one has them. Reading: `page.read()` (text), `page.read({find: words})`, `page.view({find})`,
+    /// is found again if exactly one has its role and name (or, renamed, its id); `setTimeout` waits, `waitFor` waits
+    /// only as long as the page does. Reading: `page.read()` (text), `page.read({find: words})`, `page.view({find})`,
     /// `page.extract("tables")`, `page.waitFor(text)`, `page.waitForSelector(css)`. A button that sends, posts,
     /// buys or deletes throws `e.kind == "needs_confirmation"`: check `e.data.preview`, then `click(t, {confirm:
     /// e.data.confirm})`. Errors are `PurowserError` with `kind`. Pages in parallel: `Promise.all` (they load a few at a
@@ -977,6 +978,7 @@ fn items_from_page(
             .unwrap_or_default();
         let tree = c.call::<m::TreeView>(&m::TreeViewParams {
             now: false,
+            keys: false,
             page: page(id.clone()),
             budget_bytes: Some(0),
             since: None,
@@ -2788,6 +2790,7 @@ const TOOLS: &[Tool] = &[
             };
             let tree = c.call::<m::TreeView>(&m::TreeViewParams {
                 now: look_now(),
+                keys: false,
                 page: page(a.page.clone()),
                 budget_bytes: a.budget_bytes,
                 since,
@@ -3746,6 +3749,7 @@ fn appeared(c: &mut Client, page_id: &str) -> String {
     // view keeps to the elements near the screen instead of naming thousands (and timing out).
     let Ok(tree) = c.call::<m::TreeView>(&m::TreeViewParams {
         now: look_now(),
+        keys: false,
         page: page(page_id.to_string()),
         budget_bytes: Some(APPEARED_BUDGET),
         since: Some(since),
@@ -3815,6 +3819,7 @@ fn flat_nodes(nodes: &[m::Node]) -> Vec<&m::Node> {
 fn whole_tree(c: &mut Client, page_id: &str) -> Result<m::TreeViewResult, RpcError> {
     c.call::<m::TreeView>(&m::TreeViewParams {
         now: look_now(),
+        keys: false,
         page: page(page_id.to_string()),
         budget_bytes: Some(0),
         since: None,
@@ -4207,6 +4212,7 @@ fn shown(
         "view" => {
             let tree = c.call::<m::TreeView>(&m::TreeViewParams {
                 now: look_now(),
+                keys: false,
                 page: page(page_id.to_string()),
                 // What `view` shows: a long list cut shorter here only brought a `view` turn after it.
                 budget_bytes: None,

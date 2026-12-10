@@ -1,13 +1,32 @@
-// What a script sees: `browser`, `Page`, `log`, `assert`, `result`, `args`, `sleep` (no timers: wait for
-// the page with `waitFor`). Every call becomes a protocol call the host runs as the script's agent. The worker defines
-// `__pw_call`, `__pw_log` and `__pw_sleep`; they are hidden here so the script only has the documented names.
+// What a script sees: `browser`, `Page`, `log`, `assert`, `result`, `args`, `sleep`, `setTimeout` and
+// `clearTimeout` (no interval: wait for the page with `waitFor`). Every call becomes a protocol call the host runs as
+// the script's agent. The worker defines `__pw_call`, `__pw_log`, `__pw_sleep` and `__pw_wait`; they are hidden here
+// so the script only has the documented names.
 (() => {
   const rawCall = globalThis.__pw_call;
   const rawLog = globalThis.__pw_log;
   const rawSleep = globalThis.__pw_sleep;
+  const rawWait = globalThis.__pw_wait;
   delete globalThis.__pw_call;
   delete globalThis.__pw_log;
   delete globalThis.__pw_sleep;
+  delete globalThis.__pw_wait;
+
+  // Timers as models write them (`await new Promise(r => setTimeout(r, 2000))`): a timeout's function runs after
+  // its wait, and the script goes on meanwhile; no wait outlasts the script's time. A page is better waited for by
+  // what it will show (`waitFor`), which takes only as long as the page does. No interval: a loop that waits for a
+  // condition says what it waits for.
+  let timerSeq = 0;
+  const timers = new Set();
+  const setTimeoutFn = (fn, ms, ...rest) => {
+    const id = ++timerSeq;
+    timers.add(id);
+    rawWait(Number(ms) || 0).then(() => {
+      if (timers.delete(id) && typeof fn === 'function') fn(...rest);
+    });
+    return id;
+  };
+  const clearTimeoutFn = id => { timers.delete(id); };
 
   class PurowserError extends Error {
     constructor(error) {
@@ -154,12 +173,20 @@
       throw e;
     }
   };
-  // An action on an element from before the page changed (a pick that loaded another page): the same role and name
-  // on the page as it is now, once, and the log says so. A node from find() is found as find() finds it. A bare ref
-  // is known by what it was when the script first acted on that page by ref, and is taken only when exactly one
-  // element there now has that role and name (the script never named it): none or several fail as before. A selector
-  // is taken as given.
-  const known = new Map(); // page id → ref → what it was
+  // An action on an element from before the page changed (a pick that loaded another page) is done on the same
+  // element on the page as it is now, once, and the log says so; when it can't be told for sure, the action fails as
+  // before. A node from find() is found as find() finds it. A bare ref is known by what it was when the script first
+  // acted on that page by ref (its role, name and key: the id or form name the markup gives it), and is taken again
+  // only on the same site, and only when exactly one element there now matches:
+  // - the same role and name, and the same key when it had one;
+  // - or, when the name changed (a list whose label counts its rows), the same role and key, shown. Not for a click
+  //   (a press may send or buy, so it acts only on what is surely the same thing).
+  // A selector is taken as given.
+  const known = new Map(); // page id → { origin, refs: ref → what it was }
+  // The scheme and host (the engine has no `URL`).
+  const originOf = u => { const m = /^([a-z][a-z0-9+.-]*:\/\/[^/?#]*)/i.exec(String(u || '')); return m ? m[1].toLowerCase() : ''; };
+  const look = page => page.view({ budget_bytes: 0, keys: true, peek: true }).then(v => v.nodes, () => []);
+  const PRESSES = new Set(['click', 'dblclick']);
   const bareRef = t => {
     if (t && typeof t === 'object' && t.role) return undefined;
     try { return target(t).ref; } catch (_) { return undefined; }
@@ -170,9 +197,13 @@
       const ref = bareRef(t);
       if (ref !== undefined && !known.has(this.id)) {
         // Before anything this script does can take the page elsewhere.
-        let nodes = [];
-        try { nodes = (await this.view({ budget_bytes: 0 })).nodes; } catch (_) { /* the action says what is wrong */ }
-        known.set(this.id, new Map(nodes.map(n => [Number(n.ref), { role: n.role, name: n.name }])));
+        const nodes = await look(this);
+        let origin = '';
+        try { origin = originOf(await this.url()); } catch (_) { /* the action says what is wrong */ }
+        known.set(this.id, {
+          origin,
+          refs: new Map(nodes.map(n => [Number(n.ref), { role: n.role, name: n.name, key: n.key }])),
+        });
       }
       try {
         const done = await act.call(this, t, ...rest);
@@ -184,17 +215,31 @@
       } catch (e) {
         if (!(e instanceof PurowserError) || e.kind !== 'ref_stale') throw e;
         let fresh;
+        let how = '';
         if (t && typeof t === 'object' && t.role) {
-          fresh = pick((await this.view({ budget_bytes: 0 })).nodes, t.role, t.name, false);
+          fresh = pick(await look(this), t.role, t.name, false);
         } else {
-          const was = ref !== undefined && known.get(this.id).get(ref);
+          const page = ref !== undefined && known.get(this.id);
+          const was = page && page.refs.get(ref);
           if (!was) throw e;
-          const same = (await this.view({ budget_bytes: 0 })).nodes.filter(n => n.role === was.role && n.name === was.name);
-          if (same.length === 1) fresh = same[0];
+          let here = '';
+          try { here = originOf(await this.url()); } catch (_) { /* below */ }
+          if (!page.origin || here !== page.origin) throw e;
+          const nodes = await look(this);
+          const same = nodes.filter(n => n.role === was.role && n.name === was.name && (!was.key || n.key === was.key));
+          if (same.length === 1) {
+            fresh = same[0];
+          } else if (same.length === 0 && was.key && !PRESSES.has(name)) {
+            const keyed = nodes.filter(n => n.role === was.role && n.key === was.key && n.state && n.state.visible);
+            if (keyed.length === 1) {
+              fresh = keyed[0];
+              how = ` (its name was ${JSON.stringify(was.name)}; the same ${was.key.replace(':', ' ')})`;
+            }
+          }
         }
         if (!fresh) throw e;
         rawLog(`${name}: the page changed since ${ref === undefined ? 'that element was found' : `ref ${ref} was seen`}; ` +
-          `acted on the ${fresh.role} ${JSON.stringify(fresh.name)} there now [${fresh.ref}]`);
+          `acted on the ${fresh.role} ${JSON.stringify(fresh.name)} there now [${fresh.ref}]${how}`);
         return act.call(this, fresh, ...rest);
       }
     };
@@ -277,6 +322,8 @@
     },
     // A plain wait, at most 10 s (a site's `Retry-After`); for the page, wait with `waitFor`.
     sleep: { value: ms => { rawSleep(Number(ms) || 0); } },
+    setTimeout: { value: setTimeoutFn },
+    clearTimeout: { value: clearTimeoutFn },
     __pw_result: { value: () => JSON.stringify(resultValue) },
   });
 })();

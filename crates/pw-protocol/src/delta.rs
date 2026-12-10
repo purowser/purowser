@@ -138,6 +138,7 @@ mod tests {
             options: vec![],
             option_count: None,
             kids: vec![],
+            key: None,
         }
     }
 

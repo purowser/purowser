@@ -3233,6 +3233,13 @@
             "null"
           ]
         },
+        "key": {
+          "description": "With `keys` only: the element's own `id` (`id:…`) or, without a usable one, its `name` (`name:…`), as the\npage's markup gives it. Left out when it looks made up for the moment (a long run of digits, a generated\nprefix): it is meant to survive the page loading again.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "kids": {
           "items": {
             "$ref": "#/$defs/Node"
@@ -5800,6 +5807,10 @@
             "string",
             "null"
           ]
+        },
+        "keys": {
+          "description": "Each element's `key` too, where the page gives it one: for finding the same element again once the page has\nchanged (a script does), not for a model to read.",
+          "type": "boolean"
         },
         "now": {
           "description": "As the page is now: no wait for a page that just loaded to finish filling itself in (see `still_changing`).",

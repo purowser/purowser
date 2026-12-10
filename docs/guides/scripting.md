@@ -36,13 +36,14 @@ Top-level `await` works. The script sees only these names besides the JavaScript
 | `page.findAll(role, name?)`, `page.exists(role, name?)` | |
 | `page.click(t)`, `dblclick`, `hover`, `focus` | `t`: a node from `find`, a ref number, or a CSS selector |
 | `page.type(t, text)`, `page.fill(t, value)`, `page.press(key)`, `page.select(t, label)`, `page.check(t, checked?)`, `page.scroll(t?)` | |
-| `page.waitFor(text, {timeout_ms, gone})`, `page.waitForSelector(css, …)` | How to wait for the page: there are no timers (`sleep` only waits) |
+| `page.waitFor(text, {timeout_ms, gone})`, `page.waitForSelector(css, …)` | How to wait for the page: as long as the page takes, no longer |
 | `page.read(format?)`, `page.view(options?)`, `page.extract(...kinds)` | Text / Markdown, the semantic tree, structured data |
 | `page.navigate(url)`, `back()`, `forward()`, `reload()`, `close()`, `url()`, `title()` | |
 | `page.sleepAfter(secs)`, `page.awake()` | When the tab sleeps without calls (`null`: never), and waking it now (`page.sleep_after`, `page.awake`) |
 | `log(...values)` | Lines returned in `logs` |
 | `assert(condition, message?)` | Throws if the condition is false |
 | `sleep(ms)` | A plain wait, at most 10 s (a site's `Retry-After`); for the page, wait with `waitFor` |
+| `setTimeout(fn, ms, ...args)`, `clearTimeout(id)` | A timeout: `fn` runs after `ms` while the script goes on; no wait outlasts the script's time (it then ends as out of time). There is no `setInterval`: a loop that waits says what it waits for (`waitFor`) |
 | `result(value)` | What `script.run` returns (JSON) |
 
 Errors from the browser are `PurowserError` with `kind` (`ref_not_found`, `not_actionable`, `timeout`, …) and `data`.
@@ -51,8 +52,12 @@ Errors from the browser are `PurowserError` with `kind` (`ref_not_found`, `not_a
 A pick or a click can load another page, and what the script found before it is then of the old one (`ref_stale`).
 Within a script such an element is looked for again on the page as it is now, once, and a `log` line says so:
 - a node from `find()` as `find()` finds it (its role and name);
-- a ref number by what it was when the script first acted on that page by ref, and only when exactly one element
-  there now has that role and name. None or several: the action fails with `ref_stale` as before.
+- a ref number by what it was when the script first acted on that page by ref: its role, its name and its key (the
+  `id` the markup gives it, else its form `name`; one that looks generated, such as a long run of digits, doesn't
+  count). Only on the same site, and only when exactly one element there now matches: the same role and name (and
+  the same key when it had one), or, when the page renamed it (a list whose label counts its rows), the same role
+  and key, shown. A click or double click is never matched by its key alone: a press may send or buy, so it acts
+  only on what surely is the same element. None or several: the action fails with `ref_stale` as before.
 
 A selector is used as given. Outside scripts nothing is looked for again: each call answers with the page as it is.
 
