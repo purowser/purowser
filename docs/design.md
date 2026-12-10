@@ -267,6 +267,11 @@ The rows sit in a `card`, 58 pt each, at most 8, newest first:
 Popovers (site panel, notes) draw their own opaque surface instead of the system material: over a light page the
 material left white text on light glass.
 
+The site panel's cards, top to bottom: the certificate (or what an insecure connection means), Permissions (the
+user's answers, Reset Permissions), Cookies and site data (what clearing costs, in a line, and Clear This Site's
+Data: everything the page's data store keeps for the site goes, the page loads again, the panel closes), and the
+workflows agents learned there.
+
 | Token | Value |
 |---|---|
 | `panel` | the panel's surface: `windowBackgroundColor`, blended 4.5% toward black in light so white cards stand out |

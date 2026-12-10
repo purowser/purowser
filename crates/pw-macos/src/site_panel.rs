@@ -1,6 +1,6 @@
 //! The site panel, from the address bar's security icon: whether the connection is secure, the site's certificate
 //! (who it was issued to and by, until when; macOS's own viewer one click away), the permissions the user decided for
-//! the site, and the workflows agents learned there. It draws its own surface and groups rows in cards
+//! the site, a way to clear the site's cookies and stored data, and the workflows agents learned there. It draws its own surface and groups rows in cards
 //! (docs/design.md, "Panels"); it is built when it opens and released when it closes.
 
 use std::cell::RefCell;
@@ -177,6 +177,8 @@ pub struct SiteInfo {
     pub secure: Option<bool>,
     /// For the certificate viewer (HTTPS only).
     pub trust: Option<Trust>,
+    /// The page's view: its data store is the one cleared, and it loads again after.
+    pub webview: Retained<objc2_web_kit::WKWebView>,
 }
 
 pub fn show(mtm: MainThreadMarker, anchor: &NSView, window: &NSWindow, info: SiteInfo) {
@@ -275,6 +277,30 @@ pub fn show(mtm: MainThreadMarker, anchor: &NSView, window: &NSWindow, info: Sit
         targets.push(target);
     }
     stack.card(rows);
+
+    // The site's cookies and stored data: one button, and what pressing it costs.
+    stack.gap(16.0);
+    stack.heading(pw_i18n::SITE_PANEL_DATA);
+    let webview = info.webview;
+    let data_host = host.clone();
+    let target = Target::new(mtm, move || {
+        clear_site_data(&webview, &data_host);
+        close();
+    });
+    stack.card(vec![
+        hint_row(
+            mtm,
+            pw_i18n::SITE_PANEL_DATA_HINT,
+            &NSColor::secondaryLabelColor(),
+        ),
+        button_row(
+            mtm,
+            pw_i18n::SITE_PANEL_DATA_CLEAR,
+            &target,
+            &crate::theme::accent(),
+        ),
+    ]);
+    targets.push(target);
 
     // Workflows agents learned here: what they do, how they fared, and a way to remove them.
     let learned = crate::workflows::for_site(&info.url);
@@ -551,6 +577,54 @@ fn chip(mtm: MainThreadMarker, text: &str, color: &NSColor) -> (Retained<NSView>
     let tint = color.retain();
     view.on_layer(move |_, l| ui::style_layer(l, Some(&colors::tint(&tint)), None, 9.0));
     (Retained::into_super(view), size)
+}
+
+/// Whether a data record's name (a site: `example.com`, or a host as it is for an address or `localhost`) covers
+/// `host` (which may carry a port).
+fn record_covers(record: &str, host: &str) -> bool {
+    let host = host.rsplit_once(':').map_or(host, |(h, port)| {
+        if port.chars().all(|c| c.is_ascii_digit()) {
+            h
+        } else {
+            host
+        }
+    });
+    let (record, host) = (record.to_ascii_lowercase(), host.to_ascii_lowercase());
+    host == record || host.ends_with(&format!(".{record}"))
+}
+
+/// Removes everything the page's data store keeps for the site of `host` (cookies, storage, caches), then loads the
+/// page again: it starts as on a first visit, signed out.
+fn clear_site_data(webview: &objc2_web_kit::WKWebView, host: &str) {
+    use objc2_foundation::NSArray;
+    use objc2_web_kit::{WKWebsiteDataRecord, WKWebsiteDataStore};
+    let store = unsafe { webview.configuration().websiteDataStore() };
+    let types =
+        unsafe { WKWebsiteDataStore::allWebsiteDataTypes(objc2::MainThreadOnly::mtm(webview)) };
+    let (store2, types2) = (store.clone(), types.clone());
+    let webview = webview.retain();
+    let host = host.to_string();
+    let found = block2::RcBlock::new(
+        move |records: std::ptr::NonNull<NSArray<WKWebsiteDataRecord>>| {
+            let records = unsafe { records.as_ref() };
+            let ours: Vec<Retained<WKWebsiteDataRecord>> = records
+                .iter()
+                .filter(|r| record_covers(&unsafe { r.displayName() }.to_string(), &host))
+                .collect();
+            let webview = webview.clone();
+            let done = block2::RcBlock::new(move || {
+                unsafe { webview.reload() };
+            });
+            unsafe {
+                store2.removeDataOfTypes_forDataRecords_completionHandler(
+                    &types2,
+                    &NSArray::from_retained_slice(&ours),
+                    &done,
+                )
+            };
+        },
+    );
+    unsafe { store.fetchDataRecordsOfTypes_completionHandler(&types, &found) };
 }
 
 /// A wrapped warning with its symbol.

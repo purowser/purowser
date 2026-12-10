@@ -25748,6 +25748,75 @@ fn it423_the_toolbar_ends_with_its_menu() {
     app.quit();
 }
 
+/// IT-424: the site panel clears the site's cookies and stored data. The page then loads again as on a first visit;
+/// another site's data stays.
+#[test]
+#[ignore]
+fn it424_site_panel_clears_the_sites_data() {
+    let fx = Fixtures::start();
+    let mut app = launch_with_page(&fx, "Kept");
+    let eval = |app: &mut App, js: &str| {
+        app.call(Command::Eval {
+            tab: None,
+            js: js.into(),
+        })
+    };
+    let stored = "JSON.stringify([document.cookie, localStorage.getItem('k')])";
+    eval(
+        &mut app,
+        "document.cookie = 'seen=1; max-age=3600'; localStorage.setItem('k', 'v'); 1",
+    );
+    assert_eq!(eval(&mut app, stored), r#"["seen=1","v"]"#);
+    // The same store under another host name: its data is another site's.
+    let other = fx
+        .url("/page?title=Other")
+        .replace("127.0.0.1", "localhost");
+    let tab = app.call(Command::OpenTab {
+        url: Some(other),
+        owner: None,
+        background: Some(true),
+    })["tab"]
+        .as_u64()
+        .unwrap();
+    app.wait(Some(tab), "finished", 0);
+    app.call(Command::Eval {
+        tab: Some(tab),
+        js: "localStorage.setItem('k', 'theirs'); 1".into(),
+    });
+
+    let texts = app
+        .call(Command::SitePanel {
+            press: Some("Clear This Site's Data".into()),
+        })
+        .to_string();
+    assert!(texts.contains("Cookies and site data"), "{texts}");
+    let start = Instant::now();
+    loop {
+        let now = eval(&mut app, stored);
+        if now == r#"["",null]"# {
+            break;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "the site's data is still there: {now}"
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert!(
+        app.call(Command::SitePanelTexts).is_null(),
+        "the panel closed"
+    );
+    assert_eq!(
+        app.call(Command::Eval {
+            tab: Some(tab),
+            js: "localStorage.getItem('k')".into(),
+        }),
+        "theirs",
+        "another site's data stays"
+    );
+    app.quit();
+}
+
 /// IT-422: the address suggestions have one selection. The arrows move it and the field shows the chosen row's
 /// address; Escape puts back what was typed and closes the list. The pointer over a row selects it without touching
 /// the field, gives it up on leaving, and the arrows go on from where the pointer was. A press on a row opens it.

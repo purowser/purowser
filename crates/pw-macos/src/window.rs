@@ -2496,7 +2496,12 @@ impl BrowserWindow {
             self.mtm,
             &self.address.icon_view(),
             &self.window,
-            crate::site_panel::SiteInfo { url, secure, trust },
+            crate::site_panel::SiteInfo {
+                url,
+                secure,
+                trust,
+                webview: page.webview().retain(),
+            },
         );
     }
 
