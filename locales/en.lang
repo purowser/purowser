@@ -302,6 +302,7 @@ assistant.send = Send
 assistant.not_set_up = Paw needs a model to answer. Sign in to use the one in your ChatGPT plan.
 assistant.stop = Stop
 assistant.stopped = Stopped.
+assistant.not_saved = This chat couldn't be saved and won't be in the list of chats.
 assistant.failed = The model didn't answer.
 assistant.sight.asks = Asks before reading this page
 assistant.permit.title = Let Paw read this page?

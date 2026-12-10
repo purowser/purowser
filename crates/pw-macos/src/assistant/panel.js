@@ -1166,16 +1166,22 @@
     return text.replace(/\s+/g, ' ').trim().slice(0, 90);
   };
   // Kept by the browser after each turn.
+  let unsavedSaid = false;
   const saveChat = async () => {
     const messages = agent ? agent.state.messages : [];
     if (!messages.some((m) => m.role === 'user')) return;
+    let kept = false;
     try {
-      await fetch('sessions/' + chatId, {
+      const res = await fetch('sessions/' + chatId, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ title: titleOf(messages), created: chatCreated, updated: Date.now(), model: modelInfo && modelInfo.id, messages }),
       });
+      kept = res.ok;
     } catch (_) {}
+    // Said once, and again only after a save went through: the user knows this chat isn't being kept.
+    if (!kept && !unsavedSaid) note(s.not_saved);
+    unsavedSaid = !kept;
   };
   const listChats = async () => {
     try {

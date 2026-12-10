@@ -121,16 +121,20 @@ pub(super) fn serve(
                 Err(_) => (404, Vec::new()),
             },
             ("POST", false) => {
-                let Some(body) = body.filter(|b| b.len() <= MAX_BYTES) else {
+                // The limit is on what is kept: pictures aren't, so they don't count (what arrives is bounded too).
+                let Some(body) = body.filter(|b| b.len() <= 8 * MAX_BYTES) else {
                     return (413, Vec::new());
                 };
                 let Ok(mut v) = serde_json::from_slice::<Value>(&body) else {
                     return (400, Vec::new());
                 };
                 v["id"] = json!(id);
-                let v = without_pictures(v);
+                let kept = without_pictures(v).to_string();
+                if kept.len() > MAX_BYTES {
+                    return (413, Vec::new());
+                }
                 let _ = std::fs::create_dir_all(&dir);
-                match pw_core::session::write_file(&file, v.to_string().as_bytes(), true) {
+                match pw_core::session::write_file(&file, kept.as_bytes(), true) {
                     Ok(()) => (200, b"{}".to_vec()),
                     Err(_) => (500, Vec::new()),
                 }

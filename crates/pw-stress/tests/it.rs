@@ -25748,6 +25748,104 @@ fn it423_the_toolbar_ends_with_its_menu() {
     app.quit();
 }
 
+/// IT-426: a yes about reading counts for the page it was asked about. Allowed on an ordinary page, the same site's
+/// sign-in page still asks; and an answer given after the tab went to another site allows nothing there.
+#[test]
+#[ignore]
+fn it426_a_reading_permission_is_for_the_page_asked_about() {
+    use serde_json::json;
+    let fx = Fixtures::start();
+    let panel = |s: &Value| s["windows"][0]["assistant"].clone();
+    let ask = |app: &mut App, js: &str| -> String {
+        app.call(Command::AssistantCall { js: js.into() })
+            .as_str()
+            .unwrap_or_default()
+            .to_string()
+    };
+    let go = |app: &mut App, url: String| {
+        app.call(Command::Eval {
+            tab: None,
+            js: format!("setTimeout(() => {{ location.href = '{url}'; }}, 30); 1"),
+        });
+        app.until("the tab went there", |s| {
+            let t = &s["windows"][0]["tabs"][0];
+            t["url"] == url.as_str() && t["loading"] == false
+        });
+    };
+    let send = |text: &str, until: &str| {
+        format!(
+            "const input = document.querySelector('.compose textarea'); input.value = '{text}'; input.dispatchEvent(new Event('input')); \
+             document.querySelector('.compose .send').click(); \
+             for (let i = 0; i < 250 && !({until}); i++) await new Promise((r) => setTimeout(r, 40)); \
+             return JSON.stringify({{ cards: document.querySelectorAll('.talk > .permit').length, \
+             answers: document.querySelectorAll('.talk .answer').length, sight: document.querySelector('.sight').dataset.state }});"
+        )
+    };
+    let card = "document.querySelector('.talk > .permit')";
+    let turn = |text: &str| json!([{ "blocks": [{ "tool": "read_page" }], "stop": "toolUse" }, { "blocks": [{ "text": text }] }]);
+    let responses: Vec<Value> = [turn("One."), turn("Two."), turn("Three.")]
+        .iter()
+        .flat_map(|t| t.as_array().unwrap().clone())
+        .collect();
+    let mut app = App::launch_env(
+        &[&fx.url("/page?title=Ordinary")],
+        &[("PUROWSER_ASSISTANT", "1")],
+    );
+    app.wait(None, "finished", 0);
+    app.call(Command::AssistantScript {
+        script: json!({ "tokens_per_second": 2000, "responses": responses }),
+    });
+    app.call(Command::Click {
+        control: "assistant".into(),
+    });
+    app.until("the panel's page is ready", |s| panel(s)["ready"] == true);
+    // Allowed here, for now: an ordinary page.
+    ask(
+        &mut app,
+        "document.querySelector('.empty .permit [data-choice=once]').click(); return 'pressed';",
+    );
+    let read: Value = serde_json::from_str(&ask(
+        &mut app,
+        &send(
+            "What is this?",
+            "document.querySelectorAll('.talk .answer').length >= 1",
+        ),
+    ))
+    .unwrap();
+    assert_eq!(
+        (&read["cards"], &read["answers"]),
+        (&json!(0), &json!(1)),
+        "{read}"
+    );
+
+    // The same site's sign-in page, in the same tab: the yes was not about this one.
+    go(&mut app, fx.url("/login"));
+    let asked: Value = serde_json::from_str(&ask(&mut app, &send("And this?", card))).unwrap();
+    assert_eq!(asked["cards"], 1, "a sign-in page asks: {asked}");
+
+    // The question stands; the tab goes to another site; the user says yes. Nothing there is allowed or read.
+    go(
+        &mut app,
+        fx.url("/page?title=Elsewhere")
+            .replace("127.0.0.1", "localhost"),
+    );
+    let after = ask(
+        &mut app,
+        &format!(
+            "const c = {card}; if (!c) return 'withdrawn'; c.querySelector('[data-choice=once]').click(); \
+             for (let i = 0; i < 250 && document.querySelectorAll('.talk .answer').length < 2; i++) await new Promise((r) => setTimeout(r, 40)); \
+             return document.querySelector('.sight').dataset.state + '/' + document.querySelectorAll('.talk .answer').length;"
+        ),
+    );
+    assert_eq!(
+        after, "asks/2",
+        "the answer allowed nothing on the other site"
+    );
+    let again: Value = serde_json::from_str(&ask(&mut app, &send("Here?", card))).unwrap();
+    assert_eq!(again["cards"], 1, "the other site asks for itself: {again}");
+    app.quit();
+}
+
 /// IT-425: the docked Web Inspector gives the page its room back. Shown, it takes part of the page area; the page
 /// navigates while it is there; closed, the page has the whole area again and Reload loads it, each time. And when
 /// the room isn't given back, the user's next press anywhere in the window takes it back.

@@ -358,9 +358,13 @@ pub struct BrowserWindow {
     /// The assistant's panel beside the page area, while it is open: its page exists only for that long.
     assistant: Option<crate::assistant::AssistantPanel>,
     /// Tabs the user let the assistant read for now (the tab, on the site it showed then), while the panel is open.
-    assistant_allowed: HashMap<TabId, String>,
+    /// Per tab: the site the user let the assistant read for now, and whether they said so on a sensitive page (a
+    /// yes given on an ordinary page doesn't cover a sensitive one of the same site).
+    assistant_allowed: HashMap<TabId, (String, bool)>,
     /// The model's requests to read a page that wait for the user's answer: the request and its tab.
-    assistant_waiting: Vec<(u64, TabId, crate::assistant::Want)>,
+    /// Questions about reading that wait for the user: the request, its tab, what was wanted, and the site and
+    /// kind of page (sensitive or not) the question was asked about. An answer counts for that site only.
+    assistant_waiting: Vec<(u64, TabId, crate::assistant::Want, String, bool)>,
     /// The tab the assistant's sign-in with its model provider runs in, while one does.
     assistant_sign_in: Option<TabId>,
     /// How far the assistant may go (the panel's choice; Ask when it opens).
@@ -5145,7 +5149,12 @@ impl BrowserWindow {
             return panel.answer_read(id, Reading::NoPage);
         };
         let always = crate::app::assistant_read() == pw_core::settings::AssistantRead::Always;
-        let for_now = self.assistant_allowed.get(&tab) == Some(&site);
+        let for_now = self
+            .assistant_allowed
+            .get(&tab)
+            .is_some_and(|(allowed, on_sensitive)| {
+                *allowed == site && (*on_sensitive || !read.sensitive)
+            });
         if for_now || (always && !read.sensitive) {
             let title = self.page_of(tab).map(|p| p.title()).unwrap_or_default();
             let url = self
@@ -5165,7 +5174,8 @@ impl BrowserWindow {
             );
         }
         // Asked first. What was read is dropped: once allowed the page is read again (it may have changed).
-        self.assistant_waiting.push((id, tab, want));
+        self.assistant_waiting
+            .push((id, tab, want, site, read.sensitive));
         panel.ask_permission(id, read.sensitive && always);
     }
 
@@ -5179,17 +5189,25 @@ impl BrowserWindow {
                 let Some(at) = self.assistant_waiting.iter().position(|(i, ..)| *i == id) else {
                     return;
                 };
-                let (_, tab, want) = self.assistant_waiting.remove(at);
-                Some((tab, want))
+                let (_, tab, want, site, sensitive) = self.assistant_waiting.remove(at);
+                // The question was about one site. The tab has gone elsewhere since: the answer isn't about what
+                // is there now, so nothing is allowed and nothing is read.
+                if self.site_of_tab(tab).as_deref() != Some(site.as_str()) {
+                    if let Some(panel) = &self.assistant {
+                        panel.answer_read(id, crate::assistant::Reading::NoPage);
+                    }
+                    return;
+                }
+                Some((tab, want, sensitive))
             }
             None => self
                 .model
                 .active()
-                .map(|tab| (tab, crate::assistant::Want::Page)),
+                .map(|tab| (tab, crate::assistant::Want::Page, false)),
         };
-        let (tab, want) = match tab {
-            Some((tab, want)) => (Some(tab), Some(want)),
-            None => (None, None),
+        let (tab, want, on_sensitive) = match tab {
+            Some((tab, want, sensitive)) => (Some(tab), Some(want), sensitive),
+            None => (None, None, false),
         };
         match choice {
             Choice::Always => crate::app::set_assistant_read(AssistantRead::Always),
@@ -5204,7 +5222,7 @@ impl BrowserWindow {
             && let Some(tab) = tab
             && let Some(site) = self.site_of_tab(tab)
         {
-            self.assistant_allowed.insert(tab, site);
+            self.assistant_allowed.insert(tab, (site, on_sensitive));
         }
         if let Some(panel) = &self.assistant {
             panel.set_beside(self.beside());
@@ -5232,7 +5250,7 @@ impl BrowserWindow {
             .model
             .active()
             .and_then(|tab| self.assistant_allowed.get(&tab))
-            .is_some_and(|allowed| Some(allowed) == site.as_ref());
+            .is_some_and(|(allowed, _)| Some(allowed) == site.as_ref());
         crate::assistant::Beside {
             title: page.as_ref().map(|p| p.title()).unwrap_or_default(),
             may_read: site.is_some() && (always || for_now),

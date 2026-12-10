@@ -1157,6 +1157,7 @@ fn strings() -> serde_json::Value {
         ("not_set_up", l::ASSISTANT_NOT_SET_UP),
         ("stop", l::ASSISTANT_STOP),
         ("stopped", l::ASSISTANT_STOPPED),
+        ("not_saved", l::ASSISTANT_NOT_SAVED),
         ("failed", l::ASSISTANT_FAILED),
         ("sight_asks", l::ASSISTANT_SIGHT_ASKS),
         ("permit_title", l::ASSISTANT_PERMIT_TITLE),
