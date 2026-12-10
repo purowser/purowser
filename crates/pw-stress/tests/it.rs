@@ -25748,6 +25748,79 @@ fn it423_the_toolbar_ends_with_its_menu() {
     app.quit();
 }
 
+/// IT-425: the docked Web Inspector gives the page its room back. Shown, it takes part of the page area; the page
+/// navigates while it is there; closed, the page has the whole area again and Reload loads it, each time.
+#[test]
+#[ignore]
+fn it425_closing_the_inspector_gives_the_page_its_room_back() {
+    let fx = Fixtures::start();
+    let mut app = launch_with_page(&fx, "Inspected");
+    let dev = |app: &mut App, action: &str| {
+        app.call(Command::Developer {
+            action: action.into(),
+        })
+    };
+    let width = |app: &mut App| {
+        app.call(Command::Developer {
+            action: "state".into(),
+        })["page_view"]["w"]
+            .as_f64()
+            .unwrap()
+    };
+    dev(&mut app, "allow:on");
+    let whole = width(&mut app);
+    dev(&mut app, "show");
+    let start = Instant::now();
+    while width(&mut app) >= whole {
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "the inspector didn't dock"
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    app.call(Command::Eval {
+        tab: None,
+        js: "setTimeout(() => window.location.replace('elsewhere'), 50); 1".into(),
+    });
+    app.until("the page went elsewhere", |s| {
+        s["windows"][0]["tabs"][0]["url"]
+            .as_str()
+            .is_some_and(|u| u.ends_with("/elsewhere"))
+            && s["windows"][0]["tabs"][0]["loading"] == false
+    });
+    dev(&mut app, "close");
+    let start = Instant::now();
+    while width(&mut app) != whole {
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "the page didn't get its room back: {} of {whole}",
+            width(&mut app)
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let loads = |app: &mut App| {
+        app.state()["windows"][0]["tabs"][0]["events"]
+            .as_array()
+            .map_or(0, Vec::len)
+    };
+    for round in 1..=2 {
+        let before = loads(&mut app);
+        app.call(Command::Click {
+            control: "reload".into(),
+        });
+        let start = Instant::now();
+        while loads(&mut app) < before + 2 {
+            assert!(
+                start.elapsed() < Duration::from_secs(10),
+                "reload {round} did nothing"
+            );
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+    assert_eq!(width(&mut app), whole);
+    app.quit();
+}
+
 /// IT-424: the site panel clears the site's cookies and stored data. The page then loads again as on a first visit;
 /// another site's data stays.
 #[test]

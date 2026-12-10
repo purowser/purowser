@@ -921,7 +921,14 @@ fn handle(command: Command) -> Reply {
                 w.show_web_inspector();
                 Ok(Value::Null)
             }
+            "close" => {
+                if let Some(p) = w.active_tab().and_then(|t| w.page_of(t)) {
+                    p.close_inspector();
+                }
+                Ok(Value::Null)
+            }
             "state" => Ok(json!({
+                "page_view": w.shown_view(),
                 "allowed": crate::app::web_inspector_allowed(),
                 "inspectable": w.active_inspectable(),
                 "inspector": { "shown": w.active_inspector().0, "docked": w.active_inspector().1 },

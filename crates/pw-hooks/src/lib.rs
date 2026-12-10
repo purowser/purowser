@@ -296,7 +296,8 @@ pub enum Command {
         path: String,
     },
     /// View → View Source ("view_source"), View → Developer → Allow Web Inspector ("allow:on" / "allow:off"), or
-    /// "state" (allowed; whether the shown page can be inspected).
+    /// "state" (allowed; whether the shown page can be inspected; the inspector; the page view's frame), "show" and
+    /// "close" (the Web Inspector, as its own controls would).
     Developer {
         action: String,
     },
