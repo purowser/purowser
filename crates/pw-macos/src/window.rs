@@ -2074,6 +2074,16 @@ impl BrowserWindow {
             return;
         }
         let Some(p) = self.active_page() else { return };
+        // Kept in the log: a press that seemed to do nothing can be told from one that never arrived.
+        crate::log::log(format!(
+            "reload button: tab {} {}",
+            self.model.active().map_or(0, |t| t.0),
+            if p.is_loading() {
+                "stops the load"
+            } else {
+                "reloads"
+            }
+        ));
         if p.is_loading() {
             self.stop()
         } else {
@@ -2109,6 +2119,47 @@ impl BrowserWindow {
         self.ping_active();
     }
 
+    /// Puts the shown page's view back where the layout has it. The docked Web Inspector takes part of the page
+    /// area by resizing the page's view itself, and is trusted to give it back when it closes; when it doesn't, the
+    /// freed part stays empty. So whenever the user acts in the window and no inspector shows, the view is checked
+    /// against the layout, and anything the inspector left in the content area is taken out.
+    pub fn mend_page_area(&self) {
+        let Some(tab) = self.shown_page.filter(|t| self.glass_tab != Some(*t)) else {
+            return;
+        };
+        let Some(page) = self.tabs.get(&tab).and_then(|e| e.page.clone()) else {
+            return;
+        };
+        let wv = page.webview();
+        if !self.in_content(wv) || page.inspector_state().0 {
+            return;
+        }
+        for view in self.content.subviews().iter() {
+            let class = view.class().name().to_string_lossy().into_owned();
+            if class.contains("WKInspector") {
+                crate::log::log(format!(
+                    "tab {}: a closed inspector's view ({class}) removed",
+                    tab.0
+                ));
+                view.removeFromSuperview();
+            }
+        }
+        let (have, want) = (wv.frame(), self.page_frame(tab));
+        if have != want {
+            crate::log::log(format!(
+                "tab {}: the page's view was {}x{} at {},{}; put back to {}x{}",
+                tab.0,
+                have.size.width,
+                have.size.height,
+                have.origin.x,
+                have.origin.y,
+                want.size.width,
+                want.size.height
+            ));
+            wv.setFrame(want);
+        }
+    }
+
     /// Asks the shown page whether it still answers: after the user's click or key in the window, or a reload,
     /// never on a timer while all is well. No answer within `HANG_SECS`: the bar. While it shows, the page is asked
     /// again every 2 s, and the bar goes when it answers.
@@ -2116,6 +2167,7 @@ impl BrowserWindow {
         if crate::app::headless() {
             return;
         }
+        self.mend_page_area();
         let Some(tab) = self.model.active().filter(|t| !self.is_agent_tab(*t)) else {
             return;
         };
@@ -3751,6 +3803,16 @@ impl BrowserWindow {
             .page
             .clone()?;
         Some(page.webview().retain())
+    }
+
+    /// Test hooks: the shown page's view made narrower, as a docked inspector that never gave its room back leaves it.
+    #[cfg(feature = "test-hooks")]
+    pub fn squeeze_shown_view(&self) {
+        if let Some(wv) = self.shown_webview() {
+            let mut f = wv.frame();
+            f.size.width = (f.size.width * 0.6).floor();
+            wv.setFrame(f);
+        }
     }
 
     /// Test hooks: where the shown page's view is (its frame in its superview, and whether that is the content area).

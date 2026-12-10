@@ -1192,8 +1192,7 @@ impl Page {
     }
 
     /// Opens the Web Inspector for this page (WebKit's `_inspector`, where it exists).
-    /// The Web Inspector: (shown, docked in the window; `None` where WebKit doesn't say) (test hooks).
-    #[cfg_attr(not(feature = "test-hooks"), allow(dead_code))]
+    /// The Web Inspector: (shown, docked in the window; `None` where WebKit doesn't say).
     pub fn inspector_state(&self) -> (bool, Option<bool>) {
         let has: bool =
             unsafe { msg_send![&*self.webview, respondsToSelector: objc2::sel!(_inspector)] };

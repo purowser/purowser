@@ -25749,7 +25749,8 @@ fn it423_the_toolbar_ends_with_its_menu() {
 }
 
 /// IT-425: the docked Web Inspector gives the page its room back. Shown, it takes part of the page area; the page
-/// navigates while it is there; closed, the page has the whole area again and Reload loads it, each time.
+/// navigates while it is there; closed, the page has the whole area again and Reload loads it, each time. And when
+/// the room isn't given back, the user's next press in the window takes it back.
 #[test]
 #[ignore]
 fn it425_closing_the_inspector_gives_the_page_its_room_back() {
@@ -25818,6 +25819,15 @@ fn it425_closing_the_inspector_gives_the_page_its_room_back() {
         }
     }
     assert_eq!(width(&mut app), whole);
+
+    // An inspector that closed without giving its room back: the page's view is left narrow. The user's next
+    // press in the window puts it back, whatever left it so.
+    dev(&mut app, "squeeze");
+    assert!(width(&mut app) < whole);
+    app.call(Command::Click {
+        control: "reload".into(),
+    });
+    assert_eq!(width(&mut app), whole, "Reload puts the page's view back");
     app.quit();
 }
 

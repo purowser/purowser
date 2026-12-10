@@ -921,6 +921,10 @@ fn handle(command: Command) -> Reply {
                 w.show_web_inspector();
                 Ok(Value::Null)
             }
+            "squeeze" => {
+                w.squeeze_shown_view();
+                Ok(Value::Null)
+            }
             "close" => {
                 if let Some(p) = w.active_tab().and_then(|t| w.page_of(t)) {
                     p.close_inspector();
