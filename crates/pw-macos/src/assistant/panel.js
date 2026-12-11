@@ -243,8 +243,21 @@
     o.value = value;
     approvalsPick.append(o);
   }
-  approvalsPick.value = boot.approvals === 'yolo' ? 'yolo' : 'ask';
-  approvalsPick.addEventListener('change', () => send({ kind: 'approvals', approvals: approvalsPick.value }));
+  // Each conversation keeps its own: a new one starts with Ask First, a kept one opens with what it had (and is
+  // kept again at once when it changes). YOLO is marked in its own color, so a conversation opened again shows it.
+  approvalsPick.value = 'ask';
+  approvalsPick.addEventListener('change', () => {
+    approvalsPick.classList.toggle('yolo', approvalsPick.value === 'yolo');
+    send({ kind: 'approvals', approvals: approvalsPick.value });
+    saveChat();
+  });
+  // Always told to the browser, which enforces it (no "already so": the browser may have been left otherwise).
+  function setApprovals(a) {
+    const v = a === 'yolo' ? 'yolo' : 'ask';
+    approvalsPick.value = v;
+    approvalsPick.classList.toggle('yolo', v === 'yolo');
+    send({ kind: 'approvals', approvals: v });
+  }
   const signOut = el('button', 'out', s.sign_out);
   signOut.type = 'button';
   signOut.addEventListener('click', () =>
@@ -774,8 +787,8 @@
     } catch (_) {}
     return (s['act_' + name] || name).replace('{url}', url).replace('{key}', (args && args.key) || '');
   };
-  function setMode(m) {
-    if (running || m === mode) return;
+  function setMode(m, always) {
+    if (running || (m === mode && !always)) return;
     mode = m;
     for (const b of modeButtons) b.setAttribute('aria-pressed', String(b.dataset.mode === m));
     emptyBody.textContent = m === 'ask' ? s.empty_body : s['mode_' + m + '_hint'] + '.';
@@ -785,6 +798,8 @@
       agent.state.systemPrompt = promptFor(m);
     }
     refresh();
+    // A conversation with words in it keeps its mode at once (opened again, it has it).
+    if (!always) saveChat();
   }
 
   const atBottom = () => talk.scrollHeight - talk.scrollTop - talk.clientHeight < 40;
@@ -1317,7 +1332,16 @@
       const res = await fetch('sessions/' + chatId, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ title: titleOf(messages), created: chatCreated, updated: Date.now(), model: modelInfo && modelInfo.id, messages }),
+        body: JSON.stringify({
+          title: titleOf(messages),
+          created: chatCreated,
+          updated: Date.now(),
+          model: modelInfo && modelInfo.id,
+          // How far it may go and whether acting asks first: the conversation's own, back when it is opened again.
+          mode,
+          approvals: approvalsPick.value,
+          messages,
+        }),
       });
       kept = res.ok;
     } catch (_) {}
@@ -1436,6 +1460,8 @@
     hideChats();
     chatId = kept.id || id;
     chatCreated = kept.created || Date.now();
+    setMode(kept.mode === 'agent' ? 'agent' : 'ask', true);
+    setApprovals(kept.approvals);
     if (agent) agent.state.messages = forModel(kept.messages || []);
     drawTranscript(kept.messages || []);
   }
@@ -1456,6 +1482,8 @@
     hideChats();
     chatId = newId();
     chatCreated = Date.now();
+    setMode('ask', true);
+    setApprovals('ask');
     if (agent) agent.state.messages = [];
     talk.replaceChildren(empty);
     drawRecent();

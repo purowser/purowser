@@ -368,6 +368,9 @@ pub struct BrowserWindow {
     /// The tab the assistant's sign-in with its model provider runs in, while one does.
     assistant_sign_in: Option<TabId>,
     /// How far the assistant may go (the panel's choice; Ask when it opens).
+    /// The open conversation lets the assistant act without asking first (YOLO), even for what can't be taken
+    /// back. Off when a panel opens: a conversation turns it on for itself.
+    assistant_yolo: bool,
     assistant_mode: crate::assistant::Mode,
     /// The browser's questions to the user that wait in the panel (withdrawn when it closes).
     assistant_asks: Vec<u64>,
@@ -724,6 +727,7 @@ impl BrowserWindow {
                 assistant_waiting: Vec::new(),
                 assistant_sign_in: None,
                 assistant_mode: crate::assistant::Mode::Ask,
+                assistant_yolo: false,
                 assistant_asks: Vec::new(),
                 downloads,
                 menu_button,
@@ -4914,6 +4918,7 @@ impl BrowserWindow {
         self.assistant_allowed.clear();
         self.assistant_waiting.clear();
         self.assistant_mode = crate::assistant::Mode::Ask;
+        self.assistant_yolo = false;
         for id in self.assistant_asks.drain(..) {
             crate::assistant::answer_ask(id, crate::assistant::Choice::Refuse);
         }
@@ -4928,7 +4933,11 @@ impl BrowserWindow {
     fn on_assistant(&mut self, event: crate::assistant::Event) {
         match event {
             // Built: told its model again (the sign-in may have been read while it loaded).
+            // Built (or built again, as after a reload): told its model again (the sign-in may have been read while
+            // it loaded), and a fresh page starts a new conversation, so what is enforced starts over too.
             crate::assistant::Event::Ready => {
+                self.assistant_mode = crate::assistant::Mode::Ask;
+                self.assistant_yolo = false;
                 if let Some(panel) = &self.assistant {
                     panel.set_model(None);
                 }
@@ -4948,7 +4957,7 @@ impl BrowserWindow {
                 crate::assistant::choose_provider(&provider);
             }
             crate::assistant::Event::Mode(mode) => self.assistant_mode = mode,
-            crate::assistant::Event::Approvals(a) => crate::app::set_assistant_yolo(a == "yolo"),
+            crate::assistant::Event::Approvals(a) => self.assistant_yolo = a == "yolo",
             crate::assistant::Event::Answer { id, choice } => {
                 self.assistant_asks.retain(|i| *i != id);
                 crate::assistant::answer_ask(id, choice);
@@ -5082,7 +5091,7 @@ impl BrowserWindow {
         let weak = self.me.clone();
         crate::control::assistant_tool(
             self.id,
-            crate::app::assistant_yolo(),
+            self.assistant_yolo,
             name,
             arguments,
             move |result| {
@@ -5272,6 +5281,15 @@ impl BrowserWindow {
     #[cfg(feature = "test-hooks")]
     pub fn assistant(&self) -> Option<&crate::assistant::AssistantPanel> {
         self.assistant.as_ref()
+    }
+
+    /// Test hooks: what the browser enforces for the open conversation: Agent mode, and acting without asking first.
+    #[cfg(feature = "test-hooks")]
+    pub fn assistant_modes(&self) -> (bool, bool) {
+        (
+            self.assistant_mode == crate::assistant::Mode::Agent,
+            self.assistant_yolo,
+        )
     }
 
     fn toggle_notes(&mut self) {

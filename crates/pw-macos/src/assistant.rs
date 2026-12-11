@@ -275,7 +275,8 @@ pub enum Event {
     ChooseProvider(String),
     /// The user chose how far the assistant may go.
     Mode(Mode),
-    /// The user chose whether acting asks first: `ask` or `yolo` (checked by the window).
+    /// Whether acting asks first in the open conversation: `ask` or `yolo` (checked by the window). Each
+    /// conversation keeps its own; a new one, and a new panel, starts with `ask`.
     Approvals(String),
     /// The model called one of the browser's tools (request `id`): the window says whether it may, and runs it.
     Browser {
@@ -750,7 +751,6 @@ impl Host {
             "page": self.ivars().beside.borrow().json(),
             "prompt": PROMPT,
             "acting": ACTING,
-            "approvals": if crate::app::assistant_yolo() { "yolo" } else { "ask" },
             // The browser's tools, as the model is given them (Agent and Auto mode).
             "tools": tools,
             "scripted": scripted(),

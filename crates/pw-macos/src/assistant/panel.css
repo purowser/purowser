@@ -179,6 +179,7 @@ body {
   background-position: right 6px top 55%, right 3px top 55%; background-size: 3px 3px; background-repeat: no-repeat; }
 .compose .account select.model { max-width: 58%; }
 .compose .account select:hover { background-color: var(--press); color: var(--ink); }
+.compose .account select.approvals.yolo, .compose .account select.approvals.yolo:hover { color: #c4561f; font-weight: 600; }
 .compose .account .out { appearance: none; border: 0; background: none; padding: 3px 5px; margin-left: auto; color: inherit; font: inherit; flex: none; border-radius: 6px; }
 .compose .account .out:hover { background: var(--press); color: var(--ink); }
 [hidden] { display: none !important; }

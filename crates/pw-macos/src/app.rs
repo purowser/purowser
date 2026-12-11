@@ -1012,21 +1012,6 @@ pub fn assistant_model() -> (Option<String>, Option<String>) {
     .unwrap_or_default()
 }
 
-/// Whether the user let the assistant act without asking first (YOLO), even for what can't be taken back.
-pub fn assistant_yolo() -> bool {
-    with_state(|s| s.settings.assistant_yolo).unwrap_or_default()
-}
-
-/// Remembers whether the assistant asks first.
-pub fn set_assistant_yolo(yolo: bool) {
-    with_state(|s| {
-        if s.settings.assistant_yolo != yolo {
-            s.settings.assistant_yolo = yolo;
-            s.settings_dirty = true;
-        }
-    });
-}
-
 /// Remembers the user's choice of provider, model and effort.
 pub fn set_assistant_model(provider: String, model: String, thinking: String) {
     with_state(|s| {

@@ -154,9 +154,6 @@ pub struct Settings {
     pub assistant_thinking: Option<String>,
     /// Which provider the assistant talks to (`chatgpt`, `openrouter`); `None`: whichever can be reached.
     pub assistant_provider: Option<String>,
-    /// The assistant acts without asking first, even for what can't be taken back (the user's "YOLO"). Off by
-    /// default: it asks before it sends, posts, buys, deletes or uploads.
-    pub assistant_yolo: bool,
     /// A page whose observers call each other without end is made to let go of its thread between turns, so its
     /// memory stays flat, and what looped is kept in the profile's logs. An experiment: off by default.
     pub loop_guard: bool,
@@ -199,7 +196,6 @@ impl Settings {
             assistant_model: field(obj, "assistant_model"),
             assistant_thinking: field(obj, "assistant_thinking"),
             assistant_provider: field(obj, "assistant_provider"),
-            assistant_yolo: field(obj, "assistant_yolo"),
             loop_guard: field(obj, "loop_guard"),
             pinch_zoom: field(obj, "pinch_zoom"),
             language: field(obj, "language"),
@@ -245,7 +241,6 @@ mod tests {
             assistant_model: Some("gpt-6.2-sol".into()),
             assistant_thinking: Some("high".into()),
             assistant_provider: Some("openrouter".into()),
-            assistant_yolo: true,
             loop_guard: true,
             pinch_zoom: true,
             language: Some("tr".into()),

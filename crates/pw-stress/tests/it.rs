@@ -25759,6 +25759,138 @@ fn it423_the_toolbar_ends_with_its_menu() {
     app.quit();
 }
 
+/// IT-432: each of Paw's conversations keeps how far Paw may go (Ask or Agent) and whether acting asks first (Ask
+/// First or YOLO). A new conversation starts with Ask and Ask First; a kept one opened again has what it had (YOLO
+/// in its own color), and the browser enforces that. A change is kept at once, with no turn after it; and a panel
+/// page that starts again (a reload) starts with Ask and Ask First in the browser too.
+#[test]
+#[ignore]
+fn it432_a_conversation_keeps_its_own_modes() {
+    use serde_json::json;
+    let fx = Fixtures::start();
+    let panel = |s: &Value| s["windows"][0]["assistant"].clone();
+    let ask = |app: &mut App, js: &str| -> String {
+        app.call(Command::AssistantCall { js: js.into() })
+            .as_str()
+            .unwrap_or_default()
+            .to_string()
+    };
+    let modes = |app: &mut App| {
+        let p = panel(&app.state());
+        (p["agent"].as_bool().unwrap(), p["yolo"].as_bool().unwrap())
+    };
+    // What the panel shows: the pressed mode button, the approvals picker, and whether YOLO is marked.
+    let shown = "const a = document.querySelector('select.approvals'); return document.querySelector('.modes [aria-pressed=true]').dataset.mode + '/' + a.value + (a.classList.contains('yolo') ? '!' : '');";
+    let pick_approvals = |app: &mut App, a: &str| {
+        app.call(Command::AssistantCall {
+            js: format!(
+                "const a = document.querySelector('select.approvals'); a.value = '{a}'; a.dispatchEvent(new Event('change')); return 'set';"
+            ),
+        });
+    };
+    let open_kept = |app: &mut App, id: &str| {
+        app.call(Command::AssistantCall {
+            js: format!(
+                "document.querySelector('button[aria-label=\"New Chat\"]').click(); \
+                 document.querySelector('button[aria-label=\"Chats\"]').click(); \
+                 for (let i = 0; i < 100 && !document.querySelector('.chat-row[data-id=\"{id}\"] .chat'); i++) await new Promise((r) => setTimeout(r, 30)); \
+                 document.querySelector('.chat-row[data-id=\"{id}\"] .chat').click(); return 'opened';"
+            ),
+        });
+    };
+    let mut app = App::launch_env(
+        &[&fx.url("/page?title=Modes")],
+        &[("PUROWSER_ASSISTANT", "1")],
+    );
+    app.wait(None, "finished", 0);
+    app.call(Command::AssistantScript {
+        script: json!({ "tokens_per_second": 2000, "responses": [{ "blocks": [{ "text": "Done." }] }] }),
+    });
+    app.call(Command::Click {
+        control: "assistant".into(),
+    });
+    app.until("the panel's page is ready", |s| panel(s)["ready"] == true);
+    assert_eq!(
+        modes(&mut app),
+        (false, false),
+        "a new panel: Ask, Ask First"
+    );
+    assert_eq!(ask(&mut app, shown), "ask/ask");
+    ask(
+        &mut app,
+        "const c = document.querySelector('.empty .permit [data-choice=once]'); if (c) c.click(); \
+         document.querySelector('.modes [data-mode=agent]').click(); \
+         const a = document.querySelector('select.approvals'); a.value = 'yolo'; a.dispatchEvent(new Event('change')); return 'set';",
+    );
+    app.until("Agent and YOLO in force", |s| {
+        panel(s)["agent"] == true && panel(s)["yolo"] == true
+    });
+    // A turn: the conversation is kept, with its modes.
+    let kept = ask(
+        &mut app,
+        "const input = document.querySelector('.compose textarea'); input.value = 'Hello'; input.dispatchEvent(new Event('input')); \
+         document.querySelector('.compose .send').click(); \
+         for (let i = 0; i < 250; i++) { const l = await (await fetch('sessions')).json(); if (l.length) { \
+           const c = await (await fetch('sessions/' + l[0].id)).json(); return JSON.stringify({ id: l[0].id, mode: c.mode, approvals: c.approvals }); } \
+           await new Promise((r) => setTimeout(r, 40)); } return '{}';",
+    );
+    let kept: Value = serde_json::from_str(&kept).unwrap();
+    assert_eq!(
+        (&kept["mode"], &kept["approvals"]),
+        (&json!("agent"), &json!("yolo")),
+        "{kept}"
+    );
+    // A new conversation: Ask and Ask First again, in the browser too.
+    ask(
+        &mut app,
+        &format!(
+            "document.querySelector('button[aria-label=\"{}\"]').click(); return 'new';",
+            "New Chat"
+        ),
+    );
+    app.until("a new conversation asks first", |s| {
+        panel(s)["agent"] == false && panel(s)["yolo"] == false
+    });
+    assert_eq!(ask(&mut app, shown), "ask/ask");
+    // The kept one, opened again: Agent and YOLO (marked), in the browser too.
+    let id = kept["id"].as_str().unwrap().to_string();
+    open_kept(&mut app, &id);
+    app.until("the kept conversation's modes", |s| {
+        panel(s)["agent"] == true && panel(s)["yolo"] == true
+    });
+    assert_eq!(ask(&mut app, shown), "agent/yolo!");
+    // YOLO turned off there, with no turn after it: kept so, opened again.
+    pick_approvals(&mut app, "ask");
+    app.until("Ask First in force", |s| panel(s)["yolo"] == false);
+    std::thread::sleep(Duration::from_millis(300));
+    open_kept(&mut app, &id);
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(ask(&mut app, shown), "agent/ask");
+    assert_eq!(modes(&mut app), (true, false));
+    // On again, then the panel's page starts over: Ask and Ask First, in the browser too.
+    pick_approvals(&mut app, "yolo");
+    app.until("YOLO in force", |s| panel(s)["yolo"] == true);
+    ask(
+        &mut app,
+        "setTimeout(() => location.reload(), 50); return 'reloading';",
+    );
+    app.until("the reloaded panel asks first", |s| {
+        panel(s)["agent"] == false && panel(s)["yolo"] == false
+    });
+    for _ in 0..100 {
+        if ask(
+            &mut app,
+            "return document.querySelector('select.approvals') ? 'up' : 'no';",
+        ) == "up"
+        {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert_eq!(ask(&mut app, shown), "ask/ask");
+    app.quit();
+}
+
 /// IT-426: a yes about reading counts for the page it was asked about. Allowed on an ordinary page, the same site's
 /// sign-in page still asks; and an answer given after the tab went to another site allows nothing there.
 #[test]
