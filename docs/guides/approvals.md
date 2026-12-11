@@ -72,7 +72,7 @@ way. A click whose page was stopped before a blocked site answers the same way.
   pw site-policy shop.example default      # back to allow
   ```
   A site is given by its host or an address (`https://www.shop.example/cart` is `shop.example`), in its ASCII form
-  (`xn--…` for a name with other letters). The browser picks a change up at once.
+  (`xn--…` for a name with other letters). The browser picks a change up within a second.
 - **For a daemon's sessions:** `purowserd --site-policy bank.example=block --site-policy news.example=read-only`. The
   flags win over each session's file, and the site panel shows them as fixed.
 

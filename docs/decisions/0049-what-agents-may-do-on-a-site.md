@@ -47,7 +47,7 @@ through.**
 - **Who sets it**, as the approvals: the site panel in the browser (the lock before the address: "Agents on this
   site"), `pw site-policy <site> <allow|ask|read-only|block|default>` and `pw site-policies`, which write the
   profile's file directly, and the daemon's `--site-policy <site>=<policy>`, which a session's site panel shows as
-  fixed. **No protocol method writes it.** A change is in force at once.
+  fixed. **No protocol method writes it.** A change from the site panel is in force at once; one made to the file elsewhere (`pw site-policy`) within a second.
 - **The agent is told why.** A refusal is `forbidden` and names the site and its policy, so the agent stops trying
   instead of looking for another way. An action whose page was stopped before a blocked site answers so too.
 - **With no one to ask** (headless, or no dialogs), `ask` refuses.

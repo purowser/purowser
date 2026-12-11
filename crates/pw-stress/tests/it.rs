@@ -26011,7 +26011,7 @@ fn it433_page_text_cant_steer_the_browser() {
 /// `block`: the site is never opened, not by an open, a redirect or a link, and its server sees no request.
 /// `read-only`: opening, reading and looking work; clicks, typing, a dialog's OK and a request that isn't a plain read
 /// are refused, naming the policy. `ask`: an action waits for the user's yes in the bar, and a no refuses it. A change
-/// to the file is in force at once. A site with no policy is as before.
+/// to the file is in force within a second. A site with no policy is as before.
 #[test]
 #[ignore]
 fn it434_what_agents_may_do_on_a_site_is_the_users() {
