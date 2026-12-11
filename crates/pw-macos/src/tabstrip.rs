@@ -106,6 +106,8 @@ struct Item {
     ringed: RefCell<Option<Retained<NSImageView>>>,
     /// The attention dot on the icon's top trailing corner (`needs_you`).
     badge: Retained<PwView>,
+    /// How far the icon view stands above its place (`PAW_RAISE` while it shows the paw).
+    raise: Rc<Cell<f64>>,
 }
 
 pub struct TabStrip {
@@ -232,6 +234,62 @@ impl TabStrip {
     /// A tab's context menu, as a right click on it would build it.
     pub fn context_menu(&self, tab: TabId) -> Option<Retained<objc2_app_kit::NSMenu>> {
         self.items.borrow().get(&tab)?.view.context_menu()
+    }
+
+    /// Test hooks: where a tab's icon and title are drawn, measured on the tab drawn into a bitmap: the middle of
+    /// the rows holding the icon's ink and of the rows holding the title's (points from the tab's top). With a title
+    /// of capitals the second is the middle of its letters, which the eye levels the icon with.
+    #[cfg(feature = "test-hooks")]
+    pub fn ink_middles(&self, tab: TabId) -> Option<serde_json::Value> {
+        let items = self.items.borrow();
+        let item = items.get(&tab)?;
+        let v = &item.view;
+        let b = v.bounds();
+        let rep = v.bitmapImageRepForCachingDisplayInRect(b)?;
+        v.cacheDisplayInRect_toBitmapImageRep(b, &rep);
+        let scale = rep.pixelsHigh() as f64 / b.size.height;
+        let srgb = objc2_app_kit::NSColorSpace::sRGBColorSpace();
+        let px = |x: isize, y: isize| -> [f64; 4] {
+            rep.colorAtX_y(x, y)
+                .and_then(|c| c.colorUsingColorSpace(&srgb))
+                .map_or([0.0; 4], |c| {
+                    [
+                        c.redComponent(),
+                        c.greenComponent(),
+                        c.blueComponent(),
+                        c.alphaComponent(),
+                    ]
+                })
+        };
+        // The rows of a column range whose pixels differ from that range's top row (the tab's own ground).
+        let rows = |frame: objc2_foundation::NSRect| -> Option<f64> {
+            let (x0, x1) = (
+                (frame.origin.x * scale) as isize,
+                ((frame.origin.x + frame.size.width) * scale) as isize,
+            );
+            let height = rep.pixelsHigh();
+            let ground = px(x0, 1);
+            let (mut top, mut bottom) = (None, None);
+            for y in 2..height - 1 {
+                let ink = (x0..x1).any(|x| {
+                    let p = px(x, y);
+                    (0..4).map(|i| (p[i] - ground[i]).abs()).fold(0.0, f64::max) > 0.2
+                });
+                if ink {
+                    top.get_or_insert(y);
+                    bottom = Some(y);
+                }
+            }
+            Some((top? + bottom?) as f64 / 2.0 / scale)
+        };
+        let title = item.title.frame();
+        Some(serde_json::json!({
+            "icon": rows(item.icon.frame()),
+            "title": rows(objc2_foundation::NSRect::new(
+                title.origin,
+                objc2_foundation::NSSize::new(title.size.width.min(40.0), title.size.height),
+            )),
+        }))
     }
 
     /// Test hooks: the pointer onto the new tab button (`true`) or off it, as its plate hears it.
@@ -502,6 +560,8 @@ impl TabStrip {
         badge.set_passthrough(true);
         view.addSubview(&badge);
         let badge_l = badge.clone();
+        let raise = Rc::new(Cell::new(0.0));
+        let raise_l = raise.clone();
 
         let (icon_l, title_l, close_l, s_l, hv_l, marker_l) = (
             icon.clone(),
@@ -532,7 +592,7 @@ impl TabStrip {
                 // The icon alone, centred; closing is in the menu (and ⌘W, middle click).
                 icon_l.setFrame(ui::rect(
                     (b.size.width - 16.0) / 2.0,
-                    (b.size.height - 16.0) / 2.0,
+                    (b.size.height - 16.0) / 2.0 - raise_l.get(),
                     16.0,
                     16.0,
                 ));
@@ -544,7 +604,12 @@ impl TabStrip {
             }
             title_l.setHidden(false);
             let left = if st.agent { 10.0 } else { 8.0 };
-            icon_l.setFrame(ui::rect(left, (b.size.height - 16.0) / 2.0, 16.0, 16.0));
+            icon_l.setFrame(ui::rect(
+                left,
+                (b.size.height - 16.0) / 2.0 - raise_l.get(),
+                16.0,
+                16.0,
+            ));
             place_badge(icon_l.frame());
             let show_close = !st.pinned && (st.active || hv_l.get());
             close_l.setHidden(!show_close);
@@ -707,6 +772,7 @@ impl TabStrip {
             spinner: RefCell::new(None),
             ringed: RefCell::new(None),
             badge,
+            raise,
         };
         apply(&item, t);
         item
@@ -1194,6 +1260,12 @@ fn hits(view: &NSImageView) -> bool {
     p.x >= -3.0 && p.y >= -3.0 && p.x <= b.size.width + 3.0 && p.y <= b.size.height + 3.0
 }
 
+/// How far a tab's icon view is raised while it shows the paw, measured (IT-430): the paw's drawing sits low in its
+/// image, and centred like any icon its middle was 1.5 pt below the middle of the title's capitals (where the
+/// agent's `cpu` sits exactly). Raising the view keeps the paw at its own size; a whole pixel on a 2x screen keeps
+/// it sharp.
+const PAW_RAISE: f64 = 1.5;
+
 /// The side of a site's icon shown inside the loading ring (the ring is 16 pt across, its line 1.75).
 const RINGED_ICON: f64 = 9.0;
 
@@ -1242,6 +1314,8 @@ fn apply(item: &Item, t: &TabVisual) {
         .as_deref()
         .filter(|_| !t.agent)
         .and_then(crate::favicon::get);
+    // How far the icon view stands above its place: only the paw asks for it.
+    let mut raise = 0.0;
     if !spin && let Some(inner) = ringed.take() {
         inner.removeFromSuperview();
     }
@@ -1296,6 +1370,10 @@ fn apply(item: &Item, t: &TabVisual) {
         };
         item.icon.setImage(ui::symbol(symbol, title).as_deref());
         item.icon.setContentTintColor(Some(&tint));
+        raise = if symbol == "pawprint" { PAW_RAISE } else { 0.0 };
+    }
+    if item.raise.replace(raise) != raise {
+        item.view.relayout();
     }
     let label = if t.agent {
         pw_i18n::fill(pw_i18n::TAB_AGENT_LABEL, &[("title", title)])

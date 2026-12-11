@@ -26236,6 +26236,39 @@ fn it429_assistant_steps_gather_in_one_block() {
     app.quit();
 }
 
+/// IT-430: a tab's icon is level with its title. A page with no icon of its own shows the paw, whose drawing sits
+/// low in its image: the middle of its ink is level with the middle of the title's capitals (within half a point),
+/// as the agent's icon is beside its title.
+#[test]
+#[ignore]
+fn it430_a_tabs_icon_is_level_with_its_title() {
+    let fx = Fixtures::start();
+    let mut app = launch_with_page(&fx, "HOME");
+    let human = app.state()["windows"][0]["tabs"][0]["id"].as_u64().unwrap();
+    let agent = app.call(Command::OpenTab {
+        url: Some(fx.url("/page?title=HELP")),
+        owner: Some("agent:x".into()),
+        background: Some(true),
+    })["tab"]
+        .as_u64()
+        .unwrap();
+    app.wait(Some(agent), "finished", 0);
+    std::thread::sleep(Duration::from_millis(300));
+    for (tab, what) in [(human, "the paw"), (agent, "the agent's icon")] {
+        let ink = app.call(Command::TabInk { tab });
+        let (icon, title) = (
+            ink["icon"].as_f64().unwrap(),
+            ink["title"].as_f64().unwrap(),
+        );
+        assert!(
+            (icon - title).abs() <= 0.5,
+            "{what} is {:.2} pt off its title's middle: {ink}",
+            icon - title
+        );
+    }
+    app.quit();
+}
+
 /// IT-422: the address suggestions have one selection. The arrows move it and the field shows the chosen row's
 /// address; Escape puts back what was typed and closes the list. The pointer over a row selects it without touching
 /// the field, gives it up on leaving, and the arrows go on from where the pointer was. A press on a row opens it.

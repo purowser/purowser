@@ -378,6 +378,10 @@ pub enum Command {
     TabHover {
         tab: Option<u64>,
     },
+    /// Where a tab's icon and title are drawn: the middle of each one's ink, in points from the tab's top.
+    TabInk {
+        tab: u64,
+    },
     /// The pointer onto the new tab button (`true`) or off it, as its plate hears it; answers where the button is
     /// (its frame and middle in the strip, its plate's radius) and the middle of the first tab's icon.
     NewTabButton {

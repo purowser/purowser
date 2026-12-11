@@ -513,8 +513,6 @@ pub fn symbol(name: &str, description: &str) -> Option<Retained<NSImage>> {
     )
 }
 
-/// A symbol drawn in its own colors (one per layer, e.g. the arrow, then the circle of `arrow.down.circle.fill`). A
-/// toolbar button's bezel ignores `contentTintColor`, so a colored state needs a colored image (not a template).
 /// `image` turned a quarter (a row of dots made a column), still a template image that takes the control's tint.
 #[allow(deprecated)] // `lockFocus`: the one way to draw into an image here without a block
 pub fn upright(image: Option<&NSImage>) -> Option<Retained<NSImage>> {
@@ -538,6 +536,8 @@ pub fn upright(image: Option<&NSImage>) -> Option<Retained<NSImage>> {
     Some(out)
 }
 
+/// A symbol drawn in its own colors (one per layer, e.g. the arrow, then the circle of `arrow.down.circle.fill`). A
+/// toolbar button's bezel ignores `contentTintColor`, so a colored state needs a colored image (not a template).
 pub fn colored_symbol(
     name: &str,
     description: &str,

@@ -1163,6 +1163,11 @@ fn handle(command: Command) -> Reply {
             crate::app::set_theme(mtm, appearance, swatch(accent)?, swatch(tint)?);
             Ok(Value::Null)
         }),
+        Command::TabInk { tab } => with_window(move |w| {
+            w.tab_strip()
+                .ink_middles(TabId(tab))
+                .ok_or_else(|| format!("no tab {tab}"))
+        }),
         Command::NewTabButton { hover } => with_window(move |w| {
             if let Some(on) = hover {
                 w.tab_strip().hover_new_tab(on);
