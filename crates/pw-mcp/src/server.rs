@@ -1061,6 +1061,50 @@ fn draft_labels(spec: &mut serde_json::Map<String, Value>, url: Option<&str>) {
     }
 }
 
+/// What a script passed to `result()`, as the model reads it: a page's view or read written as the `view` and `read`
+/// tools write them (their JSON says the same at several times the size: every node's fields, its state, escaped
+/// line breaks), a text as itself, anything else as JSON with any view or read inside it written out the same way.
+fn script_result_text(v: &Value) -> String {
+    match v {
+        Value::String(s) => s.clone(),
+        _ => look_text(v).unwrap_or_else(|| {
+            serde_json::to_string(&with_looks_written(v.clone())).unwrap_or_default()
+        }),
+    }
+}
+
+/// A `tree.view` or `tree.read` result (as a script got it) written as the tools write it; `None` for anything else.
+fn look_text(v: &Value) -> Option<String> {
+    let o = v.as_object()?;
+    if !o.contains_key("state") {
+        return None;
+    }
+    if o.contains_key("nodes") {
+        let t: m::TreeViewResult = serde_json::from_value(v.clone()).ok()?;
+        return Some(render_tree(&t));
+    }
+    if o.contains_key("text") {
+        let r: m::TreeReadResult = serde_json::from_value(v.clone()).ok()?;
+        return Some(read_text(&r, None, PART_BY_READ));
+    }
+    None
+}
+
+fn with_looks_written(v: Value) -> Value {
+    if let Some(t) = look_text(&v) {
+        return Value::String(t);
+    }
+    match v {
+        Value::Array(a) => Value::Array(a.into_iter().map(with_looks_written).collect()),
+        Value::Object(o) => Value::Object(
+            o.into_iter()
+                .map(|(k, x)| (k, with_looks_written(x)))
+                .collect(),
+        ),
+        x => x,
+    }
+}
+
 /// The most of a background run's results an answer carries (bytes of JSON): past it, texts are cut.
 const RESULTS_BUDGET: usize = 8_000;
 
@@ -2091,9 +2135,10 @@ const TOOLS: &[Tool] = &[
                 max_navigations: a.max_navigations,
                 ..Default::default()
             })?;
+            let result = script_result_text(&r.result);
             let mut out = format!(
-                "result: {}\n({} actions, {} navigations, {} ms)",
-                serde_json::to_string(&r.result).unwrap_or_default(),
+                "result:{}{result}\n({} actions, {} navigations, {} ms)",
+                if result.contains('\n') { "\n" } else { " " },
                 r.actions,
                 r.navigations,
                 r.duration_ms
@@ -4933,6 +4978,44 @@ mod tests {
             filled.contains("What it would send:\ntextbox “Team”: Rust"),
             "{filled}"
         );
+    }
+
+    /// A script's result reads as the tools write it: a view as the view tool's lines, a read as its text, a text as
+    /// itself (no quotes, no escaped line breaks), a view inside other values written out the same way.
+    #[test]
+    fn a_scripts_view_and_read_read_as_the_tools_write_them() {
+        let view = json!({
+            "state": "s:a.1.0",
+            "viewport": [1280.0, 800.0, 0.0, 0.0],
+            "nodes": [{
+                "ref": 7, "role": "button", "name": "Save", "box": [0.0, 0.0, 80.0, 24.0], "ops": ["click"],
+                "state": {"enabled": true, "visible": true, "in_viewport": true, "focused": false}
+            }],
+            "truncated": false
+        });
+        let shown = script_result_text(&view);
+        assert_eq!(
+            shown,
+            render_tree(&serde_json::from_value(view.clone()).unwrap())
+        );
+        assert!(shown.contains("[7] button \"Save\""), "{shown}");
+        assert!(
+            !shown.contains("viewport") && !shown.contains("\"ops\""),
+            "{shown}"
+        );
+        let read = json!({"state": "s:a.1.0", "text": "# Title\n\nFirst line"});
+        assert_eq!(script_result_text(&read), "# Title\n\nFirst line");
+        assert_eq!(script_result_text(&json!("two\nlines")), "two\nlines");
+        let mixed = script_result_text(&json!({"count": 2, "page": view}));
+        assert!(mixed.contains("\"count\":2"), "{mixed}");
+        assert!(mixed.contains("[7] button"), "{mixed}");
+        assert!(!mixed.contains("viewport"), "{mixed}");
+        // Not a look: as JSON.
+        assert_eq!(
+            script_result_text(&json!({"text": "x"})),
+            "{\"text\":\"x\"}"
+        );
+        assert_eq!(script_result_text(&json!([1, 2])), "[1,2]");
     }
 
     #[test]

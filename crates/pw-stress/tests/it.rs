@@ -18390,7 +18390,7 @@ fn it290_attach_and_send_in_a_shadow_root_chat() {
         )}),
     );
     assert!(!err, "{ran}");
-    assert!(ran.contains(&format!("result: \"{page}\"")), "{ran}");
+    assert!(ran.contains(&format!("result: {page}\n")), "{ran}");
     // A script that takes itself for page code is told what to use; a find that misses names what is there.
     let (err, in_page) = call("run_script", json!({"source": "result(document.title);"}));
     assert!(
