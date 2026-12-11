@@ -613,6 +613,12 @@ type DropHandler = Box<dyn Fn(&NSView, String) -> bool>;
 /// The file a drag from the view carries, if it carries one now.
 type DragFile = Box<dyn Fn() -> Option<std::path::PathBuf>>;
 
+#[cfg(feature = "test-hooks")]
+thread_local! {
+    /// Test hooks: where a pretended pointer is (window coordinates), from `PwView::pretend_mouse`.
+    static PRETEND_POINTER: std::cell::Cell<Option<(f64, f64)>> = const { std::cell::Cell::new(None) };
+}
+
 #[derive(Default)]
 pub struct PwViewIvars {
     paint: RefCell<Option<Paint>>,
@@ -634,6 +640,8 @@ pub struct PwViewIvars {
     /// Dragging empty space moves the window (tab row background).
     moves_window: std::cell::Cell<bool>,
     tracking: RefCell<Option<Retained<NSTrackingArea>>>,
+    /// The pointer is over the view, as its mouse handler last heard (`Entered` without an `Exited` since).
+    pointer_in: std::cell::Cell<bool>,
     /// Builds the context menu on right-click / control-click.
     context_menu: RefCell<Option<MenuFn>>,
 }
@@ -795,19 +803,37 @@ define_class!(
             if let Some(old) = self.ivars().tracking.borrow_mut().take() {
                 self.removeTrackingArea(&old);
             }
+            // A new area starts out thinking the pointer is outside, so it never tells of leaving a view the
+            // pointer was over (a button that moved when clicked kept its hover). Over the view still: the area is
+            // told so, and tells when it leaves. Gone from it (the view moved away): it is told now, once this
+            // round of AppKit's work is done.
+            let was_in = self.ivars().pointer_in.get();
+            let still_in = was_in && self.pointer_inside();
+            let mut options = NSTrackingAreaOptions::MouseEnteredAndExited
+                | NSTrackingAreaOptions::ActiveInActiveApp
+                | NSTrackingAreaOptions::InVisibleRect;
+            if still_in {
+                options |= NSTrackingAreaOptions::AssumeInside;
+            }
             let area = unsafe {
                 NSTrackingArea::initWithRect_options_owner_userInfo(
                     NSTrackingArea::alloc(),
                     self.bounds(),
-                    NSTrackingAreaOptions::MouseEnteredAndExited
-                        | NSTrackingAreaOptions::ActiveInActiveApp
-                        | NSTrackingAreaOptions::InVisibleRect,
+                    options,
                     Some(self),
                     None,
                 )
             };
             self.addTrackingArea(&area);
             *self.ivars().tracking.borrow_mut() = Some(area);
+            if was_in && !still_in {
+                let view = objc2::Message::retain(self);
+                crate::window::defer(move || {
+                    if view.ivars().pointer_in.get() && !view.pointer_inside() {
+                        view.emit(Mouse::Exited);
+                    }
+                });
+            }
         }
 
         #[unsafe(method(acceptsFirstResponder))]
@@ -1060,10 +1086,53 @@ impl PwView {
     /// Test hooks: the view's mouse handler, as the pointer would call it (hover without moving the real pointer).
     #[cfg(feature = "test-hooks")]
     pub fn pretend_mouse(&self, m: Mouse) {
+        // The pretended pointer stays where it was put (the view's middle, in its window) when the view moves.
+        match m {
+            Mouse::Entered => {
+                let b = self.bounds();
+                let middle = objc2_foundation::NSPoint::new(
+                    b.origin.x + b.size.width / 2.0,
+                    b.origin.y + b.size.height / 2.0,
+                );
+                let at = self.convertPoint_toView(middle, None);
+                PRETEND_POINTER.with(|p| p.set(Some((at.x, at.y))));
+            }
+            Mouse::Exited => PRETEND_POINTER.with(|p| p.set(None)),
+            _ => {}
+        }
         self.emit(m);
     }
 
+    /// Test hooks: the pointer is over the view, as its mouse handler last heard.
+    #[cfg(feature = "test-hooks")]
+    pub fn pointer_in(&self) -> bool {
+        self.ivars().pointer_in.get()
+    }
+
+    /// The pointer is over the view's visible part now (its window's last known pointer position).
+    fn pointer_inside(&self) -> bool {
+        let Some(window) = self.window() else {
+            return false;
+        };
+        if self.isHiddenOrHasHiddenAncestor() {
+            return false;
+        }
+        let at = window.mouseLocationOutsideOfEventStream();
+        // A test's pretended pointer, where it put one (its windows never see the real one).
+        #[cfg(feature = "test-hooks")]
+        let at = PRETEND_POINTER
+            .with(std::cell::Cell::get)
+            .map_or(at, |(x, y)| objc2_foundation::NSPoint::new(x, y));
+        let p = self.convertPoint_fromView(at, None);
+        objc2_foundation::NSPointInRect(p, self.visibleRect())
+    }
+
     fn emit(&self, m: Mouse) -> bool {
+        match m {
+            Mouse::Entered => self.ivars().pointer_in.set(true),
+            Mouse::Exited => self.ivars().pointer_in.set(false),
+            _ => {}
+        }
         let guard = self.ivars().mouse.borrow();
         match guard.as_ref() {
             Some(h) => {

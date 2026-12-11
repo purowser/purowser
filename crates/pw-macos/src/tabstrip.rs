@@ -301,7 +301,7 @@ impl TabStrip {
     }
 
     /// Test hooks: the new tab button (its frame in the strip, its plate's corner radius) and, for comparing, the
-    /// vertical middle of the first tab's icon in the strip.
+    /// vertical middle of the first tab's icon's place in the strip.
     #[cfg(feature = "test-hooks")]
     pub fn new_tab_state(&self) -> serde_json::Value {
         let f = self.plus.frame();
@@ -314,7 +314,8 @@ impl TabStrip {
             let items = self.items.borrow();
             let item = items.get(id)?;
             let (tab, icon) = (item.view.frame(), item.icon.frame());
-            Some(tab.origin.y + icon.origin.y + icon.size.height / 2.0)
+            // The icon's own place: a raised paw stands above it.
+            Some(tab.origin.y + icon.origin.y + item.raise.get() + icon.size.height / 2.0)
         });
         let last_end = self.order.borrow().last().and_then(|id| {
             let f = self.items.borrow().get(id)?.view.frame();
@@ -322,6 +323,8 @@ impl TabStrip {
         });
         let p = self.plus_plate.frame();
         serde_json::json!({
+            // The plate is lit: the pointer is over the button, as the plate last heard.
+            "plate_lit": self.plus_plate.pointer_in(),
             "frame": [f.origin.x, f.origin.y, f.size.width, f.size.height],
             "middle": f.origin.y + f.size.height / 2.0,
             "plate_radius": radius,

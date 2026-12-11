@@ -26053,9 +26053,9 @@ fn it428_the_new_tab_button_is_level_and_round() {
         middle,
         num(&st["frame"][2]) / 2.0,
     );
-    let (fx, fy) = (num(&st["last_tab_end"]), num(&st["strip_height"]));
+    let (foot_x, foot_y) = (num(&st["last_tab_end"]), num(&st["strip_height"]));
     assert!(
-        ((cx - fx).powi(2) + (cy - fy).powi(2)).sqrt() > r + 2.0,
+        ((cx - foot_x).powi(2) + (cy - foot_y).powi(2)).sqrt() > r + 2.0,
         "clear of the last tab's foot: {st}"
     );
     assert_eq!(st["plate_frame"], st["frame"], "{st}");
@@ -26065,6 +26065,31 @@ fn it428_the_new_tab_button_is_level_and_round() {
         num(&st["frame"][2]) / 2.0,
         "a circle: {st}"
     );
+    assert_eq!(st["plate_lit"], true, "lit under the pointer: {st}");
+    // A click opens a tab, and the button moves on past it, away from the pointer: its plate goes out (it stayed lit
+    // until something else was hovered).
+    let before = num(&st["frame"][0]);
+    app.call(Command::OpenTab {
+        url: Some(fx.url("/page?title=Beta")),
+        owner: None,
+        background: Some(false),
+    });
+    let start = Instant::now();
+    let st = loop {
+        let st = app.call(Command::NewTabButton { hover: None });
+        if num(&st["frame"][0]) > before && st["plate_lit"] == false {
+            break st;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(3),
+            "the button moved and its plate went out: {st}"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    assert_eq!(st["plate_frame"], st["frame"], "{st}");
+    // Under the pointer again, it lights again.
+    let st = app.call(Command::NewTabButton { hover: Some(true) });
+    assert_eq!(st["plate_lit"], true, "{st}");
     app.call(Command::NewTabButton { hover: Some(false) });
     // In a column too, the plate goes where the button is.
     app.call(Command::TabLayout {
