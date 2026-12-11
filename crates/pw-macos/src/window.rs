@@ -496,7 +496,7 @@ impl BrowserWindow {
                 let (button, target) = ui::icon_button(mtm, symbol, label, move || with(&weak, f));
                 targets.push(target);
                 button.setBordered(false);
-                plates.push((button.clone(), ui::hover_plate(mtm, &button)));
+                plates.push((button.clone(), ui::hover_plate(mtm, &button, false)));
                 button
             };
             let back = nav_button("chevron.left", pw_i18n::TOOLBAR_BACK, |w| w.go_back());
@@ -2391,6 +2391,12 @@ impl BrowserWindow {
     }
 
     // ── Events ──────────────────────────────────────────────────────────────────────────────────────────────────
+
+    /// Test hooks: the tab strip.
+    #[cfg(feature = "test-hooks")]
+    pub fn tab_strip(&self) -> &TabStrip {
+        &self.strip
+    }
 
     #[cfg_attr(not(feature = "test-hooks"), allow(dead_code))] // used by test hooks
     /// The pointer onto a tab or off it, as the strip reports it.

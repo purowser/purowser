@@ -111,6 +111,8 @@ struct Item {
 pub struct TabStrip {
     pub view: Retained<PwView>,
     plus: Retained<NSButton>,
+    /// The new tab button's round plate under the pointer.
+    plus_plate: Retained<PwView>,
     _plus_target: Retained<Target>,
     items: RefCell<HashMap<TabId, Item>>,
     order: RefCell<Vec<TabId>>,
@@ -149,11 +151,16 @@ impl TabStrip {
             ui::icon_button(mtm, "plus", pw_i18n::TOOLBAR_NEW_TAB, move || {
                 h(TabAction::New)
             });
+        // No bezel of its own: a round plate behind it comes up under the pointer (as the toolbar's buttons do).
+        plus.setBordered(false);
+        let plus_plate = ui::hover_plate(mtm, &plus, true);
+        view.addSubview(&plus_plate);
         view.addSubview(&plus);
 
         let strip = Rc::new(Self {
             view,
             plus,
+            plus_plate,
             _plus_target: plus_target,
             items: RefCell::new(HashMap::new()),
             order: RefCell::new(Vec::new()),
@@ -225,6 +232,46 @@ impl TabStrip {
     /// A tab's context menu, as a right click on it would build it.
     pub fn context_menu(&self, tab: TabId) -> Option<Retained<objc2_app_kit::NSMenu>> {
         self.items.borrow().get(&tab)?.view.context_menu()
+    }
+
+    /// Test hooks: the pointer onto the new tab button (`true`) or off it, as its plate hears it.
+    #[cfg(feature = "test-hooks")]
+    pub fn hover_new_tab(&self, on: bool) {
+        self.user_input.set(Some(std::time::Instant::now()));
+        self.plus_plate
+            .pretend_mouse(if on { Mouse::Entered } else { Mouse::Exited });
+    }
+
+    /// Test hooks: the new tab button (its frame in the strip, its plate's corner radius) and, for comparing, the
+    /// vertical middle of the first tab's icon in the strip.
+    #[cfg(feature = "test-hooks")]
+    pub fn new_tab_state(&self) -> serde_json::Value {
+        let f = self.plus.frame();
+        let radius: f64 = {
+            let layer: Option<Retained<objc2::runtime::AnyObject>> =
+                unsafe { objc2::msg_send![&*self.plus_plate, layer] };
+            layer.map_or(-1.0, |l| unsafe { objc2::msg_send![&*l, cornerRadius] })
+        };
+        let icon_mid = self.order.borrow().first().and_then(|id| {
+            let items = self.items.borrow();
+            let item = items.get(id)?;
+            let (tab, icon) = (item.view.frame(), item.icon.frame());
+            Some(tab.origin.y + icon.origin.y + icon.size.height / 2.0)
+        });
+        let last_end = self.order.borrow().last().and_then(|id| {
+            let f = self.items.borrow().get(id)?.view.frame();
+            Some(f.origin.x + f.size.width)
+        });
+        let p = self.plus_plate.frame();
+        serde_json::json!({
+            "frame": [f.origin.x, f.origin.y, f.size.width, f.size.height],
+            "middle": f.origin.y + f.size.height / 2.0,
+            "plate_radius": radius,
+            "plate_frame": [p.origin.x, p.origin.y, p.size.width, p.size.height],
+            "bordered": self.plus.isBordered(),
+            "tab_icon_middle": icon_mid,
+            "last_tab_end": last_end,
+        })
     }
 
     #[cfg_attr(not(feature = "test-hooks"), allow(dead_code))] // used by test hooks
@@ -680,7 +727,9 @@ impl TabStrip {
         let n = (order.len() - pinned).max(1) as f64;
         let leading = self.leading.get();
         let plus_w = metrics::ICON_BUTTON;
-        let avail = (b.size.width - leading - plus_w - 2.0 * metrics::TAB_GAP - 8.0).max(0.0);
+        // After the last tab: its foot's width (the active tab's lower corner curves out that far), then "+".
+        let plus_gap = metrics::TAB_FOOT + metrics::TAB_GAP;
+        let avail = (b.size.width - leading - plus_w - plus_gap - metrics::TAB_GAP - 8.0).max(0.0);
         let rest = (avail - pinned_w).max(0.0);
         let w = ((rest - metrics::TAB_GAP * (n - 1.0)) / n)
             .clamp(metrics::TAB_MIN.min(rest), metrics::TAB_MAX);
@@ -750,10 +799,11 @@ impl TabStrip {
             ));
             item.view.setHidden(false);
         }
-        let plus_x = leading + total.min(avail) + metrics::TAB_GAP;
-        self.plus.setFrame(ui::rect(
+        // Level with the tabs' icons and titles: centred on the tabs' row, not on the strip above it.
+        let plus_x = leading + total.min(avail) + plus_gap;
+        self.place_plus(ui::rect(
             plus_x,
-            (b.size.height - plus_w) / 2.0,
+            b.size.height - metrics::TAB_JOINED + (metrics::TAB_JOINED - plus_w) / 2.0,
             plus_w,
             plus_w,
         ));
@@ -836,12 +886,19 @@ impl TabStrip {
         } else {
             inset
         };
-        self.plus.setFrame(ui::rect(
+        self.place_plus(ui::rect(
             plus_x,
             top + total.min(avail) + metrics::TAB_GAP,
             plus,
             plus,
         ));
+    }
+
+    /// The new tab button and its plate, together.
+    fn place_plus(&self, frame: objc2_foundation::NSRect) {
+        self.plus.setFrame(frame);
+        self.plus_plate.setFrame(frame);
+        self.plus_plate.setHidden(self.plus.isHidden());
     }
 }
 

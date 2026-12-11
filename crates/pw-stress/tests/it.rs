@@ -25682,6 +25682,9 @@ fn chrome_looks() {
         app.call(Command::TabHover { tab: Some(tabs[1]) });
         shot(&mut app, &format!("{tone}-hover"));
         app.call(Command::TabHover { tab: None });
+        app.call(Command::NewTabButton { hover: Some(true) });
+        shot(&mut app, &format!("{tone}-new-tab-hover"));
+        app.call(Command::NewTabButton { hover: Some(false) });
         // The settings window, with a color of the user's own in force.
         app.call(Command::SettingsWindow {
             action: "open".into(),
@@ -26013,6 +26016,44 @@ fn it424_site_panel_clears_the_sites_data() {
         "theirs",
         "another site's data stays"
     );
+    app.quit();
+}
+
+/// IT-428: the new tab button sits level with the tabs' icons (on the tabs' row, not the strip above it), clear of
+/// the last tab's foot, with no bezel of its own; under the pointer a round plate comes up behind it. With tabs in a
+/// column the plate follows it there.
+#[test]
+#[ignore]
+fn it428_the_new_tab_button_is_level_and_round() {
+    let fx = Fixtures::start();
+    let mut app = launch_with_page(&fx, "Alpha");
+    let st = app.call(Command::NewTabButton { hover: None });
+    let num = |v: &Value| v.as_f64().unwrap();
+    let (middle, icon) = (num(&st["middle"]), num(&st["tab_icon_middle"]));
+    assert!(
+        (middle - icon).abs() <= 0.5,
+        "level with the tab's icon: {st}"
+    );
+    assert_eq!(st["bordered"], false, "{st}");
+    assert!(
+        num(&st["frame"][0]) - num(&st["last_tab_end"]) >= 8.0,
+        "clear of the last tab's foot: {st}"
+    );
+    assert_eq!(st["plate_frame"], st["frame"], "{st}");
+    let st = app.call(Command::NewTabButton { hover: Some(true) });
+    assert_eq!(
+        num(&st["plate_radius"]),
+        num(&st["frame"][2]) / 2.0,
+        "a circle: {st}"
+    );
+    app.call(Command::NewTabButton { hover: Some(false) });
+    // In a column too, the plate goes where the button is.
+    app.call(Command::TabLayout {
+        layout: "left".into(),
+        collapsed: None,
+    });
+    let st = app.call(Command::NewTabButton { hover: None });
+    assert_eq!(st["plate_frame"], st["frame"], "{st}");
     app.quit();
 }
 

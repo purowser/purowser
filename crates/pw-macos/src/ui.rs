@@ -1057,6 +1057,12 @@ impl PwView {
     }
 
     /// True if a mouse handler consumed the event.
+    /// Test hooks: the view's mouse handler, as the pointer would call it (hover without moving the real pointer).
+    #[cfg(feature = "test-hooks")]
+    pub fn pretend_mouse(&self, m: Mouse) {
+        self.emit(m);
+    }
+
     fn emit(&self, m: Mouse) -> bool {
         let guard = self.ivars().mouse.borrow();
         match guard.as_ref() {
@@ -1128,14 +1134,21 @@ pub fn icon_button(
 
 /// The plate that comes up behind a borderless toolbar button under the pointer, and goes as it leaves, fading
 /// both ways (Core Animation runs it). It takes no clicks: the button in front of it does. Give it the button's frame.
-pub fn hover_plate(mtm: MainThreadMarker, button: &NSButton) -> Retained<PwView> {
+/// `round`: a circle (a lone symbol, as the new tab button), else a rounded square.
+pub fn hover_plate(mtm: MainThreadMarker, button: &NSButton, round: bool) -> Retained<PwView> {
     let plate = PwView::new(mtm);
     plate.set_passthrough(true);
     let hover = std::rc::Rc::new(std::cell::Cell::new(false));
     let h = hover.clone();
-    plate.on_layer(move |_, l| {
+    plate.on_layer(move |v, l| {
         let fill = h.get().then(colors::fill_active);
-        style_layer(l, fill.as_deref(), None, 7.0)
+        let b = v.bounds().size;
+        let radius = if round {
+            b.width.min(b.height) / 2.0
+        } else {
+            7.0
+        };
+        style_layer(l, fill.as_deref(), None, radius)
     });
     let button: Retained<NSButton> =
         unsafe { Retained::retain(std::ptr::from_ref(button).cast_mut()) }.expect("a live button");

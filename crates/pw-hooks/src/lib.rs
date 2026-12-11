@@ -378,6 +378,11 @@ pub enum Command {
     TabHover {
         tab: Option<u64>,
     },
+    /// The pointer onto the new tab button (`true`) or off it, as its plate hears it; answers where the button is
+    /// (its frame and middle in the strip, its plate's radius) and the middle of the first tab's icon.
+    NewTabButton {
+        hover: Option<bool>,
+    },
     /// Opens a tab's context menu and picks the item titled `title` (as a right click and a choice would).
     TabMenu {
         tab: u64,
