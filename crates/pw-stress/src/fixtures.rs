@@ -2642,6 +2642,16 @@ audio.play().then(() => document.title = 'Sound playing', e => document.title = 
                  <button id=s hidden>Send</button></form>",
             ),
         ),
+        // IT-435: a message box that isn't in a form, and its Post button.
+        "/composer" => (
+            200,
+            page(
+                "Composer",
+                "<div id=m contenteditable role=textbox aria-label=Message>hello</div>\
+                 <button id=post onclick=\"document.body.insertAdjacentHTML('beforeend', \
+                 '<p>posted ' + m.textContent + '</p>')\">Post</button>",
+            ),
+        ),
         "/favicon.ico" => (404, String::new()),
         _ => (404, page("Not Found", "<h1>404</h1>")),
     };

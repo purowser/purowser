@@ -5556,6 +5556,8 @@ fn site_check(agent: &AgentId, name: &str, p: &Value) -> Rpc<()> {
         // `ask`: reading is free; acting waits for the user's yes (with no one to ask, refused).
         (Policy::Ask, SiteClass::Open | SiteClass::Read) => Ok(()),
         (Policy::Ask, SiteClass::Send) if plain_read() => Ok(()),
+        // A held send (D-48) asks once, at its confirm, showing what goes (`send_leave`, D-50): not here as well.
+        (Policy::Ask, _) if would_be_held(agent, name, p) => Ok(()),
         (Policy::Ask, _) => ask_user(
             agent,
             crate::pages::RequestKind::Act {
@@ -5566,6 +5568,41 @@ fn site_check(agent: &AgentId, name: &str, p: &Value) -> Rpc<()> {
         )
         .map(|_| ()),
     }
+}
+
+/// Whether this call is a click or an Enter that `hold_send` would hold (or, with its key, let go after the user's
+/// yes): such a send's question is put by `send_leave`.
+fn would_be_held(agent: &AgentId, name: &str, p: &Value) -> bool {
+    use pw_protocol::types::Target;
+    let Some(page) = p
+        .get("page")
+        .and_then(Value::as_str)
+        .map(|s| PageId(s.to_string()))
+    else {
+        return false;
+    };
+    let target: Option<Target> = p
+        .get("target")
+        .and_then(|t| serde_json::from_value(t.clone()).ok());
+    let what = match name {
+        "act.click" | "act.dblclick" => match &target {
+            Some(t) => MaySend::Click(t),
+            None => return false,
+        },
+        "act.press" => {
+            let enter = p
+                .get("key")
+                .and_then(Value::as_str)
+                .and_then(|k| crate::keys::parse_chord(k).ok())
+                .is_some_and(|k| matches!(k.code, 36 | 76));
+            if !enter {
+                return false;
+            }
+            MaySend::Enter(target.as_ref())
+        }
+        _ => return false,
+    };
+    hold_for(agent, &page, what).ok().flatten().is_some()
 }
 
 const FRAME_METHODS: &[&str] = &[
@@ -10650,6 +10687,8 @@ struct Hold {
     role: String,
     name: String,
     fields: String,
+    /// The same fields for the user's eyes (`“Name”: value`), one per field.
+    shown: Vec<String>,
     key: String,
 }
 
@@ -10764,9 +10803,17 @@ fn hold_for(agent: &AgentId, page: &PageId, what: MaySend) -> Rpc<Option<Hold>> 
         .or(described.map(|d| d.name))
         .unwrap_or_default();
     let (id, form) = button.map_or((0, None), |b| (b.node.0, b.form.clone()));
-    let fields: Vec<String> = all
+    let in_form: Vec<&m::Node> = all
         .iter()
         .filter(|n| form.is_some() && n.form == form && n.node.0 != id)
+        .copied()
+        .collect();
+    let shown: Vec<String> = in_form
+        .iter()
+        .map(|n| format!("“{}”: {}", n.name, n.value.as_deref().unwrap_or("")))
+        .collect();
+    let fields: Vec<String> = in_form
+        .iter()
         .map(|n| {
             format!(
                 "{} “{}”: {}",
@@ -10783,6 +10830,7 @@ fn hold_for(agent: &AgentId, page: &PageId, what: MaySend) -> Rpc<Option<Hold>> 
         role: button.map(|b| b.role.clone()).unwrap_or_default(),
         name,
         fields,
+        shown,
         key,
     }))
 }
@@ -10818,10 +10866,14 @@ fn hold_send(agent: &AgentId, page: &PageId, what: MaySend, confirm: Option<&str
         return Ok(());
     };
     let Hold {
-        name, fields, key, ..
+        name,
+        fields,
+        shown,
+        key,
+        ..
     } = hold;
     if confirm == Some(key.as_str()) {
-        return Ok(());
+        return send_leave(agent, page, &name, shown);
     }
     let how = match what {
         MaySend::Click(_) => format!("“{name}”"),
@@ -10847,6 +10899,65 @@ fn hold_send(agent: &AgentId, page: &PageId, what: MaySend, confirm: Option<&str
     )
     .with("preview", preview)
     .with("confirm", key))
+}
+
+/// The user's yes before a held send the agent confirmed goes (D-50): their `sends` setting, else a question in the
+/// bar showing what goes and where. A site whose policy asks first (D-49) asks here whatever the setting, and only
+/// here (`site_check` leaves a send's question to this one). The assistant asked in its own panel already. With no
+/// one to answer, it is refused, saying how the user lets unattended sessions send.
+fn send_leave(agent: &AgentId, page: &PageId, button: &str, shown: Vec<String>) -> Rpc<()> {
+    use pw_core::approvals::{Answer, Approval};
+    if agent.0 == ASSISTANT_AGENT {
+        return Ok(());
+    }
+    let pg = page.clone();
+    let url = on_main(move |_| {
+        Ok(crate::pages::find(&pg)
+            .ok()
+            .flatten()
+            .and_then(|p| p.url().ok()))
+    })?;
+    let site_asks = url
+        .as_deref()
+        .is_some_and(|u| crate::site_policy::policy_for(u) == pw_core::site_policies::Policy::Ask);
+    match crate::approvals::answer(Approval::Sends) {
+        Answer::Refuse => return Err(refused(Approval::Sends)),
+        Answer::Allow if !site_asks => return Ok(()),
+        _ => {}
+    }
+    if !crate::app::can_ask_user() {
+        return Err(RpcError::new(
+            ErrorKind::Forbidden,
+            "held sends go only with the user's yes, and no one can answer here (the browser is headless or has no \
+             dialogs). Don't retry: the user lets unattended sessions send with `purowserd --approval sends=allow`, \
+             `pw approval sends allow`, or Settings → Agent Approvals; tell them",
+        ));
+    }
+    let site = url
+        .as_deref()
+        .and_then(pw_core::site_notes::site_of)
+        .unwrap_or_default();
+    ask_user(
+        agent,
+        crate::pages::RequestKind::Send {
+            site,
+            button: button.to_string(),
+            fields: shown,
+            site_asks,
+        },
+        None,
+    )
+    .map(|_| ())
+    .map_err(|e| {
+        if e.kind() == ErrorKind::Forbidden {
+            RpcError::new(
+                ErrorKind::Forbidden,
+                "the user said no: nothing was sent. Don't try it again another way; tell the user",
+            )
+        } else {
+            e
+        }
+    })
 }
 
 fn act_click(agent: &AgentId, p: m::ActTargetParams) -> Rpc<m::ActionResult> {

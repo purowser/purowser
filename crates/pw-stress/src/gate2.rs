@@ -215,6 +215,8 @@ impl Daemon {
             .arg(self.root.path())
             .arg("--socket")
             .arg(&self.socket)
+            // Held sends go on the agent's key, as before the user's yes was asked (D-50).
+            .args(["--approval", "sends=allow"])
             .env("PUROWSER_BACKGROUND", "1")
             .env("PUROWSER_NO_DIALOGS", "1")
             .stdout(std::process::Stdio::null())

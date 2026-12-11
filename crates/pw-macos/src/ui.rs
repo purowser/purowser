@@ -1274,6 +1274,27 @@ pub fn one_line(text: &str) -> String {
     out
 }
 
+/// Text whose line breaks and direction marks the user must see, not have applied (what an agent's send would put
+/// in a form): a line break becomes ⏎, a direction mark ⟨RTL⟩, ⟨LTR⟩ or ⟨/⟩ (its end), any other control character
+/// U+FFFD. Then `one_line` has nothing left to take out silently.
+pub fn visible_marks(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\r' if chars.peek() == Some(&'\n') => {}
+            '\n' | '\r' | '\u{2028}' | '\u{2029}' => out.push('⏎'),
+            '\t' => out.push(' '),
+            '\u{202b}' | '\u{202e}' | '\u{2067}' | '\u{200f}' | '\u{61c}' => out.push_str("⟨RTL⟩"),
+            '\u{202a}' | '\u{202d}' | '\u{2066}' | '\u{200e}' => out.push_str("⟨LTR⟩"),
+            '\u{202c}' | '\u{2068}' | '\u{2069}' => out.push_str("⟨/⟩"),
+            c if c.is_control() => out.push('\u{fffd}'),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
 pub fn label(mtm: MainThreadMarker, text: &str, size: f64) -> Retained<NSTextField> {
     let l = NSTextField::labelWithString(&NSString::from_str(text), mtm);
     l.setFont(Some(&NSFont::systemFontOfSize(size)));
@@ -1439,7 +1460,7 @@ pub fn menu_item(
 
 #[cfg(test)]
 mod tests {
-    use super::one_line;
+    use super::{one_line, visible_marks};
 
     #[test]
     fn page_text_is_one_plain_line() {
@@ -1449,5 +1470,16 @@ mod tests {
         assert_eq!(one_line("invoice\u{202e}fdp.exe"), "invoicefdp.exe");
         assert_eq!(one_line("x\u{2067}y\u{2069}\u{200f}"), "xy");
         assert_eq!(one_line("Café Zürich"), "Café Zürich");
+    }
+
+    #[test]
+    fn a_sends_marks_are_shown_not_applied() {
+        assert_eq!(
+            visible_marks("Hi\r\nthere\u{202e}gnp.exe\u{202c}\tok\u{7}"),
+            "Hi⏎there⟨RTL⟩gnp.exe⟨/⟩ ok\u{fffd}"
+        );
+        // Nothing left for one_line to drop.
+        let shown = visible_marks("a\nb\u{2066}c");
+        assert_eq!(one_line(&shown), shown);
     }
 }

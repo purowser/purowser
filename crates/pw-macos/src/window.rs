@@ -3953,6 +3953,7 @@ impl BrowserWindow {
                     | RequestKind::ExportData
                     | RequestKind::ImportData
                     | RequestKind::Act { .. }
+                    | RequestKind::Send { .. }
             ) || active
                 .filter(|id| !self.is_agent_tab(*id))
                 .and_then(|id| self.tabs.get(&id))
@@ -4033,6 +4034,15 @@ impl BrowserWindow {
                         ],
                     ),
                     pw_i18n::AGENT_REQUEST_ALLOW(),
+                ),
+                RequestKind::Send {
+                    site,
+                    button,
+                    fields,
+                    ..
+                } => (
+                    send_words(&req.agent, site, button, fields),
+                    pw_i18n::AGENT_REQUEST_SEND_GO(),
                 ),
             };
             bar.label
@@ -4884,6 +4894,7 @@ impl BrowserWindow {
                 RequestKind::ExportData
                 | RequestKind::ImportData
                 | RequestKind::Act { .. }
+                | RequestKind::Send { .. }
                 | RequestKind::SaveSignIn(_)
                 | RequestKind::SaveSharedSignIn(_)
                 | RequestKind::RemoveSignIn(_)
@@ -8276,6 +8287,39 @@ pub enum HelpAnswer {
 /// How long a help request whose call timed out waits for the agent to call again.
 const HELP_GRACE_SECS: f64 = 120.0;
 
+/// The longest text of a send the bar shows: past it, the text is cut and says so.
+const SEND_SHOWN: usize = 240;
+
+/// A held send in the bar's words (D-50): who, where, the button, and what the form holds, its line breaks and
+/// direction marks drawn as visible marks first (the bar then makes it one line), cut where it would get too long,
+/// saying so. A send that isn't in a form says that what goes can't be shown.
+fn send_words(agent: &str, site: &str, button: &str, fields: &[String]) -> String {
+    if fields.is_empty() {
+        return pw_i18n::fill(
+            pw_i18n::AGENT_REQUEST_SEND_UNSEEN(),
+            &[("agent", agent), ("site", site), ("button", button)],
+        );
+    }
+    let mut what = fields
+        .iter()
+        .map(|f| ui::visible_marks(f))
+        .collect::<Vec<_>>()
+        .join("; ");
+    if what.chars().count() > SEND_SHOWN {
+        what =
+            what.chars().take(SEND_SHOWN).collect::<String>() + pw_i18n::AGENT_REQUEST_SEND_CUT();
+    }
+    pw_i18n::fill(
+        pw_i18n::AGENT_REQUEST_SEND(),
+        &[
+            ("agent", agent),
+            ("site", site),
+            ("button", button),
+            ("fields", &what),
+        ],
+    )
+}
+
 /// What an agent would do on a site whose policy asks first, in the user's words (D-49).
 fn act_words(method: &str) -> &'static str {
     match method {
@@ -8308,7 +8352,11 @@ impl RequestKind {
             }
             RequestKind::ExportData => Approval::ExportData,
             RequestKind::ImportData => Approval::ImportData,
-            RequestKind::Act { .. } => return None,
+            RequestKind::Act { .. }
+            | RequestKind::Send {
+                site_asks: true, ..
+            } => return None,
+            RequestKind::Send { .. } => Approval::Sends,
         })
     }
 }
@@ -8340,6 +8388,15 @@ pub enum RequestKind {
     ImportData,
     /// An action on a site whose policy asks first (D-49): the site, and what the agent would do (a method).
     Act { site: String, method: String },
+    /// A held send the agent confirmed, before it goes (D-50): the site, the button, what the form holds (one line
+    /// per field, `“Name”: value`; empty when it isn't in a form), and whether the site's own policy asks (then it is
+    /// put whatever the `sends` setting says).
+    Send {
+        site: String,
+        button: String,
+        fields: Vec<String>,
+        site_asks: bool,
+    },
 }
 
 #[derive(Clone)]

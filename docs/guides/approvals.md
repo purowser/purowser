@@ -19,6 +19,7 @@ Agents never change these settings: no protocol method writes them.
 | `export-data` | your site data (all cookies) as a blob (`session.export`) | ask |
 | `import-data` | to bring site data into the browser (`session.import`) | ask |
 | `card-and-code-fields` | to type into a payment card field (number, expiry, security code) or a one-time code field; `ask` refuses too and points the agent to `ask_user_to_fill` | refuse |
+| `sends` | to let a send go that the agent checked and confirmed: a post, a message, an order, a deletion (D-48); `ask` shows you in the bar what goes and where first ([below](#before-an-agent-sends-d-50)) | ask |
 
 ## Setting them
 - **In the browser:** Settings → Agents → **Agent Approvals…**: a popup per kind (Ask Me, Allow, Refuse).
@@ -38,7 +39,8 @@ In a headless session, or a browser started for automation without dialogs, `ask
 - saving and removing sign-ins and the site data need no question: a headless session's are its agents';
 - decryption and network contents are turned on;
 - `sign-in` needs a grant (`pw credential-grant <agent> <site>`);
-- a tab copy or access is `forbidden`.
+- a tab copy or access is `forbidden`;
+- `sends` is `forbidden`: an unattended agent never sends unless you let that session send ([below](#letting-unattended-sessions-send)).
 
 `allow` and `refuse` mean the same everywhere.
 
@@ -46,6 +48,35 @@ In a headless session, or a browser started for automation without dialogs, `ask
 - `sign-in`: `allow` lets every agent use the shared vault and your shared passwords on every site, with no grant. `refuse` overrides earlier grants. An agent's own sign-ins never need it.
 - A setting refused answers `forbidden`, with a message that names the setting.
 - The file belongs to the user, as the credential grants do. A program running as you can edit it; agents that only use Purowser's protocol can't.
+
+## Before an agent sends (D-50)
+A click on a button that sends, posts, buys or deletes, or Enter in a form that has one, is held until the agent
+confirms it with the key the hold gave (D-48). With `sends` on `ask`, the confirmed send then waits for you: the bar
+says which agent, which site and which button, and what the form holds, field by field. Line breaks and direction
+marks in the text show as ⏎, ⟨RTL⟩ and ⟨LTR⟩, so the text can't pass itself off as another line. A send that isn't in
+a form (a message box with its own Post button) says that what goes can't be shown there. **Send** lets it go;
+**Deny** refuses it, and the agent is told nothing was sent.
+
+On a site whose agent policy is `ask` (below), a send asks once, here, whatever `sends` says; the click that sends
+isn't asked about separately. The built-in assistant asks in its own panel instead (or not, in YOLO).
+
+### Letting unattended sessions send
+With no one to answer, `ask` refuses, and the agent gets:
+
+```
+forbidden: held sends go only with the user's yes, and no one can answer here (the browser is headless or has no
+dialogs). Don't retry: the user lets unattended sessions send with `purowserd --approval sends=allow`,
+`pw approval sends allow`, or Settings → Agent Approvals; tell them
+```
+
+To let them send without a question, say so where the agents can't:
+- **Every session a daemon starts:** `purowserd --approval sends=allow`.
+- **A profile** (your own browser, which an MCP server or `pw` without `--profile` drives, or a profile you give):
+  `pw approval sends allow`, or `pw --profile <dir> approval sends allow`. It writes the profile's file, so it works
+  with the browser closed too, before an MCP server starts it.
+- **In the browser:** Settings → Agents → Agent Approvals… → *Sending, posting, buying or deleting* → Allow.
+
+`allow` keeps D-48's hold: the agent still confirms what goes with the hold's key. `refuse` refuses every send.
 
 ## What agents may do on each site (D-49)
 Besides the kinds above, each site can have an agent policy. It covers the site and its subdomains (`example.com`

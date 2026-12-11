@@ -64,10 +64,13 @@ pub enum Approval {
     /// To type into a payment card field (number, security code, expiry) or a one-time code field. Not a question
     /// put to the user: `ask` and `refuse` both refuse it, `ask` telling the agent to have the user fill it in.
     CardAndCodeFields,
+    /// To let a held send go (D-48, D-50): a post, a message, an order or a deletion the agent checked and confirmed.
+    /// `ask` shows the user what goes and where first; with no one to ask, it is refused.
+    Sends,
 }
 
 impl Approval {
-    pub const ALL: [Approval; 10] = [
+    pub const ALL: [Approval; 11] = [
         Approval::TabCopy,
         Approval::TabAccess,
         Approval::Decrypt,
@@ -78,6 +81,7 @@ impl Approval {
         Approval::ExportData,
         Approval::ImportData,
         Approval::CardAndCodeFields,
+        Approval::Sends,
     ];
 
     /// Its name in the file, `pw approval` and `--approval`.
@@ -93,6 +97,7 @@ impl Approval {
             Approval::ExportData => "export-data",
             Approval::ImportData => "import-data",
             Approval::CardAndCodeFields => "card-and-code-fields",
+            Approval::Sends => "sends",
         }
     }
 

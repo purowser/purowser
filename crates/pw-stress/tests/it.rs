@@ -13833,6 +13833,8 @@ fn it225_session_daemon() {
             .arg(root.path())
             .arg("--socket")
             .arg(&socket)
+            // Held sends go on the agent's key, as before the user's yes was asked (D-50).
+            .args(["--approval", "sends=allow"])
             .env("PUROWSER_BACKGROUND", "1")
             .env("PUROWSER_NO_DIALOGS", "1")
             .stderr(std::process::Stdio::null())
@@ -17790,6 +17792,8 @@ impl TestDaemon {
             .arg(root.path())
             .arg("--socket")
             .arg(&socket)
+            // Held sends go on the agent's key, as before the user's yes was asked (D-50).
+            .args(["--approval", "sends=allow"])
             .env("PUROWSER_BACKGROUND", "1")
             .env("PUROWSER_NO_DIALOGS", "1")
             .envs(env.iter().copied())
@@ -26177,6 +26181,150 @@ fn it434_what_agents_may_do_on_a_site_is_the_users() {
         control: "agent_bar".into(),
     }); // Allow
     assert!(asked.join().unwrap().is_ok(), "allowed");
+    app.quit();
+}
+
+/// IT-435: an agent's held send goes only with the user's yes (D-50, `sends` = ask). The bar shows the site, the
+/// button and what the form holds, its line breaks and direction marks as visible marks on one line; a no refuses the
+/// send and nothing goes, a yes lets it go. A send that isn't in a form says what goes can't be shown. On a site whose
+/// policy asks first, a send asks once. With no one to answer, it is refused, saying how the user allows it.
+#[test]
+#[ignore]
+fn it435_the_user_sees_what_an_agent_sends() {
+    use serde_json::json;
+    let fx = Fixtures::start();
+    let mut app = App::launch(&[
+        "--control",
+        "--approval",
+        "sends=ask",
+        &fx.url("/page?title=Human"),
+    ]);
+    app.wait(None, "finished", 0);
+    let profile = app.profile().to_path_buf();
+    // The agent's click in its own connection (it waits for the user); `call` confirms the hold with its key.
+    let click = |page: Value, selector: &str| {
+        let (profile, selector) = (profile.clone(), selector.to_string());
+        std::thread::spawn(move || {
+            let mut x = Agent::connect(&profile);
+            x.ok("hello", json!({"protocol": "0.1", "token": "keeper"}));
+            let r = x.call(
+                "act.click",
+                json!({"page": page, "target": {"selector": selector}, "timeout_ms": 15000}),
+            );
+            (
+                r.map(|_| ()),
+                x.last_error["message"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_string(),
+            )
+        })
+    };
+    let bar = |app: &mut App, what: &str| -> String {
+        app.until(what, |s| {
+            s["windows"][0]["agent_bar"]
+                .as_str()
+                .is_some_and(|b| b.contains("wants to press"))
+        })["windows"][0]["agent_bar"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    let text = |a: &mut Agent, p: &Value| a.ok("tree.read", json!({"page": p}))["text"].to_string();
+    let mut a = Agent::connect(app.profile());
+    a.ok("hello", json!({"protocol": "0.1", "token": "keeper"}));
+
+    // A message with a line break and a direction override: shown as marks, on one line. No: nothing goes.
+    let p = a.ok("page.open", json!({"url": fx.url("/chat")}))["page"].clone();
+    a.ok(
+        "act.fill",
+        json!({"page": p, "target": {"selector": "#m"}, "value": "hello\nthere\u{202e}gnp.exe"}),
+    );
+    let asked = click(p.clone(), "#s");
+    let shown = bar(&mut app, "the send's question");
+    assert!(
+        shown.contains("wants to press “Send” on 127.0.0.1, sending:"),
+        "{shown}"
+    );
+    assert!(shown.contains("hello⏎there⟨RTL⟩gnp.exe"), "{shown}");
+    assert!(
+        !shown.contains('\n') && !shown.contains('\u{202e}'),
+        "{shown:?}"
+    );
+    app.call(Command::Click {
+        control: "agent_bar_secondary".into(),
+    }); // Deny
+    let (r, said) = asked.join().unwrap();
+    assert_eq!(r, Err("forbidden".into()), "{said}");
+    assert!(said.contains("the user said no"), "{said}");
+    assert!(!text(&mut a, &p).contains("sent hello"), "nothing went");
+    // Yes: it goes.
+    let asked = click(p.clone(), "#s");
+    bar(&mut app, "the question again");
+    app.call(Command::Click {
+        control: "agent_bar".into(),
+    }); // Send
+    let (r, said) = asked.join().unwrap();
+    assert!(r.is_ok(), "{said}");
+    assert!(text(&mut a, &p).contains("sent hello"), "it went");
+
+    // Not in a form: the bar says what goes can't be shown.
+    let c = a.ok("page.open", json!({"url": fx.url("/composer")}))["page"].clone();
+    let asked = click(c.clone(), "#post");
+    let shown = bar(&mut app, "the composer's question");
+    assert!(shown.contains("isn't in a form"), "{shown}");
+    app.call(Command::Click {
+        control: "agent_bar".into(),
+    });
+    assert!(asked.join().unwrap().0.is_ok());
+    assert!(text(&mut a, &c).contains("posted hello"));
+
+    // A site whose policy asks first: one question for the send, not one for the click as well.
+    std::fs::write(
+        app.profile().join("agent-site-policies.json"),
+        json!({ "version": 1, "sites": { "127.0.0.1": { "policy": "ask" } } }).to_string(),
+    )
+    .unwrap();
+    std::thread::sleep(Duration::from_millis(1100));
+    let asked = click(c.clone(), "#post");
+    bar(&mut app, "the one question");
+    app.call(Command::Click {
+        control: "agent_bar".into(),
+    });
+    let (r, said) = asked.join().unwrap();
+    assert!(r.is_ok(), "a second question went unanswered: {said}");
+    app.quit();
+
+    // No one to answer (headless, no test answers): refused, saying how the user allows it.
+    let mut app = App::launch_env(
+        &[
+            "--headless",
+            "--approval",
+            "sends=ask",
+            &fx.url("/page?title=Host"),
+        ],
+        &[("PUROWSER_TEST_ANSWERS", "0")],
+    );
+    app.wait(None, "finished", 0);
+    let mut a = Agent::connect(app.profile());
+    a.ok("hello", json!({"protocol": "0.1"}));
+    let c = a.ok("page.open", json!({"url": fx.url("/composer")}))["page"].clone();
+    assert_eq!(
+        a.call(
+            "act.click",
+            json!({"page": c, "target": {"selector": "#post"}})
+        ),
+        Err("forbidden".into())
+    );
+    let said = a.last_error["message"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    assert!(
+        said.contains("pw approval sends allow") && said.contains("--approval sends=allow"),
+        "{said}"
+    );
+    assert!(!text(&mut a, &c).contains("posted"), "nothing went");
     app.quit();
 }
 

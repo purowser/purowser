@@ -50,9 +50,17 @@ impl App {
 
     fn launch_with(profile: tempfile::TempDir, args: &[&str], env: &[(&str, &str)]) -> Self {
         let bundle = bundle_path().expect("PUROWSER_APP not set; run through `cargo xtask it`");
+        // An agent's held send goes on its own key, as before the user's yes was asked (D-50), unless the test asks
+        // for that itself (`--approval sends=…`).
+        let sends: &[&str] = if args.iter().any(|a| a.starts_with("sends=")) {
+            &[]
+        } else {
+            &["--approval", "sends=allow"]
+        };
         let child = Process::new(binary(&bundle))
             .arg("--profile")
             .arg(profile.path())
+            .args(sends)
             .args(args)
             // Never the user's Downloads folder: the profile's own (a test may override it).
             .env("PUROWSER_DOWNLOADS_DIR", profile.path().join("downloads"))
