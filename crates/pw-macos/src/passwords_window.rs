@@ -148,7 +148,7 @@ fn authenticate(mtm: MainThreadMarker, open: &Open, then: impl FnOnce(bool) + 's
         });
     });
     // LAPolicyDeviceOwnerAuthentication (2): Touch ID, or the login password.
-    let reason = NSString::from_str(pw_i18n::PASSWORDS_AUTH_REASON);
+    let reason = NSString::from_str(pw_i18n::PASSWORDS_AUTH_REASON());
     let _: () = unsafe {
         msg_send![&*context, evaluatePolicy: 2isize, localizedReason: &*reason, reply: &*reply]
     };
@@ -173,7 +173,7 @@ fn rebuild(mtm: MainThreadMarker, open: &Open, rows: Vec<Saved>) {
     let width = open.scroll.contentSize().width;
     let mut y = 6.0;
     if rows.is_empty() {
-        let empty = ui::label(mtm, pw_i18n::PASSWORDS_EMPTY, 13.0);
+        let empty = ui::label(mtm, pw_i18n::PASSWORDS_EMPTY(), 13.0);
         empty.setTextColor(Some(&NSColor::secondaryLabelColor()));
         empty.setAlignment(objc2_app_kit::NSTextAlignment::Center);
         empty.setFrame(ui::rect(PAD, 40.0, width - 2.0 * PAD, 18.0));
@@ -205,7 +205,7 @@ fn rebuild(mtm: MainThreadMarker, open: &Open, rows: Vec<Saved>) {
         site.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable);
         row.addSubview(&site);
         let user = if s.username.is_empty() {
-            pw_i18n::PASSWORDS_NO_USERNAME
+            pw_i18n::PASSWORDS_NO_USERNAME()
         } else {
             &s.username
         };
@@ -217,9 +217,9 @@ fn rebuild(mtm: MainThreadMarker, open: &Open, rows: Vec<Saved>) {
         row.addSubview(&user);
         let mut right = width - 16.0 - 8.0;
         for (title, act) in [
-            (pw_i18n::PASSWORDS_DELETE, Act::Delete),
-            (pw_i18n::PASSWORDS_COPY, Act::Copy),
-            (pw_i18n::PASSWORDS_SHOW, Act::Show),
+            (pw_i18n::PASSWORDS_DELETE(), Act::Delete),
+            (pw_i18n::PASSWORDS_COPY(), Act::Copy),
+            (pw_i18n::PASSWORDS_SHOW(), Act::Show),
         ] {
             let target = Target::new(mtm, move || {
                 crate::window::defer(move || act_on(mtm, i, act));
@@ -282,7 +282,7 @@ fn act_on(mtm: MainThreadMarker, i: usize, act: Act) {
             if let Some(label) = open.revealed.borrow_mut().remove(&i) {
                 label.removeFromSuperview();
                 if let Some(b) = open.show_buttons.borrow().get(i) {
-                    b.setTitle(&NSString::from_str(pw_i18n::PASSWORDS_SHOW));
+                    b.setTitle(&NSString::from_str(pw_i18n::PASSWORDS_SHOW()));
                 }
                 return;
             }
@@ -333,7 +333,7 @@ thread_local! {
 
 /// Tells the user a saved password couldn't be opened (Show, Copy), and why: on a sheet, unless no one watches dialogs.
 fn tell_unread(mtm: MainThreadMarker, s: &Saved, failure: crate::passwords::Failure) {
-    let text = pw_i18n::fill(pw_i18n::PASSWORDS_READ_FAILED, &[("site", &s.site)]);
+    let text = pw_i18n::fill(pw_i18n::PASSWORDS_READ_FAILED(), &[("site", &s.site)]);
     UNREAD.with(|u| *u.borrow_mut() = Some(format!("{text} {}", failure.reason())));
     let Some(open) = open_window() else { return };
     if std::env::var_os("PUROWSER_NO_DIALOGS").is_some() {
@@ -342,7 +342,7 @@ fn tell_unread(mtm: MainThreadMarker, s: &Saved, failure: crate::passwords::Fail
     let alert = objc2_app_kit::NSAlert::new(mtm);
     alert.setMessageText(&NSString::from_str(&text));
     alert.setInformativeText(&NSString::from_str(failure.reason()));
-    alert.addButtonWithTitle(&NSString::from_str(pw_i18n::PASSWORDS_OK));
+    alert.addButtonWithTitle(&NSString::from_str(pw_i18n::PASSWORDS_OK()));
     alert.beginSheetModalForWindow_completionHandler(&open.window, None);
 }
 
@@ -379,12 +379,14 @@ fn show_revealed(mtm: MainThreadMarker, i: usize, row: &PwView, _s: &Saved, p: &
         unsafe { objc2_app_kit::NSFontWeightRegular },
     )));
     b.setAlignment(objc2_app_kit::NSTextAlignment::Left);
-    b.setToolTip(Some(&NSString::from_str(pw_i18n::PASSWORDS_CLICK_TO_COPY)));
+    b.setToolTip(Some(
+        &NSString::from_str(pw_i18n::PASSWORDS_CLICK_TO_COPY()),
+    ));
     b.setContentTintColor(Some(&NSColor::labelColor()));
     b.setFrame(ui::rect(x, 21.0, w, 17.0));
     row.addSubview(&b);
     if let Some(show) = open.show_buttons.borrow().get(i) {
-        show.setTitle(&NSString::from_str(pw_i18n::PASSWORDS_HIDE));
+        show.setTitle(&NSString::from_str(pw_i18n::PASSWORDS_HIDE()));
     }
     open._targets.borrow_mut().push(target);
     open.revealed.borrow_mut().insert(i, b);
@@ -393,7 +395,7 @@ fn show_revealed(mtm: MainThreadMarker, i: usize, row: &PwView, _s: &Saved, p: &
 /// After a copy: the row's Copy button, and its shown password, say Copied for a moment.
 fn say_copied(i: usize) {
     let Some(open) = open_window() else { return };
-    let copied = NSString::from_str(pw_i18n::PASSWORDS_COPIED);
+    let copied = NSString::from_str(pw_i18n::PASSWORDS_COPIED());
     let mut back = Vec::new();
     if let Some(b) = open.copy_buttons.borrow().get(i) {
         back.push((b.clone(), b.title()));
@@ -445,12 +447,12 @@ fn ask_to_delete(mtm: MainThreadMarker, open: &Open, s: Saved) {
         format!("{} ({})", s.username, s.site)
     };
     alert.setMessageText(&NSString::from_str(&pw_i18n::fill(
-        pw_i18n::PASSWORDS_DELETE_TITLE,
+        pw_i18n::PASSWORDS_DELETE_TITLE(),
         &[("who", &who)],
     )));
-    alert.setInformativeText(&NSString::from_str(pw_i18n::PASSWORDS_DELETE_MESSAGE));
-    alert.addButtonWithTitle(&NSString::from_str(pw_i18n::PASSWORDS_DELETE));
-    alert.addButtonWithTitle(&NSString::from_str(pw_i18n::DIALOG_CANCEL));
+    alert.setInformativeText(&NSString::from_str(pw_i18n::PASSWORDS_DELETE_MESSAGE()));
+    alert.addButtonWithTitle(&NSString::from_str(pw_i18n::PASSWORDS_DELETE()));
+    alert.addButtonWithTitle(&NSString::from_str(pw_i18n::DIALOG_CANCEL()));
     let block = block2::RcBlock::new(move |response: objc2_app_kit::NSModalResponse| {
         if response == objc2_app_kit::NSAlertFirstButtonReturn {
             let s = s.clone();
@@ -482,7 +484,7 @@ fn choose_import(mtm: MainThreadMarker) {
     let panel = objc2_app_kit::NSOpenPanel::openPanel(mtm);
     panel.setCanChooseDirectories(false);
     panel.setAllowsMultipleSelection(false);
-    panel.setMessage(Some(&NSString::from_str(pw_i18n::PASSWORDS_IMPORT_PICK)));
+    panel.setMessage(Some(&NSString::from_str(pw_i18n::PASSWORDS_IMPORT_PICK())));
     let panel_c = panel.clone();
     let block = block2::RcBlock::new(move |response: objc2_app_kit::NSModalResponse| {
         if response != objc2_app_kit::NSModalResponseOK {
@@ -515,12 +517,12 @@ fn read_import(mtm: MainThreadMarker, path: std::path::PathBuf, ask: bool) {
         move |read| match read {
             Err(why) => tell_import(
                 mtm,
-                &pw_i18n::fill(pw_i18n::PASSWORDS_IMPORT_UNREADABLE, &[("reason", &why)]),
+                &pw_i18n::fill(pw_i18n::PASSWORDS_IMPORT_UNREADABLE(), &[("reason", &why)]),
                 None,
                 None,
             ),
             Ok(found) if found.passwords.is_empty() => {
-                tell_import(mtm, pw_i18n::PASSWORDS_IMPORT_NONE, None, None)
+                tell_import(mtm, pw_i18n::PASSWORDS_IMPORT_NONE(), None, None)
             }
             Ok(found) if ask && std::env::var_os("PUROWSER_NO_DIALOGS").is_none() => {
                 confirm_import(mtm, path, found)
@@ -542,23 +544,23 @@ fn confirm_import(
         .unwrap_or_default();
     let alert = objc2_app_kit::NSAlert::new(mtm);
     alert.setMessageText(&NSString::from_str(&pw_i18n::fill(
-        pw_i18n::PASSWORDS_IMPORT_CONFIRM,
+        pw_i18n::PASSWORDS_IMPORT_CONFIRM(),
         &[
             ("count", &found.passwords.len().to_string()),
             ("file", &name),
         ],
     )));
-    let mut info = pw_i18n::PASSWORDS_IMPORT_CONFIRM_INFO.to_string();
+    let mut info = pw_i18n::PASSWORDS_IMPORT_CONFIRM_INFO().to_string();
     if found.skipped > 0 {
         info.push(' ');
         info.push_str(&pw_i18n::fill(
-            pw_i18n::PASSWORDS_IMPORT_SKIPPED,
+            pw_i18n::PASSWORDS_IMPORT_SKIPPED(),
             &[("count", &found.skipped.to_string())],
         ));
     }
     alert.setInformativeText(&NSString::from_str(&info));
-    alert.addButtonWithTitle(&NSString::from_str(pw_i18n::PASSWORDS_IMPORT_GO));
-    alert.addButtonWithTitle(&NSString::from_str(pw_i18n::DIALOG_CANCEL));
+    alert.addButtonWithTitle(&NSString::from_str(pw_i18n::PASSWORDS_IMPORT_GO()));
+    alert.addButtonWithTitle(&NSString::from_str(pw_i18n::DIALOG_CANCEL()));
     let found = RefCell::new(Some(found));
     let block = block2::RcBlock::new(move |response: objc2_app_kit::NSModalResponse| {
         if response != objc2_app_kit::NSAlertFirstButtonReturn {
@@ -590,27 +592,27 @@ fn import_now(
                     )
                 });
                 let mut text = pw_i18n::fill(
-                    pw_i18n::PASSWORDS_IMPORT_DONE,
+                    pw_i18n::PASSWORDS_IMPORT_DONE(),
                     &[("added", &r.added.to_string())],
                 );
                 if r.kept > 0 {
                     text.push(' ');
                     text.push_str(&pw_i18n::fill(
-                        pw_i18n::PASSWORDS_IMPORT_KEPT,
+                        pw_i18n::PASSWORDS_IMPORT_KEPT(),
                         &[("count", &r.kept.to_string())],
                     ));
                 }
                 tell_import(
                     mtm,
                     &text,
-                    Some(pw_i18n::PASSWORDS_IMPORT_TRASH_INFO),
+                    Some(pw_i18n::PASSWORDS_IMPORT_TRASH_INFO()),
                     Some(path),
                 );
             }
             Err(f) => tell_import(
                 mtm,
                 &pw_i18n::fill(
-                    pw_i18n::PASSWORDS_IMPORT_FAILED,
+                    pw_i18n::PASSWORDS_IMPORT_FAILED(),
                     &[("reason", f.failure.reason())],
                 ),
                 None,
@@ -640,10 +642,10 @@ fn tell_import(
         alert.setInformativeText(&NSString::from_str(info));
     }
     if trash.is_some() {
-        alert.addButtonWithTitle(&NSString::from_str(pw_i18n::PASSWORDS_IMPORT_TRASH));
-        alert.addButtonWithTitle(&NSString::from_str(pw_i18n::PASSWORDS_IMPORT_KEEP_FILE));
+        alert.addButtonWithTitle(&NSString::from_str(pw_i18n::PASSWORDS_IMPORT_TRASH()));
+        alert.addButtonWithTitle(&NSString::from_str(pw_i18n::PASSWORDS_IMPORT_KEEP_FILE()));
     } else {
-        alert.addButtonWithTitle(&NSString::from_str(pw_i18n::PASSWORDS_OK));
+        alert.addButtonWithTitle(&NSString::from_str(pw_i18n::PASSWORDS_OK()));
     }
     let block = block2::RcBlock::new(move |response: objc2_app_kit::NSModalResponse| {
         if response != objc2_app_kit::NSAlertFirstButtonReturn {
@@ -674,7 +676,7 @@ fn build(mtm: MainThreadMarker) -> Open {
         )
     };
     unsafe { window.setReleasedWhenClosed(false) };
-    window.setTitle(&NSString::from_str(pw_i18n::PASSWORDS_TITLE));
+    window.setTitle(&NSString::from_str(pw_i18n::PASSWORDS_TITLE()));
     window.setContentMinSize(objc2_foundation::NSSize::new(460.0, 300.0));
 
     let root = PwView::new(mtm);
@@ -684,7 +686,7 @@ fn build(mtm: MainThreadMarker) -> Open {
     let search = NSSearchField::new(mtm);
 
     search.setFocusRingType(objc2_app_kit::NSFocusRingType::None);
-    search.setPlaceholderString(Some(&NSString::from_str(pw_i18n::PASSWORDS_SEARCH)));
+    search.setPlaceholderString(Some(&NSString::from_str(pw_i18n::PASSWORDS_SEARCH())));
     search.setSendsSearchStringImmediately(true);
     search.setFrame(ui::rect(
         PAD,
@@ -697,7 +699,7 @@ fn build(mtm: MainThreadMarker) -> Open {
     let import_target = Target::new(mtm, move || choose_import(mtm));
     let import = unsafe {
         NSButton::buttonWithTitle_target_action(
-            &NSString::from_str(pw_i18n::PASSWORDS_IMPORT),
+            &NSString::from_str(pw_i18n::PASSWORDS_IMPORT()),
             Some(&import_target),
             Some(Target::selector()),
             mtm,

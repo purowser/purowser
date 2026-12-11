@@ -96,10 +96,10 @@ fn day_heading(secs: u64) -> String {
     let date = NSDate::dateWithTimeIntervalSince1970(secs as f64);
     let calendar = objc2_foundation::NSCalendar::currentCalendar();
     if calendar.isDateInToday(&date) {
-        return pw_i18n::HISTORY_TODAY.to_string();
+        return pw_i18n::HISTORY_TODAY().to_string();
     }
     if calendar.isDateInYesterday(&date) {
-        return pw_i18n::HISTORY_YESTERDAY.to_string();
+        return pw_i18n::HISTORY_YESTERDAY().to_string();
     }
     DAY_FORMAT.with(|f| f.stringFromDate(&date).to_string())
 }
@@ -130,7 +130,7 @@ fn rebuild(mtm: MainThreadMarker, open: &Open, entries: &[Entry]) {
     let mut y = 6.0;
     let mut last_day = String::new();
     if entries.is_empty() {
-        let empty = ui::label(mtm, pw_i18n::HISTORY_EMPTY, 13.0);
+        let empty = ui::label(mtm, pw_i18n::HISTORY_EMPTY(), 13.0);
         empty.setTextColor(Some(&NSColor::secondaryLabelColor()));
         empty.setAlignment(objc2_app_kit::NSTextAlignment::Center);
         empty.setFrame(ui::rect(PAD, 40.0, width - 2.0 * PAD, 18.0));
@@ -228,10 +228,10 @@ fn open_page(url: &str) {
 fn ask_to_clear(mtm: MainThreadMarker) {
     let Some(open) = open_window() else { return };
     let alert = objc2_app_kit::NSAlert::new(mtm);
-    alert.setMessageText(&NSString::from_str(pw_i18n::HISTORY_CLEAR_TITLE));
-    alert.setInformativeText(&NSString::from_str(pw_i18n::HISTORY_CLEAR_MESSAGE));
-    alert.addButtonWithTitle(&NSString::from_str(pw_i18n::HISTORY_CLEAR_CONFIRM));
-    alert.addButtonWithTitle(&NSString::from_str(pw_i18n::DIALOG_CANCEL));
+    alert.setMessageText(&NSString::from_str(pw_i18n::HISTORY_CLEAR_TITLE()));
+    alert.setInformativeText(&NSString::from_str(pw_i18n::HISTORY_CLEAR_MESSAGE()));
+    alert.addButtonWithTitle(&NSString::from_str(pw_i18n::HISTORY_CLEAR_CONFIRM()));
+    alert.addButtonWithTitle(&NSString::from_str(pw_i18n::DIALOG_CANCEL()));
     let block = block2::RcBlock::new(move |response: objc2_app_kit::NSModalResponse| {
         if response == objc2_app_kit::NSAlertFirstButtonReturn {
             crate::window::defer(move || clear_now(mtm));
@@ -262,7 +262,7 @@ fn build(mtm: MainThreadMarker) -> Open {
         )
     };
     unsafe { window.setReleasedWhenClosed(false) };
-    window.setTitle(&NSString::from_str(pw_i18n::HISTORY_TITLE));
+    window.setTitle(&NSString::from_str(pw_i18n::HISTORY_TITLE()));
     window.setContentMinSize(objc2_foundation::NSSize::new(420.0, 320.0));
 
     let root = PwView::new(mtm);
@@ -272,7 +272,7 @@ fn build(mtm: MainThreadMarker) -> Open {
     let search = NSSearchField::new(mtm);
 
     search.setFocusRingType(objc2_app_kit::NSFocusRingType::None);
-    search.setPlaceholderString(Some(&NSString::from_str(pw_i18n::HISTORY_SEARCH)));
+    search.setPlaceholderString(Some(&NSString::from_str(pw_i18n::HISTORY_SEARCH())));
     search.setSendsSearchStringImmediately(true);
     search.setFrame(ui::rect(PAD, 16.0, WIDTH - 2.0 * PAD - 150.0, 26.0));
     search.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable);
@@ -291,7 +291,7 @@ fn build(mtm: MainThreadMarker) -> Open {
     let clear_target = Target::new(mtm, move || ask_to_clear(mtm));
     let clear = unsafe {
         NSButton::buttonWithTitle_target_action(
-            &NSString::from_str(pw_i18n::HISTORY_CLEAR),
+            &NSString::from_str(pw_i18n::HISTORY_CLEAR()),
             Some(&clear_target),
             Some(Target::selector()),
             mtm,

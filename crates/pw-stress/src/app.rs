@@ -72,6 +72,12 @@ impl App {
                 "PUROWSER_BACKGROUND",
                 std::env::var("PUROWSER_BACKGROUND").unwrap_or_else(|_| "1".into()),
             )
+            // The interface in English, whatever the Mac speaks, unless the run asks for another (`PUROWSER_UI_LANG`);
+            // a test may ask for another, or "" for the profile's choice.
+            .env(
+                "PUROWSER_UI_LANG",
+                std::env::var("PUROWSER_UI_LANG").unwrap_or_else(|_| "en".into()),
+            )
             .envs(env.iter().copied())
             .env("PUROWSER_NO_DIALOGS", "1")
             .stdout(Stdio::null())

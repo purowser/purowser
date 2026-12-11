@@ -159,12 +159,12 @@ fn make_row(mtm: MainThreadMarker, b: &Bookmark, index: usize, width: f64) -> Re
 
     // Edit and delete show while the pointer is over the row.
     let url = b.url.clone();
-    let edit = ui::circle_button(mtm, "pencil", pw_i18n::BOOKMARKS_EDIT, 12.0, move || {
+    let edit = ui::circle_button(mtm, "pencil", pw_i18n::BOOKMARKS_EDIT(), 12.0, move || {
         let url = url.clone();
         crate::window::defer(move || edit_in_manager(&url));
     });
     let url = b.url.clone();
-    let delete = ui::circle_button(mtm, "trash", pw_i18n::BOOKMARKS_DELETE, 12.0, move || {
+    let delete = ui::circle_button(mtm, "trash", pw_i18n::BOOKMARKS_DELETE(), 12.0, move || {
         let url = url.clone();
         crate::window::defer(move || delete_bookmark(&url));
     });
@@ -317,14 +317,14 @@ pub fn bookmark_menu(
     let u = url.to_string();
     menu.addItem(&ui::menu_item(
         mtm,
-        pw_i18n::BOOKMARKS_OPEN_NEW_TAB,
+        pw_i18n::BOOKMARKS_OPEN_NEW_TAB(),
         move || {
             let u = u.clone();
             crate::window::defer(move || open_in_new_tab(&u, false));
         },
     ));
     let u = url.to_string();
-    menu.addItem(&ui::menu_item(mtm, pw_i18n::BOOKMARKS_EDIT, move || {
+    menu.addItem(&ui::menu_item(mtm, pw_i18n::BOOKMARKS_EDIT(), move || {
         let u = u.clone();
         crate::window::defer(move || {
             // On the bookmarks bar the sheet comes down from that window; in the editor, from it.
@@ -343,15 +343,19 @@ pub fn bookmark_menu(
         });
     }));
     let u = url.to_string();
-    menu.addItem(&ui::menu_item(mtm, pw_i18n::BOOKMARKS_DELETE, move || {
-        let u = u.clone();
-        crate::window::defer(move || delete_bookmark(&u));
-    }));
+    menu.addItem(&ui::menu_item(
+        mtm,
+        pw_i18n::BOOKMARKS_DELETE(),
+        move || {
+            let u = u.clone();
+            crate::window::defer(move || delete_bookmark(&u));
+        },
+    ));
     if on_bar {
         menu.addItem(&objc2_app_kit::NSMenuItem::separatorItem(mtm));
         menu.addItem(&ui::menu_item(
             mtm,
-            pw_i18n::MENU_BOOKMARKS_EDIT_ALL,
+            pw_i18n::MENU_BOOKMARKS_EDIT_ALL(),
             move || {
                 crate::window::defer(move || show(mtm));
             },
@@ -370,9 +374,9 @@ pub fn edit_sheet(mtm: MainThreadMarker, window: &NSWindow, url: &str) {
         return;
     }
     let alert = NSAlert::new(mtm);
-    alert.setMessageText(&NSString::from_str(pw_i18n::BOOKMARKS_EDIT_TITLE));
-    alert.addButtonWithTitle(&NSString::from_str(pw_i18n::BOOKMARKS_SAVE));
-    alert.addButtonWithTitle(&NSString::from_str(pw_i18n::DIALOG_CANCEL));
+    alert.setMessageText(&NSString::from_str(pw_i18n::BOOKMARKS_EDIT_TITLE()));
+    alert.addButtonWithTitle(&NSString::from_str(pw_i18n::BOOKMARKS_SAVE()));
+    alert.addButtonWithTitle(&NSString::from_str(pw_i18n::DIALOG_CANCEL()));
     let view = NSView::new(mtm);
     view.setFrame(ui::rect(0.0, 0.0, 320.0, 60.0));
     let field = |caption: &str, value: &str, y: f64| -> Retained<NSTextField> {
@@ -392,8 +396,8 @@ pub fn edit_sheet(mtm: MainThreadMarker, window: &NSWindow, url: &str) {
         f
     };
     // NSView isn't flipped: y grows upwards.
-    let name = field(pw_i18n::BOOKMARKS_NAME, &bookmark.title, 34.0);
-    let address = field(pw_i18n::BOOKMARKS_ADDRESS, &bookmark.url, 4.0);
+    let name = field(pw_i18n::BOOKMARKS_NAME(), &bookmark.title, 34.0);
+    let address = field(pw_i18n::BOOKMARKS_ADDRESS(), &bookmark.url, 4.0);
     unsafe { name.setNextKeyView(Some(&address)) };
     alert.setAccessoryView(Some(&view));
     alert.layout();
@@ -444,7 +448,7 @@ fn build(mtm: MainThreadMarker) -> Open {
         )
     };
     unsafe { window.setReleasedWhenClosed(false) };
-    window.setTitle(&NSString::from_str(pw_i18n::BOOKMARKS_WINDOW_TITLE));
+    window.setTitle(&NSString::from_str(pw_i18n::BOOKMARKS_WINDOW_TITLE()));
     window.setContentMinSize(objc2_foundation::NSSize::new(380.0, 280.0));
 
     let root = PwView::new(mtm);
@@ -463,7 +467,7 @@ fn build(mtm: MainThreadMarker) -> Open {
     scroll.setDocumentView(Some(&list));
     root.addSubview(&scroll);
 
-    let empty = ui::label(mtm, pw_i18n::BOOKMARKS_EMPTY, 13.0);
+    let empty = ui::label(mtm, pw_i18n::BOOKMARKS_EMPTY(), 13.0);
     empty.setTextColor(Some(&NSColor::secondaryLabelColor()));
     empty.setAlignment(objc2_app_kit::NSTextAlignment::Center);
     empty.setFrame(ui::rect(20.0, 40.0, WIDTH - 40.0, 18.0));

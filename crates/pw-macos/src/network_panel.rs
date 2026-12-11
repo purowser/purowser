@@ -28,16 +28,19 @@ const MAX_ROWS: usize = 5_000;
 /// Characters of a body shown in the detail view.
 const BODY_SHOWN: usize = 200_000;
 
-const COLUMNS: &[(&str, &str, f64)] = &[
-    ("id", "#", 52.0),
-    ("method", l::NETWORK_COL_METHOD, 70.0),
-    ("status", l::NETWORK_COL_STATUS, 60.0),
-    ("url", l::NETWORK_COL_URL, 480.0),
-    ("type", l::NETWORK_COL_TYPE, 80.0),
-    ("size", l::NETWORK_COL_SIZE, 80.0),
-    ("time", l::NETWORK_COL_TIME, 70.0),
-    ("page", l::NETWORK_COL_PAGE, 60.0),
-];
+/// The table's columns: id, title (in the interface's language), width.
+fn columns() -> [(&'static str, &'static str, f64); 8] {
+    [
+        ("id", "#", 52.0),
+        ("method", l::NETWORK_COL_METHOD(), 70.0),
+        ("status", l::NETWORK_COL_STATUS(), 60.0),
+        ("url", l::NETWORK_COL_URL(), 480.0),
+        ("type", l::NETWORK_COL_TYPE(), 80.0),
+        ("size", l::NETWORK_COL_SIZE(), 80.0),
+        ("time", l::NETWORK_COL_TIME(), 70.0),
+        ("page", l::NETWORK_COL_PAGE(), 60.0),
+    ]
+}
 
 struct Ivars {
     rows: Rc<RefCell<Vec<ExchangeSummary>>>,
@@ -116,10 +119,10 @@ fn cell(e: &ExchangeSummary, column: &str) -> String {
         "id" => e.id.to_string(),
         "method" => e.method.clone(),
         "status" => match (e.state, e.status) {
-            (ExchangeState::Held, _) => l::NETWORK_STATE_HELD.to_string(),
-            (ExchangeState::Failed, _) => l::NETWORK_STATE_FAILED.to_string(),
+            (ExchangeState::Held, _) => l::NETWORK_STATE_HELD().to_string(),
+            (ExchangeState::Failed, _) => l::NETWORK_STATE_FAILED().to_string(),
             (_, Some(s)) => s.to_string(),
-            (ExchangeState::Pending, None) => l::NETWORK_STATE_PENDING.to_string(),
+            (ExchangeState::Pending, None) => l::NETWORK_STATE_PENDING().to_string(),
             (ExchangeState::Done, None) => String::new(),
         },
         "url" => e.url.clone(),
@@ -153,13 +156,13 @@ fn body_text(b: &Body) -> String {
             if shown.len() < t.len() || b.truncated {
                 format!(
                     "{shown}\n{}",
-                    l::fill(l::NETWORK_DETAIL_TRUNCATED, &[("size", &size(b.size))])
+                    l::fill(l::NETWORK_DETAIL_TRUNCATED(), &[("size", &size(b.size))])
                 )
             } else {
                 shown
             }
         }
-        _ => l::fill(l::NETWORK_DETAIL_BINARY, &[("size", &b.size.to_string())]),
+        _ => l::fill(l::NETWORK_DETAIL_BINARY(), &[("size", &b.size.to_string())]),
     }
 }
 
@@ -181,18 +184,18 @@ fn detail(e: &Exchange) -> String {
         .join(" · ")
     );
     if !s.decrypted {
-        out.push_str(&format!("\n\n{}", l::NETWORK_DETAIL_ENCRYPTED));
+        out.push_str(&format!("\n\n{}", l::NETWORK_DETAIL_ENCRYPTED()));
     }
     if let Some(r) = &s.rule {
         out.push_str(&format!(
             "\n{}",
-            l::fill(l::NETWORK_DETAIL_RULE, &[("rule", r)])
+            l::fill(l::NETWORK_DETAIL_RULE(), &[("rule", r)])
         ));
     }
     if let Some(err) = &e.error {
         out.push_str(&format!(
             "\n{}",
-            l::fill(l::NETWORK_DETAIL_ERROR, &[("error", err)])
+            l::fill(l::NETWORK_DETAIL_ERROR(), &[("error", err)])
         ));
     }
     let section = |out: &mut String, title: &str, headers: &[pw_protocol::net::Header]| {
@@ -206,25 +209,25 @@ fn detail(e: &Exchange) -> String {
     };
     section(
         &mut out,
-        l::NETWORK_DETAIL_REQUEST_HEADERS,
+        l::NETWORK_DETAIL_REQUEST_HEADERS(),
         &e.request_headers,
     );
     if let Some(b) = &e.request_body {
         out.push_str(&format!(
             "\n{}\n{}\n",
-            l::NETWORK_DETAIL_REQUEST_BODY,
+            l::NETWORK_DETAIL_REQUEST_BODY(),
             body_text(b)
         ));
     }
     section(
         &mut out,
-        l::NETWORK_DETAIL_RESPONSE_HEADERS,
+        l::NETWORK_DETAIL_RESPONSE_HEADERS(),
         &e.response_headers,
     );
     if let Some(b) = &e.response_body {
         out.push_str(&format!(
             "\n{}\n{}\n",
-            l::NETWORK_DETAIL_RESPONSE_BODY,
+            l::NETWORK_DETAIL_RESPONSE_BODY(),
             body_text(b)
         ));
     }
@@ -232,7 +235,7 @@ fn detail(e: &Exchange) -> String {
         out.push_str(&format!(
             "\n{}\n",
             l::fill(
-                l::NETWORK_DETAIL_WEBSOCKET,
+                l::NETWORK_DETAIL_WEBSOCKET(),
                 &[
                     ("sent", &ws.sent_frames.to_string()),
                     ("received", &ws.received_frames.to_string())
@@ -383,7 +386,7 @@ impl Panel {
         self.table.reloadData();
         let n = self.rows.borrow().len();
         self.count.setStringValue(&NSString::from_str(&l::fill(
-            l::NETWORK_COUNT,
+            l::NETWORK_COUNT(),
             &[("count", &n.to_string())],
         )));
         // Keep the selection on the same exchange.
@@ -412,7 +415,7 @@ impl Panel {
         }
         let text = match id.and_then(|id| crate::net::proxy()?.get(id, true, pw_net::View::Full)) {
             Some(e) => detail(&e),
-            None => l::NETWORK_DETAIL_NONE.to_string(),
+            None => l::NETWORK_DETAIL_NONE().to_string(),
         };
         self.shown.set(id.map(|i| (i, revision)));
         self.detail.setString(&NSString::from_str(&text));
@@ -433,7 +436,7 @@ fn build(mtm: MainThreadMarker) -> Rc<Panel> {
         )
     };
     unsafe { window.setReleasedWhenClosed(false) };
-    window.setTitle(&NSString::from_str(l::NETWORK_TITLE));
+    window.setTitle(&NSString::from_str(l::NETWORK_TITLE()));
     window.setMinSize(objc2_foundation::NSSize::new(520.0, 300.0));
     let content = window.contentView().expect("content view");
     let flex_w = NSAutoresizingMaskOptions::ViewWidthSizable;
@@ -443,7 +446,7 @@ fn build(mtm: MainThreadMarker) -> Rc<Panel> {
 
     filter.setFocusRingType(objc2_app_kit::NSFocusRingType::None);
     filter.setFrame(ui::rect(10.0, HEIGHT - BAR + 8.0, 320.0, 24.0));
-    filter.setPlaceholderString(Some(&NSString::from_str(l::NETWORK_FILTER)));
+    filter.setPlaceholderString(Some(&NSString::from_str(l::NETWORK_FILTER())));
     filter.setAutoresizingMask(pin_top);
     content.addSubview(&filter);
 
@@ -478,7 +481,7 @@ fn build(mtm: MainThreadMarker) -> Rc<Panel> {
     let decrypt_target = Target::new(mtm, || crate::net::set_decrypt(!crate::net::decrypt()));
     let decrypt = unsafe {
         NSButton::checkboxWithTitle_target_action(
-            &NSString::from_str(l::NETWORK_DECRYPT),
+            &NSString::from_str(l::NETWORK_DECRYPT()),
             Some(&decrypt_target),
             Some(Target::selector()),
             mtm,
@@ -494,7 +497,7 @@ fn build(mtm: MainThreadMarker) -> Rc<Panel> {
     });
     let bodies = unsafe {
         NSButton::checkboxWithTitle_target_action(
-            &NSString::from_str(l::NETWORK_BODIES),
+            &NSString::from_str(l::NETWORK_BODIES()),
             Some(&bodies_target),
             Some(Target::selector()),
             mtm,
@@ -517,11 +520,11 @@ fn build(mtm: MainThreadMarker) -> Rc<Panel> {
     let table = NSTableView::new(mtm);
 
     table.setFocusRingType(objc2_app_kit::NSFocusRingType::None);
-    for (id, title, width) in COLUMNS {
+    for (id, title, width) in columns() {
         let column =
             NSTableColumn::initWithIdentifier(NSTableColumn::alloc(mtm), &NSString::from_str(id));
         column.setTitle(&NSString::from_str(title));
-        column.setWidth(*width);
+        column.setWidth(width);
         table.addTableColumn(&column);
     }
     table.setUsesAlternatingRowBackgroundColors(true);
@@ -548,7 +551,7 @@ fn build(mtm: MainThreadMarker) -> Rc<Panel> {
     let _ = unsafe { detail.layoutManager() };
     detail.setEditable(false);
     detail.setFont(Some(&NSFont::monospacedSystemFontOfSize_weight(11.0, 0.0)));
-    detail.setString(&NSString::from_str(l::NETWORK_DETAIL_NONE));
+    detail.setString(&NSString::from_str(l::NETWORK_DETAIL_NONE()));
     split.addSubview(&table_scroll);
     split.addSubview(&detail_scroll);
     content.addSubview(&split);

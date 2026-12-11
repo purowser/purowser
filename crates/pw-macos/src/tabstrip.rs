@@ -150,7 +150,7 @@ impl TabStrip {
 
         let h = handler.clone();
         let (plus, plus_target) =
-            ui::icon_button(mtm, "plus", pw_i18n::TOOLBAR_NEW_TAB, move || {
+            ui::icon_button(mtm, "plus", pw_i18n::TOOLBAR_NEW_TAB(), move || {
                 h(TabAction::New)
             });
         // No bezel of its own: a round plate behind it comes up under the pointer (as the toolbar's buttons do).
@@ -538,7 +538,7 @@ impl TabStrip {
         let title = ui::label(mtm, "", 12.5);
         let h = self.handler.clone();
         let id = t.id;
-        let close = ui::circle_button(mtm, "xmark", pw_i18n::TAB_CLOSE, 9.0, move || {
+        let close = ui::circle_button(mtm, "xmark", pw_i18n::TAB_CLOSE(), 9.0, move || {
             h(TabAction::Close(id))
         });
         view.addSubview(&icon);
@@ -547,7 +547,7 @@ impl TabStrip {
         // The speaker: sound playing, or muted (`apply` picks the symbol); a click on it mutes or unmutes.
         let muted = ui::passive_image_view(
             mtm,
-            ui::symbol("speaker.slash.fill", pw_i18n::TAB_MUTED).as_deref(),
+            ui::symbol("speaker.slash.fill", pw_i18n::TAB_MUTED()).as_deref(),
         );
         muted.setContentTintColor(Some(&NSColor::secondaryLabelColor()));
         muted.setHidden(true);
@@ -689,23 +689,26 @@ impl TabStrip {
                 (s.muted, s.pinned, s.agent)
             };
             let entries: [Option<(&str, TabAction)>; 10] = [
-                Some((pw_i18n::TAB_MENU_NEW_TAB_RIGHT, TabAction::NewTabRight(id))),
+                Some((
+                    pw_i18n::TAB_MENU_NEW_TAB_RIGHT(),
+                    TabAction::NewTabRight(id),
+                )),
                 None,
-                Some((pw_i18n::TAB_MENU_RELOAD, TabAction::Reload(id))),
-                Some((pw_i18n::TAB_MENU_DUPLICATE, TabAction::Duplicate(id))),
+                Some((pw_i18n::TAB_MENU_RELOAD(), TabAction::Reload(id))),
+                Some((pw_i18n::TAB_MENU_DUPLICATE(), TabAction::Duplicate(id))),
                 Some((
                     if muted {
-                        pw_i18n::TAB_MENU_UNMUTE
+                        pw_i18n::TAB_MENU_UNMUTE()
                     } else {
-                        pw_i18n::TAB_MENU_MUTE
+                        pw_i18n::TAB_MENU_MUTE()
                     },
                     TabAction::ToggleMute(id),
                 )),
                 None,
-                Some((pw_i18n::TAB_MENU_CLOSE, TabAction::Close(id))),
-                Some((pw_i18n::TAB_MENU_CLOSE_OTHERS, TabAction::CloseOthers(id))),
-                Some((pw_i18n::TAB_MENU_CLOSE_RIGHT, TabAction::CloseRight(id))),
-                Some((pw_i18n::TAB_MENU_REOPEN, TabAction::ReopenClosed)),
+                Some((pw_i18n::TAB_MENU_CLOSE(), TabAction::Close(id))),
+                Some((pw_i18n::TAB_MENU_CLOSE_OTHERS(), TabAction::CloseOthers(id))),
+                Some((pw_i18n::TAB_MENU_CLOSE_RIGHT(), TabAction::CloseRight(id))),
+                Some((pw_i18n::TAB_MENU_REOPEN(), TabAction::ReopenClosed)),
             ];
             // Copies for connected agents, on the user's own tabs only.
             let agents = if agent {
@@ -719,9 +722,9 @@ impl TabStrip {
                 .collect();
             if !agent {
                 let title = if pinned {
-                    pw_i18n::TAB_MENU_UNPIN
+                    pw_i18n::TAB_MENU_UNPIN()
                 } else {
-                    pw_i18n::TAB_MENU_PIN
+                    pw_i18n::TAB_MENU_PIN()
                 };
                 entries.insert(4, Some((title.to_string(), TabAction::TogglePin(id))));
             }
@@ -734,7 +737,7 @@ impl TabStrip {
                 entries.insert(
                     at + 1,
                     Some((
-                        pw_i18n::TAB_MENU_MOVE_TO_NEW_WINDOW.to_string(),
+                        pw_i18n::TAB_MENU_MOVE_TO_NEW_WINDOW().to_string(),
                         TabAction::MoveToNewWindow(id),
                     )),
                 );
@@ -743,7 +746,7 @@ impl TabStrip {
                 entries.insert(5, None);
                 for (i, agent) in agents.into_iter().take(5).enumerate() {
                     let title =
-                        pw_i18n::fill(pw_i18n::TAB_MENU_SHARE_WITH_AGENT, &[("agent", &agent)]);
+                        pw_i18n::fill(pw_i18n::TAB_MENU_SHARE_WITH_AGENT(), &[("agent", &agent)]);
                     entries.insert(6 + i, Some((title, TabAction::ShareWithAgent(id, agent))));
                 }
             }
@@ -1274,7 +1277,7 @@ const RINGED_ICON: f64 = 9.0;
 
 fn apply(item: &Item, t: &TabVisual) {
     let title = if t.title.is_empty() {
-        pw_i18n::TAB_NEW_TAB
+        pw_i18n::TAB_NEW_TAB()
     } else {
         &t.title
     };
@@ -1284,14 +1287,14 @@ fn apply(item: &Item, t: &TabVisual) {
         let (symbol, label, tip) = if t.muted {
             (
                 "speaker.slash.fill",
-                pw_i18n::TAB_MUTED,
-                pw_i18n::TAB_MENU_UNMUTE,
+                pw_i18n::TAB_MUTED(),
+                pw_i18n::TAB_MENU_UNMUTE(),
             )
         } else {
             (
                 "speaker.wave.2.fill",
-                pw_i18n::TAB_AUDIBLE,
-                pw_i18n::TAB_MENU_MUTE,
+                pw_i18n::TAB_AUDIBLE(),
+                pw_i18n::TAB_MENU_MUTE(),
             )
         };
         item.muted.setImage(ui::symbol(symbol, label).as_deref());
@@ -1379,12 +1382,12 @@ fn apply(item: &Item, t: &TabVisual) {
         item.view.relayout();
     }
     let label = if t.agent {
-        pw_i18n::fill(pw_i18n::TAB_AGENT_LABEL, &[("title", title)])
+        pw_i18n::fill(pw_i18n::TAB_AGENT_LABEL(), &[("title", title)])
     } else {
         title.to_string()
     };
     let label = if t.needs_you {
-        format!("{label}, {}", pw_i18n::TAB_NEEDS_YOU)
+        format!("{label}, {}", pw_i18n::TAB_NEEDS_YOU())
     } else {
         label
     };

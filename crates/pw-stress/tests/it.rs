@@ -26294,6 +26294,85 @@ fn it430_a_tabs_icon_is_level_with_its_title() {
     app.quit();
 }
 
+/// IT-431: the interface's language. With no choice it is the Mac's (when a pack speaks it, else English); Settings
+/// → Language keeps a choice, in force from the next launch: the menu bar is built in it. Choosing System again
+/// follows the Mac once more. (`PUROWSER_LANG` stands in for the Mac's languages; `PUROWSER_UI_LANG=""` leaves the
+/// choice to the profile.)
+#[test]
+#[ignore]
+fn it431_the_interface_speaks_the_chosen_language() {
+    let mac = |lang: &'static str| [("PUROWSER_UI_LANG", ""), ("PUROWSER_LANG", lang)];
+    let settings = |app: &mut App| {
+        app.call(Command::SettingsWindow {
+            action: "state".into(),
+        })
+    };
+    let look = |app: &mut App| {
+        let st = app.state();
+        (
+            st["ui_language"].as_str().unwrap_or_default().to_string(),
+            st["menu_titles"].clone(),
+        )
+    };
+
+    // A Mac in English: English.
+    let mut app = App::launch_env(&[], &mac("en-US"));
+    let (lang, menus) = look(&mut app);
+    assert_eq!(lang, "en");
+    assert!(
+        menus.as_array().unwrap().iter().any(|t| t == "File"),
+        "{menus}"
+    );
+    // Turkish chosen: kept, and in force only from the next launch.
+    app.call(Command::SettingsWindow {
+        action: "open".into(),
+    });
+    assert_eq!(settings(&mut app)["language"], "System (English)");
+    app.call(Command::SettingsWindow {
+        action: "pick:language:tr".into(),
+    });
+    let st = settings(&mut app);
+    assert_eq!(st["language_choice"], "tr", "{st}");
+    assert_eq!(look(&mut app).0, "en", "not before Purowser opens again");
+    std::thread::sleep(Duration::from_millis(1500));
+    let profile = app.quit_keep_profile();
+
+    let mut app = App::launch_env_in(profile, &[], &mac("en-US"));
+    let (lang, menus) = look(&mut app);
+    assert_eq!(lang, "tr");
+    for title in ["Dosya", "Düzen", "Görüntü", "Pencere"] {
+        assert!(
+            menus.as_array().unwrap().iter().any(|t| t == title),
+            "{title} in {menus}"
+        );
+    }
+    app.call(Command::SettingsWindow {
+        action: "open".into(),
+    });
+    assert_eq!(settings(&mut app)["language"], "Türkçe");
+    // Back to the Mac's: a Mac in Turkish speaks Turkish, in English English.
+    app.call(Command::SettingsWindow {
+        action: "pick:language:system".into(),
+    });
+    assert_eq!(settings(&mut app)["language_choice"], Value::Null);
+    std::thread::sleep(Duration::from_millis(1500));
+    let profile = app.quit_keep_profile();
+    let mut app = App::launch_env_in(profile, &[], &mac("tr-TR"));
+    assert_eq!(look(&mut app).0, "tr");
+    app.call(Command::SettingsWindow {
+        action: "open".into(),
+    });
+    assert_eq!(settings(&mut app)["language"], "Sistem (Türkçe)");
+    let profile = app.quit_keep_profile();
+    let mut app = App::launch_env_in(profile, &[], &mac("de-DE"));
+    assert_eq!(
+        look(&mut app).0,
+        "en",
+        "no pack for the Mac's language: English"
+    );
+    app.quit();
+}
+
 /// IT-422: the address suggestions have one selection. The arrows move it and the field shows the chosen row's
 /// address; Escape puts back what was typed and closes the list. The pointer over a row selects it without touching
 /// the field, gives it up on leaving, and the arrows go on from where the pointer was. A press on a row opens it.

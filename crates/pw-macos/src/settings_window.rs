@@ -31,6 +31,7 @@ struct Open {
     appearance: Retained<NSSegmentedControl>,
     tabs: Retained<NSSegmentedControl>,
     collapse: Retained<NSButton>,
+    language: Retained<objc2_app_kit::NSPopUpButton>,
     share_passwords: Retained<NSButton>,
     private_passwords: Retained<NSButton>,
     loop_guard: Retained<NSButton>,
@@ -140,6 +141,13 @@ pub fn refresh() {
         });
         open.collapse.setState(if s.tabs_collapsed { 1 } else { 0 });
         open.collapse.setEnabled(s.tabs != TabLayout::Top);
+        let at = s.language.as_deref().and_then(|code| {
+            pw_i18n::LANGUAGES
+                .iter()
+                .position(|(c, _)| *c == code)
+                .map(|i| i + 1)
+        });
+        open.language.selectItemAtIndex(at.unwrap_or(0) as isize);
         open.share_passwords
             .setState(if s.share_passwords_with_agents { 1 } else { 0 });
         open.private_passwords
@@ -332,7 +340,7 @@ fn swatch(
 }
 
 fn build(mtm: MainThreadMarker) -> Open {
-    let height = 664.0;
+    let height = 726.0;
     let window = unsafe {
         NSWindow::initWithContentRect_styleMask_backing_defer(
             NSWindow::alloc(mtm),
@@ -343,7 +351,7 @@ fn build(mtm: MainThreadMarker) -> Open {
         )
     };
     unsafe { window.setReleasedWhenClosed(false) };
-    window.setTitle(&NSString::from_str(pw_i18n::SETTINGS_TITLE));
+    window.setTitle(&NSString::from_str(pw_i18n::SETTINGS_TITLE()));
     let delegate: Retained<Delegate> = unsafe { msg_send![Delegate::alloc(mtm), init] };
     window.setDelegate(Some(objc2::runtime::ProtocolObject::from_ref(&*delegate)));
 
@@ -359,13 +367,13 @@ fn build(mtm: MainThreadMarker) -> Open {
 
     // Appearance.
     let mut y = 26.0;
-    root.addSubview(&label(mtm, pw_i18n::SETTINGS_APPEARANCE, y + 3.0));
+    root.addSubview(&label(mtm, pw_i18n::SETTINGS_APPEARANCE(), y + 3.0));
     let appearance = segmented(
         mtm,
         &[
-            pw_i18n::SETTINGS_APPEARANCE_SYSTEM,
-            pw_i18n::SETTINGS_APPEARANCE_LIGHT,
-            pw_i18n::SETTINGS_APPEARANCE_DARK,
+            pw_i18n::SETTINGS_APPEARANCE_SYSTEM(),
+            pw_i18n::SETTINGS_APPEARANCE_LIGHT(),
+            pw_i18n::SETTINGS_APPEARANCE_DARK(),
         ],
         &mut targets,
         move |i| {
@@ -382,21 +390,21 @@ fn build(mtm: MainThreadMarker) -> Open {
 
     // Accent and tint swatches.
     let names = |s: Option<Swatch>, tint: bool| match s {
-        None if tint => pw_i18n::SETTINGS_SWATCH_NONE,
-        None => pw_i18n::SETTINGS_SWATCH_SYSTEM,
-        Some(Swatch::Blue) => pw_i18n::SETTINGS_SWATCH_BLUE,
-        Some(Swatch::Green) => pw_i18n::SETTINGS_SWATCH_GREEN,
-        Some(Swatch::Orange) => pw_i18n::SETTINGS_SWATCH_ORANGE,
-        Some(Swatch::Pink) => pw_i18n::SETTINGS_SWATCH_PINK,
-        Some(Swatch::Graphite) => pw_i18n::SETTINGS_SWATCH_GRAPHITE,
-        Some(Swatch::Custom(_)) => pw_i18n::SETTINGS_SWATCH_CUSTOM,
+        None if tint => pw_i18n::SETTINGS_SWATCH_NONE(),
+        None => pw_i18n::SETTINGS_SWATCH_SYSTEM(),
+        Some(Swatch::Blue) => pw_i18n::SETTINGS_SWATCH_BLUE(),
+        Some(Swatch::Green) => pw_i18n::SETTINGS_SWATCH_GREEN(),
+        Some(Swatch::Orange) => pw_i18n::SETTINGS_SWATCH_ORANGE(),
+        Some(Swatch::Pink) => pw_i18n::SETTINGS_SWATCH_PINK(),
+        Some(Swatch::Graphite) => pw_i18n::SETTINGS_SWATCH_GRAPHITE(),
+        Some(Swatch::Custom(_)) => pw_i18n::SETTINGS_SWATCH_CUSTOM(),
     };
     let values: Vec<Option<Swatch>> = std::iter::once(None).chain(Swatch::ALL.map(Some)).collect();
     let mut rows = Vec::new();
     let mut wells = Vec::new();
     for (tint, title) in [
-        (false, pw_i18n::SETTINGS_ACCENT),
-        (true, pw_i18n::SETTINGS_TINT),
+        (false, pw_i18n::SETTINGS_ACCENT()),
+        (true, pw_i18n::SETTINGS_TINT()),
     ] {
         y += 58.0;
         root.addSubview(&label(mtm, title, y + 4.0));
@@ -429,7 +437,7 @@ fn build(mtm: MainThreadMarker) -> Open {
         own.on_paint(move |v, _| paint_own(v.bounds(), own_color(tint)));
         own.set_accessibility(
             unsafe { NSAccessibilityRadioButtonRole },
-            pw_i18n::SETTINGS_SWATCH_CUSTOM,
+            pw_i18n::SETTINGS_SWATCH_CUSTOM(),
         );
         // The panel's picks come here while this row's swatch was the one pressed last.
         let target = Target::new(mtm, move || {
@@ -463,7 +471,7 @@ fn build(mtm: MainThreadMarker) -> Open {
         own.on_press(open_panel);
         targets.push(target);
         root.addSubview(&own);
-        let caption = ui::label(mtm, pw_i18n::SETTINGS_SWATCH_CUSTOM, 10.5);
+        let caption = ui::label(mtm, pw_i18n::SETTINGS_SWATCH_CUSTOM(), 10.5);
         caption.setTextColor(Some(&NSColor::secondaryLabelColor()));
         caption.setAlignment(objc2_app_kit::NSTextAlignment::Center);
         caption.setFrame(ui::rect(
@@ -488,7 +496,7 @@ fn build(mtm: MainThreadMarker) -> Open {
     });
     let translucent = unsafe {
         NSButton::checkboxWithTitle_target_action(
-            &NSString::from_str(pw_i18n::SETTINGS_TRANSLUCENT),
+            &NSString::from_str(pw_i18n::SETTINGS_TRANSLUCENT()),
             Some(&translucent_target),
             Some(Target::selector()),
             mtm,
@@ -500,13 +508,13 @@ fn build(mtm: MainThreadMarker) -> Open {
 
     // Tabs.
     y += 44.0;
-    root.addSubview(&label(mtm, pw_i18n::SETTINGS_TABS, y + 3.0));
+    root.addSubview(&label(mtm, pw_i18n::SETTINGS_TABS(), y + 3.0));
     let tabs = segmented(
         mtm,
         &[
-            pw_i18n::SETTINGS_TABS_TOP,
-            pw_i18n::SETTINGS_TABS_LEFT,
-            pw_i18n::SETTINGS_TABS_RIGHT,
+            pw_i18n::SETTINGS_TABS_TOP(),
+            pw_i18n::SETTINGS_TABS_LEFT(),
+            pw_i18n::SETTINGS_TABS_RIGHT(),
         ],
         &mut targets,
         |i| {
@@ -527,7 +535,7 @@ fn build(mtm: MainThreadMarker) -> Open {
     });
     let collapse = unsafe {
         NSButton::checkboxWithTitle_target_action(
-            &NSString::from_str(pw_i18n::SETTINGS_TABS_COLLAPSE),
+            &NSString::from_str(pw_i18n::SETTINGS_TABS_COLLAPSE()),
             Some(&collapse_target),
             Some(Target::selector()),
             mtm,
@@ -537,13 +545,52 @@ fn build(mtm: MainThreadMarker) -> Open {
     root.addSubview(&collapse);
     targets.push(collapse_target);
 
+    // Language: the Mac's (named after the pack it picks), then each pack by its own name. In force when Purowser
+    // opens again: the menus and windows are built in it.
+    y += 44.0;
+    root.addSubview(&label(mtm, pw_i18n::SETTINGS_LANGUAGE(), y + 3.0));
+    let language = objc2_app_kit::NSPopUpButton::new(mtm);
+    let system_name = pw_i18n::LANGUAGES
+        .iter()
+        .find(|(code, _)| *code == crate::app::system_language())
+        .map_or("", |(_, name)| *name);
+    language.addItemWithTitle(&NSString::from_str(&pw_i18n::fill(
+        pw_i18n::SETTINGS_LANGUAGE_SYSTEM(),
+        &[("language", system_name)],
+    )));
+    for (_, name) in pw_i18n::LANGUAGES {
+        language.addItemWithTitle(&NSString::from_str(name));
+    }
+    let picked = language.clone();
+    let language_target = Target::new(mtm, move || {
+        let i = picked.indexOfSelectedItem();
+        let choice = (i > 0)
+            .then(|| pw_i18n::LANGUAGES.get(i as usize - 1))
+            .flatten()
+            .map(|(code, _)| code.to_string());
+        crate::app::set_language(choice);
+    });
+    unsafe {
+        language.setTarget(Some(&language_target));
+        language.setAction(Some(Target::selector()));
+    }
+    // Its box starts where the other controls' do, and its text sits level with the row's label (measured).
+    language.setFrame(ui::rect(CONTROL_X, y - 2.0, 200.0, 26.0));
+    root.addSubview(&language);
+    targets.push(language_target);
+    let language_hint = ui::label(mtm, pw_i18n::SETTINGS_LANGUAGE_HINT(), 11.0);
+    language_hint.setTextColor(Some(&objc2_app_kit::NSColor::secondaryLabelColor()));
+    language_hint.setFrame(ui::rect(CONTROL_X, y + 28.0, CONTROL_W, 16.0));
+    root.addSubview(&language_hint);
+    y += 18.0;
+
     // Passwords: the window, and whether agents may sign in with them.
     y += 48.0;
-    root.addSubview(&label(mtm, pw_i18n::SETTINGS_PASSWORDS, y + 3.0));
+    root.addSubview(&label(mtm, pw_i18n::SETTINGS_PASSWORDS(), y + 3.0));
     let open_target = Target::new(mtm, move || crate::passwords_window::show(mtm));
     let open_passwords = unsafe {
         NSButton::buttonWithTitle_target_action(
-            &NSString::from_str(pw_i18n::MENU_APP_PASSWORDS),
+            &NSString::from_str(pw_i18n::MENU_APP_PASSWORDS()),
             Some(&open_target),
             Some(Target::selector()),
             mtm,
@@ -558,7 +605,7 @@ fn build(mtm: MainThreadMarker) -> Open {
     });
     let share_passwords = unsafe {
         NSButton::checkboxWithTitle_target_action(
-            &NSString::from_str(pw_i18n::SETTINGS_SHARE_PASSWORDS),
+            &NSString::from_str(pw_i18n::SETTINGS_SHARE_PASSWORDS()),
             Some(&share_target),
             Some(Target::selector()),
             mtm,
@@ -567,7 +614,7 @@ fn build(mtm: MainThreadMarker) -> Open {
     share_passwords.setFrame(ui::rect(CONTROL_X, y, CONTROL_W, 20.0));
     root.addSubview(&share_passwords);
     targets.push(share_target);
-    let hint = ui::label(mtm, pw_i18n::SETTINGS_SHARE_PASSWORDS_HINT, 11.0);
+    let hint = ui::label(mtm, pw_i18n::SETTINGS_SHARE_PASSWORDS_HINT(), 11.0);
     hint.setTextColor(Some(&objc2_app_kit::NSColor::secondaryLabelColor()));
     hint.setLineBreakMode(objc2_app_kit::NSLineBreakMode::ByWordWrapping);
     hint.setFrame(ui::rect(CONTROL_X + 20.0, y + 22.0, CONTROL_W - 20.0, 30.0));
@@ -578,7 +625,7 @@ fn build(mtm: MainThreadMarker) -> Open {
     });
     let private_passwords = unsafe {
         NSButton::checkboxWithTitle_target_action(
-            &NSString::from_str(pw_i18n::SETTINGS_PRIVATE_PASSWORDS),
+            &NSString::from_str(pw_i18n::SETTINGS_PRIVATE_PASSWORDS()),
             Some(&private_target),
             Some(Target::selector()),
             mtm,
@@ -590,11 +637,11 @@ fn build(mtm: MainThreadMarker) -> Open {
 
     // Agents: what Purowser does when an agent asks (D-42).
     y += 36.0;
-    root.addSubview(&label(mtm, pw_i18n::SETTINGS_AGENTS, y + 3.0));
+    root.addSubview(&label(mtm, pw_i18n::SETTINGS_AGENTS(), y + 3.0));
     let approvals_target = Target::new(mtm, move || crate::approvals_window::show(mtm));
     let approvals = unsafe {
         NSButton::buttonWithTitle_target_action(
-            &NSString::from_str(pw_i18n::SETTINGS_AGENT_APPROVALS),
+            &NSString::from_str(pw_i18n::SETTINGS_AGENT_APPROVALS()),
             Some(&approvals_target),
             Some(Target::selector()),
             mtm,
@@ -606,14 +653,14 @@ fn build(mtm: MainThreadMarker) -> Open {
 
     // Experiments: the loop guard.
     y += 48.0;
-    root.addSubview(&label(mtm, pw_i18n::SETTINGS_EXPERIMENTS, y + 3.0));
+    root.addSubview(&label(mtm, pw_i18n::SETTINGS_EXPERIMENTS(), y + 3.0));
     let loop_guard_target = Target::new(mtm, move || {
         let on = crate::app::try_with_state(|s| s.settings.loop_guard).unwrap_or(false);
         crate::app::set_loop_guard(!on);
     });
     let loop_guard = unsafe {
         NSButton::checkboxWithTitle_target_action(
-            &NSString::from_str(pw_i18n::SETTINGS_LOOP_GUARD),
+            &NSString::from_str(pw_i18n::SETTINGS_LOOP_GUARD()),
             Some(&loop_guard_target),
             Some(Target::selector()),
             mtm,
@@ -622,7 +669,7 @@ fn build(mtm: MainThreadMarker) -> Open {
     loop_guard.setFrame(ui::rect(CONTROL_X, y, CONTROL_W, 20.0));
     root.addSubview(&loop_guard);
     targets.push(loop_guard_target);
-    let loop_hint = ui::label(mtm, pw_i18n::SETTINGS_LOOP_GUARD_HINT, 11.0);
+    let loop_hint = ui::label(mtm, pw_i18n::SETTINGS_LOOP_GUARD_HINT(), 11.0);
     loop_hint.setTextColor(Some(&objc2_app_kit::NSColor::secondaryLabelColor()));
     loop_hint.setLineBreakMode(objc2_app_kit::NSLineBreakMode::ByWordWrapping);
     loop_hint.setFrame(ui::rect(CONTROL_X + 20.0, y + 22.0, CONTROL_W - 20.0, 30.0));
@@ -635,7 +682,7 @@ fn build(mtm: MainThreadMarker) -> Open {
     });
     let pinch_zoom = unsafe {
         NSButton::checkboxWithTitle_target_action(
-            &NSString::from_str(pw_i18n::SETTINGS_PINCH_ZOOM),
+            &NSString::from_str(pw_i18n::SETTINGS_PINCH_ZOOM()),
             Some(&pinch_target),
             Some(Target::selector()),
             mtm,
@@ -644,7 +691,7 @@ fn build(mtm: MainThreadMarker) -> Open {
     pinch_zoom.setFrame(ui::rect(CONTROL_X, y, CONTROL_W, 20.0));
     root.addSubview(&pinch_zoom);
     targets.push(pinch_target);
-    let pinch_hint = ui::label(mtm, pw_i18n::SETTINGS_PINCH_ZOOM_HINT, 11.0);
+    let pinch_hint = ui::label(mtm, pw_i18n::SETTINGS_PINCH_ZOOM_HINT(), 11.0);
     pinch_hint.setTextColor(Some(&objc2_app_kit::NSColor::secondaryLabelColor()));
     pinch_hint.setLineBreakMode(objc2_app_kit::NSLineBreakMode::ByWordWrapping);
     pinch_hint.setFrame(ui::rect(CONTROL_X + 20.0, y + 22.0, CONTROL_W - 20.0, 30.0));
@@ -657,6 +704,7 @@ fn build(mtm: MainThreadMarker) -> Open {
         appearance,
         tabs,
         collapse,
+        language,
         share_passwords,
         private_passwords,
         loop_guard,
@@ -683,6 +731,8 @@ pub fn hook_state() -> serde_json::Value {
                 "tabs": open.tabs.selectedSegment(),
                 "collapse": open.collapse.state() == 1,
                 "collapse_enabled": open.collapse.isEnabled(),
+                "language": open.language.titleOfSelectedItem().map(|t| t.to_string()),
+                "language_choice": crate::app::try_with_state(|s| s.settings.language.clone()).flatten(),
                 "share_passwords": open.share_passwords.state() == 1,
                 "private_passwords": open.private_passwords.state() == 1,
                 "translucent": open.translucent.state() == 1,
@@ -731,6 +781,25 @@ pub fn hook_pick(what: &str) -> bool {
                     unsafe { b.performClick(None) };
                 }
                 true
+            }
+            _ => false,
+        };
+    }
+    if row == "language" {
+        // As a pick in the menu would: "system" or a pack's code.
+        let popup = OPEN.with(|o| o.borrow().as_ref().map(|o| o.language.clone()));
+        let index = if name == "system" {
+            Some(0)
+        } else {
+            pw_i18n::LANGUAGES
+                .iter()
+                .position(|(c, _)| *c == name)
+                .map(|i| i + 1)
+        };
+        return match (popup, index) {
+            (Some(p), Some(i)) => {
+                p.selectItemAtIndex(i as isize);
+                unsafe { p.sendAction_to(p.action(), p.target().as_deref()) }
             }
             _ => false,
         };

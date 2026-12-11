@@ -1,8 +1,11 @@
 # Purowser language pack — English (reference; every key must exist here).
 # Format: key = value   (key: lowercase, dot-separated; value: rest of line, \n for newline)
-# Select at build time: PUROWSER_LOCALE=<code> cargo xtask bundle   (default: en)
+# Every pack here is compiled in; Settings → Language picks one (System: the Mac's language), in force when
+# Purowser opens. A key missing from another pack falls back to English.
 
 app.name = Purowser
+# A pack's name, in its own language (the Language menu lists it so).
+language.name = English
 
 menu.app.about = About Purowser
 menu.app.settings = Settings…
@@ -28,6 +31,9 @@ settings.tabs.collapse = Collapse the side column
 settings.tabs.top = Top
 settings.tabs.left = Left
 settings.tabs.right = Right
+settings.language = Language
+settings.language.system = System ({language})
+settings.language_hint = Takes effect when Purowser opens again.
 menu.app.agent_control = Allow Agent Control
 menu.app.agent_clipboard = Let Agents Use the Mac Clipboard
 menu.app.decrypt_traffic = Decrypt HTTPS Traffic
@@ -557,7 +563,7 @@ settings.share_passwords_hint = Agents can sign in with them on sites you allow.
 settings.agents = Agents:
 settings.agent_approvals = Agent Approvals…
 settings.experiments = Experiments:
-settings.loop_guard = Keep a page's runaway scripts from filling memory
+settings.loop_guard = Keep runaway scripts from filling memory
 settings.loop_guard_hint = For pages opened from now on. What looped is kept in the profile's logs.
 settings.pinch_zoom = Zoom pages with a trackpad pinch
 settings.pinch_zoom_hint = A page may draw wrong after a hard pinch. Zoom In and Zoom Out always work.

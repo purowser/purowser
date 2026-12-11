@@ -22,7 +22,7 @@ cargo xtask dist --local        # the same packaging, signed with this Mac's ide
 `purowser-notary` (`xcrun notarytool store-credentials purowser-notary --apple-id … --team-id …`).
 The default profile lives in `~/Library/Application Support/Purowser/default` (session, bookmarks, logs). One app instance per profile.
 
-Interface language is chosen at build time: `PUROWSER_LOCALE=<code> cargo xtask bundle` (packs in `locales/`, English only for now).
+Interface language: **Settings → Language** (System follows the Mac's language when there is a pack for it; the choice takes effect when Purowser opens again). Every pack in `locales/` is built in: English (`en.lang`, the reference) and Turkish (`tr.lang`). `PUROWSER_UI_LANG=<code>` overrides it for one run (test runs use English). What macOS itself adds (some menu items, the page menu's engine items, the camera and microphone prompts) stays in English, and pages keep the Mac's language.
 
 ## Agent control
 Turn on **Purowser → Allow Agent Control** (remembered per profile), or start with `--control` / `PUROWSER_CONTROL=1` for one run: the browser serves the control protocol ([docs/design/protocol-v0.md](docs/design/protocol-v0.md), schema in `schema/protocol.json`) on a private Unix socket whose path is written to `<profile>/control-socket`. Agents only see and act on tabs they opened; those run in the background without taking the user's focus. Turning the setting off drops connected agents.

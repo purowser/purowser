@@ -553,7 +553,7 @@ fn assistant_call(call: AssistantCall, method: &str, mut params: Value) -> Rpc<V
     let ask = if !files.is_empty() {
         Some(Ask::Send {
             site: page_site(&agent),
-            what: pw_i18n::ASSISTANT_SEND_UPLOAD.replace("{files}", &files.join(", ")),
+            what: pw_i18n::ASSISTANT_SEND_UPLOAD().replace("{files}", &files.join(", ")),
             fields: String::new(),
         })
     } else if matches!(method, "net.send" | "net.fetch")
@@ -565,7 +565,7 @@ fn assistant_call(call: AssistantCall, method: &str, mut params: Value) -> Rpc<V
         let body = crate::net::mask_text(text("body"));
         Some(Ask::Send {
             site: site_of(&text("url")),
-            what: pw_i18n::ASSISTANT_SEND_REQUEST
+            what: pw_i18n::ASSISTANT_SEND_REQUEST()
                 .replace("{method}", &method_of(&text("method")))
                 .replace("{url}", &crate::net::mask_url(text("url"))),
             fields: body.chars().take(800).collect(),
@@ -573,7 +573,7 @@ fn assistant_call(call: AssistantCall, method: &str, mut params: Value) -> Rpc<V
     } else if method == "net.replay" {
         Some(Ask::Send {
             site: String::new(),
-            what: pw_i18n::ASSISTANT_SEND_REPLAY.replace(
+            what: pw_i18n::ASSISTANT_SEND_REPLAY().replace(
                 "{id}",
                 &params.get("id").map(Value::to_string).unwrap_or_default(),
             ),
@@ -584,7 +584,7 @@ fn assistant_call(call: AssistantCall, method: &str, mut params: Value) -> Rpc<V
     {
         Some(Ask::Send {
             site: String::new(),
-            what: pw_i18n::ASSISTANT_SEND_WORKFLOW.replace("{name}", &text("name")),
+            what: pw_i18n::ASSISTANT_SEND_WORKFLOW().replace("{name}", &text("name")),
             fields: String::new(),
         })
     } else {
@@ -682,8 +682,8 @@ fn step_words(method: &str, params: &Value, facts: &StepFacts) -> String {
             .to_string()
     };
     let template = match method {
-        "act.press" => l::ASSISTANT_STEP_PRESS,
-        _ => l::ASSISTANT_STEP_CLICK,
+        "act.press" => l::ASSISTANT_STEP_PRESS(),
+        _ => l::ASSISTANT_STEP_CLICK(),
     };
     template
         .replace("{name}", &crate::net::mask_text(name))
@@ -1914,14 +1914,14 @@ fn show_last_action(
     result: &Rpc<Value>,
 ) {
     let template = match method {
-        "act.click" | "act.dblclick" => pw_i18n::AGENT_ACTION_CLICK,
-        "act.type" => pw_i18n::AGENT_ACTION_TYPE,
-        "act.fill" => pw_i18n::AGENT_ACTION_FILL,
-        "act.select" => pw_i18n::AGENT_ACTION_SELECT,
-        "act.check" => pw_i18n::AGENT_ACTION_CHECK,
-        "act.press" => pw_i18n::AGENT_ACTION_PRESS,
-        "act.upload" => pw_i18n::AGENT_ACTION_UPLOAD,
-        "page.navigate" | "page.open" => pw_i18n::AGENT_ACTION_NAVIGATE,
+        "act.click" | "act.dblclick" => pw_i18n::AGENT_ACTION_CLICK(),
+        "act.type" => pw_i18n::AGENT_ACTION_TYPE(),
+        "act.fill" => pw_i18n::AGENT_ACTION_FILL(),
+        "act.select" => pw_i18n::AGENT_ACTION_SELECT(),
+        "act.check" => pw_i18n::AGENT_ACTION_CHECK(),
+        "act.press" => pw_i18n::AGENT_ACTION_PRESS(),
+        "act.upload" => pw_i18n::AGENT_ACTION_UPLOAD(),
+        "page.navigate" | "page.open" => pw_i18n::AGENT_ACTION_NAVIGATE(),
         _ => return,
     };
     let resolved = result

@@ -694,9 +694,9 @@ fn show_session_notice(mtm: MainThreadMarker) {
     };
     let Ok(w) = window.try_borrow() else { return };
     let alert = NSAlert::new(mtm);
-    alert.setMessageText(&NSString::from_str(pw_i18n::SESSION_CORRUPT_TITLE));
+    alert.setMessageText(&NSString::from_str(pw_i18n::SESSION_CORRUPT_TITLE()));
     alert.setInformativeText(&NSString::from_str(&pw_i18n::fill(
-        pw_i18n::SESSION_CORRUPT_MESSAGE,
+        pw_i18n::SESSION_CORRUPT_MESSAGE(),
         &[("path", &path)],
     )));
     alert.beginSheetModalForWindow_completionHandler(w.ns_window(), None);
@@ -1162,6 +1162,36 @@ pub fn set_pinch_zoom(on: bool) {
     crate::settings_window::refresh();
 }
 
+/// The interface's language: `PUROWSER_UI_LANG` when set (a test pins it), else the user's choice, else the first
+/// of the Mac's languages a pack speaks (English when none does).
+fn ui_language(chosen: Option<String>) -> String {
+    std::env::var("PUROWSER_UI_LANG")
+        .ok()
+        .filter(|l| !l.is_empty())
+        .or(chosen)
+        .unwrap_or_else(|| system_language().to_string())
+}
+
+/// The pack the Mac's own languages ask for.
+pub fn system_language() -> &'static str {
+    let preferred: Vec<String> = objc2_foundation::NSLocale::preferredLanguages()
+        .iter()
+        .map(|l| l.to_string())
+        .collect();
+    pw_i18n::pick(&preferred)
+}
+
+/// The interface's language the user chose (`None`: the Mac's), kept; in force when Purowser opens again.
+pub fn set_language(choice: Option<String>) {
+    with_state(|s| {
+        if s.settings.language != choice {
+            s.settings.language = choice;
+            s.settings_dirty = true;
+        }
+    });
+    crate::settings_window::refresh();
+}
+
 /// Allows (or stops) inspecting the user's pages, in every window, and remembers it.
 pub fn set_web_inspector(on: bool) {
     with_state(|s| {
@@ -1552,6 +1582,8 @@ pub fn run() -> ExitCode {
     if let Ok(lang) = std::env::var("PUROWSER_LANG") {
         prefer_language(&lang);
     }
+    // The interface's language, until the profile says: the Mac's (an alert about the profile speaks it).
+    pw_i18n::set_language(&ui_language(None));
     // Spike the scroll bar style of this run's pages, whatever the system says.
     #[cfg(feature = "test-hooks")]
     if let Ok(style) = std::env::var("PUROWSER_SCROLLERS") {
@@ -1565,9 +1597,9 @@ pub fn run() -> ExitCode {
             autoreleasepool(|_| {
                 fatal_alert(
                     mtm,
-                    pw_i18n::ERROR_PROFILE_LOCKED_TITLE,
+                    pw_i18n::ERROR_PROFILE_LOCKED_TITLE(),
                     &pw_i18n::fill(
-                        pw_i18n::ERROR_PROFILE_LOCKED_MESSAGE,
+                        pw_i18n::ERROR_PROFILE_LOCKED_MESSAGE(),
                         &[("path", &dir.display().to_string())],
                     ),
                 )
@@ -1582,9 +1614,9 @@ pub fn run() -> ExitCode {
             autoreleasepool(|_| {
                 fatal_alert(
                     mtm,
-                    pw_i18n::ERROR_PROFILE_TOO_NEW_TITLE,
+                    pw_i18n::ERROR_PROFILE_TOO_NEW_TITLE(),
                     &pw_i18n::fill(
-                        pw_i18n::ERROR_PROFILE_TOO_NEW_MESSAGE,
+                        pw_i18n::ERROR_PROFILE_TOO_NEW_MESSAGE(),
                         &[("path", &dir.display().to_string())],
                     ),
                 )
@@ -1596,6 +1628,11 @@ pub fn run() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+
+    // The language the user chose in Settings, if any: in force from here on (menus and windows are built after).
+    pw_i18n::set_language(&ui_language(
+        pw_core::settings::Settings::load(profile.dir()).language,
+    ));
 
     if args.remove_data {
         return remove_data(mtm, &profile);

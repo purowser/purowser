@@ -245,7 +245,7 @@ pub fn apply(pressure: Pressure) -> usize {
     if pressure == Pressure::Critical && users_slept > 0 {
         show_bar(
             &pw_i18n::fill(
-                pw_i18n::MEMORY_NOTICE,
+                pw_i18n::MEMORY_NOTICE(),
                 &[("count", &users_slept.to_string())],
             ),
             true,
@@ -259,7 +259,7 @@ pub fn apply(pressure: Pressure) -> usize {
         if !offer.is_empty() && !snoozed {
             show_bar(
                 &pw_i18n::fill(
-                    pw_i18n::MEMORY_OFFER,
+                    pw_i18n::MEMORY_OFFER(),
                     &[
                         ("used", &format_gb(used)),
                         ("minutes", &(policy.saver_idle_secs / 60).max(1).to_string()),

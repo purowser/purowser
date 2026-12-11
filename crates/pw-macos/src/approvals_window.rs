@@ -31,24 +31,24 @@ thread_local! {
 /// What the user reads for each.
 fn title(a: Approval) -> &'static str {
     match a {
-        Approval::TabCopy => pw_i18n::APPROVALS_TAB_COPY,
-        Approval::TabAccess => pw_i18n::APPROVALS_TAB_ACCESS,
-        Approval::Decrypt => pw_i18n::APPROVALS_DECRYPT,
-        Approval::NetworkContents => pw_i18n::APPROVALS_NETWORK_CONTENTS,
-        Approval::SignIn => pw_i18n::APPROVALS_SIGN_IN,
-        Approval::OwnSignIns => pw_i18n::APPROVALS_OWN_SIGN_INS,
-        Approval::SharedSignIns => pw_i18n::APPROVALS_SHARED_SIGN_INS,
-        Approval::ExportData => pw_i18n::APPROVALS_EXPORT_DATA,
-        Approval::ImportData => pw_i18n::APPROVALS_IMPORT_DATA,
-        Approval::CardAndCodeFields => pw_i18n::APPROVALS_CARD_AND_CODE_FIELDS,
+        Approval::TabCopy => pw_i18n::APPROVALS_TAB_COPY(),
+        Approval::TabAccess => pw_i18n::APPROVALS_TAB_ACCESS(),
+        Approval::Decrypt => pw_i18n::APPROVALS_DECRYPT(),
+        Approval::NetworkContents => pw_i18n::APPROVALS_NETWORK_CONTENTS(),
+        Approval::SignIn => pw_i18n::APPROVALS_SIGN_IN(),
+        Approval::OwnSignIns => pw_i18n::APPROVALS_OWN_SIGN_INS(),
+        Approval::SharedSignIns => pw_i18n::APPROVALS_SHARED_SIGN_INS(),
+        Approval::ExportData => pw_i18n::APPROVALS_EXPORT_DATA(),
+        Approval::ImportData => pw_i18n::APPROVALS_IMPORT_DATA(),
+        Approval::CardAndCodeFields => pw_i18n::APPROVALS_CARD_AND_CODE_FIELDS(),
     }
 }
 
 fn answer_title(a: Answer) -> &'static str {
     match a {
-        Answer::Ask => pw_i18n::APPROVALS_ASK,
-        Answer::Allow => pw_i18n::APPROVALS_ALLOW,
-        Answer::Refuse => pw_i18n::APPROVALS_REFUSE,
+        Answer::Ask => pw_i18n::APPROVALS_ASK(),
+        Answer::Allow => pw_i18n::APPROVALS_ALLOW(),
+        Answer::Refuse => pw_i18n::APPROVALS_REFUSE(),
     }
 }
 
@@ -103,11 +103,11 @@ fn build(mtm: MainThreadMarker) -> Open {
         )
     };
     unsafe { window.setReleasedWhenClosed(false) };
-    window.setTitle(&NSString::from_str(pw_i18n::APPROVALS_TITLE));
+    window.setTitle(&NSString::from_str(pw_i18n::APPROVALS_TITLE()));
     let root = PwView::new(mtm);
     root.setFrame(ui::rect(0.0, 0.0, WIDTH, height));
 
-    let intro = ui::label(mtm, pw_i18n::APPROVALS_INTRO, 12.0);
+    let intro = ui::label(mtm, pw_i18n::APPROVALS_INTRO(), 12.0);
     intro.setTextColor(Some(&objc2_app_kit::NSColor::secondaryLabelColor()));
     intro.setLineBreakMode(objc2_app_kit::NSLineBreakMode::ByWordWrapping);
     intro.setFrame(ui::rect(PAD, PAD, WIDTH - 2.0 * PAD, 34.0));
@@ -146,7 +146,7 @@ fn build(mtm: MainThreadMarker) -> Open {
         popups.push((a, popup));
         y += ROW;
     }
-    let fixed_note = ui::label(mtm, pw_i18n::APPROVALS_FIXED, 11.0);
+    let fixed_note = ui::label(mtm, pw_i18n::APPROVALS_FIXED(), 11.0);
     fixed_note.setTextColor(Some(&objc2_app_kit::NSColor::secondaryLabelColor()));
     fixed_note.setFrame(ui::rect(PAD, y + 8.0, WIDTH - 2.0 * PAD, 16.0));
     fixed_note.setHidden(!Approval::ALL.iter().any(|a| crate::approvals::fixed(*a)));

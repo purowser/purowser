@@ -201,9 +201,9 @@ impl Failure {
     /// The reason, for the user.
     pub fn reason(self) -> &'static str {
         match self {
-            Failure::NotGiven => pw_i18n::PASSWORDS_REASON_NOT_GIVEN,
-            Failure::KeyLost => pw_i18n::PASSWORDS_REASON_KEY_LOST,
-            Failure::Other => pw_i18n::PASSWORDS_REASON_OTHER,
+            Failure::NotGiven => pw_i18n::PASSWORDS_REASON_NOT_GIVEN(),
+            Failure::KeyLost => pw_i18n::PASSWORDS_REASON_KEY_LOST(),
+            Failure::Other => pw_i18n::PASSWORDS_REASON_OTHER(),
         }
     }
 }

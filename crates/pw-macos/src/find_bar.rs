@@ -119,7 +119,7 @@ impl FindBar {
         field.setDrawsBackground(false);
         field.setFocusRingType(objc2_app_kit::NSFocusRingType::None);
         field.setFont(Some(&NSFont::systemFontOfSize(13.0)));
-        field.setPlaceholderString(Some(&NSString::from_str(pw_i18n::FIND_PLACEHOLDER)));
+        field.setPlaceholderString(Some(&NSString::from_str(pw_i18n::FIND_PLACEHOLDER())));
         if let Some(cell) = field.cell() {
             cell.setScrollable(true);
             cell.setWraps(false);
@@ -137,9 +137,9 @@ impl FindBar {
         view.addSubview(&count);
 
         let buttons = [
-            ("chevron.up", pw_i18n::FIND_PREVIOUS, 0u8),
-            ("chevron.down", pw_i18n::FIND_NEXT, 1),
-            ("xmark", pw_i18n::FIND_CLOSE, 2),
+            ("chevron.up", pw_i18n::FIND_PREVIOUS(), 0u8),
+            ("chevron.down", pw_i18n::FIND_NEXT(), 1),
+            ("xmark", pw_i18n::FIND_CLOSE(), 2),
         ];
         let mut x = WIDTH - 8.0 - 3.0 * 26.0;
         for (symbol, label, which) in buttons {
@@ -210,7 +210,7 @@ impl FindBar {
     pub fn show(&self, found: Option<Found>) {
         let text = match found {
             None => String::new(),
-            Some(Found::None) => pw_i18n::FIND_NONE.to_string(),
+            Some(Found::None) => pw_i18n::FIND_NONE().to_string(),
             Some(Found::Matches {
                 total: Some(total),
                 index: Some(i),
@@ -221,11 +221,11 @@ impl FindBar {
                     total.to_string()
                 };
                 pw_i18n::fill(
-                    pw_i18n::FIND_COUNT,
+                    pw_i18n::FIND_COUNT(),
                     &[("index", &(i + 1).to_string()), ("total", &total)],
                 )
             }
-            Some(Found::Matches { .. }) => pw_i18n::FIND_FOUND.to_string(),
+            Some(Found::Matches { .. }) => pw_i18n::FIND_FOUND().to_string(),
         };
         self.count.setStringValue(&NSString::from_str(&text));
     }

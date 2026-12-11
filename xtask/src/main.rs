@@ -504,6 +504,9 @@ fn it(extra: &[String]) -> Result<(), String> {
         // Every app, host and daemon the tests start keeps the key for sealed passwords in its test profile: tests
         // never make or read a real Keychain item.
         .env("PUROWSER_TEST_KEYS", "1")
+        // Every app, host and daemon the tests start speaks English, whatever the Mac does (set it to see another
+        // language pack, e.g. in the `chrome_looks` pictures).
+        .env("PUROWSER_UI_LANG", ui_lang())
         .current_dir(root())
         .status()
         .is_ok_and(|s| s.success());
@@ -674,6 +677,7 @@ fn stress(ids: &[String]) -> Result<(), String> {
     let ok = Command::new("cargo")
         .args(&args)
         .env("PUROWSER_APP", &app)
+        .env("PUROWSER_UI_LANG", ui_lang())
         .current_dir(root())
         .status()
         .is_ok_and(|s| s.success());
@@ -698,20 +702,26 @@ fn run(app: &Path, args: &[String]) -> Result<(), String> {
     }
 }
 
-/// A value from the selected language pack (`PUROWSER_LOCALE`, default `en`), escaped for the plist.
+/// The interface language test runs start apps in: `PUROWSER_UI_LANG` when set, else English.
+fn ui_lang() -> String {
+    std::env::var("PUROWSER_UI_LANG")
+        .ok()
+        .filter(|l| !l.is_empty())
+        .unwrap_or_else(|| "en".into())
+}
+
+/// A value from the English pack, escaped for the plist. The bundle declares English only: what macOS itself shows
+/// for the app (its menus' added items, the page engine's menu items, the camera and microphone prompts) stays in
+/// English, and the pages' language stays the Mac's.
 fn localized(key: &str) -> String {
-    let locale = std::env::var("PUROWSER_LOCALE").unwrap_or_else(|_| "en".into());
-    let read =
-        |l: &str| std::fs::read_to_string(root().join("locales").join(format!("{l}.lang"))).ok();
-    let find = |text: String| {
-        text.lines().find_map(|line| {
-            let (k, v) = line.split_once('=')?;
-            (k.trim() == key).then(|| v.trim().to_string())
+    std::fs::read_to_string(root().join("locales/en.lang"))
+        .ok()
+        .and_then(|text| {
+            text.lines().find_map(|line| {
+                let (k, v) = line.split_once('=')?;
+                (k.trim() == key).then(|| v.trim().to_string())
+            })
         })
-    };
-    read(&locale)
-        .and_then(find)
-        .or_else(|| read("en").and_then(find))
         .unwrap_or_default()
         .replace('&', "&amp;")
         .replace('<', "&lt;")

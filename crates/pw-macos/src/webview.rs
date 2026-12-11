@@ -205,9 +205,9 @@ fn page_items(webview: &PwWebView, menu: &NSMenu) {
     menu.insertItem_atIndex(&NSMenuItem::separatorItem(mtm), at);
     at += 1;
     for (title, sel) in [
-        (pw_i18n::MENU_FILE_SAVE_PAGE, sel!(savePage:)),
-        (pw_i18n::MENU_FILE_PRINT, sel!(printPage:)),
-        (pw_i18n::PAGE_MENU_VIEW_SOURCE, sel!(viewSource:)),
+        (pw_i18n::MENU_FILE_SAVE_PAGE(), sel!(savePage:)),
+        (pw_i18n::MENU_FILE_PRINT(), sel!(printPage:)),
+        (pw_i18n::PAGE_MENU_VIEW_SOURCE(), sel!(viewSource:)),
     ] {
         menu.insertItem_atIndex(&crate::ui::menu_item(mtm, title, send(sel)), at);
         at += 1;
@@ -267,11 +267,15 @@ fn search_here(webview: &PwWebView, menu: &NSMenu) {
         return;
     };
     let weak = Weak::from_retained(&webview.retain());
-    let item = crate::ui::menu_item(webview.mtm(), pw_i18n::PAGE_MENU_SEARCH_GOOGLE, move || {
-        if let Some(window) = weak.load().and_then(|w| w.window()) {
-            crate::app::search_selection(window.windowNumber());
-        }
-    });
+    let item = crate::ui::menu_item(
+        webview.mtm(),
+        pw_i18n::PAGE_MENU_SEARCH_GOOGLE(),
+        move || {
+            if let Some(window) = weak.load().and_then(|w| w.window()) {
+                crate::app::search_selection(window.windowNumber());
+            }
+        },
+    );
     menu.removeItemAtIndex(index as isize);
     menu.insertItem_atIndex(&item, index as isize);
 }
@@ -304,11 +308,11 @@ fn adjust_menu(mtm: MainThreadMarker, menu: &NSMenu, webview: usize) {
         .position(|i| identifier(i) == OPEN_LINK_NEW_WINDOW)
     {
         let open = &items[index];
-        open.setTitle(&NSString::from_str(pw_i18n::PAGE_MENU_OPEN_LINK_NEW_TAB));
+        open.setTitle(&NSString::from_str(pw_i18n::PAGE_MENU_OPEN_LINK_NEW_TAB()));
         let weak_menu = Weak::from_retained(&menu.retain());
         let weak_item = Weak::from_retained(open);
         let background =
-            crate::ui::menu_item(mtm, pw_i18n::PAGE_MENU_OPEN_LINK_BACKGROUND, move || {
+            crate::ui::menu_item(mtm, pw_i18n::PAGE_MENU_OPEN_LINK_BACKGROUND(), move || {
                 let (Some(menu), Some(item)) = (weak_menu.load(), weak_item.load()) else {
                     return;
                 };
@@ -330,9 +334,9 @@ fn adjust_menu(mtm: MainThreadMarker, menu: &NSMenu, webview: usize) {
     if text_context && !(has(sel!(cut:)) && has(sel!(copy:)) && has(sel!(paste:))) {
         // Standard edit items, routed through the responder chain; AppKit disables what doesn't apply.
         let entries = [
-            (pw_i18n::MENU_EDIT_CUT, sel!(cut:)),
-            (pw_i18n::MENU_EDIT_COPY, sel!(copy:)),
-            (pw_i18n::MENU_EDIT_PASTE, sel!(paste:)),
+            (pw_i18n::MENU_EDIT_CUT(), sel!(cut:)),
+            (pw_i18n::MENU_EDIT_COPY(), sel!(copy:)),
+            (pw_i18n::MENU_EDIT_PASTE(), sel!(paste:)),
         ];
         let mut at = 0isize;
         for (title, action) in entries {

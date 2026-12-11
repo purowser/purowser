@@ -148,22 +148,22 @@ fn show(mtm: MainThreadMarker, parent: &NSWindow, anchor: NSRect, place: Place, 
         card.title.setStringValue(&NSString::from_str(&info.title));
         card.site.setStringValue(&NSString::from_str(&info.site));
         let (symbol, detail) = if info.sleeping {
-            ("moon.zzz", pw_i18n::TAB_CARD_SLEEPING.to_string())
+            ("moon.zzz", pw_i18n::TAB_CARD_SLEEPING().to_string())
         } else {
             let memory = info
                 .memory
                 .map(|b| format!("{} MB", b / (1024 * 1024)))
-                .map(|size| pw_i18n::fill(pw_i18n::TAB_CARD_MEMORY, &[("size", &size)]))
+                .map(|size| pw_i18n::fill(pw_i18n::TAB_CARD_MEMORY(), &[("size", &size)]))
                 .unwrap_or_default();
             ("memorychip", memory)
         };
         let detail = match &info.agent {
             Some(agent) if detail.is_empty() => {
-                pw_i18n::fill(pw_i18n::TAB_CARD_AGENT, &[("agent", agent)])
+                pw_i18n::fill(pw_i18n::TAB_CARD_AGENT(), &[("agent", agent)])
             }
             Some(agent) => format!(
                 "{} · {detail}",
-                pw_i18n::fill(pw_i18n::TAB_CARD_AGENT, &[("agent", agent)])
+                pw_i18n::fill(pw_i18n::TAB_CARD_AGENT(), &[("agent", agent)])
             ),
             None => detail,
         };
@@ -171,7 +171,7 @@ fn show(mtm: MainThreadMarker, parent: &NSWindow, anchor: NSRect, place: Place, 
         let (symbol, detail) = match &info.agent {
             Some(agent) if info.needs_you => (
                 "exclamationmark.circle.fill",
-                pw_i18n::fill(pw_i18n::TAB_CARD_NEEDS_YOU, &[("agent", agent)]),
+                pw_i18n::fill(pw_i18n::TAB_CARD_NEEDS_YOU(), &[("agent", agent)]),
             ),
             _ => (symbol, detail),
         };

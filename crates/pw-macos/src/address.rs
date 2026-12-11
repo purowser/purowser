@@ -253,14 +253,14 @@ impl AddressBar {
         field.setDrawsBackground(false);
         field.setFocusRingType(NSFocusRingType::None);
         field.setFont(Some(&NSFont::systemFontOfSize(13.0)));
-        field.setPlaceholderString(Some(&NSString::from_str(pw_i18n::ADDRESS_PLACEHOLDER)));
+        field.setPlaceholderString(Some(&NSString::from_str(pw_i18n::ADDRESS_PLACEHOLDER())));
         field.setLineBreakMode(NSLineBreakMode::ByTruncatingTail);
         field.setUsesSingleLineMode(true);
         if let Some(cell) = field.cell() {
             cell.setScrollable(true);
             cell.setWraps(false);
         }
-        field.setAccessibilityLabel(Some(&NSString::from_str(pw_i18n::ADDRESS_PLACEHOLDER)));
+        field.setAccessibilityLabel(Some(&NSString::from_str(pw_i18n::ADDRESS_PLACEHOLDER())));
 
         let handler: Rc<dyn Fn(AddressEvent)> = Rc::new(handler);
         let pick = handler.clone();
@@ -294,7 +294,7 @@ impl AddressBar {
 
         let icon = ui::image_view(
             mtm,
-            ui::symbol("magnifyingglass", pw_i18n::ADDRESS_PLACEHOLDER).as_deref(),
+            ui::symbol("magnifyingglass", pw_i18n::ADDRESS_PLACEHOLDER()).as_deref(),
         );
         icon.setContentTintColor(Some(&objc2_app_kit::NSColor::secondaryLabelColor()));
 
@@ -326,7 +326,7 @@ impl AddressBar {
         let submit = ui::circle_button(
             mtm,
             "magnifyingglass",
-            pw_i18n::ADDRESS_SEARCH,
+            pw_i18n::ADDRESS_SEARCH(),
             15.0,
             move || {
                 let text = submit_field.stringValue().to_string();
@@ -408,9 +408,9 @@ impl AddressBar {
         if self.secure.get() != secure {
             self.secure.set(secure);
             let (name, label) = match secure {
-                Some(true) => ("lock.fill", pw_i18n::ADDRESS_SECURE),
-                Some(false) => ("exclamationmark.triangle", pw_i18n::ADDRESS_NOT_SECURE),
-                None => ("magnifyingglass", pw_i18n::ADDRESS_PLACEHOLDER),
+                Some(true) => ("lock.fill", pw_i18n::ADDRESS_SECURE()),
+                Some(false) => ("exclamationmark.triangle", pw_i18n::ADDRESS_NOT_SECURE()),
+                None => ("magnifyingglass", pw_i18n::ADDRESS_PLACEHOLDER()),
             };
             self.icon.setImage(ui::symbol(name, label).as_deref());
             self.icon.setToolTip(Some(&NSString::from_str(label)));
@@ -524,9 +524,9 @@ fn add_paste_and_go(field: &NSTextField, menu: &objc2_app_kit::NSMenu) {
         Some(pw_core::input::Resolved::Url(_))
     );
     let title = if is_url {
-        pw_i18n::ADDRESS_PASTE_AND_GO
+        pw_i18n::ADDRESS_PASTE_AND_GO()
     } else {
-        pw_i18n::ADDRESS_PASTE_AND_SEARCH
+        pw_i18n::ADDRESS_PASTE_AND_SEARCH()
     };
     let field = field.retain();
     let item = ui::menu_item(field.mtm(), title, move || {

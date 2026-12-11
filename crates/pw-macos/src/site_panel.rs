@@ -197,9 +197,12 @@ pub fn show(mtm: MainThreadMarker, anchor: &NSView, window: &NSWindow, info: Sit
     // Header: the connection state as a badge, the host, the state in words.
     let secure = info.secure == Some(true);
     let (state, color) = if secure {
-        (pw_i18n::SITE_PANEL_SECURE, NSColor::systemGreenColor())
+        (pw_i18n::SITE_PANEL_SECURE(), NSColor::systemGreenColor())
     } else {
-        (pw_i18n::SITE_PANEL_NOT_SECURE, NSColor::systemOrangeColor())
+        (
+            pw_i18n::SITE_PANEL_NOT_SECURE(),
+            NSColor::systemOrangeColor(),
+        )
     };
     stack.add(&header(mtm, &host, secure, state, &color), 36.0);
     stack.gap(14.0);
@@ -209,9 +212,9 @@ pub fn show(mtm: MainThreadMarker, anchor: &NSView, window: &NSWindow, info: Sit
         let cert = certificate(&trust);
         let mut rows = vec![];
         for (key, value) in [
-            (pw_i18n::SITE_PANEL_ISSUED_TO, cert.subject),
-            (pw_i18n::SITE_PANEL_ISSUED_BY, cert.issuer),
-            (pw_i18n::SITE_PANEL_EXPIRES, cert.expires),
+            (pw_i18n::SITE_PANEL_ISSUED_TO(), cert.subject),
+            (pw_i18n::SITE_PANEL_ISSUED_BY(), cert.issuer),
+            (pw_i18n::SITE_PANEL_EXPIRES(), cert.expires),
         ] {
             if let Some(value) = value {
                 rows.push(value_row(mtm, key, &value));
@@ -224,7 +227,7 @@ pub fn show(mtm: MainThreadMarker, anchor: &NSView, window: &NSWindow, info: Sit
         });
         rows.push(button_row(
             mtm,
-            pw_i18n::SITE_PANEL_CERTIFICATE,
+            pw_i18n::SITE_PANEL_CERTIFICATE(),
             &target,
             &crate::theme::accent(),
         ));
@@ -233,28 +236,28 @@ pub fn show(mtm: MainThreadMarker, anchor: &NSView, window: &NSWindow, info: Sit
     } else if !secure {
         stack.card(vec![hint_row(
             mtm,
-            pw_i18n::SITE_PANEL_NOT_SECURE_HINT,
+            pw_i18n::SITE_PANEL_NOT_SECURE_HINT(),
             &color,
         )]);
     }
 
     stack.gap(16.0);
-    stack.heading(pw_i18n::SITE_PANEL_PERMISSIONS);
+    stack.heading(pw_i18n::SITE_PANEL_PERMISSIONS());
     let mut rows = vec![];
     if decisions.is_empty() {
         rows.push(icon_row(
             mtm,
             "hand.raised",
-            pw_i18n::SITE_PANEL_NO_PERMISSIONS,
+            pw_i18n::SITE_PANEL_NO_PERMISSIONS(),
             true,
             None,
         ));
     } else {
         for (device, allowed) in &decisions {
             let (text, tint) = if *allowed {
-                (pw_i18n::SITE_PANEL_ALLOWED, NSColor::systemGreenColor())
+                (pw_i18n::SITE_PANEL_ALLOWED(), NSColor::systemGreenColor())
             } else {
-                (pw_i18n::SITE_PANEL_BLOCKED, NSColor::systemRedColor())
+                (pw_i18n::SITE_PANEL_BLOCKED(), NSColor::systemRedColor())
             };
             rows.push(icon_row(
                 mtm,
@@ -270,7 +273,7 @@ pub fn show(mtm: MainThreadMarker, anchor: &NSView, window: &NSWindow, info: Sit
         });
         rows.push(button_row(
             mtm,
-            pw_i18n::SITE_PANEL_RESET,
+            pw_i18n::SITE_PANEL_RESET(),
             &target,
             &crate::theme::accent(),
         ));
@@ -280,7 +283,7 @@ pub fn show(mtm: MainThreadMarker, anchor: &NSView, window: &NSWindow, info: Sit
 
     // The site's cookies and stored data: one button, and what pressing it costs.
     stack.gap(16.0);
-    stack.heading(pw_i18n::SITE_PANEL_DATA);
+    stack.heading(pw_i18n::SITE_PANEL_DATA());
     let webview = info.webview;
     let data_host = host.clone();
     let target = Target::new(mtm, move || {
@@ -290,12 +293,12 @@ pub fn show(mtm: MainThreadMarker, anchor: &NSView, window: &NSWindow, info: Sit
     stack.card(vec![
         hint_row(
             mtm,
-            pw_i18n::SITE_PANEL_DATA_HINT,
+            pw_i18n::SITE_PANEL_DATA_HINT(),
             &NSColor::secondaryLabelColor(),
         ),
         button_row(
             mtm,
-            pw_i18n::SITE_PANEL_DATA_CLEAR,
+            pw_i18n::SITE_PANEL_DATA_CLEAR(),
             &target,
             &crate::theme::accent(),
         ),
@@ -306,7 +309,7 @@ pub fn show(mtm: MainThreadMarker, anchor: &NSView, window: &NSWindow, info: Sit
     let learned = crate::workflows::for_site(&info.url);
     if !learned.is_empty() {
         stack.gap(16.0);
-        stack.heading(pw_i18n::SITE_PANEL_WORKFLOWS);
+        stack.heading(pw_i18n::SITE_PANEL_WORKFLOWS());
         let mut rows = vec![];
         for (agent, w) in learned {
             let side = w.spec.steps.iter().any(|s| {
@@ -319,14 +322,14 @@ pub fn show(mtm: MainThreadMarker, anchor: &NSView, window: &NSWindow, info: Sit
                 )
             });
             let title = pw_i18n::fill(
-                pw_i18n::SITE_PANEL_WORKFLOW,
+                pw_i18n::SITE_PANEL_WORKFLOW(),
                 &[("name", &w.spec.name), ("agent", &agent)],
             );
             let stats = pw_i18n::fill(
                 if side {
-                    pw_i18n::SITE_PANEL_WORKFLOW_STATS_SIDE_EFFECTS
+                    pw_i18n::SITE_PANEL_WORKFLOW_STATS_SIDE_EFFECTS()
                 } else {
-                    pw_i18n::SITE_PANEL_WORKFLOW_STATS
+                    pw_i18n::SITE_PANEL_WORKFLOW_STATS()
                 },
                 &[
                     ("runs", &w.runs.to_string()),
@@ -349,8 +352,8 @@ pub fn show(mtm: MainThreadMarker, anchor: &NSView, window: &NSWindow, info: Sit
                 mtm,
                 &title,
                 &stats,
-                (pw_i18n::SITE_PANEL_WORKFLOW_STEPS, &show),
-                (pw_i18n::SITE_PANEL_WORKFLOW_DELETE, &delete),
+                (pw_i18n::SITE_PANEL_WORKFLOW_STEPS(), &show),
+                (pw_i18n::SITE_PANEL_WORKFLOW_DELETE(), &delete),
             ));
             targets.push(show);
             targets.push(delete);
@@ -855,7 +858,7 @@ fn show_steps(anchor: &NSView, name: &str, steps: &[String]) {
     let done = Target::new(mtm, close);
     let button = link_button(
         mtm,
-        pw_i18n::SITE_PANEL_WORKFLOW_DONE,
+        pw_i18n::SITE_PANEL_WORKFLOW_DONE(),
         &done,
         &crate::theme::accent(),
     );

@@ -82,7 +82,7 @@ impl Badge {
         if s.active > 0 {
             if face_changed {
                 let label = pw_i18n::fill(
-                    pw_i18n::DOWNLOADS_ACTIVE,
+                    pw_i18n::DOWNLOADS_ACTIVE(),
                     &[("count", &s.active.to_string())],
                 );
                 ui::set_button_symbol(button, "arrow.down", &label);
@@ -130,17 +130,17 @@ impl Badge {
             Some(Ended::Done) => ui::set_button_symbol_colored(
                 button,
                 "arrow.down.circle.fill",
-                pw_i18n::DOWNLOADS_FINISHED,
+                pw_i18n::DOWNLOADS_FINISHED(),
                 Some(&[&white, &crate::theme::accent()]),
             ),
             // Its own glyph: with an orange accent the discs alone would be close.
             Some(Ended::Failed) => ui::set_button_symbol_colored(
                 button,
                 "exclamationmark.circle.fill",
-                pw_i18n::DOWNLOADS_FAILED,
+                pw_i18n::DOWNLOADS_FAILED(),
                 Some(&[&white, &NSColor::systemRedColor()]),
             ),
-            None => ui::set_button_symbol(button, "arrow.down.circle", pw_i18n::DOWNLOADS_DONE),
+            None => ui::set_button_symbol(button, "arrow.down.circle", pw_i18n::DOWNLOADS_DONE()),
         }
     }
 

@@ -161,7 +161,7 @@ fn draw_list(mtm: MainThreadMarker, open: &Open) {
     let rows = open.rows.borrow();
     let mut y = 6.0;
     if rows.is_empty() {
-        let empty = ui::label(mtm, pw_i18n::WORKFLOWS_WINDOW_EMPTY, 12.5);
+        let empty = ui::label(mtm, pw_i18n::WORKFLOWS_WINDOW_EMPTY(), 12.5);
         empty.setTextColor(Some(&NSColor::secondaryLabelColor()));
         empty.setFrame(ui::rect(PAD, 24.0, width - 2.0 * PAD, 70.0));
         open.list.addSubview(&empty);
@@ -204,7 +204,7 @@ fn draw_list(mtm: MainThreadMarker, open: &Open) {
         let sub = ui::passive_label(
             mtm,
             &pw_i18n::fill(
-                pw_i18n::WORKFLOWS_WINDOW_BY,
+                pw_i18n::WORKFLOWS_WINDOW_BY(),
                 &[("agent", agent), ("site", &site_of(w))],
             ),
             11.0,
@@ -287,7 +287,7 @@ fn draw_detail(mtm: MainThreadMarker, open: &Open) {
     let width = open.detail.frame().size.width;
     let inner = width - 2.0 * PAD;
     let Some((agent, w)) = chosen(open) else {
-        let none = ui::label(mtm, pw_i18n::WORKFLOWS_WINDOW_NONE, 13.0);
+        let none = ui::label(mtm, pw_i18n::WORKFLOWS_WINDOW_NONE(), 13.0);
         none.setTextColor(Some(&NSColor::secondaryLabelColor()));
         none.setFrame(ui::rect(PAD, PAD + 4.0, inner, 18.0));
         open.detail.addSubview(&none);
@@ -304,7 +304,7 @@ fn draw_detail(mtm: MainThreadMarker, open: &Open) {
     let by = ui::label(
         mtm,
         &pw_i18n::fill(
-            pw_i18n::WORKFLOWS_WINDOW_BY,
+            pw_i18n::WORKFLOWS_WINDOW_BY(),
             &[("agent", &agent), ("site", &site_of(&w))],
         ),
         11.5,
@@ -347,21 +347,23 @@ fn draw_detail(mtm: MainThreadMarker, open: &Open) {
         y += 32.0;
     }
     if w.spec.params.is_empty() {
-        let none = ui::label(mtm, pw_i18n::WORKFLOWS_WINDOW_NO_PARAMS, 12.0);
+        let none = ui::label(mtm, pw_i18n::WORKFLOWS_WINDOW_NO_PARAMS(), 12.0);
         none.setTextColor(Some(&NSColor::secondaryLabelColor()));
         none.setFrame(ui::rect(PAD, y, inner, 16.0));
         open.detail.addSubview(&none);
         y += 24.0;
     }
     y += 4.0;
-    let run_button = button(mtm, open, pw_i18n::WORKFLOWS_WINDOW_RUN, move || start(mtm));
+    let run_button = button(mtm, open, pw_i18n::WORKFLOWS_WINDOW_RUN(), move || {
+        start(mtm)
+    });
     run_button.setKeyEquivalent(&NSString::from_str("\r"));
     run_button.setEnabled(!running);
     let bw = run_button.fittingSize().width.max(90.0);
     run_button.setFrame(ui::rect(PAD, y, bw, 28.0));
     open.detail.addSubview(&run_button);
     if running {
-        let busy = ui::label(mtm, pw_i18n::WORKFLOWS_WINDOW_RUNNING, 12.0);
+        let busy = ui::label(mtm, pw_i18n::WORKFLOWS_WINDOW_RUNNING(), 12.0);
         busy.setTextColor(Some(&NSColor::secondaryLabelColor()));
         busy.setFrame(ui::rect(PAD + bw + 12.0, y + 6.0, inner - bw - 12.0, 16.0));
         open.detail.addSubview(&busy);
@@ -421,9 +423,9 @@ fn draw_detail(mtm: MainThreadMarker, open: &Open) {
                 y += 36.0;
             }
             let go_title = if side_effect {
-                pw_i18n::WORKFLOWS_WINDOW_ALLOW
+                pw_i18n::WORKFLOWS_WINDOW_ALLOW()
             } else {
-                pw_i18n::WORKFLOWS_WINDOW_CONTINUE
+                pw_i18n::WORKFLOWS_WINDOW_CONTINUE()
             };
             let st = state.clone();
             let go = button(mtm, open, go_title, move || {
@@ -432,13 +434,15 @@ fn draw_detail(mtm: MainThreadMarker, open: &Open) {
             let gw = go.fittingSize().width.max(90.0);
             go.setFrame(ui::rect(PAD, y, gw, 28.0));
             open.detail.addSubview(&go);
-            let cancel = button(mtm, open, pw_i18n::DIALOG_CANCEL, move || stop_asking(mtm));
+            let cancel = button(mtm, open, pw_i18n::DIALOG_CANCEL(), move || {
+                stop_asking(mtm)
+            });
             let cw = cancel.fittingSize().width.max(80.0);
             cancel.setFrame(ui::rect(PAD + gw + 10.0, y, cw, 28.0));
             open.detail.addSubview(&cancel);
         }
         RunView::Done(text) => {
-            let heading = ui::label(mtm, pw_i18n::WORKFLOWS_WINDOW_RESULT, 12.0);
+            let heading = ui::label(mtm, pw_i18n::WORKFLOWS_WINDOW_RESULT(), 12.0);
             heading.setFont(Some(&NSFont::systemFontOfSize_weight(12.0, unsafe {
                 objc2_app_kit::NSFontWeightSemibold
             })));
@@ -446,7 +450,7 @@ fn draw_detail(mtm: MainThreadMarker, open: &Open) {
             heading.setFrame(ui::rect(PAD, y, 200.0, 16.0));
             open.detail.addSubview(&heading);
             let copied = text.clone();
-            let copy = button(mtm, open, pw_i18n::WORKFLOWS_WINDOW_COPY, move || {
+            let copy = button(mtm, open, pw_i18n::WORKFLOWS_WINDOW_COPY(), move || {
                 let board = objc2_app_kit::NSPasteboard::generalPasteboard();
                 board.clearContents();
                 board.setString_forType(&NSString::from_str(&copied), unsafe {
@@ -519,7 +523,7 @@ fn go_on(mtm: MainThreadMarker, state: Value, side_effect: bool) {
 /// Cancel at a pause: the run stops there (nothing after it runs).
 fn stop_asking(mtm: MainThreadMarker) {
     let Some(open) = open_window() else { return };
-    *open.run.borrow_mut() = RunView::Stopped(pw_i18n::WORKFLOWS_WINDOW_CANCELLED.to_string());
+    *open.run.borrow_mut() = RunView::Stopped(pw_i18n::WORKFLOWS_WINDOW_CANCELLED().to_string());
     draw_detail(mtm, &open);
 }
 
@@ -543,7 +547,7 @@ fn outcome_view(agent: &str, outcome: Result<Value, pw_protocol::RpcError>) -> R
         Ok(v) => v,
         Err(e) => {
             return RunView::Stopped(pw_i18n::fill(
-                pw_i18n::WORKFLOWS_WINDOW_FAILED,
+                pw_i18n::WORKFLOWS_WINDOW_FAILED(),
                 &[("reason", &e.message)],
             ));
         }
@@ -577,7 +581,7 @@ fn outcome_view(agent: &str, outcome: Result<Value, pw_protocol::RpcError>) -> R
             match side {
                 Some(what) => RunView::Ask {
                     question: pw_i18n::fill(
-                        pw_i18n::WORKFLOWS_WINDOW_SIDE_EFFECT,
+                        pw_i18n::WORKFLOWS_WINDOW_SIDE_EFFECT(),
                         &[("step", &step(&out)), ("what", &what)],
                     ),
                     choices: None,
@@ -597,14 +601,14 @@ fn outcome_view(agent: &str, outcome: Result<Value, pw_protocol::RpcError>) -> R
             }
         }
         Some("diverged") => RunView::Stopped(pw_i18n::fill(
-            pw_i18n::WORKFLOWS_WINDOW_DIVERGED,
+            pw_i18n::WORKFLOWS_WINDOW_DIVERGED(),
             &[
                 ("step", &step(&out)),
                 ("reason", out["reason"].as_str().unwrap_or_default()),
             ],
         )),
         _ => RunView::Stopped(pw_i18n::fill(
-            pw_i18n::WORKFLOWS_WINDOW_UNKNOWN,
+            pw_i18n::WORKFLOWS_WINDOW_UNKNOWN(),
             &[("step", &step(&out))],
         )),
     }
@@ -624,7 +628,7 @@ fn build(mtm: MainThreadMarker) -> Open {
         )
     };
     unsafe { window.setReleasedWhenClosed(false) };
-    window.setTitle(&NSString::from_str(pw_i18n::WORKFLOWS_WINDOW_TITLE));
+    window.setTitle(&NSString::from_str(pw_i18n::WORKFLOWS_WINDOW_TITLE()));
     window.setContentMinSize(objc2_foundation::NSSize::new(640.0, 400.0));
 
     let root = PwView::new(mtm);
@@ -634,7 +638,9 @@ fn build(mtm: MainThreadMarker) -> Open {
     let search = NSSearchField::new(mtm);
 
     search.setFocusRingType(objc2_app_kit::NSFocusRingType::None);
-    search.setPlaceholderString(Some(&NSString::from_str(pw_i18n::WORKFLOWS_WINDOW_SEARCH)));
+    search.setPlaceholderString(Some(
+        &NSString::from_str(pw_i18n::WORKFLOWS_WINDOW_SEARCH()),
+    ));
     search.setSendsSearchStringImmediately(true);
     search.setFrame(ui::rect(PAD, 16.0, LIST_W - 2.0 * PAD, 26.0));
     let search_target = Target::new(mtm, move || {

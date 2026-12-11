@@ -50,10 +50,10 @@ impl Capture {
     pub fn question(self, site: &str) -> String {
         match self {
             Self::Notifications => {
-                pw_i18n::fill(pw_i18n::PERMISSION_ASK_NOTIFICATIONS, &[("site", site)])
+                pw_i18n::fill(pw_i18n::PERMISSION_ASK_NOTIFICATIONS(), &[("site", site)])
             }
             _ => pw_i18n::fill(
-                pw_i18n::PERMISSION_ASK,
+                pw_i18n::PERMISSION_ASK(),
                 &[("site", site), ("device", self.label())],
             ),
         }
@@ -62,10 +62,10 @@ impl Capture {
     /// The card's title: "Show notifications?", "Use your camera?".
     pub fn title(self) -> &'static str {
         match self {
-            Self::Camera => pw_i18n::PERMISSION_TITLE_CAMERA,
-            Self::Microphone => pw_i18n::PERMISSION_TITLE_MICROPHONE,
-            Self::Both => pw_i18n::PERMISSION_TITLE_CAMERA_AND_MICROPHONE,
-            Self::Notifications => pw_i18n::PERMISSION_TITLE_NOTIFICATIONS,
+            Self::Camera => pw_i18n::PERMISSION_TITLE_CAMERA(),
+            Self::Microphone => pw_i18n::PERMISSION_TITLE_MICROPHONE(),
+            Self::Both => pw_i18n::PERMISSION_TITLE_CAMERA_AND_MICROPHONE(),
+            Self::Notifications => pw_i18n::PERMISSION_TITLE_NOTIFICATIONS(),
         }
     }
 
@@ -81,10 +81,10 @@ impl Capture {
     /// For the question: "camera", "microphone", "camera and microphone".
     pub fn label(self) -> &'static str {
         match self {
-            Self::Camera => pw_i18n::PERMISSION_CAMERA,
-            Self::Microphone => pw_i18n::PERMISSION_MICROPHONE,
-            Self::Both => pw_i18n::PERMISSION_CAMERA_AND_MICROPHONE,
-            Self::Notifications => pw_i18n::PERMISSION_NOTIFICATIONS,
+            Self::Camera => pw_i18n::PERMISSION_CAMERA(),
+            Self::Microphone => pw_i18n::PERMISSION_MICROPHONE(),
+            Self::Both => pw_i18n::PERMISSION_CAMERA_AND_MICROPHONE(),
+            Self::Notifications => pw_i18n::PERMISSION_NOTIFICATIONS(),
         }
     }
 }
@@ -101,9 +101,9 @@ impl Device {
     /// The device's name on its own (the site panel's rows).
     pub fn title(self) -> &'static str {
         match self {
-            Self::Camera => pw_i18n::SITE_PANEL_CAMERA,
-            Self::Microphone => pw_i18n::SITE_PANEL_MICROPHONE,
-            Self::Notifications => pw_i18n::SITE_PANEL_NOTIFICATIONS,
+            Self::Camera => pw_i18n::SITE_PANEL_CAMERA(),
+            Self::Microphone => pw_i18n::SITE_PANEL_MICROPHONE(),
+            Self::Notifications => pw_i18n::SITE_PANEL_NOTIFICATIONS(),
         }
     }
 

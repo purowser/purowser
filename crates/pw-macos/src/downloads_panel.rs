@@ -219,7 +219,7 @@ fn status(r: &Row) -> String {
         State::Running => {
             let mut parts = vec![if r.total > 0 {
                 pw_i18n::fill(
-                    pw_i18n::DOWNLOADS_PANEL_PROGRESS,
+                    pw_i18n::DOWNLOADS_PANEL_PROGRESS(),
                     &[("received", &size(r.received)), ("total", &size(r.total))],
                 )
             } else {
@@ -227,13 +227,13 @@ fn status(r: &Row) -> String {
             }];
             if r.speed > 0.0 {
                 parts.push(pw_i18n::fill(
-                    pw_i18n::DOWNLOADS_PANEL_SPEED,
+                    pw_i18n::DOWNLOADS_PANEL_SPEED(),
                     &[("speed", &size(r.speed as i64))],
                 ));
                 if r.total > r.received {
                     let left = (r.total - r.received) as f64 / r.speed;
                     parts.push(pw_i18n::fill(
-                        pw_i18n::DOWNLOADS_PANEL_LEFT,
+                        pw_i18n::DOWNLOADS_PANEL_LEFT(),
                         &[("time", &duration(left))],
                     ));
                 }
@@ -241,8 +241,8 @@ fn status(r: &Row) -> String {
             parts.join(" · ")
         }
         State::Done => size(if r.total > 0 { r.total } else { r.received }),
-        State::Failed(why) => pw_i18n::fill(pw_i18n::DOWNLOADS_PANEL_FAILED, &[("reason", why)]),
-        State::Cancelled => pw_i18n::DOWNLOADS_PANEL_CANCELLED.to_string(),
+        State::Failed(why) => pw_i18n::fill(pw_i18n::DOWNLOADS_PANEL_FAILED(), &[("reason", why)]),
+        State::Cancelled => pw_i18n::DOWNLOADS_PANEL_CANCELLED().to_string(),
     }
 }
 
@@ -342,7 +342,7 @@ fn build(mtm: MainThreadMarker, rows: &[Row]) -> Built {
     let mut views = vec![];
 
     // Header: the title, and the downloads folder.
-    let title = ui::label(mtm, pw_i18n::DOWNLOADS_PANEL_TITLE, 14.0);
+    let title = ui::label(mtm, pw_i18n::DOWNLOADS_PANEL_TITLE(), 14.0);
     title.setFont(Some(&NSFont::systemFontOfSize_weight(14.0, unsafe {
         objc2_app_kit::NSFontWeightSemibold
     })));
@@ -351,7 +351,7 @@ fn build(mtm: MainThreadMarker, rows: &[Row]) -> Built {
     let folder = Target::new(mtm, || {
         NSWorkspace::sharedWorkspace().openURL(&file_url(&crate::requests::downloads_dir()));
     });
-    let open_folder = link_button(mtm, pw_i18n::DOWNLOADS_PANEL_FOLDER, &folder);
+    let open_folder = link_button(mtm, pw_i18n::DOWNLOADS_PANEL_FOLDER(), &folder);
     let w = open_folder.fittingSize().width.ceil();
     open_folder.setFrame(ui::rect(WIDTH - PAD - w, PAD - 1.0, w, 20.0));
     root.addSubview(&open_folder);
@@ -382,7 +382,7 @@ fn build(mtm: MainThreadMarker, rows: &[Row]) -> Built {
         let icon = ui::image_view(mtm, ui::symbol("arrow.down.circle", "").as_deref());
         icon.setContentTintColor(Some(&NSColor::secondaryLabelColor()));
         icon.setFrame(ui::rect(CARD_PAD, 13.0, 18.0, 18.0));
-        let empty = ui::label(mtm, pw_i18n::DOWNLOADS_PANEL_EMPTY, 12.5);
+        let empty = ui::label(mtm, pw_i18n::DOWNLOADS_PANEL_EMPTY(), 12.5);
         empty.setTextColor(Some(&NSColor::secondaryLabelColor()));
         empty.setFrame(ui::rect(
             CARD_PAD + 26.0,
@@ -443,18 +443,18 @@ fn build(mtm: MainThreadMarker, rows: &[Row]) -> Built {
         let action: Option<RowAction> = match r.state {
             State::Running => Some((
                 "xmark.circle.fill",
-                pw_i18n::DOWNLOADS_PANEL_CANCEL,
+                pw_i18n::DOWNLOADS_PANEL_CANCEL(),
                 Box::new(move || downloads::cancel(id)),
             )),
             State::Done => Some((
                 "magnifyingglass",
-                pw_i18n::DOWNLOADS_PANEL_REVEAL,
+                pw_i18n::DOWNLOADS_PANEL_REVEAL(),
                 Box::new(move || reveal(id)),
             )),
             // Failed with what it needs to go on: Resume.
             State::Failed(_) if r.resumable => Some((
                 "arrow.clockwise.circle.fill",
-                pw_i18n::DOWNLOADS_PANEL_RESUME,
+                pw_i18n::DOWNLOADS_PANEL_RESUME(),
                 Box::new(move || {
                     downloads::resume(id);
                 }),

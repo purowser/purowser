@@ -158,9 +158,9 @@ impl NewTabPage {
         }
         self.section
             .setStringValue(&NSString::from_str(if frequent {
-                pw_i18n::NEWTAB_FREQUENT
+                pw_i18n::NEWTAB_FREQUENT()
             } else {
-                pw_i18n::NEWTAB_BOOKMARKS
+                pw_i18n::NEWTAB_BOOKMARKS()
             }));
         self.section.setHidden(sites.is_empty());
         let tiles: Vec<Retained<PwView>> = sites

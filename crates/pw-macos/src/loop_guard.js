@@ -1,4 +1,4 @@
-// Settings → "Keep a page's runaway scripts from filling memory", in the page's own world, every
+// Settings → "Keep runaway scripts from filling memory", in the page's own world, every
 // frame, before the page's scripts. An observer whose callbacks keep coming back with no task in between (a
 // thousand calls that together took over a quarter of a second) gets its next call in a later task: the loop goes
 // on, but the page's thread returns to its run loop, so the engine frees what each turn left behind and the page

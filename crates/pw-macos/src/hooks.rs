@@ -1690,6 +1690,11 @@ fn state(mtm: MainThreadMarker) -> Value {
         json!({
             "seq": crate::window::last_event_seq(), "windows": windows, "seen_windows": crate::unseen::seen(mtm), "kept_beeps": crate::unseen::kept_beeps(), "holds_keyboard": crate::unseen::holds_keyboard(mtm), "muted": crate::unseen::muted(), "bookmarks": bookmarks, "dock_badge": crate::app::dock_badge(),
             "app_active": NSApplication::sharedApplication(mtm).isActive(),
+            // The interface's language, and the menu bar's titles as built in it.
+            "ui_language": pw_i18n::language(),
+            "menu_titles": NSApplication::sharedApplication(mtm).mainMenu().map(|m| {
+                m.itemArray().iter().map(|i| i.title().to_string()).collect::<Vec<_>>()
+            }),
             "activation_policy": NSApplication::sharedApplication(mtm).activationPolicy().0,
             "network_panel": crate::network_panel::state().map(|(visible, rows)| json!({"visible": visible, "rows": rows})),
             "popovers": { "site": crate::site_panel::popover_id(), "notes": crate::notes_panel::popover_id() },

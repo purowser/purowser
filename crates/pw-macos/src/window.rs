@@ -499,16 +499,17 @@ impl BrowserWindow {
                 plates.push((button.clone(), ui::hover_plate(mtm, &button, false)));
                 button
             };
-            let back = nav_button("chevron.left", pw_i18n::TOOLBAR_BACK, |w| w.go_back());
-            let forward = nav_button("chevron.right", pw_i18n::TOOLBAR_FORWARD, |w| {
+            let back = nav_button("chevron.left", pw_i18n::TOOLBAR_BACK(), |w| w.go_back());
+            let forward = nav_button("chevron.right", pw_i18n::TOOLBAR_FORWARD(), |w| {
                 w.go_forward()
             });
-            let reload = nav_button("arrow.clockwise", pw_i18n::TOOLBAR_RELOAD, |w| {
+            let reload = nav_button("arrow.clockwise", pw_i18n::TOOLBAR_RELOAD(), |w| {
                 w.reload_or_stop()
             });
-            let star = nav_button("star", pw_i18n::BOOKMARKS_ADD, |w| w.toggle_bookmark());
-            let notes_button = nav_button("note.text", pw_i18n::NOTES_BUTTON, |w| w.toggle_notes());
-            let assistant_button = nav_button("pawprint", pw_i18n::ASSISTANT_BUTTON, |w| {
+            let star = nav_button("star", pw_i18n::BOOKMARKS_ADD(), |w| w.toggle_bookmark());
+            let notes_button =
+                nav_button("note.text", pw_i18n::NOTES_BUTTON(), |w| w.toggle_notes());
+            let assistant_button = nav_button("pawprint", pw_i18n::ASSISTANT_BUTTON(), |w| {
                 w.toggle_assistant()
             });
             assistant_button.setHidden(!crate::app::assistant_enabled() || config.private);
@@ -520,19 +521,20 @@ impl BrowserWindow {
             private_badge.setBordered(false);
             private_badge.setTitle(&NSString::from_str(""));
             private_badge
-                .setImage(ui::symbol("eyeglasses", pw_i18n::PRIVATE_WINDOW_BADGE).as_deref());
+                .setImage(ui::symbol("eyeglasses", pw_i18n::PRIVATE_WINDOW_BADGE()).as_deref());
             private_badge.setImagePosition(objc2_app_kit::NSCellImagePosition::ImageOnly);
-            private_badge.setToolTip(Some(&NSString::from_str(pw_i18n::PRIVATE_WINDOW_ABOUT)));
+            private_badge.setToolTip(Some(&NSString::from_str(pw_i18n::PRIVATE_WINDOW_ABOUT())));
             private_badge.setHidden(!config.private);
-            let downloads = nav_button("arrow.down.circle", pw_i18n::DOWNLOADS_DONE, |w| {
+            let downloads = nav_button("arrow.down.circle", pw_i18n::DOWNLOADS_DONE(), |w| {
                 w.toggle_downloads()
             });
             downloads.setHidden(true);
-            let menu_button =
-                nav_button("ellipsis", pw_i18n::TOOLBAR_MENU, |w| w.show_toolbar_menu());
+            let menu_button = nav_button("ellipsis", pw_i18n::TOOLBAR_MENU(), |w| {
+                w.show_toolbar_menu()
+            });
             // The dots stand upright.
             if let Some(dots) =
-                ui::upright(ui::symbol("ellipsis", pw_i18n::TOOLBAR_MENU).as_deref())
+                ui::upright(ui::symbol("ellipsis", pw_i18n::TOOLBAR_MENU()).as_deref())
             {
                 menu_button.setImage(Some(&dots));
             }
@@ -1318,9 +1320,9 @@ impl BrowserWindow {
             .as_ref()
             .is_some_and(|(u, _)| list.iter().any(|b| &b.url == u));
         let (symbol, label) = if marked {
-            ("star.fill", pw_i18n::BOOKMARKS_REMOVE)
+            ("star.fill", pw_i18n::BOOKMARKS_REMOVE())
         } else {
-            ("star", pw_i18n::BOOKMARKS_ADD)
+            ("star", pw_i18n::BOOKMARKS_ADD())
         };
         ui::set_button_symbol(&self.star, symbol, label);
         self.refresh_download_badge();
@@ -1504,9 +1506,9 @@ impl BrowserWindow {
             .setStringValue(&NSString::from_str(&d.default_text));
         self.dialog.cancel.setHidden(d.kind == DialogKind::Alert);
         let (ok, cancel) = if d.kind == DialogKind::Permission {
-            (pw_i18n::PERMISSION_ALLOW, pw_i18n::PERMISSION_DENY)
+            (pw_i18n::PERMISSION_ALLOW(), pw_i18n::PERMISSION_DENY())
         } else {
-            (pw_i18n::DIALOG_OK, pw_i18n::DIALOG_CANCEL)
+            (pw_i18n::DIALOG_OK(), pw_i18n::DIALOG_CANCEL())
         };
         // A site's permission question is a card: its symbol, a title, the question, and where to change it later.
         let capture = d.permission.as_ref().map(|(_, c)| *c);
@@ -1626,13 +1628,13 @@ impl BrowserWindow {
             return;
         }
         let alert = objc2_app_kit::NSAlert::new(self.mtm);
-        alert.setMessageText(&NSString::from_str(pw_i18n::EXTERNAL_TITLE));
+        alert.setMessageText(&NSString::from_str(pw_i18n::EXTERNAL_TITLE()));
         alert.setInformativeText(&NSString::from_str(&pw_i18n::fill(
-            pw_i18n::EXTERNAL_MESSAGE,
+            pw_i18n::EXTERNAL_MESSAGE(),
             &[("url", &url)],
         )));
-        alert.addButtonWithTitle(&NSString::from_str(pw_i18n::EXTERNAL_OPEN));
-        alert.addButtonWithTitle(&NSString::from_str(pw_i18n::DIALOG_CANCEL));
+        alert.addButtonWithTitle(&NSString::from_str(pw_i18n::EXTERNAL_OPEN()));
+        alert.addButtonWithTitle(&NSString::from_str(pw_i18n::DIALOG_CANCEL()));
         let block = RcBlock::new(move |response: objc2_app_kit::NSModalResponse| {
             if response == objc2_app_kit::NSAlertFirstButtonReturn {
                 open_external(&url);
@@ -2272,7 +2274,7 @@ impl BrowserWindow {
                 self.hang_bar
                     .label
                     .setStringValue(&NSString::from_str(&pw_i18n::fill(
-                        pw_i18n::PAGE_HANG,
+                        pw_i18n::PAGE_HANG(),
                         &[("title", &title)],
                     )));
                 true
@@ -3324,7 +3326,7 @@ impl BrowserWindow {
                 entry.memory_warned = true;
                 let title = titles.get(id).cloned().unwrap_or_default();
                 warning = Some(pw_i18n::fill(
-                    pw_i18n::MEMORY_WARN_TAB,
+                    pw_i18n::MEMORY_WARN_TAB(),
                     &[
                         ("title", &title),
                         ("used", &crate::memory::format_size(footprint)),
@@ -3584,9 +3586,9 @@ impl BrowserWindow {
             .setEnabled(page.as_ref().is_some_and(|p| p.can_go_forward()));
         let loading = entry.is_some_and(|e| e.loading);
         let (symbol, label) = if loading {
-            ("xmark", pw_i18n::TOOLBAR_STOP)
+            ("xmark", pw_i18n::TOOLBAR_STOP())
         } else {
-            ("arrow.clockwise", pw_i18n::TOOLBAR_RELOAD)
+            ("arrow.clockwise", pw_i18n::TOOLBAR_RELOAD())
         };
         ui::set_button_symbol(&self.reload, symbol, label);
         self.reload.setEnabled(page.is_some());
@@ -3603,7 +3605,7 @@ impl BrowserWindow {
             ui::set_button_symbol_colored(
                 &self.notes_button,
                 "note.text",
-                pw_i18n::NOTES_BUTTON,
+                pw_i18n::NOTES_BUTTON(),
                 has_note.then_some(&[&*accent][..]),
             );
         }
@@ -3624,13 +3626,13 @@ impl BrowserWindow {
         // A short form of it: the Dock's and the Window menu's entries are as wide as the window's title.
         let title = pw_core::page_text::window_title(&title);
         let title = if title.is_empty() {
-            pw_i18n::APP_NAME.to_string()
+            pw_i18n::APP_NAME().to_string()
         } else {
             title
         };
         // A private window says so where its title shows (the Window menu, the Dock, Mission Control).
         let title = if self.config.private {
-            pw_i18n::fill(pw_i18n::PRIVATE_WINDOW_TITLE, &[("title", &title)])
+            pw_i18n::fill(pw_i18n::PRIVATE_WINDOW_TITLE(), &[("title", &title)])
         } else {
             title
         };
@@ -3648,28 +3650,28 @@ impl BrowserWindow {
             // A private window's new tab says what it keeps and what it doesn't.
             Overlay::NewTab if self.config.private => (
                 true,
-                pw_i18n::PRIVATE_WINDOW_NEW_TAB_TITLE.to_string(),
-                pw_i18n::PRIVATE_WINDOW_NEW_TAB_MESSAGE.to_string(),
+                pw_i18n::PRIVATE_WINDOW_NEW_TAB_TITLE().to_string(),
+                pw_i18n::PRIVATE_WINDOW_NEW_TAB_MESSAGE().to_string(),
                 None,
             ),
             Overlay::NewTab => (true, greeting().to_string(), String::new(), None),
             Overlay::Error { message } => (
                 true,
-                pw_i18n::PAGE_ERROR_TITLE.to_string(),
+                pw_i18n::PAGE_ERROR_TITLE().to_string(),
                 message,
-                Some(pw_i18n::PAGE_ERROR_RETRY),
+                Some(pw_i18n::PAGE_ERROR_RETRY()),
             ),
             Overlay::Crashed => (
                 true,
-                pw_i18n::PAGE_CRASHED_TITLE.to_string(),
-                pw_i18n::PAGE_CRASHED_MESSAGE.to_string(),
-                Some(pw_i18n::PAGE_CRASHED_RELOAD),
+                pw_i18n::PAGE_CRASHED_TITLE().to_string(),
+                pw_i18n::PAGE_CRASHED_MESSAGE().to_string(),
+                Some(pw_i18n::PAGE_CRASHED_RELOAD()),
             ),
             Overlay::MemoryLimit => (
                 true,
-                pw_i18n::PAGE_MEMORY_TITLE.to_string(),
-                pw_i18n::PAGE_MEMORY_MESSAGE.to_string(),
-                Some(pw_i18n::PAGE_CRASHED_RELOAD),
+                pw_i18n::PAGE_MEMORY_TITLE().to_string(),
+                pw_i18n::PAGE_MEMORY_MESSAGE().to_string(),
+                Some(pw_i18n::PAGE_CRASHED_RELOAD()),
             ),
         };
         self.overlay_view.setHidden(!visible);
@@ -3728,7 +3730,7 @@ impl BrowserWindow {
         Some(crate::tab_card::CardInfo {
             title: if title.is_empty() {
                 pw_core::page_text::untitled_label(&url)
-                    .unwrap_or_else(|| pw_i18n::TAB_NEW_TAB.to_string())
+                    .unwrap_or_else(|| pw_i18n::TAB_NEW_TAB().to_string())
             } else {
                 title
             },
@@ -3914,7 +3916,7 @@ impl BrowserWindow {
             request_shown = true;
             let text = req.text.clone().unwrap_or_else(|| {
                 pw_i18n::fill(
-                    pw_i18n::AGENT_REQUEST_SECRET,
+                    pw_i18n::AGENT_REQUEST_SECRET(),
                     &[
                         ("agent", &req.agent),
                         ("field", &req.field),
@@ -3924,10 +3926,10 @@ impl BrowserWindow {
             });
             bar.label.setStringValue(&NSString::from_str(&text));
             bar.button
-                .setTitle(&NSString::from_str(pw_i18n::AGENT_REQUEST_FILL));
+                .setTitle(&NSString::from_str(pw_i18n::AGENT_REQUEST_FILL()));
             bar.button.setEnabled(true);
             bar.secondary
-                .setTitle(&NSString::from_str(pw_i18n::AGENT_REQUEST_DENY));
+                .setTitle(&NSString::from_str(pw_i18n::AGENT_REQUEST_DENY()));
             bar.secondary.setHidden(false);
             bar.view.setHidden(false);
         } else if let Some(req) = self.fork_requests.front() {
@@ -3950,76 +3952,76 @@ impl BrowserWindow {
                 .is_some_and(|e| e.page.is_some());
             let (text, button) = match &req.kind {
                 RequestKind::Copy => (
-                    pw_i18n::fill(pw_i18n::AGENT_REQUEST_FORK, &[("agent", &req.agent)]),
-                    pw_i18n::AGENT_REQUEST_SHARE,
+                    pw_i18n::fill(pw_i18n::AGENT_REQUEST_FORK(), &[("agent", &req.agent)]),
+                    pw_i18n::AGENT_REQUEST_SHARE(),
                 ),
                 RequestKind::Access(d) => (
                     pw_i18n::fill(
-                        pw_i18n::AGENT_REQUEST_ACCESS,
+                        pw_i18n::AGENT_REQUEST_ACCESS(),
                         &[
                             ("agent", &req.agent),
                             ("minutes", &(d.as_secs() / 60).to_string()),
                         ],
                     ),
-                    pw_i18n::AGENT_REQUEST_ALLOW,
+                    pw_i18n::AGENT_REQUEST_ALLOW(),
                 ),
                 RequestKind::Decrypt => (
-                    pw_i18n::fill(pw_i18n::AGENT_REQUEST_DECRYPT, &[("agent", &req.agent)]),
-                    pw_i18n::AGENT_REQUEST_ALLOW,
+                    pw_i18n::fill(pw_i18n::AGENT_REQUEST_DECRYPT(), &[("agent", &req.agent)]),
+                    pw_i18n::AGENT_REQUEST_ALLOW(),
                 ),
                 RequestKind::Contents => (
-                    pw_i18n::fill(pw_i18n::AGENT_REQUEST_CONTENTS, &[("agent", &req.agent)]),
-                    pw_i18n::AGENT_REQUEST_ALLOW,
+                    pw_i18n::fill(pw_i18n::AGENT_REQUEST_CONTENTS(), &[("agent", &req.agent)]),
+                    pw_i18n::AGENT_REQUEST_ALLOW(),
                 ),
                 RequestKind::SignIn(site) => (
                     pw_i18n::fill(
-                        pw_i18n::AGENT_REQUEST_SIGN_IN,
+                        pw_i18n::AGENT_REQUEST_SIGN_IN(),
                         &[("agent", &req.agent), ("site", site)],
                     ),
-                    pw_i18n::AGENT_REQUEST_ALLOW,
+                    pw_i18n::AGENT_REQUEST_ALLOW(),
                 ),
                 RequestKind::SaveSignIn(site) => (
                     pw_i18n::fill(
-                        pw_i18n::AGENT_REQUEST_SAVE_SIGN_IN,
+                        pw_i18n::AGENT_REQUEST_SAVE_SIGN_IN(),
                         &[("agent", &req.agent), ("site", site)],
                     ),
-                    pw_i18n::AGENT_REQUEST_ALLOW,
+                    pw_i18n::AGENT_REQUEST_ALLOW(),
                 ),
                 RequestKind::SaveSharedSignIn(site) => (
                     pw_i18n::fill(
-                        pw_i18n::AGENT_REQUEST_SAVE_SHARED_SIGN_IN,
+                        pw_i18n::AGENT_REQUEST_SAVE_SHARED_SIGN_IN(),
                         &[("agent", &req.agent), ("site", site)],
                     ),
-                    pw_i18n::AGENT_REQUEST_ALLOW,
+                    pw_i18n::AGENT_REQUEST_ALLOW(),
                 ),
                 RequestKind::RemoveSignIn(site) => (
                     pw_i18n::fill(
-                        pw_i18n::AGENT_REQUEST_REMOVE_SIGN_IN,
+                        pw_i18n::AGENT_REQUEST_REMOVE_SIGN_IN(),
                         &[("agent", &req.agent), ("site", site)],
                     ),
-                    pw_i18n::AGENT_REQUEST_ALLOW,
+                    pw_i18n::AGENT_REQUEST_ALLOW(),
                 ),
                 RequestKind::RemoveSharedSignIn(site) => (
                     pw_i18n::fill(
-                        pw_i18n::AGENT_REQUEST_REMOVE_SHARED_SIGN_IN,
+                        pw_i18n::AGENT_REQUEST_REMOVE_SHARED_SIGN_IN(),
                         &[("agent", &req.agent), ("site", site)],
                     ),
-                    pw_i18n::AGENT_REQUEST_ALLOW,
+                    pw_i18n::AGENT_REQUEST_ALLOW(),
                 ),
                 RequestKind::ExportData => (
-                    pw_i18n::fill(pw_i18n::AGENT_REQUEST_EXPORT, &[("agent", &req.agent)]),
-                    pw_i18n::AGENT_REQUEST_ALLOW,
+                    pw_i18n::fill(pw_i18n::AGENT_REQUEST_EXPORT(), &[("agent", &req.agent)]),
+                    pw_i18n::AGENT_REQUEST_ALLOW(),
                 ),
                 RequestKind::ImportData => (
-                    pw_i18n::fill(pw_i18n::AGENT_REQUEST_IMPORT, &[("agent", &req.agent)]),
-                    pw_i18n::AGENT_REQUEST_ALLOW,
+                    pw_i18n::fill(pw_i18n::AGENT_REQUEST_IMPORT(), &[("agent", &req.agent)]),
+                    pw_i18n::AGENT_REQUEST_ALLOW(),
                 ),
             };
             bar.label.setStringValue(&NSString::from_str(&text));
             bar.button.setTitle(&NSString::from_str(button));
             bar.button.setEnabled(shareable);
             bar.secondary
-                .setTitle(&NSString::from_str(pw_i18n::AGENT_REQUEST_DENY));
+                .setTitle(&NSString::from_str(pw_i18n::AGENT_REQUEST_DENY()));
             bar.secondary.setHidden(false);
             bar.view.setHidden(false);
         } else if let Some(req) = self.help_for_bar() {
@@ -4034,18 +4036,18 @@ impl BrowserWindow {
             ];
             let (text, button) = if taken {
                 (
-                    pw_i18n::fill(pw_i18n::AGENT_REQUEST_HELP_TAKEN, &words),
-                    pw_i18n::AGENT_BAR_GIVE_BACK,
+                    pw_i18n::fill(pw_i18n::AGENT_REQUEST_HELP_TAKEN(), &words),
+                    pw_i18n::AGENT_BAR_GIVE_BACK(),
                 )
             } else if here {
                 (
-                    pw_i18n::fill(pw_i18n::AGENT_REQUEST_HELP_HERE, &words),
-                    pw_i18n::AGENT_BAR_TAKE_OVER,
+                    pw_i18n::fill(pw_i18n::AGENT_REQUEST_HELP_HERE(), &words),
+                    pw_i18n::AGENT_BAR_TAKE_OVER(),
                 )
             } else {
                 (
-                    pw_i18n::fill(pw_i18n::AGENT_REQUEST_HELP, &words),
-                    pw_i18n::AGENT_REQUEST_GO_TO_TAB,
+                    pw_i18n::fill(pw_i18n::AGENT_REQUEST_HELP(), &words),
+                    pw_i18n::AGENT_REQUEST_GO_TO_TAB(),
                 )
             };
             let more = self.open_help().count() - 1;
@@ -4053,7 +4055,7 @@ impl BrowserWindow {
                 let count = more.to_string();
                 format!(
                     "{text} · {}",
-                    pw_i18n::fill(pw_i18n::AGENT_REQUEST_HELP_MORE, &[("count", &count)])
+                    pw_i18n::fill(pw_i18n::AGENT_REQUEST_HELP_MORE(), &[("count", &count)])
                 )
             } else {
                 text
@@ -4062,7 +4064,7 @@ impl BrowserWindow {
             bar.button.setTitle(&NSString::from_str(button));
             bar.button.setEnabled(true);
             bar.secondary
-                .setTitle(&NSString::from_str(pw_i18n::AGENT_REQUEST_DECLINE));
+                .setTitle(&NSString::from_str(pw_i18n::AGENT_REQUEST_DECLINE()));
             bar.secondary.setHidden(taken);
             bar.view.setHidden(false);
         } else {
@@ -4072,7 +4074,7 @@ impl BrowserWindow {
             });
             bar.secondary.setHidden(agent.is_none());
             bar.secondary
-                .setTitle(&NSString::from_str(pw_i18n::AGENT_BAR_STOP));
+                .setTitle(&NSString::from_str(pw_i18n::AGENT_BAR_STOP()));
             bar.button.setEnabled(true);
             let granted = active.and_then(|id| Some((id, self.access_holder(id)?)));
             match agent {
@@ -4085,7 +4087,7 @@ impl BrowserWindow {
                             .div_ceil(60)
                     });
                     let text = pw_i18n::fill(
-                        pw_i18n::AGENT_BAR_GRANTED,
+                        pw_i18n::AGENT_BAR_GRANTED(),
                         &[
                             ("agent", &holder),
                             ("minutes", &left.unwrap_or(0).to_string()),
@@ -4093,7 +4095,7 @@ impl BrowserWindow {
                     );
                     bar.label.setStringValue(&NSString::from_str(&text));
                     bar.button
-                        .setTitle(&NSString::from_str(pw_i18n::AGENT_BAR_REVOKE));
+                        .setTitle(&NSString::from_str(pw_i18n::AGENT_BAR_REVOKE()));
                     bar.secondary.setHidden(true);
                     bar.view.setHidden(false);
                 }
@@ -4103,18 +4105,20 @@ impl BrowserWindow {
                         .and_then(|id| self.tabs.get(&id))
                         .is_some_and(|e| e.taken_over);
                     let (text, button) = if taken {
-                        (pw_i18n::AGENT_BAR_PAUSED, pw_i18n::AGENT_BAR_GIVE_BACK)
+                        (pw_i18n::AGENT_BAR_PAUSED(), pw_i18n::AGENT_BAR_GIVE_BACK())
                     } else {
-                        (pw_i18n::AGENT_BAR_WORKING, pw_i18n::AGENT_BAR_TAKE_OVER)
+                        (pw_i18n::AGENT_BAR_WORKING(), pw_i18n::AGENT_BAR_TAKE_OVER())
                     };
                     let last = active
                         .and_then(|id| self.tabs.get(&id))
                         .and_then(|e| e.last_action.clone());
                     let hint = !taken && self.hint_until.is_some_and(|t| t > Instant::now());
                     let text = match last {
-                        _ if hint => pw_i18n::fill(pw_i18n::AGENT_BAR_LOCKED, &[("agent", &agent)]),
+                        _ if hint => {
+                            pw_i18n::fill(pw_i18n::AGENT_BAR_LOCKED(), &[("agent", &agent)])
+                        }
                         Some(action) if !taken => pw_i18n::fill(
-                            pw_i18n::AGENT_BAR_WORKING_LAST,
+                            pw_i18n::AGENT_BAR_WORKING_LAST(),
                             &[("agent", &agent), ("action", &action)],
                         ),
                         _ => pw_i18n::fill(text, &[("agent", &agent)]),
@@ -4330,7 +4334,7 @@ impl BrowserWindow {
     /// panel's page; kept sealed by the browser.
     fn ask_assistant_key(&mut self, provider: String) {
         let name = match provider.as_str() {
-            "openrouter" => pw_i18n::ASSISTANT_PROVIDER_OPENROUTER,
+            "openrouter" => pw_i18n::ASSISTANT_PROVIDER_OPENROUTER(),
             _ => return,
         };
         let (tx, rx) = std::sync::mpsc::channel::<Option<String>>();
@@ -4339,7 +4343,7 @@ impl BrowserWindow {
             agent: "Paw".into(),
             field: name.into(),
             site: String::new(),
-            text: Some(pw_i18n::ASSISTANT_KEY_REQUEST.replace("{provider}", name)),
+            text: Some(pw_i18n::ASSISTANT_KEY_REQUEST().replace("{provider}", name)),
             reply: tx,
         });
         self.refresh_all();
@@ -4559,7 +4563,7 @@ impl BrowserWindow {
                 .replace('>', "&gt;")
                 .replace('"', "&quot;")
         };
-        let title = pw_i18n::fill(pw_i18n::SOURCE_TITLE, &[("url", url)]);
+        let title = pw_i18n::fill(pw_i18n::SOURCE_TITLE(), &[("url", url)]);
         let html = format!(
             "<!doctype html><meta charset=utf-8><meta name=color-scheme content='light dark'><title>{}</title>\
              <style>body{{margin:0}}pre{{margin:0;padding:12px 16px;font:12px/1.45 ui-monospace,Menlo,monospace;\
@@ -5431,9 +5435,9 @@ impl BrowserWindow {
         bar.sleep.setHidden(notice);
         bar.always.setHidden(notice);
         bar.later.setTitle(&NSString::from_str(if notice {
-            pw_i18n::MEMORY_NOTICE_OK
+            pw_i18n::MEMORY_NOTICE_OK()
         } else {
-            pw_i18n::MEMORY_OFFER_LATER
+            pw_i18n::MEMORY_OFFER_LATER()
         }));
         bar.view.setHidden(false);
         self.layout();
@@ -5597,7 +5601,7 @@ impl BrowserWindow {
                 Ok(p) => p,
                 Err(f) => {
                     let text = pw_i18n::fill(
-                        pw_i18n::PASSWORDS_FILL_FAILED,
+                        pw_i18n::PASSWORDS_FILL_FAILED(),
                         &[("site", &notice_site), ("reason", f.failure.reason())],
                     );
                     with(&weak, move |w| {
@@ -5625,7 +5629,7 @@ impl BrowserWindow {
         let shown = match (&self.password_offer, notice) {
             (Some(o), _) if Some(o.tab) == active && o.failed.is_some() => {
                 let text = pw_i18n::fill(
-                    pw_i18n::PASSWORDS_SAVE_FAILED,
+                    pw_i18n::PASSWORDS_SAVE_FAILED(),
                     &[
                         ("site", &o.site),
                         ("reason", o.failed.map(|f| f.reason()).unwrap_or_default()),
@@ -5634,38 +5638,38 @@ impl BrowserWindow {
                 bar.label.setStringValue(&NSString::from_str(&text));
                 bar.label.setToolTip(Some(&NSString::from_str(&text)));
                 bar.save
-                    .setTitle(&NSString::from_str(pw_i18n::PASSWORDS_TRY_AGAIN));
+                    .setTitle(&NSString::from_str(pw_i18n::PASSWORDS_TRY_AGAIN()));
                 bar.save.setHidden(false);
                 bar.never.setHidden(true);
                 bar.later
-                    .setTitle(&NSString::from_str(pw_i18n::PASSWORDS_LATER));
+                    .setTitle(&NSString::from_str(pw_i18n::PASSWORDS_LATER()));
                 true
             }
             (Some(o), _) if Some(o.tab) == active => {
                 let text = match (o.update, o.username.is_empty()) {
                     (true, _) => pw_i18n::fill(
-                        pw_i18n::PASSWORDS_OFFER_UPDATE,
+                        pw_i18n::PASSWORDS_OFFER_UPDATE(),
                         &[("username", &o.username), ("site", &o.site)],
                     ),
                     (false, true) => {
-                        pw_i18n::fill(pw_i18n::PASSWORDS_OFFER_SAVE_SITE, &[("site", &o.site)])
+                        pw_i18n::fill(pw_i18n::PASSWORDS_OFFER_SAVE_SITE(), &[("site", &o.site)])
                     }
                     (false, false) => pw_i18n::fill(
-                        pw_i18n::PASSWORDS_OFFER_SAVE,
+                        pw_i18n::PASSWORDS_OFFER_SAVE(),
                         &[("username", &o.username), ("site", &o.site)],
                     ),
                 };
                 bar.label.setStringValue(&NSString::from_str(&text));
                 bar.label.setToolTip(None);
                 bar.save.setTitle(&NSString::from_str(if o.update {
-                    pw_i18n::PASSWORDS_UPDATE
+                    pw_i18n::PASSWORDS_UPDATE()
                 } else {
-                    pw_i18n::PASSWORDS_SAVE
+                    pw_i18n::PASSWORDS_SAVE()
                 }));
                 bar.save.setHidden(false);
                 bar.never.setHidden(o.update);
                 bar.later
-                    .setTitle(&NSString::from_str(pw_i18n::PASSWORDS_LATER));
+                    .setTitle(&NSString::from_str(pw_i18n::PASSWORDS_LATER()));
                 true
             }
             (_, Some((_, text))) => {
@@ -5674,7 +5678,7 @@ impl BrowserWindow {
                 bar.save.setHidden(true);
                 bar.never.setHidden(true);
                 bar.later
-                    .setTitle(&NSString::from_str(pw_i18n::PASSWORDS_OK));
+                    .setTitle(&NSString::from_str(pw_i18n::PASSWORDS_OK()));
                 true
             }
             _ => false,
@@ -7541,9 +7545,9 @@ fn greeting() -> &'static str {
         if t < 0 { 12 } else { t }
     };
     match hour {
-        5..=11 => pw_i18n::NEWTAB_MORNING,
-        12..=17 => pw_i18n::NEWTAB_AFTERNOON,
-        _ => pw_i18n::NEWTAB_EVENING,
+        5..=11 => pw_i18n::NEWTAB_MORNING(),
+        12..=17 => pw_i18n::NEWTAB_AFTERNOON(),
+        _ => pw_i18n::NEWTAB_EVENING(),
     }
 }
 
@@ -7733,7 +7737,7 @@ fn build_dialog(
     let cancel_t = Target::new(mtm, on_cancel);
     let ok = unsafe {
         NSButton::buttonWithTitle_target_action(
-            &NSString::from_str(pw_i18n::DIALOG_OK),
+            &NSString::from_str(pw_i18n::DIALOG_OK()),
             Some(&ok_t),
             Some(Target::selector()),
             mtm,
@@ -7742,7 +7746,7 @@ fn build_dialog(
     ok.setKeyEquivalent(&NSString::from_str("\r"));
     let cancel = unsafe {
         NSButton::buttonWithTitle_target_action(
-            &NSString::from_str(pw_i18n::DIALOG_CANCEL),
+            &NSString::from_str(pw_i18n::DIALOG_CANCEL()),
             Some(&cancel_t),
             Some(Target::selector()),
             mtm,
@@ -7764,7 +7768,7 @@ fn build_dialog(
     title.setFont(Some(&NSFont::systemFontOfSize_weight(14.0, unsafe {
         objc2_app_kit::NSFontWeightSemibold
     })));
-    let note = ui::label(mtm, pw_i18n::PERMISSION_NOTE, 11.0);
+    let note = ui::label(mtm, pw_i18n::PERMISSION_NOTE(), 11.0);
     note.setTextColor(Some(&NSColor::secondaryLabelColor()));
     note.setLineBreakMode(objc2_app_kit::NSLineBreakMode::ByTruncatingTail);
     for v in [
@@ -7884,9 +7888,9 @@ fn build_memory_bar(mtm: MainThreadMarker) -> MemoryBar {
         view.addSubview(&b);
         (b, target)
     };
-    let (sleep, t1) = make(pw_i18n::MEMORY_OFFER_SLEEP, Answer::Sleep);
-    let (always, t2) = make(pw_i18n::MEMORY_OFFER_ALWAYS, Answer::Always);
-    let (later, t3) = make(pw_i18n::MEMORY_OFFER_LATER, Answer::Later);
+    let (sleep, t1) = make(pw_i18n::MEMORY_OFFER_SLEEP(), Answer::Sleep);
+    let (always, t2) = make(pw_i18n::MEMORY_OFFER_ALWAYS(), Answer::Always);
+    let (later, t3) = make(pw_i18n::MEMORY_OFFER_LATER(), Answer::Later);
     view.addSubview(&label);
     let (l, buttons) = (
         label.clone(),
@@ -7971,8 +7975,8 @@ fn build_hang_bar(mtm: MainThreadMarker, on_answer: impl Fn(bool) + 'static) -> 
         view.addSubview(&b);
         (b, target)
     };
-    let (wait, t1) = make(pw_i18n::PAGE_HANG_WAIT, false);
-    let (restart, t2) = make(pw_i18n::PAGE_HANG_RESTART, true);
+    let (wait, t1) = make(pw_i18n::PAGE_HANG_WAIT(), false);
+    let (restart, t2) = make(pw_i18n::PAGE_HANG_RESTART(), true);
     view.addSubview(&label);
     let (l, buttons) = (label.clone(), [wait.clone(), restart.clone()]);
     view.on_layout(move |v| {
@@ -8079,9 +8083,9 @@ fn build_password_bar(
         view.addSubview(&b);
         (b, target)
     };
-    let (save, t1) = make(pw_i18n::PASSWORDS_SAVE, PasswordAnswer::Save);
-    let (never, t2) = make(pw_i18n::PASSWORDS_NEVER, PasswordAnswer::Never);
-    let (later, t3) = make(pw_i18n::PASSWORDS_LATER, PasswordAnswer::Later);
+    let (save, t1) = make(pw_i18n::PASSWORDS_SAVE(), PasswordAnswer::Save);
+    let (never, t2) = make(pw_i18n::PASSWORDS_NEVER(), PasswordAnswer::Never);
+    let (later, t3) = make(pw_i18n::PASSWORDS_LATER(), PasswordAnswer::Later);
     view.addSubview(&label);
     let (l, buttons) = (label.clone(), [save.clone(), never.clone(), later.clone()]);
     view.on_layout(move |v| {
@@ -8126,14 +8130,18 @@ fn show_fill_menu(me: &Weak<RefCell<BrowserWindow>>, tab: TabId, at: (f64, f64))
     let menu = objc2_app_kit::NSMenu::new(mtm);
     if offer.suggest {
         let weak = me.clone();
-        menu.addItem(&ui::menu_item(mtm, pw_i18n::PASSWORDS_SUGGEST, move || {
-            let weak = weak.clone();
-            defer(move || {
-                with(&weak, move |w| {
-                    w.fill_strong_password(tab);
-                })
-            });
-        }));
+        menu.addItem(&ui::menu_item(
+            mtm,
+            pw_i18n::PASSWORDS_SUGGEST(),
+            move || {
+                let weak = weak.clone();
+                defer(move || {
+                    with(&weak, move |w| {
+                        w.fill_strong_password(tab);
+                    })
+                });
+            },
+        ));
         if !offer.users.is_empty() {
             menu.addItem(&objc2_app_kit::NSMenuItem::separatorItem(mtm));
         }
@@ -8157,7 +8165,7 @@ fn show_fill_menu(me: &Weak<RefCell<BrowserWindow>>, tab: TabId, at: (f64, f64))
     menu.addItem(&objc2_app_kit::NSMenuItem::separatorItem(mtm));
     menu.addItem(&ui::menu_item(
         mtm,
-        pw_i18n::MENU_APP_PASSWORDS,
+        pw_i18n::MENU_APP_PASSWORDS(),
         move || {
             defer(move || crate::passwords_window::show(mtm));
         },

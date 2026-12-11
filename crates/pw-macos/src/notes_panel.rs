@@ -327,11 +327,11 @@ impl NotesPanel {
         let semibold = unsafe { objc2_app_kit::NSFontWeightSemibold };
         let header = ui::label(mtm, site, 14.0);
         header.setFont(Some(&NSFont::systemFontOfSize_weight(14.0, semibold)));
-        let privacy = ui::label(mtm, pw_i18n::NOTES_PRIVATE, 11.0);
+        let privacy = ui::label(mtm, pw_i18n::NOTES_PRIVATE(), 11.0);
         privacy.setTextColor(Some(&NSColor::secondaryLabelColor()));
         let lock = ui::image_view(
             mtm,
-            ui::symbol("lock.fill", pw_i18n::NOTES_PRIVATE).as_deref(),
+            ui::symbol("lock.fill", pw_i18n::NOTES_PRIVATE()).as_deref(),
         );
         lock.setContentTintColor(Some(&NSColor::tertiaryLabelColor()));
 
@@ -343,7 +343,7 @@ impl NotesPanel {
         list_scroll.setAutohidesScrollers(true);
         list_scroll.setDrawsBackground(false);
         list_card.addSubview(&list_scroll);
-        let empty = ui::label(mtm, pw_i18n::NOTES_EMPTY, 12.0);
+        let empty = ui::label(mtm, pw_i18n::NOTES_EMPTY(), 12.0);
         empty.setTextColor(Some(&NSColor::secondaryLabelColor()));
         empty.setAlignment(objc2_app_kit::NSTextAlignment::Center);
         list_card.addSubview(&empty);
@@ -351,12 +351,12 @@ impl NotesPanel {
         let editor_card = card(mtm);
         let title = bare_field(
             mtm,
-            pw_i18n::NOTES_TITLE_PLACEHOLDER,
+            pw_i18n::NOTES_TITLE_PLACEHOLDER(),
             &NSFont::systemFontOfSize_weight(14.0, semibold),
         );
         let tags = bare_field(
             mtm,
-            pw_i18n::NOTES_TAGS_PLACEHOLDER,
+            pw_i18n::NOTES_TAGS_PLACEHOLDER(),
             &NSFont::systemFontOfSize(12.0),
         );
         tags.setTextColor(Some(&NSColor::secondaryLabelColor()));
@@ -410,7 +410,7 @@ impl NotesPanel {
 
         let (new_button, new_target) = {
             let weak = Rc::downgrade(&parts);
-            ui::icon_button(mtm, "square.and.pencil", pw_i18n::NOTES_NEW, move || {
+            ui::icon_button(mtm, "square.and.pencil", pw_i18n::NOTES_NEW(), move || {
                 if let Some(p) = weak.upgrade() {
                     p.new_note();
                 }
@@ -418,7 +418,7 @@ impl NotesPanel {
         };
         let (delete_button, delete_target) = {
             let weak = Rc::downgrade(&parts);
-            ui::icon_button(mtm, "trash", pw_i18n::NOTES_DELETE, move || {
+            ui::icon_button(mtm, "trash", pw_i18n::NOTES_DELETE(), move || {
                 if let Some(p) = weak.upgrade() {
                     p.delete();
                 }

@@ -102,18 +102,18 @@ pub fn clear(mtm: MainThreadMarker, what: What, range: Range, done: impl FnOnce(
 /// Asks what to clear (a sheet on `window`), then clears it.
 pub fn ask(mtm: MainThreadMarker, window: &NSWindow) {
     let alert = NSAlert::new(mtm);
-    alert.setMessageText(&NSString::from_str(pw_i18n::CLEAR_DATA_TITLE));
-    alert.setInformativeText(&NSString::from_str(pw_i18n::CLEAR_DATA_MESSAGE));
-    alert.addButtonWithTitle(&NSString::from_str(pw_i18n::CLEAR_DATA_CONFIRM));
-    alert.addButtonWithTitle(&NSString::from_str(pw_i18n::DIALOG_CANCEL));
+    alert.setMessageText(&NSString::from_str(pw_i18n::CLEAR_DATA_TITLE()));
+    alert.setInformativeText(&NSString::from_str(pw_i18n::CLEAR_DATA_MESSAGE()));
+    alert.addButtonWithTitle(&NSString::from_str(pw_i18n::CLEAR_DATA_CONFIRM()));
+    alert.addButtonWithTitle(&NSString::from_str(pw_i18n::DIALOG_CANCEL()));
 
     let view = NSView::new(mtm);
     view.setFrame(crate::ui::rect(0.0, 0.0, 300.0, 108.0));
     let range = NSPopUpButton::new(mtm);
     for title in [
-        pw_i18n::CLEAR_DATA_HOUR,
-        pw_i18n::CLEAR_DATA_TODAY,
-        pw_i18n::CLEAR_DATA_ALL,
+        pw_i18n::CLEAR_DATA_HOUR(),
+        pw_i18n::CLEAR_DATA_TODAY(),
+        pw_i18n::CLEAR_DATA_ALL(),
     ] {
         range.addItemWithTitle(&NSString::from_str(title));
     }
@@ -129,9 +129,9 @@ pub fn ask(mtm: MainThreadMarker, window: &NSWindow) {
         b
     };
     // NSView isn't flipped: y grows upwards.
-    let history = checkbox(pw_i18n::CLEAR_DATA_HISTORY, 54.0, true);
-    let site_data = checkbox(pw_i18n::CLEAR_DATA_SITE_DATA, 30.0, false);
-    let cache = checkbox(pw_i18n::CLEAR_DATA_CACHE, 6.0, true);
+    let history = checkbox(pw_i18n::CLEAR_DATA_HISTORY(), 54.0, true);
+    let site_data = checkbox(pw_i18n::CLEAR_DATA_SITE_DATA(), 30.0, false);
+    let cache = checkbox(pw_i18n::CLEAR_DATA_CACHE(), 6.0, true);
     alert.setAccessoryView(Some(&view));
 
     let block = block2::RcBlock::new(move |response: objc2_app_kit::NSModalResponse| {

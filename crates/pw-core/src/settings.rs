@@ -163,6 +163,9 @@ pub struct Settings {
     /// A trackpad pinch magnifies the user's pages. Off by default: the engine may leave a page drawn wrong after
     /// a hard pinch, and Zoom In and Zoom Out size a page without that.
     pub pinch_zoom: bool,
+    /// The interface's language (a language pack's code, `"tr"`); `None`: the Mac's own. In force when Purowser
+    /// opens.
+    pub language: Option<String>,
 }
 
 impl Settings {
@@ -199,6 +202,7 @@ impl Settings {
             assistant_yolo: field(obj, "assistant_yolo"),
             loop_guard: field(obj, "loop_guard"),
             pinch_zoom: field(obj, "pinch_zoom"),
+            language: field(obj, "language"),
         })
     }
 
@@ -244,6 +248,7 @@ mod tests {
             assistant_yolo: true,
             loop_guard: true,
             pinch_zoom: true,
+            language: Some("tr".into()),
         };
         assert_eq!(Settings::from_json(&s.to_json()).unwrap(), s);
         let text = String::from_utf8(s.to_json()).unwrap();
