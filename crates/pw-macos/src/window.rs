@@ -3928,7 +3928,8 @@ impl BrowserWindow {
                     ],
                 )
             });
-            bar.label.setStringValue(&NSString::from_str(&text));
+            bar.label
+                .setStringValue(&NSString::from_str(&ui::one_line(&text)));
             bar.button
                 .setTitle(&NSString::from_str(pw_i18n::AGENT_REQUEST_FILL()));
             bar.button.setEnabled(true);
@@ -4021,7 +4022,8 @@ impl BrowserWindow {
                     pw_i18n::AGENT_REQUEST_ALLOW(),
                 ),
             };
-            bar.label.setStringValue(&NSString::from_str(&text));
+            bar.label
+                .setStringValue(&NSString::from_str(&ui::one_line(&text)));
             bar.button.setTitle(&NSString::from_str(button));
             bar.button.setEnabled(shareable);
             bar.secondary
@@ -4064,7 +4066,8 @@ impl BrowserWindow {
             } else {
                 text
             };
-            bar.label.setStringValue(&NSString::from_str(&text));
+            bar.label
+                .setStringValue(&NSString::from_str(&ui::one_line(&text)));
             bar.button.setTitle(&NSString::from_str(button));
             bar.button.setEnabled(true);
             bar.secondary
@@ -4097,7 +4100,8 @@ impl BrowserWindow {
                             ("minutes", &left.unwrap_or(0).to_string()),
                         ],
                     );
-                    bar.label.setStringValue(&NSString::from_str(&text));
+                    bar.label
+                        .setStringValue(&NSString::from_str(&ui::one_line(&text)));
                     bar.button
                         .setTitle(&NSString::from_str(pw_i18n::AGENT_BAR_REVOKE()));
                     bar.secondary.setHidden(true);
@@ -4127,7 +4131,8 @@ impl BrowserWindow {
                         ),
                         _ => pw_i18n::fill(text, &[("agent", &agent)]),
                     };
-                    bar.label.setStringValue(&NSString::from_str(&text));
+                    bar.label
+                        .setStringValue(&NSString::from_str(&ui::one_line(&text)));
                     bar.button.setTitle(&NSString::from_str(button));
                     bar.view.setHidden(false);
                 }
@@ -5449,7 +5454,8 @@ impl BrowserWindow {
     /// (OK only).
     pub fn show_memory_bar(&mut self, text: &str, notice: bool) {
         let bar = &self.memory_bar;
-        bar.label.setStringValue(&NSString::from_str(text));
+        bar.label
+            .setStringValue(&NSString::from_str(&ui::one_line(text)));
         bar.sleep.setHidden(notice);
         bar.always.setHidden(notice);
         bar.later.setTitle(&NSString::from_str(if notice {
@@ -5653,7 +5659,8 @@ impl BrowserWindow {
                         ("reason", o.failed.map(|f| f.reason()).unwrap_or_default()),
                     ],
                 );
-                bar.label.setStringValue(&NSString::from_str(&text));
+                bar.label
+                    .setStringValue(&NSString::from_str(&ui::one_line(&text)));
                 bar.label.setToolTip(Some(&NSString::from_str(&text)));
                 bar.save
                     .setTitle(&NSString::from_str(pw_i18n::PASSWORDS_TRY_AGAIN()));
@@ -5677,7 +5684,8 @@ impl BrowserWindow {
                         &[("username", &o.username), ("site", &o.site)],
                     ),
                 };
-                bar.label.setStringValue(&NSString::from_str(&text));
+                bar.label
+                    .setStringValue(&NSString::from_str(&ui::one_line(&text)));
                 bar.label.setToolTip(None);
                 bar.save.setTitle(&NSString::from_str(if o.update {
                     pw_i18n::PASSWORDS_UPDATE()
@@ -5691,7 +5699,8 @@ impl BrowserWindow {
                 true
             }
             (_, Some((_, text))) => {
-                bar.label.setStringValue(&NSString::from_str(text));
+                bar.label
+                    .setStringValue(&NSString::from_str(&ui::one_line(text)));
                 bar.label.setToolTip(Some(&NSString::from_str(text)));
                 bar.save.setHidden(true);
                 bar.never.setHidden(true);

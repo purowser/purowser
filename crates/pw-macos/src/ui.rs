@@ -1249,6 +1249,31 @@ pub fn set_button_symbol(button: &NSButton, symbol_name: &str, label: &str) {
     button.setAccessibilityLabel(Some(&NSString::from_str(label)));
 }
 
+/// Text from a page or an agent (a field's name, a title, a site, a reason) made fit for one line of the browser's
+/// own bars: line breaks, tabs and other control characters become spaces, characters that change the direction
+/// of what follows (U+202A–U+202E, U+2066–U+2069, the marks U+200E, U+200F, U+061C) are taken out, and runs of
+/// spaces become one. Such text can't draw a second line in the bar, or show itself reversed.
+pub fn one_line(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut space = false;
+    for c in text.chars() {
+        if matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{200e}' | '\u{200f}' | '\u{61c}')
+        {
+            continue;
+        }
+        if c.is_control() || c.is_whitespace() {
+            space = !out.is_empty();
+            continue;
+        }
+        if space {
+            out.push(' ');
+            space = false;
+        }
+        out.push(c);
+    }
+    out
+}
+
 pub fn label(mtm: MainThreadMarker, text: &str, size: f64) -> Retained<NSTextField> {
     let l = NSTextField::labelWithString(&NSString::from_str(text), mtm);
     l.setFont(Some(&NSFont::systemFontOfSize(size)));
@@ -1410,4 +1435,19 @@ pub fn menu_item(
         item.setRepresentedObject(Some(&target));
     }
     item
+}
+
+#[cfg(test)]
+mod tests {
+    use super::one_line;
+
+    #[test]
+    fn page_text_is_one_plain_line() {
+        assert_eq!(one_line("Card\nnumber"), "Card number");
+        assert_eq!(one_line("  a \t\r\n b  "), "a b");
+        // A reversed name can't pass for another one.
+        assert_eq!(one_line("invoice\u{202e}fdp.exe"), "invoicefdp.exe");
+        assert_eq!(one_line("x\u{2067}y\u{2069}\u{200f}"), "xy");
+        assert_eq!(one_line("Café Zürich"), "Café Zürich");
+    }
 }
