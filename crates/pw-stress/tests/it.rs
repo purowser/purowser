@@ -25685,6 +25685,14 @@ fn chrome_looks() {
         app.call(Command::NewTabButton { hover: Some(true) });
         shot(&mut app, &format!("{tone}-new-tab-hover"));
         app.call(Command::NewTabButton { hover: Some(false) });
+        // The last tab active: its foot beside the button.
+        app.call(Command::SelectTab {
+            tab: *tabs.last().unwrap(),
+        });
+        app.call(Command::NewTabButton { hover: Some(true) });
+        shot(&mut app, &format!("{tone}-new-tab-last-active"));
+        app.call(Command::NewTabButton { hover: Some(false) });
+        app.call(Command::SelectTab { tab: tabs[0] });
         // The settings window, with a color of the user's own in force.
         app.call(Command::SettingsWindow {
             action: "open".into(),
@@ -26019,9 +26027,10 @@ fn it424_site_panel_clears_the_sites_data() {
     app.quit();
 }
 
-/// IT-428: the new tab button sits level with the tabs' icons (on the tabs' row, not the strip above it), clear of
-/// the last tab's foot, with no bezel of its own; under the pointer a round plate comes up behind it. With tabs in a
-/// column the plate follows it there.
+/// IT-428: the new tab button sits level with the tabs' icons (on the tabs' row, not the strip above it), the gap
+/// between tabs after the last one, with no bezel of its own; under the pointer a round plate comes up behind it,
+/// clear of the active last tab's foot (the corner where the tab meets the sheet). With tabs in a column the plate
+/// follows it there.
 #[test]
 #[ignore]
 fn it428_the_new_tab_button_is_level_and_round() {
@@ -26035,8 +26044,18 @@ fn it428_the_new_tab_button_is_level_and_round() {
         "level with the tab's icon: {st}"
     );
     assert_eq!(st["bordered"], false, "{st}");
+    let gap = num(&st["frame"][0]) - num(&st["last_tab_end"]);
+    assert!((3.5..=4.5).contains(&gap), "the gap between tabs: {st}");
+    // The foot fills the corner where the last tab meets the sheet (the strip's bottom at the tab's end): the round
+    // plate, at its size, stays off that corner.
+    let (cx, cy, r) = (
+        num(&st["frame"][0]) + num(&st["frame"][2]) / 2.0,
+        middle,
+        num(&st["frame"][2]) / 2.0,
+    );
+    let (fx, fy) = (num(&st["last_tab_end"]), num(&st["strip_height"]));
     assert!(
-        num(&st["frame"][0]) - num(&st["last_tab_end"]) >= 8.0,
+        ((cx - fx).powi(2) + (cy - fy).powi(2)).sqrt() > r + 2.0,
         "clear of the last tab's foot: {st}"
     );
     assert_eq!(st["plate_frame"], st["frame"], "{st}");

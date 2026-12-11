@@ -271,6 +271,7 @@ impl TabStrip {
             "bordered": self.plus.isBordered(),
             "tab_icon_middle": icon_mid,
             "last_tab_end": last_end,
+            "strip_height": self.view.bounds().size.height,
         })
     }
 
@@ -727,8 +728,9 @@ impl TabStrip {
         let n = (order.len() - pinned).max(1) as f64;
         let leading = self.leading.get();
         let plus_w = metrics::ICON_BUTTON;
-        // After the last tab: its foot's width (the active tab's lower corner curves out that far), then "+".
-        let plus_gap = metrics::TAB_FOOT + metrics::TAB_GAP;
+        // After the last tab, the gap between tabs. The active tab's foot curves out into it only at the strip's
+        // bottom edge, below the round plate.
+        let plus_gap = metrics::TAB_GAP;
         let avail = (b.size.width - leading - plus_w - plus_gap - metrics::TAB_GAP - 8.0).max(0.0);
         let rest = (avail - pinned_w).max(0.0);
         let w = ((rest - metrics::TAB_GAP * (n - 1.0)) / n)

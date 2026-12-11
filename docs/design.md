@@ -93,8 +93,8 @@ repeats, nothing per frame on our side). Everything else snaps, agents' changes 
 - A toolbar button has no bezel: a plate behind it (`fill_active`, radius 7) comes up under the pointer and goes
   as it leaves, 0.15 s each way. A disabled button gets none.
 - The new tab button ("+") is the same, with a round plate. On top it sits level with the tabs' icons (centred on
-  the tabs' row, not on the strip above it) and a foot's width after the last tab, clear of the active tab's
-  lower corner.
+  the tabs' row, not on the strip above it), the gap between tabs after the last one; the active tab's foot curves
+  out only at the strip's bottom edge, below the plate.
 - Nothing moves with Reduce Motion or in background mode. Test hooks count the fades started: IT-304 checks that
   agent tab changes start none.
 
