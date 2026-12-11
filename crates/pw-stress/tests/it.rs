@@ -26076,6 +26076,166 @@ fn it428_the_new_tab_button_is_level_and_round() {
     app.quit();
 }
 
+/// IT-429: Paw's steps in one block. The tools of one part of a turn gather once there is a second: a head that
+/// says, once done, what they came to ("Worked on 2 sites"), a row for each site, how many steps there were, and the
+/// lines themselves behind a toggle. Every tool has a line in the user's words (no tool's bare name). A kept chat
+/// opened again draws the same block.
+#[test]
+#[ignore]
+fn it429_assistant_steps_gather_in_one_block() {
+    use serde_json::json;
+    let fx = Fixtures::start();
+    let ask = |app: &mut App, js: &str| -> String {
+        app.call(Command::AssistantCall { js: js.into() })
+            .as_str()
+            .unwrap_or_default()
+            .to_string()
+    };
+    let (one, two) = (
+        fx.url("/page?title=One"),
+        fx.url("/page?title=Two").replace("127.0.0.1", "localhost"),
+    );
+    let script = json!({ "tokens_per_second": 2000, "responses": [
+        { "blocks": [
+            { "tool": "open_page", "args": { "url": one } },
+            { "tool": "open_page", "args": { "url": two } },
+            { "tool": "workflows", "args": {} },
+        ], "stop": "toolUse" },
+        { "blocks": [{ "text": "Both are open." }] },
+    ] });
+    let mut app = App::launch_env(
+        &[&fx.url("/page?title=Start")],
+        &[("PUROWSER_ASSISTANT", "1")],
+    );
+    app.wait(None, "finished", 0);
+    app.call(Command::AssistantScript { script });
+    app.call(Command::Click {
+        control: "assistant".into(),
+    });
+    app.until("the panel's page is ready", |s| {
+        s["windows"][0]["assistant"]["ready"] == true
+    });
+    ask(
+        &mut app,
+        "document.querySelector('.modes [data-mode=agent]').click(); return 'set';",
+    );
+    std::thread::sleep(Duration::from_millis(150));
+    let block = "const b = document.querySelector('.talk .steps'); \
+        return JSON.stringify(b ? { blocks: document.querySelectorAll('.talk .steps').length, state: b.dataset.state, \
+        title: b.querySelector('.steps-head .title').textContent, rows: [...b.querySelectorAll('.steps-rows .row')].map((r) => r.textContent), \
+        count: b.querySelector('.steps-toggle .count').textContent, listHidden: b.querySelector('.steps-list').hidden, \
+        lines: [...b.querySelectorAll('.steps-list .note')].map((n) => n.textContent), \
+        answers: [...document.querySelectorAll('.talk .answer')].map((n) => n.textContent) } : null);";
+    ask(
+        &mut app,
+        "const input = document.querySelector('.compose textarea'); input.value = 'Open both'; input.dispatchEvent(new Event('input')); \
+         document.querySelector('.compose .send').click(); return 'asked';",
+    );
+    let mut seen = Value::Null;
+    for _ in 0..200 {
+        seen = serde_json::from_str(&ask(&mut app, block)).unwrap_or(Value::Null);
+        if seen["state"] == "done" && seen["answers"].as_array().is_some_and(|a| !a.is_empty()) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert_eq!(seen["blocks"], 1, "{seen}");
+    assert_eq!(seen["title"], "Worked on 2 sites", "{seen}");
+    assert_eq!(seen["rows"], json!(["127.0.0.1", "localhost"]), "{seen}");
+    assert_eq!(seen["count"], "3 steps", "{seen}");
+    assert_eq!(
+        seen["listHidden"], true,
+        "the lines wait behind the toggle: {seen}"
+    );
+    assert_eq!(
+        seen["lines"],
+        json!([
+            "Opening 127.0.0.1",
+            "Opening localhost",
+            "Looking at its workflows"
+        ]),
+        "{seen}"
+    );
+    // The toggle shows the lines.
+    let shown = ask(
+        &mut app,
+        "const t = document.querySelector('.talk .steps .steps-toggle'); t.click(); \
+         return t.getAttribute('aria-expanded') + '/' + document.querySelector('.talk .steps .steps-list').hidden;",
+    );
+    assert_eq!(shown, "true/false");
+    // Pictures for a person to look at (`PW_SHOTS`): the block open and closed, light and dark.
+    if let Some(dir) = std::env::var_os("PW_SHOTS").map(std::path::PathBuf::from) {
+        for tone in ["light", "dark"] {
+            app.call(Command::Theme {
+                appearance: Some(tone.into()),
+                accent: None,
+                tint: None,
+            });
+            for (open, name) in [("true", "open"), ("false", "closed")] {
+                ask(
+                    &mut app,
+                    &format!(
+                        "const t = document.querySelector('.talk .steps .steps-toggle');                          if (t.getAttribute('aria-expanded') !== '{open}') t.click(); return 'ok';"
+                    ),
+                );
+                std::thread::sleep(Duration::from_millis(400));
+                app.call(Command::Screenshot {
+                    path: dir
+                        .join(format!("paw-steps-{name}-{tone}.png"))
+                        .display()
+                        .to_string(),
+                });
+            }
+        }
+        app.call(Command::Theme {
+            appearance: Some("system".into()),
+            accent: None,
+            tint: None,
+        });
+    }
+    // Kept and opened again: the same block.
+    std::thread::sleep(Duration::from_millis(300));
+    ask(
+        &mut app,
+        "document.querySelector('.head [aria-label=\"New Chat\"]').click(); return 'new';",
+    );
+    ask(
+        &mut app,
+        "document.querySelector('.head [aria-label=\"Chats\"]').click(); return 'list';",
+    );
+    let mut opened = String::new();
+    for _ in 0..100 {
+        opened = ask(
+            &mut app,
+            "const c = [...document.querySelectorAll('.chats .chat')].find((c) => c.textContent.includes('Open both')); \
+             if (!c) return ''; c.click(); return 'open';",
+        );
+        if opened == "open" {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert_eq!(opened, "open");
+    let mut again = Value::Null;
+    for _ in 0..100 {
+        again = serde_json::from_str(&ask(&mut app, block)).unwrap_or(Value::Null);
+        if again["state"] == "done" {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert_eq!(
+        (&again["title"], &again["count"], &again["rows"]),
+        (
+            &json!("Worked on 2 sites"),
+            &json!("3 steps"),
+            &json!(["127.0.0.1", "localhost"])
+        ),
+        "{again}"
+    );
+    app.quit();
+}
+
 /// IT-422: the address suggestions have one selection. The arrows move it and the field shows the chosen row's
 /// address; Escape puts back what was typed and closes the list. The pointer over a row selects it without touching
 /// the field, gives it up on leaving, and the arrows go on from where the pointer was. A press on a row opens it.

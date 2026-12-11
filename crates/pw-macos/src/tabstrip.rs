@@ -1291,7 +1291,8 @@ fn apply(item: &Item, t: &TabVisual) {
         } else if t.loading {
             ("circle.dotted", NSColor::secondaryLabelColor())
         } else {
-            ("globe", NSColor::secondaryLabelColor())
+            // A page with no icon of its own (a new tab among them): the browser's own mark, an outline.
+            ("pawprint", NSColor::secondaryLabelColor())
         };
         item.icon.setImage(ui::symbol(symbol, title).as_deref());
         item.icon.setContentTintColor(Some(&tint));

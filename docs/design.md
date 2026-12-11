@@ -288,13 +288,23 @@ workflows agents learned there.
 | state colors | `systemGreenColor` secure / allowed, `systemOrangeColor` not secure, `systemRedColor` blocked / delete |
 | text buttons | borderless, system 12.5 pt medium, `controlAccentColor` (`systemRedColor` when destructive) |
 
+## Paw's steps
+What Paw does is said in the user's words, one line per tool ("Opening example.com", "Taking the page's data"):
+every tool it may use has such a line, never its bare name. One step stays a line. From the second step of one
+part of a turn (between two parts of the answer) the steps gather in one block: a head (while it runs, the step
+being done, after a pulsing dot; once done, a check and what it came to, "Worked on example.com", "Worked on 3
+sites", "Read this page"), a card listing what the steps touched (each site with `globe`, a workflow used or
+learned, code run, a chart, how many steps didn't work, in an orange tone), and "N steps" with a chevron that
+shows the lines themselves. The head says only what the steps show: no model writes it. A kept chat opened again
+draws the same blocks.
+
 ## Typography
 - Tab title: system 12.5 pt regular; medium on the selected tab.
 - Address bar: system 13 pt; when not editing, the host is primary and the path secondary.
 - New tab greeting: system 28 pt semibold.
 
 ## Icons (SF Symbols)
-`chevron.left`, `chevron.right`, `arrow.clockwise`, `xmark`, `plus`, `lock.fill`, `magnifyingglass`, `star` / `star.fill`, `globe` (no favicon), `exclamationmark.triangle` (errors), **`cpu`** (agent tab); in the site panel `lock.fill` / `exclamationmark.triangle.fill` (connection), `video.fill`, `mic.fill`, `hand.raised` (permissions).
+`chevron.left`, `chevron.right`, `arrow.clockwise`, `xmark`, `plus`, `lock.fill`, `magnifyingglass`, `star` / `star.fill`, `pawprint` (a tab with no favicon of its own; `globe` elsewhere), `exclamationmark.triangle` (errors), **`cpu`** (agent tab); in the site panel `lock.fill` / `exclamationmark.triangle.fill` (connection), `video.fill`, `mic.fill`, `hand.raised` (permissions).
 
 ## New tab page (native)
 Built the first time a window shows it (`newtab.rs`); engine hosts never build it. From the top:

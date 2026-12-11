@@ -333,6 +333,12 @@
   // The lines of tool calls under way, by call, and when each started.
   const toolNotes = new Map();
   const toolStarts = new Map();
+  // Steps: the tools one part of a turn uses, between two parts of the answer. One step is a line. From the second
+  // on they gather in one block: a head that says what is being done (once done, what it came to), what the steps
+  // touched (sites, a workflow, code, what didn't work), and how many there were, the lines themselves one click
+  // away. `steps` is the part being filled; `stepOf` finds a call's part when its result comes.
+  let steps = null;
+  const stepOf = new Map();
 
   const build = () => {
     if (!pi) return null;
@@ -786,6 +792,7 @@
     if (was) talk.scrollTop = talk.scrollHeight;
   };
   const note = (text) => {
+    endSteps();
     const was = atBottom();
     const line = talk.appendChild(el('p', 'note', text));
     follow(was);
@@ -799,9 +806,141 @@
     follow(was);
   };
 
+  const ICONS = {
+    globe: 'M8 1.5a6.5 6.5 0 1 0 0 13a6.5 6.5 0 1 0 0-13M1.5 8h13M8 1.5c-2.2 2.2-2.2 10.8 0 13M8 1.5c2.2 2.2 2.2 10.8 0 13',
+    workflow: 'M2.5 2.5h4v4h-4zM9.5 9.5h4v4h-4zM4.5 6.5v3a2 2 0 0 0 2 2h3',
+    code: 'M5.5 4.5L2 8l3.5 3.5M10.5 4.5L14 8l-3.5 3.5',
+    chart: 'M2.5 13.5h11M4.5 11V7.5M8 11V3.5M11.5 11V8.5',
+    page: 'M4 1.5h5l3 3v10H4zM9 1.5v3h3',
+    warn: 'M8 2.2l6.3 11.3H1.7zM8 6.5v3.2M8 11.8v.01',
+    check: 'M3.5 8.5l3 3 6-7',
+  };
+  const icon = (name) => {
+    const svg = document.createElementNS(SVG, 'svg');
+    svg.setAttribute('viewBox', '0 0 16 16');
+    svg.setAttribute('class', 'ico');
+    svg.setAttribute('aria-hidden', 'true');
+    const path = document.createElementNS(SVG, 'path');
+    path.setAttribute('d', ICONS[name]);
+    svg.append(path);
+    return svg;
+  };
+  const hostOf = (u) => {
+    try {
+      return new URL(u).hostname.replace(/^www\./, '');
+    } catch (_) {
+      return '';
+    }
+  };
+  // What a call touches, from its name and arguments.
+  const stepFacts = (r, name, args) => {
+    const urls = [args && args.url, ...((args && Array.isArray(args.urls)) ? args.urls : [])];
+    for (const u of urls) {
+      const h = typeof u === 'string' ? hostOf(u) : '';
+      if (h && !r.sites.includes(h)) r.sites.push(h);
+    }
+    if (name === 'learn_workflow' || name === 'save_workflow') r.workflow = 'learned';
+    else if (name === 'run_workflow' && r.workflow !== 'learned') r.workflow = 'used';
+    if (name === 'run_code') r.code += 1;
+    if (name === 'draw_chart') r.chart = true;
+    if (name === 'read_page') r.read = true;
+  };
+  function stepStart(id, line, name, args) {
+    if (!steps) steps = { lines: [], box: null, n: 0, sites: [], failed: 0, workflow: '', code: 0, chart: false, read: false, current: '', done: false };
+    const r = steps;
+    r.n += 1;
+    r.current = line;
+    stepFacts(r, name, args);
+    stepOf.set(id, r);
+    if (r.n === 1) {
+      r.lines.push(line);
+      talk.append(line);
+      return;
+    }
+    if (!r.box) stepsBox(r);
+    r.list.append(line);
+    drawSteps(r);
+  }
+  function stepEnd(id, failed) {
+    const r = stepOf.get(id);
+    stepOf.delete(id);
+    if (!r) return;
+    if (failed) r.failed += 1;
+    if (r.box) drawSteps(r);
+  }
+  // The part ends where the answer goes on, or the turn does.
+  function endSteps() {
+    const r = steps;
+    steps = null;
+    if (!r || !r.box) return;
+    r.done = true;
+    drawSteps(r);
+  }
+  function stepsBox(r) {
+    const box = el('section', 'steps');
+    const head = el('div', 'steps-head');
+    r.mark = el('span', 'mark');
+    r.title = el('span', 'title');
+    head.append(r.mark, r.title);
+    const card = el('div', 'steps-card');
+    r.rows = el('ul', 'steps-rows');
+    const toggle = el('button', 'steps-toggle');
+    toggle.type = 'button';
+    r.count = el('span', 'count');
+    toggle.append(r.count, el('span', 'chev'));
+    toggle.setAttribute('aria-expanded', 'false');
+    toggle.title = s.steps_show;
+    r.list = el('div', 'steps-list');
+    r.list.hidden = true;
+    toggle.addEventListener('click', () => {
+      const open = r.list.hidden;
+      r.list.hidden = !open;
+      toggle.setAttribute('aria-expanded', String(open));
+      toggle.title = open ? s.steps_hide : s.steps_show;
+    });
+    card.append(r.rows, toggle, r.list);
+    box.append(head, card);
+    const first = r.lines[0];
+    first.before(box);
+    r.list.append(first);
+    r.box = box;
+  }
+  function drawSteps(r) {
+    const was = atBottom();
+    const sites = r.sites;
+    let title;
+    if (!r.done) title = r.current.textContent;
+    else if (sites.length === 1) title = s.steps_on_site.replace('{site}', sites[0]);
+    else if (sites.length > 1) title = s.steps_on_sites.replace('{n}', String(sites.length));
+    else if (r.read) title = s.tool_read;
+    else if (r.code) title = s.steps_ran_code;
+    else title = s.steps_in_browser;
+    r.title.textContent = title;
+    r.box.dataset.state = r.done ? 'done' : 'running';
+    r.mark.replaceChildren(r.done ? icon(r.failed ? 'warn' : 'check') : el('span', 'pulse'));
+    const rows = [];
+    // Once done, a single site is in the head already.
+    const listed = r.done && sites.length === 1 ? [] : sites;
+    for (const h of listed.slice(0, 3)) rows.push(['globe', h]);
+    if (listed.length > 3) rows.push(['globe', s.steps_more_sites.replace('{n}', String(listed.length - 3))]);
+    if (r.workflow) rows.push(['workflow', r.workflow === 'learned' ? s.steps_workflow_learned : s.steps_workflow_used]);
+    if (r.code && (r.read || sites.length)) rows.push(['code', s.steps_ran_code]);
+    if (r.chart) rows.push(['chart', s.chart_drawn]);
+    if (r.failed) rows.push(['warn', r.failed === 1 ? s.steps_failed_one : s.steps_failed.replace('{n}', String(r.failed))]);
+    r.rows.replaceChildren(...rows.map(([kind, text]) => {
+      const row = el('li', kind === 'warn' ? 'row bad' : 'row');
+      row.append(icon(kind), el('span', null, text));
+      return row;
+    }));
+    r.rows.hidden = !rows.length;
+    r.count.textContent = s.steps_count.replace('{n}', String(r.n));
+    follow(was);
+  }
+
   function onEvent(event) {
     if (event.type === 'message_update' && event.assistantMessageEvent.type === 'text_delta') {
       if (!answer) {
+        endSteps();
         answer = talk.appendChild(el('div', 'answer'));
         written = '';
       }
@@ -827,9 +966,10 @@
       const browser = event.toolName !== 'read_page' && !links && !own;
       const text = event.toolName === 'run_code' ? s.code_running : event.toolName === 'draw_chart' ? s.chart_drawn
         : browser ? actLine(event.toolName, event.args) + '\u2026' : links ? s.tool_links_reading : s.tool_reading;
-      const line = talk.appendChild(el('p', 'note', text));
+      const line = el('p', 'note', text);
       if (browser) line.dataset.act = actLine(event.toolName, event.args);
       if (own) line.dataset.own = event.toolName;
+      stepStart(event.toolCallId, line, event.toolName, event.args);
       toolNotes.set(event.toolCallId, line);
       toolStarts.set(event.toolCallId, { at: performance.now(), page: event.args && event.args.page });
       follow(was);
@@ -873,7 +1013,9 @@
           line.textContent = /no page/i.test(said || '') ? s.tool_none : s.tool_refused;
         }
       }
+      stepEnd(event.toolCallId, event.isError);
     } else if (event.type === 'agent_end') {
+      endSteps();
       setRunning(false);
       send({ kind: 'turn_end' });
     }
@@ -1244,7 +1386,13 @@
   // A kept conversation drawn again: what the user asked, the answers, and a line for each tool it used.
   const drawTranscript = (messages) => {
     talk.replaceChildren();
+    steps = null;
     for (const m of messages) {
+      if (m.role === 'toolResult') {
+        stepEnd(m.toolCallId, !!m.isError);
+        continue;
+      }
+      endSteps();
       if (m.role === 'user') {
         const raw = typeof m.content === 'string' ? m.content : (m.content || []).filter((c) => c.type === 'text').map((c) => c.text).join('\n');
         const names = [...raw.matchAll(FILE_BLOCK)].map((x) => x[1]);
@@ -1257,21 +1405,24 @@
         if (text || kept.length) talk.append(bubble);
       } else if (m.role === 'assistant') {
         for (const c of m.content || []) {
-          if (c.type === 'text' && c.text) render(talk.appendChild(el('div', 'answer')), c.text);
-          else if (c.type === 'toolCall' && c.name === 'draw_chart') {
+          if (c.type === 'text' && c.text) {
+            endSteps();
+            render(talk.appendChild(el('div', 'answer')), c.text);
+          } else if (c.type === 'toolCall' && c.name === 'draw_chart') {
             // A chart is drawn again from the data it was drawn from.
-            talk.append(el('p', 'note', s.chart_drawn));
+            stepStart(c.id, el('p', 'note', s.chart_drawn), c.name, c.arguments);
             try {
               drawChart(c.arguments || {});
             } catch (_) {}
           } else if (c.type === 'toolCall') {
             const label = c.name === 'read_page' ? s.tool_read : c.name === 'page_links' ? s.tool_links_read.replace(' \u00b7 {n}', '')
               : c.name === 'run_code' ? s.code_ran.replace(' \u00b7 {n}', '').replace('{n}', '') : actLine(c.name, c.arguments);
-            talk.append(el('p', 'note', label));
+            stepStart(c.id, el('p', 'note', label), c.name, c.arguments);
           }
         }
       }
     }
+    endSteps();
     talk.scrollTop = talk.scrollHeight;
   };
   async function openChat(id) {
