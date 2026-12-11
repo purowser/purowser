@@ -314,6 +314,23 @@ fn run(o: &Opts) -> Result<Value, String> {
             )
         };
     }
+    // What agents may do on each site (D-49): read and written straight in the profile, never through the agents'
+    // protocol.
+    if cmd == "site-policies" || cmd == "site-policy" {
+        let profile = match &o.profile {
+            Some(p) => p.clone(),
+            None => default_profile().ok_or("HOME is not set")?,
+        };
+        return if cmd == "site-policies" {
+            Ok(site_policies(&profile))
+        } else {
+            set_site_policy(
+                &profile,
+                arg(&o.rest, 1, "site")?,
+                arg(&o.rest, 2, "policy")?,
+            )
+        };
+    }
     if cmd == "credential-grant" {
         let profile = match &o.profile {
             Some(p) => p.clone(),
@@ -656,6 +673,7 @@ const HELP: &str = "commands: pages | open <url> | view <page> [--all] | read <p
     (the agents' shared vault; with --agent <name>, that agent's own)
   | credential-grant <agent> <site>
   | approvals | approval <name> <ask|allow|refuse|default>   (what Purowser does when an agent asks; yours only)
+  | site-policies | site-policy <site> <allow|ask|read-only|block|default>   (what agents may do on a site; yours only)
   | workflows [--url U] | workflow-save <file.json|-> | workflow-show <name> | workflow-run <name> [--params JSON] [--allow-side-effects]
   | workflow-delete <name>";
 
@@ -953,6 +971,35 @@ fn set_approval(profile: &std::path::Path, name: &str, answer: &str) -> Result<V
         Ok(Some(all.to_json()))
     })?;
     Ok(approvals(profile)[name].clone())
+}
+
+/// Every site with a policy: `{"bank.example": {"policy": "block"}, …}` (a site not listed is `allow`).
+fn site_policies(profile: &std::path::Path) -> Value {
+    use pw_core::site_policies::{FILE, SitePolicies};
+    let all = std::fs::read(profile.join(FILE))
+        .map(|b| SitePolicies::from_json(&b))
+        .unwrap_or_default();
+    serde_json::to_value(&all.sites).unwrap_or_default()
+}
+
+/// `pw site-policy <site> <allow|ask|read-only|block|default>`.
+fn set_site_policy(profile: &std::path::Path, site: &str, policy: &str) -> Result<Value, String> {
+    use pw_core::site_policies::{FILE, Policy, SitePolicies, site_key};
+    let key = site_key(site)?;
+    let policy = match policy {
+        "default" => None,
+        other => Some(Policy::from_name(other).ok_or_else(|| {
+            format!("{key} takes allow, ask, read-only, block or default, not {other:?}")
+        })?),
+    };
+    pw_core::sealed::rewrite(&profile.join(FILE), |now| {
+        let mut all = now.map(SitePolicies::from_json).unwrap_or_default();
+        all.set(&key, policy)?;
+        Ok(Some(all.to_json()))
+    })?;
+    Ok(
+        json!({ key.clone(): site_policies(profile).get(&key).cloned().unwrap_or(json!({ "policy": "allow" })) }),
+    )
 }
 
 fn grant(profile: &std::path::Path, agent: &str, site: &str) -> Result<Value, String> {

@@ -418,6 +418,10 @@ pub struct DelegateIvars {
     failed: RefCell<Option<LoadFailure>>,
     /// When a navigation of the main frame last became a download.
     downloaded: std::cell::Cell<Option<std::time::Instant>>,
+    /// An agent's page: its navigations follow the user's site policies (D-49).
+    agent: std::cell::Cell<bool>,
+    /// The site of the last navigation stopped by a `block` policy, until the agent's next look takes it.
+    blocked: RefCell<Option<String>>,
 }
 
 /// A navigation that failed before its document came (`Page::load_failure`).
@@ -579,6 +583,22 @@ define_class!(
             handler: &block2::DynBlock<dyn Fn(WKNavigationActionPolicy)>,
         ) {
             unsafe {
+                // D-49: an agent's tab never reaches a site the user blocked for agents: decided here, before the
+                // request (a link, a redirect, a frame's page), so the site doesn't see the tab at all.
+                if self.ivars().agent.get()
+                    && let Some(url) = action.request().URL().and_then(|u| u.absoluteString())
+                    && let Some((site, entry, _)) = crate::site_policy::for_url(&url.to_string())
+                    && entry.policy == pw_core::site_policies::Policy::Block
+                {
+                    crate::log::log(format!("site policy: an agent's tab stopped before {site} (block)"));
+                    // Only the tab's own move is the agent's to hear about: a frame of the blocked site inside an
+                    // allowed page just stays empty, and the agent's call on that page goes on.
+                    if action.targetFrame().is_none_or(|f| f.isMainFrame()) {
+                        *self.ivars().blocked.borrow_mut() = Some(site);
+                    }
+                    handler.call((WKNavigationActionPolicy::Cancel,));
+                    return;
+                }
                 // The proxy is about to see this navigation's request: tell it which page makes it.
                 if action.targetFrame().is_some_and(|f| f.isMainFrame())
                     && let Some(url) = action.request().URL().and_then(|u| u.absoluteString())
@@ -1012,6 +1032,8 @@ impl PageDelegate {
             hovered: RefCell::new(None),
             failed: RefCell::new(None),
             downloaded: std::cell::Cell::new(None),
+            agent: std::cell::Cell::new(false),
+            blocked: RefCell::new(None),
         });
         unsafe { msg_send![super(this), init] }
     }
@@ -1928,6 +1950,16 @@ impl Page {
     /// Sends this page's downloads to `dir` (an agent's folder) instead of the downloads directory.
     pub fn set_downloads_dir(&self, dir: Option<std::path::PathBuf>) {
         *self.delegate.ivars().downloads.borrow_mut() = dir;
+    }
+
+    /// An agent's page: its navigations follow the user's site policies (D-49).
+    pub fn set_agent(&self, agent: bool) {
+        self.delegate.ivars().agent.set(agent);
+    }
+
+    /// The site whose `block` policy last stopped this page's navigation, taken (said once to the agent).
+    pub fn take_blocked(&self) -> Option<String> {
+        self.delegate.ivars().blocked.borrow_mut().take()
     }
 
     /// Downloads `url` with this page's session (its cookies; no CORS: it isn't the page's request) into

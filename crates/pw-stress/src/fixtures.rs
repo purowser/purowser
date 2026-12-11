@@ -739,6 +739,27 @@ fn serve(stream: TcpStream, log: &Mutex<Vec<String>>, net: &Mutex<Vec<String>>) 
         }
         return;
     }
+    // IT-434: a field, a button and a link to `href` (a whole address); with `frame`, a frame of that address instead.
+    if path == "/policy" {
+        let href = param("href").unwrap_or_default().replace('"', "");
+        let frame = param("frame")
+            .map(|f| format!("<iframe src=\"{}\"></iframe>", f.replace('"', "")))
+            .unwrap_or_default();
+        let body = format!(
+            "<!doctype html><title>Policy</title><main><input aria-label=Name><button>Save</button>\
+             <a href=\"{href}\">Go on</a>{frame}</main>"
+        );
+        let mut stream = stream;
+        let _ = stream.write_all(
+            format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\n\
+                 Connection: close\r\n\r\n{body}",
+                body.len()
+            )
+            .as_bytes(),
+        );
+        return;
+    }
     // IT-332: a redirect to `to` (a whole URL, without a query of its own).
     if path == "/wf/hop" {
         let to = param("to").unwrap_or_default();

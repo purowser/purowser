@@ -52,3 +52,4 @@ One record per decision. Change a decision in its record and in this table; a ne
 | [D-46](0046-frames-of-another-site.md) | Frames of another site | Decided |
 | [D-47](0047-requests-after-the-load.md) | Requests a page makes after its load | Decided |
 | [D-48](0048-a-send-is-shown-before-it-goes.md) | A send is shown before it goes | Decided |
+| [D-49](0049-what-agents-may-do-on-a-site.md) | What agents may do on a site is the user's | Decided |

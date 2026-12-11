@@ -1649,6 +1649,7 @@ pub fn run() -> ExitCode {
     // The user's passwords: opened now, read the first time they are needed. A host started to share the user's
     // passwords with agents (the daemon's sessions) uses the user's default profile's.
     crate::approvals::open(profile.dir());
+    crate::site_policy::open(profile.dir());
     let share_flag = std::env::args().any(|a| a == crate::passwords::SHARE_FLAG);
     match crate::passwords::default_profile().filter(|_| share_flag && headless()) {
         Some(user) => crate::passwords::open(&user),

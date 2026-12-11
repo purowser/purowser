@@ -1915,6 +1915,7 @@ impl BrowserWindow {
             page.webview()
                 .setAppearance(crate::theme::agent_appearance().as_deref());
             page.set_downloads_dir(Some(crate::requests::agent_assets_dir(agent)));
+            page.set_agent(true);
             page.track_activity();
         }
         // An agent's tab starts muted (it plays in the background, unseen); the user can unmute it. Otherwise the
@@ -3951,6 +3952,7 @@ impl BrowserWindow {
                     | RequestKind::RemoveSharedSignIn(_)
                     | RequestKind::ExportData
                     | RequestKind::ImportData
+                    | RequestKind::Act { .. }
             ) || active
                 .filter(|id| !self.is_agent_tab(*id))
                 .and_then(|id| self.tabs.get(&id))
@@ -4019,6 +4021,17 @@ impl BrowserWindow {
                 ),
                 RequestKind::ImportData => (
                     pw_i18n::fill(pw_i18n::AGENT_REQUEST_IMPORT(), &[("agent", &req.agent)]),
+                    pw_i18n::AGENT_REQUEST_ALLOW(),
+                ),
+                RequestKind::Act { site, method } => (
+                    pw_i18n::fill(
+                        pw_i18n::AGENT_REQUEST_ACT(),
+                        &[
+                            ("agent", &req.agent),
+                            ("site", site),
+                            ("action", act_words(method)),
+                        ],
+                    ),
                     pw_i18n::AGENT_REQUEST_ALLOW(),
                 ),
             };
@@ -4870,6 +4883,7 @@ impl BrowserWindow {
                 _,
                 RequestKind::ExportData
                 | RequestKind::ImportData
+                | RequestKind::Act { .. }
                 | RequestKind::SaveSignIn(_)
                 | RequestKind::SaveSharedSignIn(_)
                 | RequestKind::RemoveSignIn(_)
@@ -8262,11 +8276,27 @@ pub enum HelpAnswer {
 /// How long a help request whose call timed out waits for the agent to call again.
 const HELP_GRACE_SECS: f64 = 120.0;
 
+/// What an agent would do on a site whose policy asks first, in the user's words (D-49).
+fn act_words(method: &str) -> &'static str {
+    match method {
+        "act.click" | "act.dblclick" => pw_i18n::AGENT_REQUEST_ACT_CLICK(),
+        "act.type" | "act.fill" | "act.fill_form" | "act.paste" | "act.fill_secret" => {
+            pw_i18n::AGENT_REQUEST_ACT_TYPE()
+        }
+        "act.select" | "act.check" => pw_i18n::AGENT_REQUEST_ACT_PICK(),
+        "act.press" => pw_i18n::AGENT_REQUEST_ACT_PRESS(),
+        "act.upload" => pw_i18n::AGENT_REQUEST_ACT_UPLOAD(),
+        "act.fill_credential" => pw_i18n::AGENT_REQUEST_ACT_SIGN_IN(),
+        "net.send" | "net.fetch" | "net.replay" => pw_i18n::AGENT_REQUEST_ACT_SEND(),
+        _ => pw_i18n::AGENT_REQUEST_ACT_OTHER(),
+    }
+}
+
 impl RequestKind {
-    /// The user's setting that answers it (D-42).
-    pub fn approval(&self) -> pw_core::approvals::Approval {
+    /// The user's setting that answers it (D-42); `None`: the site's own policy asked (D-49), so the question is put.
+    pub fn approval(&self) -> Option<pw_core::approvals::Approval> {
         use pw_core::approvals::Approval;
-        match self {
+        Some(match self {
             RequestKind::Copy => Approval::TabCopy,
             RequestKind::Access(_) => Approval::TabAccess,
             RequestKind::Decrypt => Approval::Decrypt,
@@ -8278,7 +8308,8 @@ impl RequestKind {
             }
             RequestKind::ExportData => Approval::ExportData,
             RequestKind::ImportData => Approval::ImportData,
-        }
+            RequestKind::Act { .. } => return None,
+        })
     }
 }
 
@@ -8307,6 +8338,8 @@ pub enum RequestKind {
     ExportData,
     /// Site data written into the browser from a blob (`session.import`).
     ImportData,
+    /// An action on a site whose policy asks first (D-49): the site, and what the agent would do (a method).
+    Act { site: String, method: String },
 }
 
 #[derive(Clone)]

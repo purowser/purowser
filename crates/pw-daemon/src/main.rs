@@ -176,6 +176,14 @@ fn ensure_host(id: &SessionId) -> Rpc<PathBuf> {
                     .iter()
                     .flat_map(|a| [pw_core::approvals::FLAG.to_string(), a.clone()]),
             )
+            // What agents may do on sites, fixed for the sessions (D-49).
+            .args(
+                SITE_POLICIES
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .flat_map(|s| [pw_core::site_policies::FLAG.to_string(), s.clone()]),
+            )
             .env_remove("PUROWSER_MAX_PAGES")
             .env_remove("PUROWSER_MAX_MINUTES");
         // The session's limits, applied by the host.
@@ -470,6 +478,8 @@ const SHARE_PASSWORDS: &str = "--share-passwords-with-agents";
 static SHARE: std::sync::Mutex<bool> = std::sync::Mutex::new(false);
 /// `--approval <name>=<answer>` (D-42), passed on to each host, where it overrides the session's own file.
 static APPROVALS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+/// `--site-policy <site>=<policy>` (D-49), passed on to each host, where it overrides the session's own file.
+static SITE_POLICIES: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
 /// `--speculative-workflows` (`pw_protocol::features`), passed on to each host: its connections have the feature.
 static SPECULATIVE: std::sync::Mutex<bool> = std::sync::Mutex::new(false);
 
@@ -501,6 +511,13 @@ fn main() -> ExitCode {
                 }
                 APPROVALS.lock().unwrap().push(v);
             }
+            (pw_core::site_policies::FLAG, Some(v)) => {
+                if let Err(e) = pw_core::site_policies::parse_flag(&v) {
+                    eprintln!("purowserd: {e}");
+                    return ExitCode::FAILURE;
+                }
+                SITE_POLICIES.lock().unwrap().push(v);
+            }
             ("--root", Some(v)) => root = Some(v.into()),
             ("--socket", Some(v)) => socket = v.into(),
             ("--host", Some(v)) => host = Some(v.into()),
@@ -508,7 +525,7 @@ fn main() -> ExitCode {
                 eprintln!(
                     "usage: purowserd [--root <dir>] [--socket <path>] [--host <purowser binary>] \
                      [--share-passwords-with-agents] [--approval <name>=<ask|allow|refuse>]... \
-                     [--speculative-workflows]"
+                     [--site-policy <site>=<allow|ask|read-only|block>]... [--speculative-workflows]"
                 );
                 return ExitCode::FAILURE;
             }

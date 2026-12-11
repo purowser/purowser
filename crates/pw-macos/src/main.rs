@@ -100,6 +100,7 @@ mod settings_window;
 mod site_data;
 #[cfg(target_os = "macos")]
 mod site_panel;
+mod site_policy;
 #[cfg(target_os = "macos")]
 mod stall;
 #[cfg(target_os = "macos")]

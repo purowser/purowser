@@ -26007,6 +26007,179 @@ fn it433_page_text_cant_steer_the_browser() {
     app.quit();
 }
 
+/// IT-434: what agents may do on a site is the user's (D-49), enforced by the browser for every way an agent acts.
+/// `block`: the site is never opened, not by an open, a redirect or a link, and its server sees no request.
+/// `read-only`: opening, reading and looking work; clicks, typing, a dialog's OK and a request that isn't a plain read
+/// are refused, naming the policy. `ask`: an action waits for the user's yes in the bar, and a no refuses it. A change
+/// to the file is in force at once. A site with no policy is as before.
+#[test]
+#[ignore]
+fn it434_what_agents_may_do_on_a_site_is_the_users() {
+    use serde_json::json;
+    let fx = Fixtures::start();
+    // 127.0.0.1 and localhost are one fixture server: what reaches it is told apart by its path.
+    let other = |path: &str| fx.url(path).replace("127.0.0.1", "localhost");
+    let policies = |profile: &std::path::Path, sites: Value| {
+        std::fs::write(
+            profile.join("agent-site-policies.json"),
+            json!({ "version": 1, "sites": sites }).to_string(),
+        )
+        .unwrap();
+        // A file's change is seen by its time: one that lands in the same second would look unchanged.
+        std::thread::sleep(Duration::from_millis(1100));
+    };
+    let profile = tempfile::tempdir().unwrap();
+    policies(
+        profile.path(),
+        json!({ "localhost": { "policy": "block" }, "127.0.0.1": { "policy": "read-only" } }),
+    );
+    let mut app = App::launch_env_in(profile, &["--control", &fx.url("/page?title=Human")], &[]);
+    app.wait(None, "finished", 0);
+    let mut a = Agent::connect(app.profile());
+    a.ok("hello", json!({"protocol": "0.1", "token": "keeper"}));
+    let said = |a: &Agent| {
+        a.last_error["message"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string()
+    };
+
+    // block: an open is refused before the tab goes there.
+    assert_eq!(
+        a.call(
+            "page.open",
+            json!({"url": other("/page?title=BlockedOpen")})
+        ),
+        Err("forbidden".into())
+    );
+    assert!(said(&a).contains("localhost is block"), "{}", said(&a));
+    // read-only: opened and read; not acted on.
+    let p = a.ok("page.open", json!({"url": fx.url("/policy")}))["page"].clone();
+    assert!(a.call("tree.read", json!({"page": p})).is_ok());
+    for (method, params) in [
+        (
+            "act.click",
+            json!({"page": p, "target": {"selector": "button"}}),
+        ),
+        (
+            "act.type",
+            json!({"page": p, "target": {"selector": "input"}, "text": "x"}),
+        ),
+        (
+            "net.send",
+            json!({"page": p, "method": "POST", "url": fx.url("/page?title=Posted")}),
+        ),
+        ("page.dialog", json!({"page": p, "accept": true})),
+    ] {
+        assert_eq!(a.call(method, params), Err("forbidden".into()), "{method}");
+        assert!(
+            said(&a).contains("127.0.0.1 is read-only"),
+            "{method}: {}",
+            said(&a)
+        );
+    }
+    assert!(
+        a.call(
+            "net.fetch",
+            json!({"page": p, "url": fx.url("/page?title=Fetched")})
+        )
+        .is_ok(),
+        "a plain read is a read: {}",
+        said(&a)
+    );
+    // A redirect into the blocked site: stopped before its request.
+    // (The fixture takes the whole address as it is: everything after `to=`.)
+    let hop = fx.url(&format!("/wf/hop?to={}", other("/page?title=BlockedHop")));
+    assert_eq!(
+        a.call("page.navigate", json!({"page": p, "url": hop})),
+        Err("forbidden".into())
+    );
+    assert!(said(&a).contains("led to localhost"), "{}", said(&a));
+
+    // allow here now (the file changed): a link into the blocked site is stopped, the click is told so.
+    policies(app.profile(), json!({ "localhost": { "policy": "block" } }));
+    let link = fx.url(&format!(
+        "/policy?href={}",
+        other("/page?title=BlockedLink")
+    ));
+    let q = a.ok("page.open", json!({"url": link}))["page"].clone();
+    assert_eq!(
+        a.call("act.click", json!({"page": q, "target": {"selector": "a"}})),
+        Err("forbidden".into())
+    );
+    assert!(said(&a).contains("led to localhost"), "{}", said(&a));
+    // A frame of the blocked site inside an allowed page stays empty; calls on the page go on.
+    let framed = fx.url(&format!(
+        "/policy?frame={}",
+        other("/page?title=BlockedFrame")
+    ));
+    let f = a.ok("page.open", json!({"url": framed}))["page"].clone();
+    assert!(
+        a.call("tree.read", json!({"page": f})).is_ok(),
+        "{}",
+        said(&a)
+    );
+    assert!(
+        a.call(
+            "act.type",
+            json!({"page": f, "target": {"selector": "input"}, "text": "x"})
+        )
+        .is_ok(),
+        "{}",
+        said(&a)
+    );
+    // The blocked pages' own requests (the carriers on the allowed host name them in their queries).
+    assert!(
+        fx.requests()
+            .iter()
+            .all(|r| !r.starts_with("/page?title=Blocked")),
+        "the blocked site saw a request: {:?}",
+        fx.requests()
+    );
+
+    // ask: the action waits for the user's yes.
+    policies(app.profile(), json!({ "127.0.0.1": { "policy": "ask" } }));
+    let profile = app.profile().to_path_buf();
+    let click = |profile: std::path::PathBuf, page: Value| {
+        std::thread::spawn(move || {
+            let mut x = Agent::connect(&profile);
+            x.ok("hello", json!({"protocol": "0.1", "token": "keeper"}));
+            x.call(
+                "act.click",
+                json!({"page": page, "target": {"selector": "a"}, "timeout_ms": 20000}),
+            )
+        })
+    };
+    let asked = click(profile.clone(), q.clone());
+    let bar = app.until("the question", |s| {
+        s["windows"][0]["agent_bar"]
+            .as_str()
+            .is_some_and(|b| b.contains("wants to click on 127.0.0.1"))
+    });
+    assert!(
+        bar["windows"][0]["agent_bar"]
+            .as_str()
+            .unwrap()
+            .contains("asks first"),
+        "{bar}"
+    );
+    app.call(Command::Click {
+        control: "agent_bar_secondary".into(),
+    }); // Deny
+    assert_eq!(asked.join().unwrap(), Err("forbidden".into()));
+    let asked = click(profile, q.clone());
+    app.until("the question again", |s| {
+        s["windows"][0]["agent_bar"]
+            .as_str()
+            .is_some_and(|b| b.contains("wants to click"))
+    });
+    app.call(Command::Click {
+        control: "agent_bar".into(),
+    }); // Allow
+    assert!(asked.join().unwrap().is_ok(), "allowed");
+    app.quit();
+}
+
 /// IT-426: a yes about reading counts for the page it was asked about. Allowed on an ordinary page, the same site's
 /// sign-in page still asks; and an answer given after the tab went to another site allows nothing there.
 #[test]

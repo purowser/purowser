@@ -11,8 +11,8 @@ use std::ffi::c_void;
 use objc2::runtime::{AnyClass, AnyObject, Sel};
 use objc2::{MainThreadMarker, Message, msg_send, sel};
 use objc2_app_kit::{
-    NSButton, NSColor, NSFont, NSPopover, NSPopoverBehavior, NSTextField, NSView, NSViewController,
-    NSWindow,
+    NSAccessibility, NSButton, NSColor, NSFont, NSPopover, NSPopoverBehavior, NSTextField, NSView,
+    NSViewController, NSWindow,
 };
 use objc2_foundation::{NSRectEdge, NSSize, NSString};
 
@@ -304,6 +304,12 @@ pub fn show(mtm: MainThreadMarker, anchor: &NSView, window: &NSWindow, info: Sit
         ),
     ]);
     targets.push(target);
+
+    // What agents may do on this site (D-49): the user's, never a page's or an agent's.
+    stack.gap(16.0);
+    stack.heading(pw_i18n::SITE_PANEL_AGENTS());
+    let (row, height) = agents_row(mtm, &host, &mut targets);
+    stack.card(vec![(row, height)]);
 
     // Workflows agents learned here: what they do, how they fared, and a way to remove them.
     let learned = crate::workflows::for_site(&info.url);
@@ -645,6 +651,73 @@ fn hint_row(mtm: MainThreadMarker, text: &str, color: &NSColor) -> (Retained<PwV
     row.addSubview(&icon);
     row.addSubview(&label);
     (row, height + 18.0)
+}
+
+/// D-49: what agents may do on the site, as a menu (Allowed, Ask me first, Read only, Blocked), with a line on what
+/// it means. A session's daemon may fix it: then it is shown, not changed.
+fn agents_row(
+    mtm: MainThreadMarker,
+    host: &str,
+    targets: &mut Vec<Retained<Target>>,
+) -> (Retained<PwView>, f64) {
+    use pw_core::site_policies::Policy;
+    let row = PwView::new(mtm);
+    let url = format!("https://{host}/");
+    let (policy, fixed) = crate::site_policy::for_url(&url)
+        .map_or((Policy::Allow, false), |(_, e, fixed)| (e.policy, fixed));
+    let title = |p: Policy| match p {
+        Policy::Allow => pw_i18n::SITE_PANEL_AGENTS_ALLOW(),
+        Policy::Ask => pw_i18n::SITE_PANEL_AGENTS_ASK(),
+        Policy::ReadOnly => pw_i18n::SITE_PANEL_AGENTS_READ_ONLY(),
+        Policy::Block => pw_i18n::SITE_PANEL_AGENTS_BLOCK(),
+    };
+    let popup = objc2_app_kit::NSPopUpButton::new(mtm);
+    popup.setControlSize(objc2_app_kit::NSControlSize::Small);
+    popup.setFont(Some(&NSFont::systemFontOfSize(12.0)));
+    for p in Policy::ALL {
+        popup.addItemWithTitle(&NSString::from_str(title(p)));
+    }
+    let at = Policy::ALL.iter().position(|p| *p == policy).unwrap_or(0);
+    popup.selectItemAtIndex(at as isize);
+    popup.setEnabled(!fixed);
+    popup.setAccessibilityLabel(Some(&NSString::from_str(pw_i18n::SITE_PANEL_AGENTS())));
+    let picked = popup.clone();
+    let site = host.to_string();
+    let target = Target::new(mtm, move || {
+        let Some(chosen) = usize::try_from(picked.indexOfSelectedItem())
+            .ok()
+            .and_then(|i| Policy::ALL.get(i).copied())
+        else {
+            return;
+        };
+        // `Allowed` drops the site's own answer, unless a broader site's would then apply: kept as an answer.
+        let _ = crate::site_policy::set(&site, None);
+        if crate::site_policy::policy_for(&format!("https://{site}/")) != chosen {
+            let _ = crate::site_policy::set(&site, Some(chosen));
+        }
+    });
+    unsafe {
+        popup.setTarget(Some(&target));
+        popup.setAction(Some(Target::selector()));
+    }
+    targets.push(target);
+    let width = CARD_WIDTH - 2.0 * CARD_PAD;
+    let menu_width = popup.fittingSize().width.ceil().max(130.0);
+    popup.setFrame(ui::rect(CARD_PAD - 3.0, 8.0, menu_width, 22.0));
+    let hint = if fixed {
+        pw_i18n::SITE_PANEL_AGENTS_FIXED()
+    } else {
+        pw_i18n::SITE_PANEL_AGENTS_HINT()
+    };
+    let label = NSTextField::wrappingLabelWithString(&NSString::from_str(hint), mtm);
+    label.setFont(Some(&NSFont::systemFontOfSize(11.5)));
+    label.setTextColor(Some(&NSColor::secondaryLabelColor()));
+    label.setPreferredMaxLayoutWidth(width);
+    let height = label.fittingSize().height.ceil();
+    label.setFrame(ui::rect(CARD_PAD, 36.0, width, height));
+    row.addSubview(&popup);
+    row.addSubview(&label);
+    (row, 36.0 + height + 10.0)
 }
 
 /// A borderless button whose title takes `color`.

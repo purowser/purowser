@@ -699,6 +699,16 @@ pub fn page_for_assistant(
     done: impl FnOnce(Result<PageForAssistant, String>) + 'static,
 ) {
     use crate::assistant::Want;
+    // D-49: a site the user blocked for agents isn't read for the assistant either (it reads the user's own tab,
+    // not through an agent's call, so it is checked here).
+    if let Some(url) = page.url()
+        && let Some((site, entry, _)) = crate::site_policy::for_url(&url)
+        && entry.policy == pw_core::site_policies::Policy::Block
+    {
+        return done(Err(format!(
+            "the user's policy for {site} is block: agents, the assistant included, don't read it"
+        )));
+    }
     let read = match want {
         Want::Page => "{ text: globalThis.__pw.markdown({ absolute: true }).text }".to_string(),
         Want::Links(query) => format!(
@@ -2224,6 +2234,8 @@ impl Exec {
     /// `request_id` returns its first result instead of acting twice (D-28, across restarts too), and an action is
     /// journaled before its response.
     fn execute(&self, agent: &AgentId, name: &str, p: Value, script: Option<&str>) -> Rpc<Value> {
+        // D-49: the user's policy for the site, before anything else (approvals, holds and YOLO come after it).
+        site_check(agent, name, &p)?;
         // An element of a frame of another site: only by the calls that are asked of frames.
         if !FRAME_METHODS.contains(&name)
             && let Some(page) = p.get("page").and_then(Value::as_str)
@@ -2346,6 +2358,7 @@ impl Exec {
             .and_then(Value::as_str)
             .filter(|_| name != m::PageClose::NAME)
             .map(|page| PageId(page.to_string()));
+        let p_page = page.clone();
         // A page never sleeps while a call runs on it, and its timer counts from the call's end.
         let _calling = page.clone().map(InCall::start);
         let woke = page.map(|page| before_call(agent, name, &page)).transpose();
@@ -2359,6 +2372,37 @@ impl Exec {
         if woke && let Ok(Value::Object(o)) = &mut result {
             o.insert("woke".into(), Value::Bool(true));
             o.insert("state_lost".into(), Value::Bool(true));
+        }
+        // D-49: the call led its page toward a site the user blocked for agents, and the browser stopped it there.
+        // Said as a refusal, so the agent doesn't take the page for the one it wanted, or try another way.
+        // (A page an open made is in its result.)
+        let made = result
+            .as_ref()
+            .ok()
+            .and_then(|v| v.get("page"))
+            .and_then(Value::as_str)
+            .map(|p| PageId(p.to_string()));
+        if result.is_ok()
+            && crate::site_policy::any()
+            && let Some(page) = p_page.clone().or(made)
+            && let Some(site) = on_main(move |_| {
+                Ok(crate::pages::find(&page)
+                    .ok()
+                    .flatten()
+                    .and_then(|p| p.page().ok().flatten())
+                    .and_then(|page| page.take_blocked()))
+            })
+            .ok()
+            .flatten()
+        {
+            result = Err(RpcError::new(
+                ErrorKind::Forbidden,
+                format!(
+                    "done, but it led to {site}, which the user's policy blocks for agents: the browser stopped \
+                     the tab before it went there (the page is as it was). Don't look for another way; tell the user \
+                     if the task needs that site"
+                ),
+            ));
         }
         // Committed with the action's journal entry, before the response.
         let mut kept = true;
@@ -4448,9 +4492,13 @@ fn ask_user(
     kind: crate::pages::RequestKind,
     timeout_ms: Option<u64>,
 ) -> Rpc<PageId> {
-    // The user's setting first (D-42): refused at once, or answered yes without a question.
-    let allowed = match crate::approvals::answer(kind.approval()) {
-        Answer::Refuse => return Err(refused(kind.approval())),
+    // The user's setting first (D-42): refused at once, or answered yes without a question. A site's own policy
+    // (D-49) has no setting of its own: it asks.
+    let answer = kind
+        .approval()
+        .map_or(Answer::Ask, crate::approvals::answer);
+    let allowed = match answer {
+        Answer::Refuse => return Err(refused(kind.approval().expect("refused by a setting"))),
         Answer::Allow => true,
         Answer::Ask => {
             someone_to_ask()?;
@@ -5312,6 +5360,210 @@ fn not_in_frames_yet() -> RpcError {
 
 /// The calls that take an element of a frame of another site. Any other call that names one is refused before it
 /// runs: what it would ask about the element isn't asked of frames yet.
+/// D-49: what a method does to a site, for the user's site policies.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum SiteClass {
+    /// No page and no site: the connection, sessions, the journal, saved workflows, notes, sign-ins, closing or
+    /// resting its own tab.
+    Free,
+    /// Goes to an address (`url`), or loads its tab's page again or another of its history.
+    Open,
+    /// Looks at the page or waits on it, changing nothing there.
+    Read,
+    /// Changes something on the page.
+    Act,
+    /// A request the agent sends itself (`net.*`): its method and address decide.
+    Send,
+    /// Runs other calls, each checked on its own (a script, a workflow).
+    Runs,
+}
+
+/// Every method's class. A method with none is refused (and a test fails on it): a new method is classed before
+/// it is used.
+fn site_class(method: &str) -> Option<SiteClass> {
+    use SiteClass::*;
+    Some(match method {
+        "hello"
+        | "host.health"
+        | "session.create"
+        | "session.list"
+        | "session.open"
+        | "session.close"
+        | "session.delete"
+        | "session.attach"
+        | "session.export"
+        | "session.import"
+        | "page.list"
+        | "page.close"
+        | "page.sleep_after"
+        | "page.awake"
+        | "page.fork_request"
+        | "page.access_request"
+        | "events.poll"
+        | "events.subscribe"
+        | "events.unsubscribe"
+        | "journal.query"
+        | "journal.note"
+        | "journal.export"
+        | "notes.list"
+        | "notes.add"
+        | "notes.update"
+        | "notes.delete"
+        | "net.list"
+        | "net.get"
+        | "net.config"
+        | "net.rules"
+        | "net.unintercept"
+        | "workflow.save"
+        | "workflow.list"
+        | "workflow.get"
+        | "workflow.delete"
+        | "workflow.status"
+        | "workflow.cancel"
+        | "workflow.mark"
+        | "challenge.list"
+        | "credential.add"
+        | "credential.remove"
+        | "credential.list"
+        | "script.cancel" => Free,
+        "page.open" | "page.navigate" | "page.back" | "page.forward" | "page.reload" => Open,
+        "page.screenshot" | "page.observe" | "page.ask_help" | "page.dialog" | "wait.text"
+        | "wait.selector" | "tree.view" | "tree.describe" | "tree.sends" | "tree.read"
+        | "tree.extract" | "act.hover" | "act.focus" | "act.scroll" | "act.copy_image"
+        | "net.capture" | "net.watch" | "resources.block" => Read,
+        "act.click"
+        | "act.dblclick"
+        | "act.drag"
+        | "act.upload"
+        | "act.paste"
+        | "act.fill"
+        | "act.fill_secret"
+        | "act.type"
+        | "act.press"
+        | "act.check"
+        | "act.select"
+        | "act.fill_form"
+        | "act.fill_credential"
+        | "challenge.handle"
+        | "challenge.done"
+        | "net.intercept"
+        | "net.resolve" => Act,
+        "net.send" | "net.fetch" | "net.replay" | "net.save" => Send,
+        "script.run" | "workflow.run" | "workflow.learn" | "workflow.spawn" | "workflow.resume" => {
+            Runs
+        }
+        _ => return None,
+    })
+}
+
+/// D-49: what the user lets agents do on a site, checked for every call of every agent (a connection's, a
+/// script's, a workflow's step, the assistant's) before it runs. With no site policy set, nothing is looked up.
+fn site_check(agent: &AgentId, name: &str, p: &Value) -> Rpc<()> {
+    use pw_core::site_policies::Policy;
+    let Some(class) = site_class(name) else {
+        return Err(RpcError::new(
+            ErrorKind::Forbidden,
+            format!("`{name}` has no place in the site policies yet"),
+        ));
+    };
+    if matches!(class, SiteClass::Free | SiteClass::Runs) || !crate::site_policy::any() {
+        return Ok(());
+    }
+    let web = |u: &str| u.starts_with("http://") || u.starts_with("https://");
+    let given = p.get("url").and_then(Value::as_str).filter(|u| web(u));
+    // Where the page is now (it acts there; a request it sends counts it too).
+    let here = match p.get("page").and_then(Value::as_str) {
+        Some(page) => {
+            let page = PageId(page.to_string());
+            on_main(move |_| {
+                Ok(crate::pages::find(&page)
+                    .ok()
+                    .flatten()
+                    .and_then(|p| p.url().ok()))
+            })?
+        }
+        None => None,
+    };
+    // An element in a frame of another site (D-46): that site counts too.
+    let framed = p
+        .get("page")
+        .and_then(Value::as_str)
+        .map(|page| PageId(page.to_string()))
+        .and_then(|page| match frame_named_in(&page, p) {
+            Some(Ok(frame)) => frame_place(&page, frame).map(|f| format!("https://{}/", f.site)),
+            _ => None,
+        });
+    let urls: Vec<&str> = match class {
+        // Where it goes; its page's own site doesn't matter once it leaves (a reload or a step in its history is
+        // judged where it lands, by the navigation's own check).
+        SiteClass::Open => given
+            .into_iter()
+            .chain(here.as_deref().filter(|_| given.is_none()))
+            .collect(),
+        SiteClass::Send => given.into_iter().chain(here.as_deref()).collect(),
+        _ => here
+            .as_deref()
+            .into_iter()
+            .chain(framed.as_deref())
+            .collect(),
+    };
+    let mut worst: Option<(Policy, String)> = None;
+    for url in urls {
+        if let Some((site, entry, _)) = crate::site_policy::for_url(url)
+            && worst
+                .as_ref()
+                .is_none_or(|(p, _)| entry.policy.stricter(*p) != *p)
+        {
+            worst = Some((entry.policy, site));
+        }
+    }
+    let Some((policy, site)) = worst else {
+        return Ok(());
+    };
+    let refuse = |what: &str| {
+        Err(RpcError::new(
+            ErrorKind::Forbidden,
+            format!(
+                "the user's policy for {site} is {}: agents {what} there. Don't look for another way; tell the \
+                 user if the task needs it",
+                policy.name()
+            ),
+        ))
+    };
+    let plain_read = || {
+        p.get("method")
+            .and_then(Value::as_str)
+            .is_none_or(|m| m.eq_ignore_ascii_case("GET") || m.eq_ignore_ascii_case("HEAD"))
+            && name != m::NetReplay::NAME
+    };
+    match (policy, class) {
+        (Policy::Allow, _) => Ok(()),
+        (Policy::Block, _) => refuse("may not open or use it"),
+        (Policy::ReadOnly, SiteClass::Open | SiteClass::Read) => {
+            // A dialog answered "cancel" changes nothing; "OK" may.
+            if name == m::PageDialog::NAME && p.get("accept").and_then(Value::as_bool) == Some(true)
+            {
+                return refuse("may only read and look (a dialog may only be cancelled)");
+            }
+            Ok(())
+        }
+        (Policy::ReadOnly, SiteClass::Send) if plain_read() => Ok(()),
+        (Policy::ReadOnly, _) => refuse("may only open, read and look, not act or send"),
+        // `ask`: reading is free; acting waits for the user's yes (with no one to ask, refused).
+        (Policy::Ask, SiteClass::Open | SiteClass::Read) => Ok(()),
+        (Policy::Ask, SiteClass::Send) if plain_read() => Ok(()),
+        (Policy::Ask, _) => ask_user(
+            agent,
+            crate::pages::RequestKind::Act {
+                site,
+                method: name.to_string(),
+            },
+            p.get("timeout_ms").and_then(Value::as_u64),
+        )
+        .map(|_| ()),
+    }
+}
+
 const FRAME_METHODS: &[&str] = &[
     "act.click",
     "act.dblclick",
@@ -7429,8 +7681,9 @@ fn data_consent(
     kind: crate::pages::RequestKind,
     timeout_ms: Option<u64>,
 ) -> Rpc<()> {
-    match crate::approvals::answer(kind.approval()) {
-        Answer::Refuse => Err(refused(kind.approval())),
+    let approval = kind.approval().expect("site data has a setting");
+    match crate::approvals::answer(approval) {
+        Answer::Refuse => Err(refused(approval)),
         Answer::Allow => Ok(()),
         // Asked in the browser window; a headless session has no one to ask, and its data is its agents'.
         Answer::Ask => {
@@ -12755,6 +13008,16 @@ fn wheel_at(agent: &AgentId, page: &PageId, x: f64, y: f64, dx: f64, dy: f64) ->
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn every_method_has_a_place_in_the_site_policies() {
+        let unclassed: Vec<&str> = pw_protocol::methods::ALL
+            .iter()
+            .copied()
+            .filter(|m| super::site_class(m).is_none())
+            .collect();
+        assert!(unclassed.is_empty(), "class these for D-49: {unclassed:?}");
+    }
+
     use super::*;
 
     /// A page's calls run in the order they arrived, whatever order their threads start in; a ticket never used is
