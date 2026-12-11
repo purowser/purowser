@@ -11785,11 +11785,23 @@ fn it284_reading_past_a_cut() {
         "{at_once}"
     );
     assert!(at_once.contains("checkValidity()"), "{at_once}");
+    // With then=view, the elements with the words: the look that would come next, in the same answer.
+    let (err, elements) = call(
+        "open_page",
+        json!({"url": url, "then": "view", "find": "Methods"}),
+    );
+    assert!(
+        !err && elements.contains("elements with “Methods”"),
+        "{elements}"
+    );
     let (err, msg) = call(
         "open_page",
-        json!({"url": url, "then": "view", "find": "checks"}),
+        json!({"url": url, "then": "none", "find": "checks"}),
     );
-    assert!(err && msg.contains("`find` goes with then=read"), "{msg}");
+    assert!(
+        err && msg.contains("`find` goes with then=read or then=view"),
+        "{msg}"
+    );
     // 0: all of it.
     let (_, all) = call("read", json!({"page": page, "max_bytes": 0}));
     assert!(all.contains("`url`") && !all.contains("cut at"), "{all}");
@@ -26617,7 +26629,7 @@ fn it422_address_suggestions_have_one_selection() {
 /// IT-420: the option a list shows already, asked for again, picks nothing: the page hears no `input` or `change`
 /// (set by script it heard a `change` no hand can make, and a page that acts on it went off on one), the result
 /// says `already`, and the tool's answer says what a person would do. Through a form too. Another option is picked
-/// as before, by hand.
+/// as before, by hand. A pick that loads another page answers with the read its `then` asks for (as a click's).
 #[test]
 #[ignore]
 fn it420_the_option_a_list_shows_picks_nothing() {
@@ -26704,6 +26716,19 @@ fn it420_the_option_a_list_shows_picks_nothing() {
     assert!(said.contains("another option first"), "{said}");
     let read = tool("read", json!({"page": page}));
     assert!(read.contains("idle"), "{read}");
+    // A pick that loads another page, and the read that would follow it, in one call: `then` as click's.
+    let said = tool(
+        "select",
+        json!({"page": page, "selector": "#year", "label": "2027", "then": "read Kind"}),
+    );
+    assert!(said.starts_with("selected"), "{said}");
+    assert!(said.contains("year=2027"), "the page it led to: {said}");
+    assert!(said.contains("Kind"), "the parts with the words: {said}");
+    // A read, not the view a pick that loads another page answers with by itself (that one adds the page's text).
+    assert!(
+        said.contains("another page now") && !said.contains("its text:"),
+        "the read it asked for: {said}"
+    );
     app.quit();
 }
 

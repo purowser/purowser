@@ -466,7 +466,8 @@ struct OpenArgs {
     /// `view` (default: elements with refs), `read` (content) or `none`.
     #[serde(default)]
     then: Option<String>,
-    /// Words (or a heading) to look for: the answer is then the parts of the page with them, as `read` with find.
+    /// Words (or a heading) to look for: the parts of the page with them (as `read` with find), or with
+    /// `then: view` the elements with them (as `view` with find).
     #[serde(default)]
     find: Option<String>,
     /// A new tab even if one of yours shows this URL.
@@ -1468,6 +1469,9 @@ struct SelectArgs {
     target: TargetArgs,
     /// Visible option text.
     label: String,
+    /// As click's: `read` or `view` after it, in this answer; with words (`read Total`) only the parts with them.
+    #[serde(default)]
+    then: Option<String>,
 }
 
 /// A field (ref or selector) and one of `text`, `option`, `checked`.
@@ -1667,8 +1671,14 @@ const TOOLS: &[Tool] = &[
                     a.url, a.url
                 )));
             }
-            if a.find.is_some() && a.then.as_deref().is_some_and(|t| t != "read") {
-                return Err(invalid("`find` goes with then=read (or no `then`)"));
+            if a.find.is_some()
+                && a.then
+                    .as_deref()
+                    .is_some_and(|t| t != "read" && t != "view")
+            {
+                return Err(invalid(
+                    "`find` goes with then=read or then=view (or no `then`)",
+                ));
             }
             let info = c.call::<m::PageOpen>(&m::PageOpenParams {
                 session: None,
@@ -3049,6 +3059,7 @@ const TOOLS: &[Tool] = &[
         schema: schema_of::<SelectArgs>,
         run: |c, a| {
             let a: SelectArgs = args(a)?;
+            check_then(a.then.as_deref())?;
             let r = c.call::<m::ActSelect>(&m::ActSelectParams {
                 page: page(a.page.clone()),
                 target: a.target.target()?,
@@ -3073,7 +3084,13 @@ const TOOLS: &[Tool] = &[
             // another page). Its bare line left every pick to be followed by a look.
             let line = action_line("selected", &r);
             let navigated = new_document(c, &a.page, &r);
-            Out::ok(after_action(c, line, &a.page, None, navigated)?)
+            Out::ok(after_action(
+                c,
+                line,
+                &a.page,
+                a.then.as_deref(),
+                navigated,
+            )?)
         },
     },
     Tool {
