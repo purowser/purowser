@@ -5461,6 +5461,10 @@ fn site_class(method: &str) -> Option<SiteClass> {
 fn site_check(agent: &AgentId, name: &str, p: &Value) -> Rpc<()> {
     use pw_core::site_policies::Policy;
     let Some(class) = site_class(name) else {
+        // A method the protocol doesn't have is answered `unsupported` by the dispatch, as before.
+        if !pw_protocol::methods::ALL.contains(&name) {
+            return Ok(());
+        }
         return Err(RpcError::new(
             ErrorKind::Forbidden,
             format!("`{name}` has no place in the site policies yet"),
