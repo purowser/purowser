@@ -1253,7 +1253,8 @@ fn st14(run: &mut Run) -> Result<(), String> {
             });
             app.quit();
             // Safari
-            let mut d = pw_stress::baseline::Driver::safari()?;
+            let mut d =
+                pw_stress::baseline::Driver::safari().map_err(|e| format!("Safari: {e}"))?;
             let mut first = true;
             let rs = corpus_pass(chunk, |u| match u {
                 Some(u) => {
@@ -1278,7 +1279,11 @@ fn st14(run: &mut Run) -> Result<(), String> {
             });
             d.quit();
             std::thread::sleep(Duration::from_secs(5));
-            let (r, rs) = (r?, rs?);
+            // Which browser's side broke, when one does.
+            let (r, rs) = (
+                r.map_err(|e| format!("Purowser: {e}"))?,
+                rs.map_err(|e| format!("Safari: {e}"))?,
+            );
             run.note(format!(
                 "rep {rep}: Purowser {r:.0} MB ({parts}), Safari {rs:.0} MB ({safari_parts})"
             ));

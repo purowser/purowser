@@ -234,6 +234,15 @@ impl Driver {
             .as_str()
             .ok_or(format!("no session: {r}"))?
             .to_string();
+        // A page that never finishes loading answers with a WebDriver timeout well before the socket's own read
+        // timeout (which macOS reports as EAGAIN and which would end the run); `navigate` lets that answer pass, as a
+        // person moves on from a slow page.
+        let path = d.session_path("/timeouts");
+        d.req(
+            "POST",
+            &path,
+            json!({ "pageLoad": 30_000, "script": 30_000 }),
+        )?;
         Ok(d)
     }
 
@@ -270,6 +279,7 @@ impl Driver {
         Ok(())
     }
 
+    /// Goes to `url`; a WebDriver error answer (such as a page-load timeout) is not a failure, only a lost connection.
     pub fn navigate(&mut self, url: &str) -> Result<(), String> {
         let path = self.session_path("/url");
         self.req("POST", &path, json!({ "url": url })).map(|_| ())
