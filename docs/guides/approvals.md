@@ -57,6 +57,14 @@ marks in the text show as ⏎, ⟨RTL⟩ and ⟨LTR⟩, so the text can't pass i
 a form (a message box with its own Post button) says that what goes can't be shown there. **Send** lets it go;
 **Deny** refuses it, and the agent is told nothing was sent.
 
+What **Send** lets go is the form as you saw it. If the page changes it as the button is pressed (its text, a hidden
+field, or where it goes), the press is stopped and nothing goes; the agent gets
+`not_actionable` (reason `changed_at_press`), naming the field that changed but never its value. A page that changes
+the form and then sends by script, after the press went by, isn't caught this way (see D-50).
+
+A send in a frame of another site (a payment form, say) counts that site's agent policy (below) as well as the page's,
+and the question names the frame's site.
+
 On a site whose agent policy is `ask` (below), a send asks once, here, whatever `sends` says; the click that sends
 isn't asked about separately. The built-in assistant asks in its own panel instead (or not, in YOLO).
 

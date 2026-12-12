@@ -1450,12 +1450,19 @@ if (!globalThis.__pw) {
 
   // Whether an action may send (`hold_send`), cheaply, before the whole tree is read: a click's target (its role and
   // name, and whether it submits a form that posts), or Enter's field (its form's submit controls).
+  // A form's own properties, read past the page's names: a field named `elements`, `action` or `method` stands in for
+  // the form's property of that name in every world, so the prototype's getters are asked.
+  const formGetter = (prop) => Object.getOwnPropertyDescriptor(HTMLFormElement.prototype, prop).get;
+  const FORM_ELEMENTS = formGetter('elements');
+  const FORM_ACTION = formGetter('action');
+  const FORM_METHOD = formGetter('method');
+  const formEls = (form) => Array.from(FORM_ELEMENTS.call(form));
   const submits = (el) => !!el.form && ((el.tagName === 'BUTTON' && (el.type || 'submit') === 'submit') ||
     (el.tagName === 'INPUT' && (el.type === 'submit' || el.type === 'image')));
   const formOf = (form) => form ? {
     post: (form.getAttribute('method') || '').toLowerCase() === 'post',
     password: !!form.querySelector('input[type=password]'),
-    buttons: [...form.elements].filter(submits).map((b) => ({ role: role(b), name: name(b) })),
+    buttons: formEls(form).filter(submits).map((b) => ({ role: role(b), name: name(b) })),
   } : null;
   const sendsVia = ({ target }) => {
     const el = target ? find(target).el : activeElement();
@@ -1464,6 +1471,83 @@ if (!globalThis.__pw) {
       oneLine: el.tagName === 'INPUT',
       // An editable region's own field (an input inside it inherits `isContentEditable`) is still one line.
       manyLines: el.tagName === 'TEXTAREA' || (el.isContentEditable && el.tagName !== 'INPUT') };
+  };
+
+  // D-50: what the user's yes lets go is what the form holds at the press. Armed before the user is asked: the form's
+  // snapshot (every field, hidden ones included, and where it goes) stays here, in the browser's own world, and is
+  // never handed out. The press's click on the element and the form's submit are compared with it on the window's
+  // capture phase, and stopped if anything differs (a page that rewrites the form as the press begins). The form is
+  // read past the page's own names: a field named `elements` or `action` stands in for the form's own properties in
+  // every world, so the prototype's getters are asked.
+  let sendGuard = null;
+  const formSnap = (form, via) => {
+    const rows = Array.from(FORM_ELEMENTS.call(form)).map((e) => {
+      const tag = e.tagName;
+      const type = (e.getAttribute('type') || '').toLowerCase();
+      const value = tag === 'INPUT' && (type === 'checkbox' || type === 'radio') ? `${e.checked}:${e.value}`
+        : tag === 'SELECT' ? Array.from(e.options).filter((o) => o.selected).map((o) => o.value).join('\u0001')
+        : 'value' in e ? String(e.value) : '';
+      return [tag, type, e.getAttribute('name') || e.id || '', e.disabled ? 0 : 1, value];
+    });
+    const attr = (name) => (via && via.getAttribute && via.getAttribute(name)) || '';
+    return { where: JSON.stringify([FORM_ACTION.call(form), FORM_METHOD.call(form), attr('formaction'), attr('formmethod')]), rows };
+  };
+  // What changed, in words for the agent: a field's name (one line, short) and whether it was hidden, never a value.
+  const snapChange = (a, b) => {
+    if (a.where !== b.where) return 'where the form goes';
+    if (a.rows.length !== b.rows.length) return 'the form\'s fields';
+    for (let i = 0; i < a.rows.length; i++) {
+      if (JSON.stringify(a.rows[i]) === JSON.stringify(b.rows[i])) continue;
+      const [, type, name] = b.rows[i];
+      const shown = clean(String(name).replace(/[\u0000-\u001f\u007f\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, '')).slice(0, 40) || 'unnamed';
+      return `${type === 'hidden' ? 'a hidden field' : 'the field'} “${shown}”`;
+    }
+    return '';
+  };
+  const sendGuardEnd = () => {
+    const g = sendGuard;
+    sendGuard = null;
+    if (!g) return { armed: false, stopped: '', what: '' };
+    g.off();
+    return { armed: true, stopped: g.stopped, what: g.what, clicked: g.clicked, submitted: g.submitted };
+  };
+  const sendGuardArm = ({ target }) => {
+    sendGuardEnd();
+    const f = target ? find(target) : { el: activeElement() };
+    if (f.error) return f;
+    const el = f.el;
+    const form = el && (el.form || (el.closest && el.closest('form')));
+    if (!form) return { armed: false };
+    const at = formSnap(form, el);
+    const g = { stopped: '', what: '', clicked: false, submitted: false };
+    const stop = (e, how) => {
+      const what = snapChange(at, formSnap(form, el));
+      if (!what) return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      if (!g.stopped) { g.stopped = how; g.what = what; }
+    };
+    const onClick = (e) => {
+      if (!e.isTrusted || !(e.target === el || (el.contains && el.contains(e.target)))) return;
+      g.clicked = true;
+      stop(e, 'click');
+    };
+    const onSubmit = (e) => {
+      if (e.target !== form) return;
+      g.submitted = true;
+      stop(e, 'submit');
+    };
+    addEventListener('click', onClick, true);
+    addEventListener('submit', onSubmit, true);
+    // The user's answer has a time limit of its own; whatever happens, never kept past this.
+    const timer = setTimeout(() => { if (sendGuard === g) sendGuardEnd(); }, 180000);
+    g.off = () => {
+      removeEventListener('click', onClick, true);
+      removeEventListener('submit', onSubmit, true);
+      clearTimeout(timer);
+    };
+    sendGuard = g;
+    return { armed: true };
   };
 
   // What a step of the built-in assistant aims at, for the user's question before it: the element's role and
@@ -1564,12 +1648,12 @@ if (!globalThis.__pw) {
       // Fields outside any form count as one implicit form when there are some.
       const loose = all('input, select, textarea').filter((e) => !e.form && e.type !== 'hidden');
       for (const form of forms.slice(0, max)) {
-        const fields = [...form.elements].filter((e) => /^(INPUT|SELECT|TEXTAREA)$/.test(e.tagName) &&
+        const fields = formEls(form).filter((e) => /^(INPUT|SELECT|TEXTAREA)$/.test(e.tagName) &&
           e.type !== 'hidden' && e.type !== 'submit' && e.type !== 'button' && e.type !== 'reset' && shown(e));
-        const submit = [...form.elements].filter((e) => (e.tagName === 'BUTTON' && (e.type || 'submit') === 'submit') ||
+        const submit = formEls(form).filter((e) => (e.tagName === 'BUTTON' && (e.type || 'submit') === 'submit') ||
           (e.tagName === 'INPUT' && (e.type === 'submit' || e.type === 'image'))).filter(shown);
         out.forms.push({ ref: refOf(form), name: form.getAttribute('name') || form.getAttribute('aria-label') || '',
-          action: form.getAttribute('action') ? form.action : '', method: (form.getAttribute('method') || '').toLowerCase(),
+          action: form.getAttribute('action') ? FORM_ACTION.call(form) : '', method: (form.getAttribute('method') || '').toLowerCase(),
           fields: fields.slice(0, max).map(fieldOf), submit: submit.map(refOf) });
       }
       if (loose.length && out.forms.length < max) {
@@ -2613,9 +2697,9 @@ if (!globalThis.__pw) {
         if (el.target === '_blank') item.tab = 'new';
       } else if (!link && el.form && (el.type === 'submit' || el.type === 'image') && !el.matches('[role]')) {
         // A button's own `formaction` if it has one (without it `formAction` is the page's own address), else its form's.
-        item.url = el.hasAttribute('formaction') ? el.formAction : el.form.action;
+        item.url = el.hasAttribute('formaction') ? el.formAction : FORM_ACTION.call(el.form);
         item.via = 'form';
-        item.method = ((el.hasAttribute('formmethod') && el.formMethod) || el.form.method || 'get').toUpperCase();
+        item.method = ((el.hasAttribute('formmethod') && el.formMethod) || FORM_METHOD.call(el.form) || 'get').toUpperCase();
       } else {
         const to = scripted(el);
         if (to) {
@@ -2732,5 +2816,5 @@ if (!globalThis.__pw) {
 
   // How many of the elements it gave refs to this document still keeps an entry for.
   const refsKept = () => ({ kept: els.size });
-  globalThis.__pw = { refsKept, frameBox, frameHost, frameSelf, pointerSeen, refsFrom, contentSince, uploadPlan, setFiles, heldFiles, extract, noteTarget, noteRefs, drag, hasText, activityMark, activitySince, quietness, describe, sendsVia, stepFacts, exists, markdown, links, keyCounts, view, locate, locateMarked, focusPopsUp, hover, pointerOver, under, dragPlan, dragTold, gapless, wheelPlan, wheelLeft, wheelFinish, selectPlan, selectShown, listPick, selectedIs, fill, read, state, focused, keysMayOverlap, selectContents, scroll, scrollMark, focus, checkedOf, select, imageOf, fileOf, pasteFile, readiness, challenge, record };
+  globalThis.__pw = { sendGuardArm, sendGuardEnd, refsKept, frameBox, frameHost, frameSelf, pointerSeen, refsFrom, contentSince, uploadPlan, setFiles, heldFiles, extract, noteTarget, noteRefs, drag, hasText, activityMark, activitySince, quietness, describe, sendsVia, stepFacts, exists, markdown, links, keyCounts, view, locate, locateMarked, focusPopsUp, hover, pointerOver, under, dragPlan, dragTold, gapless, wheelPlan, wheelLeft, wheelFinish, selectPlan, selectShown, listPick, selectedIs, fill, read, state, focused, keysMayOverlap, selectContents, scroll, scrollMark, focus, checkedOf, select, imageOf, fileOf, pasteFile, readiness, challenge, record };
 }

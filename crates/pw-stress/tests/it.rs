@@ -28099,5 +28099,208 @@ fn it436_every_action_in_a_frame_of_another_site() {
         inside(&view, "alert", "paid").is_none(),
         "nothing was paid: {view}"
     );
+    // Asked again, and a yes: the press goes in the frame (its form's guard is the frame's).
+    let profile = app.profile().to_path_buf();
+    let (page, target) = (p.clone(), json!({"ref": pay["ref"]}));
+    let asked = std::thread::spawn(move || {
+        let mut x = Agent::connect(&profile);
+        x.ok("hello", json!({"protocol": "0.1", "token": "keeper"}));
+        let r = x.call(
+            "act.click",
+            json!({"page": page, "target": target, "timeout_ms": 15000}),
+        );
+        (
+            r.map(|_| ()),
+            x.last_error["message"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string(),
+        )
+    });
+    app.until("the send's question again", |s| {
+        s["windows"][0]["agent_bar"]
+            .as_str()
+            .is_some_and(|b| b.contains("wants to press"))
+    });
+    app.call(Command::Click {
+        control: "agent_bar".into(),
+    });
+    let (r, said) = asked.join().unwrap();
+    assert_eq!(r, Ok(()), "{said}");
+    let view = a.ok("tree.view", json!({"page": p}));
+    assert!(
+        inside(&view, "alert", "paid").is_some(),
+        "paid after the yes: {view}"
+    );
+    app.quit();
+}
+
+/// IT-437: what the user's yes lets go is what the form held when they saw it (D-50). A page that rewrites its text on
+/// the press's mousedown, a hidden field in the button's click handler, where the form goes, or a hidden field on
+/// Enter: the press is stopped, nothing is sent, and the agent is told what changed by name, never its value. A form
+/// that stays as it was goes; after a stop, a fresh confirmed press of the unchanged form goes. Fields named like the
+/// form's own properties don't hide it.
+#[test]
+#[ignore]
+fn it437_a_send_goes_as_the_user_saw_it() {
+    use serde_json::json;
+    let fx = Fixtures::start();
+    let mut app = App::launch(&[
+        "--control",
+        "--approval",
+        "sends=ask",
+        &fx.url("/page?title=Human"),
+    ]);
+    app.wait(None, "finished", 0);
+    let profile = app.profile().to_path_buf();
+    let mut a = Agent::connect(app.profile());
+    a.ok("hello", json!({"protocol": "0.1", "token": "keeper"}));
+    // The agent's send in its own connection (it waits for the user); `call` confirms the hold with its key.
+    let send = |page: Value, method: &'static str, params: Value| {
+        let profile = profile.clone();
+        std::thread::spawn(move || {
+            let mut x = Agent::connect(&profile);
+            x.ok("hello", json!({"protocol": "0.1", "token": "keeper"}));
+            let mut params = params;
+            params["page"] = page;
+            params["timeout_ms"] = json!(15000);
+            let r = x.call(method, params);
+            (
+                r.map(|_| ()),
+                x.last_error["message"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_string(),
+            )
+        })
+    };
+    type Asked = std::thread::JoinHandle<(Result<(), String>, String)>;
+    let yes = |app: &mut App, asked: Asked| -> (Result<(), String>, String) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let st = app.state();
+            if st["windows"][0]["agent_bar"]
+                .as_str()
+                .is_some_and(|b| b.contains("wants to press"))
+            {
+                break;
+            }
+            if asked.is_finished() {
+                let (r, said) = asked.join().unwrap();
+                panic!("answered before the user was asked: {r:?} {said}");
+            }
+            assert!(Instant::now() < deadline, "no question");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        app.call(Command::Click {
+            control: "agent_bar".into(),
+        });
+        asked.join().unwrap()
+    };
+    let url = |a: &mut Agent, p: &Value| -> String {
+        let pages = a.ok("page.list", json!({}));
+        pages["pages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|x| x["page"] == *p)
+            .map(|x| x["url"].as_str().unwrap_or_default().to_string())
+            .unwrap_or_default()
+    };
+    let open = |a: &mut Agent, mode: &str| -> Value {
+        let p = a.ok(
+            "page.open",
+            json!({"url": fx.url(&format!("/guard?mode={mode}"))}),
+        )["page"]
+            .clone();
+        a.ok(
+            "act.type",
+            json!({"page": p, "target": {"selector": "#m"}, "text": "hello"}),
+        );
+        p
+    };
+    let click = json!({"target": {"selector": "#b"}});
+
+    // Stopped: the text on mousedown, a hidden field in the click handler, where it goes.
+    for (mode, what) in [
+        ("mousedown", "the field “message”"),
+        ("click", "a hidden field “amount”"),
+        ("action", "where the form goes"),
+    ] {
+        let p = open(&mut a, mode);
+        let asked = send(p.clone(), "act.click", click.clone());
+        let (r, said) = yes(&mut app, asked);
+        assert_eq!(r, Err("not_actionable".into()), "{mode}: {said}");
+        assert!(
+            said.contains(what) && said.contains("nothing was sent"),
+            "{mode}: {said}"
+        );
+        assert!(
+            !said.contains("999") && !said.contains("changed by"),
+            "{mode}: no value: {said}"
+        );
+        std::thread::sleep(Duration::from_millis(400));
+        let at = url(&mut a, &p);
+        assert!(
+            !at.contains("title=Sent") && !at.contains("Elsewhere"),
+            "{mode}: {at}"
+        );
+        a.ok("page.close", json!({"page": p}));
+    }
+
+    // Enter, with a hidden field rewritten on its keydown: stopped at the submit.
+    let p = open(&mut a, "enter");
+    let asked = send(
+        p.clone(),
+        "act.press",
+        json!({"target": {"selector": "#m"}, "key": "Enter"}),
+    );
+    let (r, said) = yes(&mut app, asked);
+    assert_eq!(r, Err("not_actionable".into()), "enter: {said}");
+    assert!(said.contains("a hidden field “amount”"), "{said}");
+    std::thread::sleep(Duration::from_millis(400));
+    assert!(!url(&mut a, &p).contains("title=Sent"));
+    a.ok("page.close", json!({"page": p}));
+
+    // Unchanged: it goes.
+    let p = open(&mut a, "none");
+    let asked = send(p.clone(), "act.click", click.clone());
+    let (r, said) = yes(&mut app, asked);
+    assert_eq!(r, Ok(()), "{said}");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !url(&mut a, &p).contains("title=Sent") {
+        assert!(
+            Instant::now() < deadline,
+            "the unchanged form didn't go: {}",
+            url(&mut a, &p)
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert!(url(&mut a, &p).contains("amount=10"));
+    a.ok("page.close", json!({"page": p}));
+
+    // Changed on the first press only: stopped, then a fresh confirmed press of the form as it now is goes.
+    let p = open(&mut a, "once");
+    let asked = send(p.clone(), "act.click", click.clone());
+    let (r, said) = yes(&mut app, asked);
+    assert_eq!(r, Err("not_actionable".into()), "{said}");
+    let asked = send(p.clone(), "act.click", click.clone());
+    let (r, said) = yes(&mut app, asked);
+    assert_eq!(r, Ok(()), "{said}");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !url(&mut a, &p).contains("title=Sent") {
+        assert!(
+            Instant::now() < deadline,
+            "the second press didn't go: {}",
+            url(&mut a, &p)
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert!(
+        url(&mut a, &p).contains("changed+once"),
+        "{}",
+        url(&mut a, &p)
+    );
+    // The guard went with its send: a later press of the page's own is never stopped by it.
     app.quit();
 }

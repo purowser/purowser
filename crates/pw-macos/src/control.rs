@@ -5319,6 +5319,8 @@ const FRAME_OPS: &[&str] = &[
     "dragPlan",
     "drag",
     "dragTold",
+    "sendGuardArm",
+    "sendGuardEnd",
 ];
 
 /// The refs handed out by frames of another site: (first, one past the last, WebKit's frame id), in rising order,
@@ -5574,7 +5576,7 @@ fn site_check(agent: &AgentId, name: &str, p: &Value) -> Rpc<()> {
         // `ask`: reading is free; acting waits for the user's yes (with no one to ask, refused).
         (Policy::Ask, SiteClass::Open | SiteClass::Read) => Ok(()),
         (Policy::Ask, SiteClass::Send) if plain_read() => Ok(()),
-        // A held send (D-48) asks once, at its confirm, showing what goes (`send_leave`, D-50): not here as well.
+        // A held send (D-48) asks once, at its confirm, showing what goes (`send_question`, D-50): not here as well.
         (Policy::Ask, _) if would_be_held(agent, name, p) => Ok(()),
         (Policy::Ask, _) => ask_user(
             agent,
@@ -5589,7 +5591,7 @@ fn site_check(agent: &AgentId, name: &str, p: &Value) -> Rpc<()> {
 }
 
 /// Whether this call is a click or an Enter that `hold_send` would hold (or, with its key, let go after the user's
-/// yes): such a send's question is put by `send_leave`.
+/// yes): such a send's question is put by `send_question`.
 fn would_be_held(agent: &AgentId, name: &str, p: &Value) -> bool {
     use pw_protocol::types::Target;
     let Some(page) = p
@@ -10901,27 +10903,48 @@ enum MaySend<'a> {
 /// A click on a button that sends, posts, buys or deletes, or Enter in a field of a form that has one, goes only
 /// with the key for what it would send: shown first (`needs_confirmation`) to every client, an agent's script
 /// included, not just to the MCP server's model. A learned workflow's own steps go (`InWorkflow`).
-fn hold_send(agent: &AgentId, page: &PageId, what: MaySend, confirm: Option<&str>) -> Rpc<()> {
+fn hold_send<'a>(
+    agent: &'a AgentId,
+    page: &'a PageId,
+    what: MaySend,
+    confirm: Option<&str>,
+) -> Rpc<Option<SendGuard<'a>>> {
     if IN_WORKFLOW.with(std::cell::Cell::get) {
-        return Ok(());
+        return Ok(None);
     }
     let Some(hold) = hold_for(agent, page, what)? else {
-        return Ok(());
+        return Ok(None);
     };
     let Hold {
-        name,
-        fields,
-        shown,
-        key,
-        ..
+        name, fields, key, ..
     } = hold;
     if confirm == Some(key.as_str()) {
         // A send from a frame of another site goes to that site: its policy asks too, and the question names it.
-        let framed = match what {
-            MaySend::Click(t) => frame_site(page, t),
-            MaySend::Enter(t) => t.and_then(|t| frame_site(page, t)),
+        let target = match what {
+            MaySend::Click(t) => Some(t),
+            MaySend::Enter(t) => t,
         };
-        return send_leave(agent, page, framed, &name, shown);
+        let framed = target.and_then(|t| frame_site(page, t));
+        let Some(question) = send_question(agent, page, framed)? else {
+            return Ok(None);
+        };
+        // What the yes lets go is what the form holds at the press (D-50): its snapshot is taken first, then the
+        // form is read again for the bar, and must still be what the agent confirmed. A change between the two is
+        // never shown as one thing and let go as another.
+        let guard = SendGuard::arm(agent, page, target)?;
+        match hold_for(agent, page, what)? {
+            Some(again) if again.key == key => {
+                send_ask(agent, question, &again.name, again.shown)?;
+                return Ok(guard);
+            }
+            _ => {
+                return Err(RpcError::new(
+                    ErrorKind::NotActionable,
+                    "the form changed as the user was about to be asked: nothing was sent. Look at the page again",
+                )
+                .with("reason", "changed_at_press"));
+            }
+        }
     }
     let how = match what {
         MaySend::Click(_) => format!("“{name}”"),
@@ -10949,21 +10972,25 @@ fn hold_send(agent: &AgentId, page: &PageId, what: MaySend, confirm: Option<&str
     .with("confirm", key))
 }
 
-/// The user's yes before a held send the agent confirmed goes (D-50): their `sends` setting, else a question in the
-/// bar showing what goes and where. A site whose policy asks first (D-49) asks here whatever the setting, and only
-/// here (`site_check` leaves a send's question to this one). The assistant asked in its own panel already. With no
-/// one to answer, it is refused, saying how the user lets unattended sessions send. `framed`: the site of the frame
-/// of another site the send is made in (D-46); its policy counts as the page's does, and the question names it.
-fn send_leave(
+/// The question a confirmed send waits for (D-50).
+struct SendQuestion {
+    site: String,
+    site_asks: bool,
+}
+
+/// Whether the user is asked before a held send the agent confirmed goes (D-50): their `sends` setting. A site whose
+/// policy asks first (D-49) asks whatever the setting, and only here (`site_check` leaves a send's question to this
+/// one). The assistant asked in its own panel already. With no one to answer, it is refused, saying how the user lets
+/// unattended sessions send. `framed`: the site of the frame of another site the send is made in (D-46); its policy
+/// counts as the page's does, and the question names it. `None`: it goes without a question.
+fn send_question(
     agent: &AgentId,
     page: &PageId,
     framed: Option<String>,
-    button: &str,
-    shown: Vec<String>,
-) -> Rpc<()> {
+) -> Rpc<Option<SendQuestion>> {
     use pw_core::approvals::{Answer, Approval};
     if agent.0 == ASSISTANT_AGENT {
-        return Ok(());
+        return Ok(None);
     }
     let pg = page.clone();
     let url = on_main(move |_| {
@@ -10982,7 +11009,7 @@ fn send_leave(
         .any(|u| crate::site_policy::policy_for(u) == pw_core::site_policies::Policy::Ask);
     match crate::approvals::answer(Approval::Sends) {
         Answer::Refuse => return Err(refused(Approval::Sends)),
-        Answer::Allow if !site_asks => return Ok(()),
+        Answer::Allow if !site_asks => return Ok(None),
         _ => {}
     }
     if !crate::app::can_ask_user() {
@@ -11000,13 +11027,18 @@ fn send_leave(
             .and_then(pw_core::site_notes::site_of)
             .unwrap_or_default(),
     };
+    Ok(Some(SendQuestion { site, site_asks }))
+}
+
+/// Asks the user in the bar, showing the agent, the site, the button and what the form holds.
+fn send_ask(agent: &AgentId, q: SendQuestion, button: &str, shown: Vec<String>) -> Rpc<()> {
     ask_user(
         agent,
         crate::pages::RequestKind::Send {
-            site,
+            site: q.site,
             button: button.to_string(),
             fields: shown,
-            site_asks,
+            site_asks: q.site_asks,
         },
         None,
     )
@@ -11023,39 +11055,128 @@ fn send_leave(
     })
 }
 
+/// D-50: what a yes lets go is what the form holds at the press. Armed in the page's (or the frame's) document before
+/// the user is asked: the form's snapshot (every field, hidden ones too, and where it goes) stays in the browser's own
+/// world; the press's click and the form's submit are compared with it on the window's capture phase and stopped if
+/// anything differs (`sendGuardArm` in control.js). Read and taken off after the press (`end`); taken off on any other
+/// way out (dropped), so a listener never outlives its send.
+struct SendGuard<'a> {
+    agent: &'a AgentId,
+    page: &'a PageId,
+    target: Value,
+    ended: bool,
+}
+
+impl<'a> SendGuard<'a> {
+    fn arm(agent: &'a AgentId, page: &'a PageId, target: Option<&Target>) -> Rpc<Option<Self>> {
+        #[derive(serde::Deserialize)]
+        struct Armed {
+            armed: bool,
+        }
+        let target = target.map_or(Value::Null, target_json);
+        let armed: Armed = helper(agent, page, "sendGuardArm", json!({ "target": target }))?;
+        Ok(armed.armed.then_some(SendGuard {
+            agent,
+            page,
+            target,
+            ended: false,
+        }))
+    }
+
+    /// After the press: `Err` when the guard stopped it, naming what changed (never its value).
+    fn end(mut self) -> Rpc<()> {
+        #[derive(serde::Deserialize, Default)]
+        #[serde(default)]
+        struct Ended {
+            stopped: String,
+            what: String,
+        }
+        self.ended = true;
+        // A document gone under the press: the form went (a stopped one stays).
+        let ended: Ended = helper(
+            self.agent,
+            self.page,
+            "sendGuardEnd",
+            json!({ "target": self.target }),
+        )
+        .unwrap_or_default();
+        if ended.stopped.is_empty() {
+            return Ok(());
+        }
+        Err(RpcError::new(
+            ErrorKind::NotActionable,
+            format!(
+                "the page changed {} as it was pressed, after the user saw the form: the {} was stopped and nothing \
+                 was sent. Look at the page again; if it keeps changing, tell the user",
+                ended.what,
+                if ended.stopped == "submit" { "form's submission" } else { "click" }
+            ),
+        )
+        .with("reason", "changed_at_press"))
+    }
+}
+
+impl Drop for SendGuard<'_> {
+    fn drop(&mut self) {
+        if !self.ended {
+            let _ = helper::<Value>(
+                self.agent,
+                self.page,
+                "sendGuardEnd",
+                json!({ "target": self.target }),
+            );
+        }
+    }
+}
+
+/// An action that may send, with its guard read after it (D-50).
+fn guarded(guard: Option<SendGuard>, done: Rpc<m::ActionResult>) -> Rpc<m::ActionResult> {
+    let done = done?;
+    if let Some(guard) = guard {
+        guard.end()?;
+    }
+    Ok(done)
+}
+
 fn act_click(agent: &AgentId, p: m::ActTargetParams) -> Rpc<m::ActionResult> {
-    hold_send(
+    let guard = hold_send(
         agent,
         &p.page,
         MaySend::Click(&p.target),
         p.confirm.as_deref(),
     )?;
     MARK_IN_ACT.with(|m| m.set(true));
-    action(
-        agent,
-        &p.page,
-        p.meta.expect_state.as_ref(),
-        true,
-        Some((NoteAction::Click, Some(&p.target))),
-        || mouse(agent, &p.page, &p.target, CLICK),
+    guarded(
+        guard,
+        action(
+            agent,
+            &p.page,
+            p.meta.expect_state.as_ref(),
+            true,
+            Some((NoteAction::Click, Some(&p.target))),
+            || mouse(agent, &p.page, &p.target, CLICK),
+        ),
     )
 }
 
 fn act_dblclick(agent: &AgentId, p: m::ActTargetParams) -> Rpc<m::ActionResult> {
-    hold_send(
+    let guard = hold_send(
         agent,
         &p.page,
         MaySend::Click(&p.target),
         p.confirm.as_deref(),
     )?;
     MARK_IN_ACT.with(|m| m.set(true));
-    action(
-        agent,
-        &p.page,
-        p.meta.expect_state.as_ref(),
-        true,
-        Some((NoteAction::Click, Some(&p.target))),
-        || mouse(agent, &p.page, &p.target, DOUBLE_CLICK),
+    guarded(
+        guard,
+        action(
+            agent,
+            &p.page,
+            p.meta.expect_state.as_ref(),
+            true,
+            Some((NoteAction::Click, Some(&p.target))),
+            || mouse(agent, &p.page, &p.target, DOUBLE_CLICK),
+        ),
     )
 }
 
@@ -12617,7 +12738,7 @@ fn act_press(agent: &AgentId, p: m::ActPressParams) -> Rpc<m::ActionResult> {
         && !key
             .flags
             .intersects(Mods::Option | Mods::Command | Mods::Control);
-    if matches!(key.code, 36 | 76)
+    let guard = if matches!(key.code, 36 | 76)
         && !(shift_only && field_lines(agent, &p.page, p.target.as_ref())?.many_lines)
     {
         hold_send(
@@ -12625,8 +12746,10 @@ fn act_press(agent: &AgentId, p: m::ActPressParams) -> Rpc<m::ActionResult> {
             &p.page,
             MaySend::Enter(p.target.as_ref()),
             p.confirm.as_deref(),
-        )?;
-    }
+        )?
+    } else {
+        None
+    };
     // ⌘V pastes the Mac clipboard: what the user copied (a password, from the passwords window too). Only with the
     // user's leave, and never what was copied as concealed.
     if key.code == 9
@@ -12648,14 +12771,17 @@ fn act_press(agent: &AgentId, p: m::ActPressParams) -> Rpc<m::ActionResult> {
         }
     }
     let strokes = vec![crate::keys::Stroke::Key(key)];
-    keyboard(
-        agent,
-        &p.page,
-        p.target.as_ref(),
-        p.meta.expect_state.as_ref(),
-        NoteAction::Press,
-        false,
-        strokes,
+    guarded(
+        guard,
+        keyboard(
+            agent,
+            &p.page,
+            p.target.as_ref(),
+            p.meta.expect_state.as_ref(),
+            NoteAction::Press,
+            false,
+            strokes,
+        ),
     )
 }
 

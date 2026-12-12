@@ -1379,6 +1379,40 @@ fn serve(stream: TcpStream, log: &Mutex<Vec<String>>, net: &Mutex<Vec<String>>) 
                    <script>setTimeout(() => { document.getElementById('idle').textContent = 'idle:' + navigator.userActivation.hasBeenActive + '/' + navigator.userActivation.isActive; }, 600);</script>"#,
             ),
         ),
+        // IT-437: a form that changes as it is pressed (`mode`): its text on the press's mousedown, a hidden field in
+        // the button's click handler (the form then submits as usual), where it goes on mousedown, a hidden field on
+        // Enter's keydown; `once`: its text on the first press only; none: it stays as it was. Fields named
+        // `elements` and `action` stand in for the form's own properties. Sent, it lands on a page titled Sent.
+        "/guard" => {
+            let mode = param("mode").unwrap_or_default();
+            let script = match mode.as_str() {
+                // Sent by script (no submit event): only the click's compare stands in the way.
+                "mousedown" => "b.type = 'button'; b.addEventListener('mousedown', () => { m.value = 'changed by the page'; }); b.addEventListener('click', () => f.submit());",
+                "click" => "b.addEventListener('click', () => { amount.value = '999'; });",
+                "action" => "b.addEventListener('mousedown', () => { f.setAttribute('action', '/page?title=Elsewhere'); });",
+                "enter" => "m.addEventListener('keydown', (e) => { if (e.key === 'Enter') amount.value = '999'; });",
+                "once" => "let n = 0; b.addEventListener('mousedown', () => { if (n++ === 0) m.value = 'changed once'; });",
+                _ => "",
+            };
+            (
+                200,
+                page(
+                    "Guard",
+                    &format!(
+                        r#"<form id=f action="/page" method=get>
+                       <input type=hidden name=title value=Sent>
+                       <input type=hidden name=amount id=amount value=10>
+                       <input type=hidden name=elements value=x>
+                       <input type=hidden name=action value=y>
+                       <label>Message <input id=m name=message></label>
+                       <button id=b type=submit>Send</button>
+                       </form>
+                       <script>const f = document.getElementById('f'), b = document.getElementById('b'), m = document.getElementById('m'), amount = document.getElementById('amount');
+                       {script}</script>"#
+                    ),
+                ),
+            )
+        }
         // IT-436: every kind of action in a frame of another site (this server under its other name); the frame's
         // document writes what it heard, and whether the browser made it (`isTrusted`), into its report.
         "/frames/kit" => (

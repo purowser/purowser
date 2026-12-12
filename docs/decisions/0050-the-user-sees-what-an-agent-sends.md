@@ -1,6 +1,7 @@
 # D-50: The user sees what an agent sends
 
-- Status: Decided
+- Status: Decided (built: the question, the setting, the compare at the press; not yet: "Show all", "Always for
+  this site", workflows' steps)
 
 ## Context
 D-48 holds every action that can send (a post, a message, an order, a deletion) until the caller confirms it with
@@ -17,12 +18,21 @@ says whether it asks.**
   can't draw a second line in the bar or turn itself around. A password field is never shown. A text too long for
   the bar is cut, and says so, with a way to see all of it. A send that isn't in a form (a message box with its own
   Post button) says that what goes can't be shown there, rather than showing nothing as if nothing went.
-- **What a yes lets go: what the form holds at the press.** One snapshot of the form, its hidden fields included, is
-  what the bar is made from and what the press is compared with. On the yes the browser presses; a listener in the
-  browser's own world, on the window's capture phase, compares the fields when the click (or the Enter) reaches it
-  and again when the form submits. If anything differs (a page that rewrites the text when the press begins), the
-  event is stopped there and nothing goes. A change, a page that left, or no answer: nothing goes, and the agent is
-  told why.
+- **What a yes lets go: what the form holds at the press.** Before the user is asked, the browser takes one
+  snapshot of the form in its own world: every field, its hidden ones included, and where the form goes (its action
+  and method, the button's own). The snapshot never leaves that world: a password in it is compared, never shown or
+  handed out. The form is then read again for the bar and must still be what the agent confirmed. On the yes the
+  browser presses; a listener on the window's capture phase compares the form with the snapshot when the press's
+  click reaches it, and again when the form submits. If anything differs, the event is stopped there and nothing
+  goes; the agent is told which field changed (by its name, and whether it was hidden, never its value) or that
+  where the form goes changed. A no, no answer, an error, a page that left: the listener is taken off with the send,
+  and never outlives it. The form is read past the page's own names (a field named `elements` or `action` stands in
+  for the form's property of that name in every world). Only a send the user is asked about is compared: with
+  `allow`, D-48's hold is the check, as before.
+- **What it doesn't catch.** A rewrite before the click reaches the window (on the press's mousedown, or in a
+  listener the page put on the window first) is caught, and so is one before a form's own submit. A handler that
+  rewrites the form and then sends by script (`fetch`, `form.submit()` after the click went by), or a rewrite in the
+  page's own submit handler, is not: the browser sees no event of the send after it changed.
 - **The setting `sends`**, with D-42's answers: `ask` (the default), `allow` (D-48's hold only, as before), `refuse`.
 - **One question per send.** A site whose agent policy asks first (D-49) asks here, at the send, whatever the setting,
   and not again for the click that sends. "Always for this site" in the bar lets that site's sends go, kept with the
