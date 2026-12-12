@@ -1379,6 +1379,23 @@ fn serve(stream: TcpStream, log: &Mutex<Vec<String>>, net: &Mutex<Vec<String>>) 
                    <script>setTimeout(() => { document.getElementById('idle').textContent = 'idle:' + navigator.userActivation.hasBeenActive + '/' + navigator.userActivation.isActive; }, 600);</script>"#,
             ),
         ),
+        // IT-441: names that stand in for the document's and a form's own properties in every world (DOM
+        // clobbering): pictures named like the document's methods, a form's fields named like the form's.
+        "/clobbered" => (
+            200,
+            page(
+                "Clobbered",
+                r#"<img name=querySelector alt=""><img name=querySelectorAll alt=""><img name=createTreeWalker alt="">
+                   <img name=elementFromPoint alt=""><img name=getElementById alt=""><img name=activeElement alt="">
+                   <h2>Order</h2><p>Words to read on a clobbered page.</p>
+                   <form id=f action="/page" method=get onsubmit="this.nextElementSibling.textContent = 'sent ' + this.q.value; return false">
+                   <input type=hidden name=getAttribute value=x><input type=hidden name=querySelector value=x>
+                   <input type=hidden name=closest value=x><input type=hidden name=matches value=x>
+                   <label>Query <input id=q name=q></label>
+                   <button id=go type=submit>Go</button>
+                   </form><p id=said role=status></p>"#,
+            ),
+        ),
         // IT-437: a form that changes as it is pressed (`mode`): its text on the press's mousedown, a hidden field in
         // the button's click handler (the form then submits as usual), where it goes on mousedown, a hidden field on
         // Enter's keydown; `once`: its text on the first press only; none: it stays as it was. Fields named

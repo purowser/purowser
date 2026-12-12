@@ -1,6 +1,69 @@
 // Purowser control helpers. Runs only in Purowser's own content world: invisible to page scripts.
 // Defined once per world; each call is `return JSON.stringify(globalThis.__pw.<op>(arg))`.
 if (!globalThis.__pw) {
+  // The page's names stand in for a document's own properties in every world (`<img name=querySelector>` makes
+  // `document.querySelector` the picture), and a form's fields for the form's (`<input name=getAttribute>`): one such
+  // name would stop every helper on the page. The helpers reach them through their prototypes: `pageDoc` for the
+  // document, `realDoc` for an element's, `attrOf` for an attribute. A stand-in is never kept or compared, only read.
+  const ownProp = (o, k) => {
+    for (let p = Object.getPrototypeOf(o); p; p = Object.getPrototypeOf(p)) {
+      const d = Object.getOwnPropertyDescriptor(p, k);
+      if (d) return d;
+    }
+    return undefined;
+  };
+  const realOf = (o) => {
+    const bound = new Map();
+    const descs = new Map(); // a document's prototypes don't change: each property looked up once
+    return new Proxy(o, {
+      get(t, k) {
+        let d = descs.get(k);
+        if (d === undefined) {
+          d = ownProp(t, k) || null;
+          descs.set(k, d);
+        }
+        if (!d) return t[k];
+        if (d.get) return d.get.call(t);
+        if (typeof d.value !== 'function') return d.value;
+        let f = bound.get(k);
+        if (!f) { f = d.value.bind(t); bound.set(k, f); }
+        return f;
+      },
+    });
+  };
+  const realDocs = new WeakMap();
+  const realDoc = (d) => {
+    let r = realDocs.get(d);
+    if (!r) { r = realOf(d); realDocs.set(d, r); }
+    return r;
+  };
+  const pageDoc = realDoc(document);
+  // What a point is asked of: an element's shadow root (a page can't name its properties), else its document.
+  const hitRoot = (root) => (kindOf(root) === 11 ? root : realDoc(kindOf(root) === 9 ? root : document));
+  const ELEMENT_GET_ATTRIBUTE = Element.prototype.getAttribute;
+  const ELEMENT_QS = Element.prototype.querySelector;
+  // A node's kind, asked of Node's own getter: true of a node of this page's frames too (`instanceof` isn't: each
+  // frame has its own `Element`), and past a form field named `nodeType`.
+  const NODE_TYPE = Object.getOwnPropertyDescriptor(Node.prototype, 'nodeType').get;
+  const kindOf = (n) => {
+    if (!n || typeof n !== 'object') return 0;
+    try {
+      return NODE_TYPE.call(n);
+    } catch (e) {
+      return 0;
+    }
+  };
+  const attrOf = (el, name) => (kindOf(el) === 1 ? ELEMENT_GET_ATTRIBUTE.call(el, name) : null);
+  // A root to search (a document, a shadow root or an element), a document's through its prototypes.
+  const R = (root) => (kindOf(root) === 9 ? realDoc(root) : root);
+  const ELEMENT_CLOSEST = Element.prototype.closest;
+  const ELEMENT_MATCHES = Element.prototype.matches;
+  const ELEMENT_QSA = Element.prototype.querySelectorAll;
+  const closestOf = (el, sel) => (kindOf(el) === 1 ? ELEMENT_CLOSEST.call(el, sel) : null);
+  const matchesOf = (el, sel) => kindOf(el) === 1 && ELEMENT_MATCHES.call(el, sel);
+  // A search in a root: an element's through Element's own, a document's through its prototypes, a shadow root as is.
+  const qsOf = (root, sel) => (kindOf(root) === 1 ? ELEMENT_QS.call(root, sel) : R(root).querySelector(sel));
+  const qsaOf = (root, sel) => (kindOf(root) === 1 ? ELEMENT_QSA.call(root, sel) : R(root).querySelectorAll(sel));
   // Fields the browser typed a saved password into (act.fill_credential): their value is never read back, even if
   // the site turns the field into a text box (a "show password" button). In this world only: the page can't see it.
   const secretFields = new WeakSet();
@@ -8,7 +71,7 @@ if (!globalThis.__pw) {
   // code, or one the browser filled with a saved password.
   const SECRET_AUTOCOMPLETE = /(^|\s)(cc-number|cc-csc|cc-exp(-month|-year)?|one-time-code|current-password|new-password)(\s|$)/i;
   const isSecret = (el) => el.type === 'password' || secretFields.has(el) ||
-    SECRET_AUTOCOMPLETE.test((el.getAttribute && el.getAttribute('autocomplete')) || '');
+    SECRET_AUTOCOMPLETE.test((el.getAttribute && attrOf(el, 'autocomplete')) || '');
   const refs = new WeakMap(); // element -> ref
   const els = new Map(); // ref -> WeakRef(element)
   // An element gone for good (collected) takes its entry with it: a feed or a chat hands out refs all day. What this
@@ -53,12 +116,12 @@ if (!globalThis.__pw) {
     const t = r.target;
     if (r.type === 'characterData') {
       const p = t.parentElement;
-      return !!(p && p.closest(sel));
+      return !!(p && closestOf(p, sel));
     }
-    if (t.nodeType === 1 && (t.matches(sel) || t.closest(sel))) return true;
-    if (r.type === 'attributes') return t.nodeType === 1 && t.querySelector(sel) !== null;
+    if (t.nodeType === 1 && (matchesOf(t, sel) || closestOf(t, sel))) return true;
+    if (r.type === 'attributes') return t.nodeType === 1 && qsOf(t, sel) !== null;
     for (const list of [r.addedNodes, r.removedNodes]) {
-      for (const n of list) if (n.nodeType === 1 && (n.matches(sel) || n.querySelector(sel))) return true;
+      for (const n of list) if (n.nodeType === 1 && (matchesOf(n, sel) || qsOf(n, sel))) return true;
     }
     return false;
   };
@@ -95,9 +158,9 @@ if (!globalThis.__pw) {
     watched.add(root);
     observer.observe(root, { subtree: true, childList: true, attributes: true, characterData: true });
     if (root !== document) roots.push(new WeakRef(root));
-    if (root.nodeType === Node.DOCUMENT_NODE) {
-      for (const type of ['input', 'change', 'focusin', 'focusout', 'reset']) root.addEventListener(type, bump, true);
-      root.addEventListener('load', (e) => {
+    if (kindOf(root) === 9) {
+      for (const type of ['input', 'change', 'focusin', 'focusout', 'reset']) R(root).addEventListener(type, bump, true);
+      R(root).addEventListener('load', (e) => {
         if (e.target && e.target.tagName && FRAMES.has(e.target.tagName)) {
           forget();
           changes++;
@@ -112,7 +175,7 @@ if (!globalThis.__pw) {
     seen(observer.takeRecords());
     let values = location.href;
     const valuesIn = (root) => {
-      for (const el of root.querySelectorAll('input, textarea, select')) {
+      for (const el of R(root).querySelectorAll('input, textarea, select')) {
         if (el.type === 'checkbox' || el.type === 'radio') values += el.checked ? '1' : '0';
         else if (el.tagName === 'SELECT') values += '|' + el.selectedIndex;
         else if (!isSecret(el)) values += '|' + el.value;
@@ -121,7 +184,7 @@ if (!globalThis.__pw) {
     valuesIn(document);
     for (const ref of roots) {
       const root = ref.deref();
-      if (root && (root.nodeType === Node.DOCUMENT_NODE || root.host?.isConnected)) valuesIn(root);
+      if (root && (kindOf(root) === 9 || root.host?.isConnected)) valuesIn(root);
     }
     return 's:' + docId + '.' + changes.toString(36) + '.' + hash(values);
   };
@@ -148,11 +211,11 @@ if (!globalThis.__pw) {
     if (t !== undefined) return t;
     t = [...(r.cells || r.children)].map((c) => {
       let s = '';
-      const w = document.createTreeWalker(c, NodeFilter.SHOW_TEXT);
+      const w = pageDoc.createTreeWalker(c, NodeFilter.SHOW_TEXT);
       for (let x = w.nextNode(); x; x = w.nextNode()) {
         const p = x.parentElement;
         if (!p || !x.data.trim()) continue;
-        const i = p.closest(INTERACTIVE);
+        const i = closestOf(p, INTERACTIVE);
         if (i && c.contains(i)) continue;
         const b = p.getBoundingClientRect();
         if (b.width > 1 && b.height > 1) s += ' ' + x.data;
@@ -175,16 +238,16 @@ if (!globalThis.__pw) {
     }
     let v = tableMemo.get(t);
     if (v === undefined) {
-      const rl = t.getAttribute('role');
+      const rl = attrOf(t, 'role');
       v = rl !== 'presentation' && rl !== 'none' &&
-        !!(t.tHead || t.caption || rl === 'table' || rl === 'grid' || rl === 'treegrid' || t.querySelector('th'));
+        !!(t.tHead || t.caption || rl === 'table' || rl === 'grid' || rl === 'treegrid' || qsOf(t, 'th'));
       tableMemo.set(t, v);
     }
     return v;
   };
   const dataRow = (r) => {
     if (r.tagName === 'TR') {
-      const t = r.closest('table');
+      const t = closestOf(r, 'table');
       if (!t || r.cells.length < 2 || !dataTable(t)) return false;
     }
     return !!rowText(r);
@@ -192,12 +255,12 @@ if (!globalThis.__pw) {
   // The item an element belongs to (a post, a result, a data row; a board's column).
   const itemOf = (el, drops) => {
     const sel = (drops ? ITEM + ',' + DROP_ZONES : ITEM) + ',' + ROW;
-    let item = el.parentElement && el.parentElement.closest(sel);
-    while (item && item.matches(ROW) && !dataRow(item)) item = item.parentElement && item.parentElement.closest(sel);
+    let item = el.parentElement && closestOf(el.parentElement, sel);
+    while (item && matchesOf(item, ROW) && !dataRow(item)) item = item.parentElement && closestOf(item.parentElement, sel);
     return item;
   };
   const dnd = () => {
-    if (draggables === null) draggables = !!document.querySelector('[draggable=true]');
+    if (draggables === null) draggables = !!pageDoc.querySelector('[draggable=true]');
     return draggables;
   };
 
@@ -216,10 +279,10 @@ if (!globalThis.__pw) {
   };
 
   const role = (el) => {
-    const explicit = el.getAttribute('role');
+    const explicit = attrOf(el, 'role');
     if (explicit) return explicit.split(' ')[0];
     const tag = el.tagName.toLowerCase();
-    const type = (el.getAttribute('type') || '').toLowerCase();
+    const type = (attrOf(el, 'type') || '').toLowerCase();
     if (tag === 'a') return 'link';
     if (tag === 'button' || tag === 'summary') return 'button';
     if (tag === 'select') return el.multiple ? 'listbox' : 'combobox';
@@ -253,23 +316,23 @@ if (!globalThis.__pw) {
   };
 
   const nameOf = (el) => {
-    const label = el.getAttribute('aria-label');
+    const label = attrOf(el, 'aria-label');
     if (label) return clean(label);
-    const by = el.getAttribute('aria-labelledby');
+    const by = attrOf(el, 'aria-labelledby');
     if (by) {
-      const t = by.split(/\s+/).map((id) => document.getElementById(id)?.innerText || '').join(' ');
+      const t = by.split(/\s+/).map((id) => pageDoc.getElementById(id)?.innerText || '').join(' ');
       if (clean(t)) return clean(t);
     }
     if (el.labels && el.labels.length) return clean([...el.labels].map((l) => l.innerText).join(' '));
     const tag = el.tagName.toLowerCase();
     if (tag === 'input' && ['button', 'submit', 'reset'].includes(el.type)) return clean(el.value);
     const text = tag === 'input' || tag === 'select' || tag === 'textarea' ? '' : clean(el.innerText);
-    return text || clean(el.getAttribute('alt') || el.getAttribute('title') || el.getAttribute('placeholder') ||
+    return text || clean(attrOf(el, 'alt') || attrOf(el, 'title') || attrOf(el, 'placeholder') ||
       el.querySelector?.('img[alt]')?.getAttribute('alt'));
   };
 
   // Computed style from the element's own window (it may live in a same-origin frame).
-  const cs = (el) => el.ownerDocument.defaultView.getComputedStyle(el);
+  const cs = (el) => realDoc(el.ownerDocument).defaultView.getComputedStyle(el);
 
   // A same-origin frame's document, or null (cross-origin, or not loaded).
   const frameDoc = (el) => {
@@ -305,7 +368,7 @@ if (!globalThis.__pw) {
     const el = els.get(ref) && els.get(ref).deref();
     if (!el || !el.isConnected) return { error: 'ref_not_found', reason: 'the frame is gone' };
     let r = el.getBoundingClientRect();
-    const view = el.ownerDocument.defaultView;
+    const view = realDoc(el.ownerDocument).defaultView;
     if (bring && (r.top < 0 || r.left < 0 || r.bottom > view.innerHeight || r.right > view.innerWidth)) {
       el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
       r = el.getBoundingClientRect();
@@ -317,13 +380,13 @@ if (!globalThis.__pw) {
     const left = r.left + el.clientLeft + pad('Left');
     const top = r.top + el.clientTop + pad('Top');
     const box = { x: left + ox, y: top + oy, w: el.clientWidth - pad('Left') - pad('Right'),
-      h: el.clientHeight - pad('Top') - pad('Bottom'), name: el.getAttribute('name') || '', src: el.src || '' };
+      h: el.clientHeight - pad('Top') - pad('Bottom'), name: attrOf(el, 'name') || '', src: el.src || '' };
     if (x !== undefined) {
       if (x < 0 || y < 0 || x > box.w || y > box.h) return { error: 'not_actionable', reason: 'outside the frame' };
       // A frame taller or wider than the viewport, its point out of sight: the page comes to the point (as with the
       // keyboard), once the wheel hasn't brought it.
       if (bring && (top + y < 0 || top + y > view.innerHeight || left + x < 0 || left + x > view.innerWidth)) {
-        const doc = el.ownerDocument.scrollingElement || el.ownerDocument.documentElement;
+        const doc = realDoc(el.ownerDocument).scrollingElement || realDoc(el.ownerDocument).documentElement;
         doc.scrollBy({ left: left + x - view.innerWidth / 2, top: top + y - view.innerHeight / 2, behavior: 'instant' });
         return frameBox({ ref, x, y });
       }
@@ -340,7 +403,7 @@ if (!globalThis.__pw) {
   // first aim: the pointer tells where the frame really is before anything is pressed in it. Listed as a frame.
   const frameHost = ({ w, h }) => {
     let best = null;
-    for (const el of document.querySelectorAll('body *')) {
+    for (const el of pageDoc.querySelectorAll('body *')) {
       if (FRAMES.has(el.tagName)) continue;
       const r = el.getBoundingClientRect();
       const dw = r.width - w;
@@ -364,7 +427,7 @@ if (!globalThis.__pw) {
   // `fields`: whether the document has a field a person fills in (a sign-in, a payment form): such a frame's text is
   // read with the page's (`tree.read`); an advertisement's isn't.
   const frameSelf = () => ({ href: location.href, name: window.name || '', inner: [innerWidth, innerHeight], doc: DOC,
-    fields: !!document.querySelector('input:not([type=hidden]):not([type=submit]):not([type=button]), select, textarea') });
+    fields: !!pageDoc.querySelector('input:not([type=hidden]):not([type=submit]):not([type=button]), select, textarea') });
 
   const visible = (el, r) => {
     if (r.width <= 0 || r.height <= 0) return false;
@@ -372,9 +435,9 @@ if (!globalThis.__pw) {
     if (s.visibility === 'hidden' || s.display === 'none') return false;
     if (Number(s.opacity) > 0) return true;
     // A check box or radio button made see-through over a box drawn for it is still what a press there hits.
-    if (!el.matches('input[type=checkbox], input[type=radio]') || r.width < 8 || r.height < 8) return false;
+    if (!matchesOf(el, 'input[type=checkbox], input[type=radio]') || r.width < 8 || r.height < 8) return false;
     const root = el.getRootNode();
-    const hit = (root.elementFromPoint ? root : document).elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+    const hit = hitRoot(root).elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
     return hit === el;
   };
 
@@ -382,7 +445,7 @@ if (!globalThis.__pw) {
   const covered = (el, x, y) => {
     // Inside a shadow root, the document's hit test returns the host; ask the element's own root.
     const root = el.getRootNode();
-    const hit = (root.elementFromPoint ? root : document).elementFromPoint(x, y);
+    const hit = hitRoot(root).elementFromPoint(x, y);
     return !!hit && hit !== el && !el.contains(hit) && !hit.contains(el);
   };
 
@@ -392,13 +455,13 @@ if (!globalThis.__pw) {
   const shownPart = (el, r) => {
     let s = { left: r.left, top: r.top, right: r.right, bottom: r.bottom };
     if (el.ownerDocument !== document) return s;
-    const doc = document.scrollingElement || document.documentElement;
+    const doc = pageDoc.scrollingElement || pageDoc.documentElement;
     const own = getComputedStyle(el).position;
     if (own === 'fixed') return s;
     // A box placed absolutely is cut only by the boxes its placing box is in (a menu that hangs out of a bar that
     // clips is shown whole when the bar doesn't place it).
     let loose = own === 'absolute';
-    for (let n = el.parentElement; n && n !== doc && n !== document.body; n = n.parentElement) {
+    for (let n = el.parentElement; n && n !== doc && n !== pageDoc.body; n = n.parentElement) {
       const cs = getComputedStyle(n);
       if (cs.position === 'fixed') break;
       const places = cs.position !== 'static' || cs.transform !== 'none' || cs.filter !== 'none' ||
@@ -417,7 +480,7 @@ if (!globalThis.__pw) {
     return s;
   };
 
-  const enabled = (el) => !el.disabled && el.getAttribute('aria-disabled') !== 'true';
+  const enabled = (el) => !el.disabled && attrOf(el, 'aria-disabled') !== 'true';
 
   const NOT_TEXT = ['button', 'submit', 'reset', 'image', 'checkbox', 'radio', 'range', 'file', 'color', 'hidden'];
 
@@ -437,7 +500,7 @@ if (!globalThis.__pw) {
 
   // The region an element itself establishes (by landmark role or tag), or null.
   const ownRegion = (e) => {
-    const r = e.getAttribute('role');
+    const r = attrOf(e, 'role');
     if (r && REGIONS[r]) return REGIONS[r];
     const tag = e.tagName.toLowerCase();
     // <header> / <footer> inside <article> or <section> are not page regions.
@@ -454,16 +517,16 @@ if (!globalThis.__pw) {
   // name. One that looks made for the moment (a framework's counter, a long run of digits) is no name at all.
   const madeUp = (s) => /^[:_]|\d{4,}|^(?:radix|headlessui|react|mui|ember|ext-gen|yui_|j_id)/i.test(s);
   const keyOf = (el) => {
-    const id = el.getAttribute('id');
+    const id = attrOf(el, 'id');
     if (id && !madeUp(id)) return 'id:' + id;
-    const name = el.getAttribute('name');
+    const name = attrOf(el, 'name');
     if (name && !madeUp(name)) return 'name:' + name;
     return null;
   };
   const region = (el) => {
     const path = [];
     let found = null;
-    for (let e = el.parentElement; e && e !== document.body; e = e.parentElement) {
+    for (let e = el.parentElement; e && e !== pageDoc.body; e = e.parentElement) {
       if (regionMemo.has(e)) {
         found = regionMemo.get(e);
         break;
@@ -481,24 +544,24 @@ if (!globalThis.__pw) {
   };
 
   const formName = (el) => {
-    const f = el.form || el.closest('form,[role=form],[role=search]');
+    const f = el.form || closestOf(el, 'form,[role=form],[role=search]');
     if (!f) return undefined;
-    const label = f.getAttribute('aria-label') ||
-      (f.getAttribute('aria-labelledby') && document.getElementById(f.getAttribute('aria-labelledby'))?.innerText) ||
-      f.getAttribute('name') || f.id;
-    return clean(label) || (f.getAttribute('role') === 'search' ? 'search' : 'form');
+    const label = attrOf(f, 'aria-label') ||
+      (attrOf(f, 'aria-labelledby') && pageDoc.getElementById(attrOf(f, 'aria-labelledby'))?.innerText) ||
+      attrOf(f, 'name') || f.id;
+    return clean(label) || (attrOf(f, 'role') === 'search' ? 'search' : 'form');
   };
 
   const description = (el) => {
-    const by = el.getAttribute('aria-describedby');
-    const t = by ? by.split(/\s+/).map((id) => document.getElementById(id)?.innerText || '').join(' ') : '';
-    return clean(t || el.getAttribute('aria-description') || el.getAttribute('title')) || undefined;
+    const by = attrOf(el, 'aria-describedby');
+    const t = by ? by.split(/\s+/).map((id) => pageDoc.getElementById(id)?.innerText || '').join(' ') : '';
+    return clean(t || attrOf(el, 'aria-description') || attrOf(el, 'title')) || undefined;
   };
 
   // Where a link goes: `#fragment` on the same page, a path on the page's own site, else the full URL; none for `#`
   // and `javascript:`.
   const linkUrl = (el) => {
-    const raw = el.getAttribute('href');
+    const raw = attrOf(el, 'href');
     if (!raw || raw === '#' || /^\s*javascript:/i.test(raw)) return undefined;
     let u;
     try {
@@ -518,7 +581,7 @@ if (!globalThis.__pw) {
     if (f) return f;
     const rl = role(el);
     f = { role: rl, name: name(el), ops: editable(el) ? ['click', 'fill', 'focus'] : ['click', 'focus'] };
-    if (el.getAttribute('draggable') === 'true') f.ops.push('drag');
+    if (attrOf(el, 'draggable') === 'true') f.ops.push('drag');
     // What only some tools take, so they come on with such a page: a password (the user types it, or a saved
     // sign-in fills it), a file to upload.
     if (el.tagName === 'INPUT') {
@@ -533,7 +596,7 @@ if (!globalThis.__pw) {
     // The item it belongs to: links and buttons of a list are told apart by it.
     const item = itemOf(el, dnd());
     // A section listed as a drop zone is a region, whatever its tag's role.
-    if (item && (role(item) !== rl || (dnd() && item.matches(DROP_ZONES)))) f.within = refOf(item);
+    if (item && (role(item) !== rl || (dnd() && matchesOf(item, DROP_ZONES)))) f.within = refOf(item);
     const form = formName(el);
     if (form) f.form = form;
     const reg = region(el);
@@ -559,7 +622,7 @@ if (!globalThis.__pw) {
         enabled: enabled(el),
         visible: vis,
         in_viewport: vis && top.bottom > 0 && top.right > 0 && top.top < innerHeight && top.left < innerWidth,
-        focused: el.ownerDocument.activeElement === el && (el.ownerDocument === document || document.hasFocus()),
+        focused: realDoc(el.ownerDocument).activeElement === el && (el.ownerDocument === document || pageDoc.hasFocus()),
       },
       // Top-level viewport coordinates, also for elements inside frames.
       box: [Math.round(top.left), Math.round(top.top), Math.round(r.width), Math.round(r.height)],
@@ -569,7 +632,7 @@ if (!globalThis.__pw) {
     if (f.url) n.url = f.url;
     if (f.within !== undefined) n.within = f.within;
     if (el.type === 'checkbox' || el.type === 'radio') n.state.checked = !!el.checked;
-    else if (el.getAttribute('aria-checked')) n.state.checked = el.getAttribute('aria-checked') === 'true';
+    else if (attrOf(el, 'aria-checked')) n.state.checked = attrOf(el, 'aria-checked') === 'true';
     if ('value' in el && el.tagName !== 'BUTTON' && !isSecret(el) && typeof el.value === 'string') {
       n.value = el.value;
     } else if (el.hasAttribute('contenteditable') && el.isContentEditable) {
@@ -620,10 +683,10 @@ if (!globalThis.__pw) {
   // and same-origin frames within it, in document order (a host's shadow content follows the host).
   const deepIn = (root, selector) => {
     const out = [];
-    const matches = Array.from(root.querySelectorAll(selector));
+    const matches = Array.from(R(root).querySelectorAll(selector));
     // Hosts directly in this root (not inside a nested shadow root), with their expanded content.
     const local = [];
-    const w = (root.ownerDocument || root).createTreeWalker(root, NodeFilter.SHOW_ELEMENT);
+    const w = R(kindOf(root) === 9 ? root : root.ownerDocument).createTreeWalker(root, NodeFilter.SHOW_ELEMENT);
     let n = 0;
     for (let el = w.nextNode(); el && n < SHADOW_SCAN_LIMIT; el = w.nextNode(), n++) {
       if (shadowOf(el) || (FRAMES.has(el.tagName) && frameDoc(el))) local.push(el);
@@ -641,28 +704,28 @@ if (!globalThis.__pw) {
   const deepQuery = (selector) => {
     const hosts = [];
     const findHosts = (root) => {
-      const w = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT);
+      const w = pageDoc.createTreeWalker(root, NodeFilter.SHOW_ELEMENT);
       let n = 0;
       for (let el = w.nextNode(); el && n < SHADOW_SCAN_LIMIT; el = w.nextNode(), n++) {
         if (shadowOf(el) || (FRAMES.has(el.tagName) && frameDoc(el))) hosts.push(el);
       }
     };
-    findHosts(document.documentElement);
+    findHosts(pageDoc.documentElement);
     // Their changes count for the state token from now on.
     for (const host of hosts) watch(shadowOf(host) || frameDoc(host));
-    if (!hosts.length) return Array.from(document.querySelectorAll(selector));
+    if (!hosts.length) return Array.from(pageDoc.querySelectorAll(selector));
     return deepIn(document, selector);
   };
   // The first match of `selector`, inside shadow roots too (`document.querySelector` first: the common case).
-  const deepFirst = (selector) => document.querySelector(selector) || deepQuery(selector)[0] || null;
+  const deepFirst = (selector) => pageDoc.querySelector(selector) || deepQuery(selector)[0] || null;
 
   // The page's text as shown, shadow roots included (`innerText` stops at a shadow host): the document's, then
   // each open shadow root's and same-origin frame's.
-  const deepText = (top = document.body) => {
+  const deepText = (top = pageDoc.body) => {
     const parts = [top ? top.innerText : ''];
     const scan = (root, depth) => {
       if (depth > 8) return;
-      const w = (root.ownerDocument || root).createTreeWalker(root, NodeFilter.SHOW_ELEMENT);
+      const w = R(kindOf(root) === 9 ? root : root.ownerDocument).createTreeWalker(root, NodeFilter.SHOW_ELEMENT);
       let n = 0;
       for (let el = w.nextNode(); el && n < SHADOW_SCAN_LIMIT; el = w.nextNode(), n++) {
         const inner = shadowOf(el) || (FRAMES.has(el.tagName) && frameDoc(el));
@@ -693,7 +756,7 @@ if (!globalThis.__pw) {
   const itemNode = (item) => {
     const n = node(item);
     n.ops = [];
-    n.name = (item.matches(ROW) ? rowText(item) : n.name || clean(item.innerText) || '').slice(0, 200);
+    n.name = (matchesOf(item, ROW) ? rowText(item) : n.name || clean(item.innerText) || '').slice(0, 200);
     delete n.within;
     return n;
   };
@@ -750,14 +813,14 @@ if (!globalThis.__pw) {
         if (r.width < 20 || r.height < 20 || !visible(el, r)) continue;
         const n = node(el);
         n.role = 'frame';
-        n.name = clean(el.getAttribute('title') || el.getAttribute('aria-label')) ||
+        n.name = clean(attrOf(el, 'title') || attrOf(el, 'aria-label')) ||
           (() => { try { return new URL(el.src).host; } catch (e) { return ''; } })();
         n.ops = [];
         if (heading) n._h = heading;
         out.push(n);
         continue;
       }
-      if (el.matches(ALERT) && !el.matches(INTERACTIVE)) {
+      if (matchesOf(el, ALERT) && !matchesOf(el, INTERACTIVE)) {
         const said = clean(el.innerText);
         const r = el.getBoundingClientRect();
         if (!said || !visible(el, r)) continue;
@@ -769,19 +832,19 @@ if (!globalThis.__pw) {
         out.push(n);
         continue;
       }
-      if (drops && el.matches(DROP_ZONES) && !el.matches(INTERACTIVE)) {
+      if (drops && matchesOf(el, DROP_ZONES) && !matchesOf(el, INTERACTIVE)) {
         if (listed.has(refOf(el))) continue;
         const r = el.getBoundingClientRect();
         if (r.width < 2 || r.height < 2 || !visible(el, r)) continue;
         const n = itemNode(el);
-        n.role = el.getAttribute('role') || 'region';
+        n.role = attrOf(el, 'role') || 'region';
         n.name = name(el) || n.name;
         if (heading) n._h = heading;
         listed.add(n.ref);
         out.push(n);
         continue;
       }
-      if (el.matches(HEADING) && !el.matches(INTERACTIVE)) {
+      if (matchesOf(el, HEADING) && !matchesOf(el, INTERACTIVE)) {
         const r = el.getBoundingClientRect();
         if (r.width > 0 && r.height > 0) heading = clean(el.innerText) || heading;
         continue;
@@ -853,9 +916,9 @@ if (!globalThis.__pw) {
   // The nearest to the screen first, a few.
   const TEXT_HITS = 12;
   const textHits = (want, listed) => {
-    if (!document.body) return [];
+    if (!pageDoc.body) return [];
     const hits = new Set();
-    const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+    const walker = pageDoc.createTreeWalker(pageDoc.body, NodeFilter.SHOW_TEXT);
     for (let t = walker.nextNode(); t; t = walker.nextNode()) {
       if (!t.nodeValue || !lowMarks(t.nodeValue).includes(want[0])) continue;
       let el = t.parentElement;
@@ -865,12 +928,12 @@ if (!globalThis.__pw) {
         if (want.every((w) => text.includes(w))) break;
         el = el.parentElement;
       }
-      if (!el || hits.has(el) || el === document.body || /^(SCRIPT|STYLE|NOSCRIPT|TEMPLATE|TITLE)$/.test(el.tagName)) continue;
+      if (!el || hits.has(el) || el === pageDoc.body || /^(SCRIPT|STYLE|NOSCRIPT|TEMPLATE|TITLE)$/.test(el.tagName)) continue;
       const text = (el.innerText || '').replace(/\s+/g, ' ').trim();
       if (!text || text.length > 600 || !want.every((w) => lowMarks(text).includes(w))) continue;
       // A control's own words, the control listed with them already (not any focusable box around: a chat's
       // whole log can be one).
-      const control = el.closest(INTERACTIVE);
+      const control = closestOf(el, INTERACTIVE);
       if (control && listed.has(refs.get(control))) continue;
       if (!visible(el, el.getBoundingClientRect())) continue;
       hits.add(el);
@@ -993,7 +1056,7 @@ if (!globalThis.__pw) {
         if (!fields.length || !button) continue;
         const weak = els.get(button.ref);
         const el = weak && weak.deref();
-        if (el && el.closest('header, footer, nav, search, [role=banner], [role=contentinfo], [role=navigation], [role=search]')) continue;
+        if (el && closestOf(el, 'header, footer, nav, search, [role=banner], [role=contentinfo], [role=navigation], [role=search]')) continue;
         forms_beyond.push({ name: form, fields: [...fields, button].map((n) => ({ node: n.ref, role: n.role, name: n.name || '' })) });
       }
     }
@@ -1031,7 +1094,7 @@ if (!globalThis.__pw) {
       return el ? { el } : { error: 'ref_not_found', reason: 'no element matches the selector (shadow roots included)' };
     }
     if (target.point !== undefined) {
-      const el = document.elementFromPoint(target.point[0], target.point[1]);
+      const el = pageDoc.elementFromPoint(target.point[0], target.point[1]);
       return el ? { el, point: target.point } : { error: 'ref_not_found', reason: 'no element at that point' };
     }
     return { error: 'invalid_request', reason: 'empty target' };
@@ -1048,11 +1111,11 @@ if (!globalThis.__pw) {
   // script.
   const bringPlan = (el, r) => {
     if (el.ownerDocument !== document || !(r.width > 0 && r.height > 0)) return null;
-    const doc = document.scrollingElement || document.documentElement;
+    const doc = pageDoc.scrollingElement || pageDoc.documentElement;
     const up = (n) => n.parentElement || (n.getRootNode() && n.getRootNode().host);
     const scrolls = (v) => v === 'auto' || v === 'scroll' || v === 'overlay';
     const boxes = [];
-    for (let n = el; n instanceof Element && n !== doc && n !== document.body; n = up(n)) {
+    for (let n = el; n instanceof Element && n !== doc && n !== pageDoc.body; n = up(n)) {
       const cs = getComputedStyle(n);
       if (cs.position === 'fixed') return null;
       if (n === el) continue;
@@ -1095,7 +1158,7 @@ if (!globalThis.__pw) {
       const spots = [[0.5, 0.5], [0.5, 0.3], [0.3, 0.5], [0.7, 0.5], [0.5, 0.7], [0.15, 0.5], [0.85, 0.5], [0.5, 0.12], [0.5, 0.88]];
       const free = spots.map(([fx, fy]) => [area.left + (area.right - area.left) * fx, area.top + (area.bottom - area.top) * fy])
         .find(([px, py]) => {
-          const at = document.elementFromPoint(px, py);
+          const at = pageDoc.elementFromPoint(px, py);
           return at && !(at instanceof HTMLIFrameElement) && scrollerOf(at, dx, dy) === box;
         });
       if (!free) return null;
@@ -1140,15 +1203,15 @@ if (!globalThis.__pw) {
     // middle, and so does a field across, unless it is a text field with nothing in it (where a press lands in
     // text is where the caret goes; other fields have parts side by side).
     if (Array.isArray(target.hand) &&
-        !el.closest('canvas, img, svg, video, map, input[type=range], input[type=image], [role=slider], [role=scrollbar], [role=separator]')) {
+        !closestOf(el, 'canvas, img, svg, video, map, input[type=range], input[type=image], [role=slider], [role=scrollbar], [role=separator]')) {
       const off = (size, u) => Math.min(6, size / 4) * (2 * u - 1);
-      const field = el.isContentEditable || el.matches('input, textarea, select');
+      const field = el.isContentEditable || matchesOf(el, 'input, textarea, select');
       const TEXT = ['text', 'search', 'email', 'url', 'tel', 'password', 'number'];
-      const empty = el.isContentEditable ? !el.textContent : (el.matches('textarea') || (el.matches('input') && TEXT.includes(el.type))) && !el.value;
+      const empty = el.isContentEditable ? !el.textContent : (matchesOf(el, 'textarea') || (matchesOf(el, 'input') && TEXT.includes(el.type))) && !el.value;
       const hx = field && !empty ? x : x + off(r.width, target.hand[0]);
       const hy = y + off(r.height, target.hand[1]);
       const root = el.getRootNode();
-      const hit = (root.elementFromPoint ? root : document).elementFromPoint(hx, hy);
+      const hit = hitRoot(root).elementFromPoint(hx, hy);
       if (hit && (hit === el || el.contains(hit))) { x = hx; y = hy; }
     }
     const [ox, oy] = frameOffset(el);
@@ -1166,7 +1229,7 @@ if (!globalThis.__pw) {
   // A trusted click on these opens a menu or panel of the browser itself, drawn on the user's screen over whatever
   // they are doing, even for a tab in the background: never clicked, they are set from the page instead.
   const popsUp = (el) => {
-    const sel = el instanceof HTMLOptionElement || el instanceof HTMLOptGroupElement ? el.closest('select') : el;
+    const sel = el instanceof HTMLOptionElement || el instanceof HTMLOptGroupElement ? closestOf(el, 'select') : el;
     if (sel instanceof HTMLSelectElement && !sel.multiple && sel.size <= 1) {
       const labels = [...sel.options].map((o) => JSON.stringify(o.label.trim().slice(0, 60)));
       const shown = labels.slice(0, 20).join(', ') + (labels.length > 20 ? `, … (${labels.length} options)` : '');
@@ -1181,7 +1244,7 @@ if (!globalThis.__pw) {
   // Whether keys that open the focused field's menu (arrows, Space) would put it on the user's screen: why, or null.
   const focusPopsUp = () => {
     const el = activeElement();
-    return { why: el && el !== document.body ? popsUp(el) : null };
+    return { why: el && el !== pageDoc.body ? popsUp(el) : null };
   };
 
   const locateMarked = (target) => {
@@ -1208,7 +1271,7 @@ if (!globalThis.__pw) {
   let hovered = null;
   let hoverSheet = null;
   const endHover = () => {
-    for (const el of document.querySelectorAll('[' + HOVER_MARK + ']')) el.removeAttribute(HOVER_MARK);
+    for (const el of pageDoc.querySelectorAll('[' + HOVER_MARK + ']')) el.removeAttribute(HOVER_MARK);
     if (hoverSheet) hoverSheet.remove();
     hoverSheet = null;
     hovered = null;
@@ -1227,7 +1290,7 @@ if (!globalThis.__pw) {
         }
       }
     };
-    for (const sheet of document.styleSheets) {
+    for (const sheet of pageDoc.styleSheets) {
       let rules;
       try {
         rules = sheet.cssRules;
@@ -1245,9 +1308,9 @@ if (!globalThis.__pw) {
     for (let at = el; at && at.nodeType === 1; at = at.parentElement || (at.getRootNode() && at.getRootNode().host)) {
       at.setAttribute(HOVER_MARK, '');
     }
-    hoverSheet = document.createElement('style');
+    hoverSheet = pageDoc.createElement('style');
     hoverSheet.textContent = rules.join('\n');
-    (document.head || document.documentElement).append(hoverSheet);
+    (pageDoc.head || pageDoc.documentElement).append(hoverSheet);
     hovered = el;
   };
   addEventListener('pointerdown', (e) => {
@@ -1281,7 +1344,7 @@ if (!globalThis.__pw) {
   // Whether the pointer is over the element (`act_hover`, after its pointer arrived): the engine's own `:hover`.
   const pointerOver = ({ ref }) => {
     const el = els.get(ref) && els.get(ref).deref();
-    return { over: !!el && el.matches(':hover') };
+    return { over: !!el && matchesOf(el, ':hover') };
   };
 
   // A drag with the pointer itself (`act_drag`): where it starts and ends, and whether a press, moves and a
@@ -1299,7 +1362,7 @@ if (!globalThis.__pw) {
     const ty = dest.point ? dest.point[1] : r.top + r.height / 2 + oy;
     // Selected text is dragged by the system too, when the press lands on it.
     const picked = getSelection && getSelection();
-    const system = !!src.closest('[draggable=true], a[href], img') || (!!picked && !picked.isCollapsed);
+    const system = !!closestOf(src, '[draggable=true], a[href], img') || (!!picked && !picked.isCollapsed);
     if (system) {
       // Whether the page starts its drag, or turns it down and drags by the pointer itself (`dragTold`).
       dragSeen = { started: false, refused: false };
@@ -1315,16 +1378,16 @@ if (!globalThis.__pw) {
   // `keep: null`: nothing to leave out (the two share no box but the page's).
   const gapless = ({ from, points }) => {
     const end = points[points.length - 1];
-    const a = document.elementFromPoint(from[0], from[1]);
-    const b = document.elementFromPoint(end[0], end[1]);
+    const a = pageDoc.elementFromPoint(from[0], from[1]);
+    const b = pageDoc.elementFromPoint(end[0], end[1]);
     if (!a || !b) return { keep: null };
     let box = a;
     while (box && !box.contains(b)) box = box.parentElement;
-    if (!box || box === document.body || box === document.documentElement) return { keep: null };
+    if (!box || box === pageDoc.body || box === pageDoc.documentElement) return { keep: null };
     return {
       keep: points.map(([x, y], i) => {
         if (i === points.length - 1) return true;
-        const at = document.elementFromPoint(x, y);
+        const at = pageDoc.elementFromPoint(x, y);
         return !!at && box.contains(at);
       }),
     };
@@ -1361,7 +1424,7 @@ if (!globalThis.__pw) {
       for (let i = 1; i <= steps; i++) {
         const x = from.x + ((tx - from.x) * i) / steps;
         const y = from.y + ((ty - from.y) * i) / steps;
-        const over = document.elementFromPoint(x, y) || dst;
+        const over = pageDoc.elementFromPoint(x, y) || dst;
         over.dispatchEvent(new PointerEvent('pointermove', at(x, y)));
         over.dispatchEvent(new MouseEvent('mousemove', at(x, y)));
       }
@@ -1402,7 +1465,7 @@ if (!globalThis.__pw) {
 
   // The focused element, inside same-document shadow roots and frames too.
   const activeElement = () => {
-    let el = document.activeElement;
+    let el = pageDoc.activeElement;
     for (;;) {
       const shadow = el && shadowOf(el);
       if (shadow && shadow.activeElement) el = shadow.activeElement;
@@ -1415,7 +1478,7 @@ if (!globalThis.__pw) {
   // The ref of the focused element, or 0.
   const focused = () => {
     const el = activeElement();
-    return { ref: el && el !== document.body ? refOf(el) : 0 };
+    return { ref: el && el !== pageDoc.body ? refOf(el) : 0 };
   };
   // Whether keys typed into the focused field may overlap (the next going down before the last comes up, as under a
   // quick hand): not into a field that takes a character or few (a code's boxes move on as a key comes up).
@@ -1428,13 +1491,13 @@ if (!globalThis.__pw) {
   // Selects all of the focused field's content, so the next key replaces it. `empty`: nothing to delete.
   const selectContents = () => {
     const el = activeElement();
-    if (!el || el === document.body) return { empty: true };
+    if (!el || el === pageDoc.body) return { empty: true };
     if (typeof el.select === 'function' && typeof el.value === 'string') {
       el.select();
       return { empty: el.value === '' };
     }
     if (el.isContentEditable) {
-      el.ownerDocument.getSelection().selectAllChildren(el);
+      realDoc(el.ownerDocument).getSelection().selectAllChildren(el);
       return { empty: (el.textContent || '') === '' };
     }
     return { empty: true };
@@ -1447,7 +1510,7 @@ if (!globalThis.__pw) {
     let matches = false;
     if (selector) {
       try {
-        matches = f.el.matches(selector);
+        matches = matchesOf(f.el, selector);
       } catch (e) {
         matches = false;
       }
@@ -1467,14 +1530,14 @@ if (!globalThis.__pw) {
   const submits = (el) => !!el.form && ((el.tagName === 'BUTTON' && (el.type || 'submit') === 'submit') ||
     (el.tagName === 'INPUT' && (el.type === 'submit' || el.type === 'image')));
   const formOf = (form) => form ? {
-    post: (form.getAttribute('method') || '').toLowerCase() === 'post',
-    password: !!form.querySelector('input[type=password]'),
+    post: (attrOf(form, 'method') || '').toLowerCase() === 'post',
+    password: !!ELEMENT_QS.call(form, 'input[type=password]'),
     buttons: formEls(form).filter(submits).map((b) => ({ role: role(b), name: name(b) })),
   } : null;
   const sendsVia = ({ target }) => {
     const el = target ? find(target).el : activeElement();
     if (!el) return { role: '', name: '', submit: false, form: null };
-    return { role: role(el), name: name(el), submit: submits(el), form: formOf(el.form || el.closest('form')),
+    return { role: role(el), name: name(el), submit: submits(el), form: formOf(el.form || closestOf(el, 'form')),
       oneLine: el.tagName === 'INPUT',
       // An editable region's own field (an input inside it inherits `isContentEditable`) is still one line.
       manyLines: el.tagName === 'TEXTAREA' || (el.isContentEditable && el.tagName !== 'INPUT') };
@@ -1490,13 +1553,13 @@ if (!globalThis.__pw) {
   const formSnap = (form, via) => {
     const rows = Array.from(FORM_ELEMENTS.call(form)).map((e) => {
       const tag = e.tagName;
-      const type = (e.getAttribute('type') || '').toLowerCase();
+      const type = (attrOf(e, 'type') || '').toLowerCase();
       const value = tag === 'INPUT' && (type === 'checkbox' || type === 'radio') ? `${e.checked}:${e.value}`
         : tag === 'SELECT' ? Array.from(e.options).filter((o) => o.selected).map((o) => o.value).join('\u0001')
         : 'value' in e ? String(e.value) : '';
-      return [tag, type, e.getAttribute('name') || e.id || '', e.disabled ? 0 : 1, value];
+      return [tag, type, attrOf(e, 'name') || e.id || '', e.disabled ? 0 : 1, value];
     });
-    const attr = (name) => (via && via.getAttribute && via.getAttribute(name)) || '';
+    const attr = (name) => (via && via.getAttribute && attrOf(via, name)) || '';
     return { where: JSON.stringify([FORM_ACTION.call(form), FORM_METHOD.call(form), attr('formaction'), attr('formmethod')]), rows };
   };
   // What changed, in words for the agent: a field's name (one line, short) and whether it was hidden, never a value.
@@ -1523,7 +1586,7 @@ if (!globalThis.__pw) {
     const f = target ? find(target) : { el: activeElement() };
     if (f.error) return f;
     const el = f.el;
-    const form = el && (el.form || (el.closest && el.closest('form')));
+    const form = el && (el.form || (el.closest && closestOf(el, 'form')));
     if (!form) return { armed: false };
     const at = formSnap(form, el);
     const g = { stopped: '', what: '', clicked: false, submitted: false };
@@ -1566,21 +1629,21 @@ if (!globalThis.__pw) {
     const el = f.el;
     const site = location.hostname;
     if (!el) return { role: '', name: '', link: false, field: '', site };
-    const a = el.closest('a[href]');
-    const href = a ? (a.getAttribute('href') || '').trim() : '';
+    const a = closestOf(el, 'a[href]');
+    const href = a ? (attrOf(a, 'href') || '').trim() : '';
     const link = !!a && /^https?:/i.test(a.href) && href !== '' && !href.startsWith('#') && !a.hasAttribute('onclick') &&
-      !el.closest('button, [role=button]');
-    const input = el.closest('input, textarea, select, [contenteditable=""], [contenteditable=true]') || el;
-    const ac = ((input.getAttribute && input.getAttribute('autocomplete')) || '').toLowerCase();
-    const named = [input.getAttribute && input.getAttribute('name'), input.id, input.getAttribute && input.getAttribute('aria-label'),
-      input.getAttribute && input.getAttribute('placeholder')].filter(Boolean).join(' ');
+      !closestOf(el, 'button, [role=button]');
+    const input = closestOf(el, 'input, textarea, select, [contenteditable=""], [contenteditable=true]') || el;
+    const ac = ((input.getAttribute && attrOf(input, 'autocomplete')) || '').toLowerCase();
+    const named = [input.getAttribute && attrOf(input, 'name'), input.id, input.getAttribute && attrOf(input, 'aria-label'),
+      input.getAttribute && attrOf(input, 'placeholder')].filter(Boolean).join(' ');
     const field = input.type === 'password' || /(^|\s)(current|new)-password/.test(ac) ? 'password'
       : /(^|\s)cc-/.test(ac) || /\b(card.?number|cc.?num|cvc|cvv|csc|security.?code)\b/i.test(named) ? 'card'
       : /one-time-code/.test(ac) || ONE_TIME.test(named) ? 'code' : '';
     return { role: role(el), name: name(el), link, field, site };
   };
 
-  const hasText = (text) => ({ ok: !!document.body && (document.body.innerText.includes(text) || deepText().includes(text)) });
+  const hasText = (text) => ({ ok: !!pageDoc.body && (pageDoc.body.innerText.includes(text) || deepText().includes(text)) });
 
   // Structured extraction (`tree.extract`). Only visible content; layout tables are skipped.
   const cellText = (el) => clean(el.innerText || el.textContent || '');
@@ -1597,7 +1660,7 @@ if (!globalThis.__pw) {
     }
     const want = (k) => !kinds.length || kinds.includes(k);
     // The scope element itself counts too (extracting "this form").
-    const all = (sel) => [...(root !== document && root.matches(sel) ? [root] : []),
+    const all = (sel) => [...(root !== document && matchesOf(root, sel) ? [root] : []),
       ...(root === document ? deepQuery(sel) : deepIn(root, sel))].filter(shown);
     const out = {};
     if (want('tables')) {
@@ -1605,7 +1668,7 @@ if (!globalThis.__pw) {
       for (const t of all('table')) {
         if (out.tables.length >= max) break;
         const rows = [...t.rows].filter((r) => shown(r));
-        const isLayout = t.getAttribute('role') === 'presentation' || t.querySelector('table') ||
+        const isLayout = attrOf(t, 'role') === 'presentation' || qsOf(t, 'table') ||
           rows.every((r) => r.cells.length <= 1);
         if (isLayout || !rows.length) continue;
         let headers = [];
@@ -1632,7 +1695,7 @@ if (!globalThis.__pw) {
       for (const l of all('ul, ol')) {
         if (out.lists.length >= max) break;
         // Navigation menus are links, not data; nested lists are part of their parent.
-        if (l.closest('nav') || l.parentElement.closest('ul, ol')) continue;
+        if (closestOf(l, 'nav') || closestOf(l.parentElement, 'ul, ol')) continue;
         const items = [...l.children].filter((c) => c.tagName === 'LI' && shown(c)).map(cellText).filter(Boolean);
         if (items.length < 2) continue;
         out.lists.push({ ref: refOf(l), ordered: l.tagName === 'OL', items: items.slice(0, max),
@@ -1659,18 +1722,18 @@ if (!globalThis.__pw) {
           e.type !== 'hidden' && e.type !== 'submit' && e.type !== 'button' && e.type !== 'reset' && shown(e));
         const submit = formEls(form).filter((e) => (e.tagName === 'BUTTON' && (e.type || 'submit') === 'submit') ||
           (e.tagName === 'INPUT' && (e.type === 'submit' || e.type === 'image'))).filter(shown);
-        out.forms.push({ ref: refOf(form), name: form.getAttribute('name') || form.getAttribute('aria-label') || '',
-          action: form.getAttribute('action') ? FORM_ACTION.call(form) : '', method: (form.getAttribute('method') || '').toLowerCase(),
+        out.forms.push({ ref: refOf(form), name: attrOf(form, 'name') || attrOf(form, 'aria-label') || '',
+          action: attrOf(form, 'action') ? FORM_ACTION.call(form) : '', method: (attrOf(form, 'method') || '').toLowerCase(),
           fields: fields.slice(0, max).map(fieldOf), submit: submit.map(refOf) });
       }
       if (loose.length && out.forms.length < max) {
-        out.forms.push({ ref: refOf(root === document ? document.body : root), name: '', action: '', method: '',
+        out.forms.push({ ref: refOf(root === document ? pageDoc.body : root), name: '', action: '', method: '',
           fields: loose.slice(0, max).map(fieldOf), submit: [] });
       }
     }
     if (want('jsonld')) {
       out.jsonld = [];
-      for (const s of root.querySelectorAll('script[type="application/ld+json"]')) {
+      for (const s of R(root).querySelectorAll('script[type="application/ld+json"]')) {
         if (out.jsonld.length >= max) break;
         try {
           out.jsonld.push(JSON.parse(s.textContent));
@@ -1689,8 +1752,8 @@ if (!globalThis.__pw) {
         // A lazy image keeps its address aside until it's scrolled to.
         if (!/^https?:/.test(src)) src = img.dataset.src || img.dataset.lazySrc || img.dataset.original || src;
         if (!/^https?:/.test(src)) continue;
-        const a = img.closest('a[href]');
-        const im = { ref: refOf(img), src, alt: clean(img.getAttribute('alt') || ''),
+        const a = closestOf(img, 'a[href]');
+        const im = { ref: refOf(img), src, alt: clean(attrOf(img, 'alt') || ''),
           width: img.naturalWidth || Math.round(r.width), height: img.naturalHeight || Math.round(r.height) };
         if (a && /^https?:/.test(a.href)) im.link = a.href;
         out.images.push(im);
@@ -1698,13 +1761,13 @@ if (!globalThis.__pw) {
     }
     if (want('meta') && root === document) {
       const meta = {};
-      if (document.title) meta.title = clean(document.title);
-      if (document.documentElement.lang) meta.lang = document.documentElement.lang;
-      const canonical = document.querySelector('link[rel="canonical"]');
+      if (pageDoc.title) meta.title = clean(pageDoc.title);
+      if (pageDoc.documentElement.lang) meta.lang = pageDoc.documentElement.lang;
+      const canonical = pageDoc.querySelector('link[rel="canonical"]');
       if (canonical && canonical.href) meta.canonical = canonical.href;
-      for (const m of document.querySelectorAll('meta[name], meta[property]')) {
-        const key = (m.getAttribute('property') || m.getAttribute('name')).toLowerCase();
-        const v = m.getAttribute('content');
+      for (const m of pageDoc.querySelectorAll('meta[name], meta[property]')) {
+        const key = (attrOf(m, 'property') || attrOf(m, 'name')).toLowerCase();
+        const v = attrOf(m, 'content');
         if (v && (key === 'description' || key === 'author' || key === 'keywords' || key.startsWith('og:') ||
             key.startsWith('twitter:') || key.startsWith('article:'))) meta[key] = clean(v).slice(0, 500);
       }
@@ -1718,7 +1781,7 @@ if (!globalThis.__pw) {
   const cssEscape = (v) => (window.CSS && CSS.escape ? CSS.escape(v) : v.replace(/["\\\]\[]/g, '\\$&'));
   const unique = (sel, doc) => {
     try {
-      return doc.querySelectorAll(sel).length === 1;
+      return R(doc).querySelectorAll(sel).length === 1;
     } catch (e) {
       return false;
     }
@@ -1729,12 +1792,12 @@ if (!globalThis.__pw) {
     const tries = [];
     if (el.id && !/\d{4,}/.test(el.id)) tries.push('#' + cssEscape(el.id));
     for (const a of ['data-testid', 'data-test', 'data-qa', 'name', 'aria-label']) {
-      const v = el.getAttribute(a);
+      const v = attrOf(el, a);
       if (v) tries.push(`${tag}[${a}="${v.replace(/"/g, '\\"')}"]`);
     }
     for (const t of tries) if (unique(t, doc)) return t;
     const parts = [];
-    for (let e = el; e && e !== doc.documentElement && parts.length < 6; e = e.parentElement) {
+    for (let e = el; e && e !== R(doc).documentElement && parts.length < 6; e = e.parentElement) {
       if (e !== el && e.id && !/\d{4,}/.test(e.id) && unique('#' + cssEscape(e.id), doc)) {
         parts.unshift('#' + cssEscape(e.id));
         break;
@@ -1780,8 +1843,8 @@ if (!globalThis.__pw) {
     (dy > 0 && box.scrollTop + box.clientHeight < box.scrollHeight - 1) || (dy < 0 && box.scrollTop > 0) ||
     (dx > 0 && box.scrollLeft + box.clientWidth < box.scrollWidth - 1) || (dx < 0 && box.scrollLeft > 0);
   const scrollerOf = (el, dx, dy) => {
-    const doc = document.scrollingElement || document.documentElement;
-    for (let n = el; n && n !== doc && n !== document.body; n = n.parentElement || (n.getRootNode() && n.getRootNode().host)) {
+    const doc = pageDoc.scrollingElement || pageDoc.documentElement;
+    for (let n = el; n && n !== doc && n !== pageDoc.body; n = n.parentElement || (n.getRootNode() && n.getRootNode().host)) {
       if (!(n instanceof Element)) break;
       const cs = getComputedStyle(n);
       const scrolls = (v) => v === 'auto' || v === 'scroll' || v === 'overlay';
@@ -1802,7 +1865,7 @@ if (!globalThis.__pw) {
   let wheeled = null;
   const wheelPlan = ({ target, dx, dy }) => {
     dx = dx || 0; dy = dy || 0;
-    const doc = document.scrollingElement || document.documentElement;
+    const doc = pageDoc.scrollingElement || pageDoc.documentElement;
     let x, y, box, ref = 0;
     if (target) {
       const f = find(target);
@@ -1817,12 +1880,12 @@ if (!globalThis.__pw) {
       if (right <= left || bottom <= top) return { error: 'not_actionable', reason: 'invisible' };
       const [ox, oy] = frameOffset(f.el);
       x = (left + right) / 2 + ox; y = (top + bottom) / 2 + oy;
-      box = scrollerOf(f.el.ownerDocument.elementFromPoint((left + right) / 2, (top + bottom) / 2) || f.el, dx, dy);
+      box = scrollerOf(realDoc(f.el.ownerDocument).elementFromPoint((left + right) / 2, (top + bottom) / 2) || f.el, dx, dy);
       ref = refOf(f.el);
     } else {
       const spots = [[0.5, 0.5], [0.5, 0.3], [0.3, 0.5], [0.7, 0.5], [0.5, 0.7], [0.15, 0.5], [0.85, 0.5], [0.5, 0.12]];
       const free = spots.map(([fx, fy]) => [innerWidth * fx, innerHeight * fy])
-        .find(([px, py]) => { const el = document.elementFromPoint(px, py); return el && !(el instanceof HTMLIFrameElement) && scrollerOf(el, dx, dy) === doc; });
+        .find(([px, py]) => { const el = pageDoc.elementFromPoint(px, py); return el && !(el instanceof HTMLIFrameElement) && scrollerOf(el, dx, dy) === doc; });
       if (!free) return { ok: false };
       [x, y] = free;
       box = doc;
@@ -1859,7 +1922,7 @@ if (!globalThis.__pw) {
     window.scrollBy({ left: dx || 0, top: dy || 0, behavior: 'instant' });
     // The engine fires `scroll` at its next frame, which an agent's unseen window may draw late: the page's own
     // listeners (a feed that loads more at its bottom) are told now, while the action waits for what they do.
-    if (scrollY !== was) document.dispatchEvent(new Event('scroll', { bubbles: true }));
+    if (scrollY !== was) pageDoc.dispatchEvent(new Event('scroll', { bubbles: true }));
     return { ref: 0 };
   };
 
@@ -1869,7 +1932,7 @@ if (!globalThis.__pw) {
   // drawn with plain `div`s, as many sites draw their feeds, which ITEM and ROW don't see.
   const repeatedRun = () => {
     let best = [];
-    for (const parent of document.querySelectorAll('body *')) {
+    for (const parent of pageDoc.querySelectorAll('body *')) {
       if (parent.childElementCount < 5) continue;
       const groups = new Map();
       for (const c of parent.children) {
@@ -1883,7 +1946,7 @@ if (!globalThis.__pw) {
   };
 
   const scrollMark = () => {
-    const doc = document.scrollingElement || document.documentElement;
+    const doc = pageDoc.scrollingElement || pageDoc.documentElement;
     let items = deepQuery(ITEM + ',' + ROW).filter((el) => el.getBoundingClientRect().height > 0);
     const run = repeatedRun();
     if (run.length > items.length) items = run;
@@ -1903,7 +1966,7 @@ if (!globalThis.__pw) {
     const f = find(target);
     if (f.error) return f;
     const el = f.el;
-    const aria = el.getAttribute('aria-checked');
+    const aria = attrOf(el, 'aria-checked');
     if (!('checked' in el) && aria === null) return { error: 'not_actionable', reason: 'not checkable' };
     return { ref: refOf(el), checked: 'checked' in el ? !!el.checked : aria === 'true' };
   };
@@ -1923,7 +1986,7 @@ if (!globalThis.__pw) {
     const f = find(target);
     if (f.error) return f;
     const el = f.el;
-    const a = el.closest('a[href]') || (el.matches('object[data], embed[src], iframe[src]') ? el : null) || deepIn(el, 'a[href]')[0];
+    const a = closestOf(el, 'a[href]') || (matchesOf(el, 'object[data], embed[src], iframe[src]') ? el : null) || deepIn(el, 'a[href]')[0];
     const src = !a ? '' : a.tagName === 'OBJECT' ? a.data : a.tagName === 'A' ? a.href : a.src;
     if (!src) return { error: 'not_actionable', reason: 'no link to a file there' };
     return { ref: refOf(a), src };
@@ -1933,13 +1996,13 @@ if (!globalThis.__pw) {
   // gets the paste event sites listen for, then a drop if the paste wasn't taken. The user's clipboard is never
   // involved.
   const pasteFile = ({ target, name, mime, b64 }) => {
-    let el = document.activeElement;
+    let el = pageDoc.activeElement;
     if (target) {
       const f = find(target);
       if (f.error) return f;
       el = f.el;
     }
-    if (!el || el === document.body || el === document.documentElement) {
+    if (!el || el === pageDoc.body || el === pageDoc.documentElement) {
       return { error: 'not_actionable', reason: 'nothing to paste into: give a target' };
     }
     const bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
@@ -2213,7 +2276,7 @@ if (!globalThis.__pw) {
     const live = new Map();
     const rs = knownRoots();
     for (const r of rs) {
-      for (const el of r.querySelectorAll('img,' + LIVE)) {
+      for (const el of R(r).querySelectorAll('img,' + LIVE)) {
         if (el.tagName === 'IMG') imgs.add(el);
         else live.set(el, el.innerText || '');
       }
@@ -2232,16 +2295,16 @@ if (!globalThis.__pw) {
     const images = [];
     const said = [];
     // Only where the mark looked: a root found since would count all it holds as new.
-    const found = knownRoots().filter((r) => m.roots.has(r)).flatMap((r) => Array.from(r.querySelectorAll('img,' + LIVE)));
+    const found = knownRoots().filter((r) => m.roots.has(r)).flatMap((r) => Array.from(R(r).querySelectorAll('img,' + LIVE)));
     for (const el of found) {
       if (el.tagName === 'IMG') {
         if (m.imgs.has(el) || images.length >= 6) continue;
         const r = el.getBoundingClientRect();
         if (r.width < 24 || r.height < 24 || !visible(el, r)) continue;
-        const alt = clean(el.getAttribute('alt') || '').slice(0, 80);
+        const alt = clean(attrOf(el, 'alt') || '').slice(0, 80);
         const w = el.naturalWidth || Math.round(r.width);
         const h = el.naturalHeight || Math.round(r.height);
-        const region = el.closest(LIVE);
+        const region = closestOf(el, LIVE);
         images.push(`${alt ? '“' + alt + '”' : 'an image'} ${w}×${h}${region ? ' in ' + regionName(region) : ''}`);
         continue;
       }
@@ -2304,7 +2367,7 @@ if (!globalThis.__pw) {
   const animates = (el) => {
     try {
       return el.getAnimations({ subtree: true }).some((a) => a.playState === 'running') ||
-        !!el.querySelector('animate, animateTransform, animateMotion');
+        !!qsOf(el, 'animate, animateTransform, animateMotion');
     } catch (e) {
       return false;
     }
@@ -2325,22 +2388,22 @@ if (!globalThis.__pw) {
     let spinner = false;
     for (const el of markers) {
       if (!shown(el)) continue;
-      if (el.matches(LOADER) && !el.matches(BUSY)) {
+      if (matchesOf(el, LOADER) && !matchesOf(el, BUSY)) {
         spinner = spinner || ((el.innerText || '').trim().length < STALE_MARKER_CHARS && animates(el));
         continue;
       }
       // A class left on what already arrived isn't a placeholder: a table wrapper still named `datatable-loading`
       // around its rows, a tab link named `loading` that fetches its section when clicked.
-      if (!el.matches(LISTS) && el.getAttribute('role') !== 'progressbar' && !el.getAttribute('aria-busy')) {
+      if (!matchesOf(el, LISTS) && attrOf(el, 'role') !== 'progressbar' && !attrOf(el, 'aria-busy')) {
         const said = (el.innerText || '').trim();
         if (said.length >= STALE_MARKER_CHARS) continue;
-        if (said && el.matches('a[href], button, [role=tab], [role=link], [role=button]')) continue;
+        if (said && matchesOf(el, 'a[href], button, [role=tab], [role=link], [role=button]')) continue;
       }
-      if (el.matches(LISTS)) {
+      if (matchesOf(el, LISTS)) {
         if (!busy && !(el.innerText || '').trim()) busy = 'an empty message list to fill';
         continue;
       }
-      busy = el.getAttribute('role') === 'progressbar' ? 'a progress bar' : el.getAttribute('aria-busy') ? 'aria-busy' : 'a loading placeholder';
+      busy = attrOf(el, 'role') === 'progressbar' ? 'a progress bar' : attrOf(el, 'aria-busy') ? 'aria-busy' : 'a loading placeholder';
       break;
     }
     if (!busy && spinner) busy = 'a spinner';
@@ -2363,23 +2426,23 @@ if (!globalThis.__pw) {
     let content = main ? deepText(main).trim().length : 0;
     // Without a main element, the whole body minus its frame (footer, menus, header, sidebars): a site's footer
     // alone isn't the content arriving (a list its script fetches comes later).
-    if (main === document.body && content) {
-      for (const r of document.body.querySelectorAll(FRAME_PARTS)) {
-        if (r.parentElement && r.parentElement.closest(FRAME_PARTS)) continue;
+    if (main === pageDoc.body && content) {
+      for (const r of pageDoc.body.querySelectorAll(FRAME_PARTS)) {
+        if (r.parentElement && closestOf(r.parentElement, FRAME_PARTS)) continue;
         content -= (r.innerText || '').trim().length;
       }
     }
     // For a recording: images in view that haven't loaded (what a screenshot right now would miss).
     let pending = 0;
     if (images) {
-      for (const img of Array.from(document.images).slice(0, 300)) {
+      for (const img of Array.from(pageDoc.images).slice(0, 300)) {
         if (img.complete) continue;
         const r = img.getBoundingClientRect();
         if (r.width > 1 && r.bottom > 0 && r.top < innerHeight && r.right > 0 && r.left < innerWidth) pending++;
       }
     }
     // A document without scripts can't fill itself in later.
-    return { dom: since.dom, net: since.net, busy, missing, content, scripts: document.scripts.length,
+    return { dom: since.dom, net: since.net, busy, missing, content, scripts: pageDoc.scripts.length,
       images: pending };
   };
 
@@ -2452,8 +2515,8 @@ if (!globalThis.__pw) {
   const dropped = (el) => {
     const tag = el.tagName.toUpperCase();
     if (DROP.has(tag)) return true;
-    if (DROP_ROLES.has(el.getAttribute('role'))) return true;
-    if (el.hidden || el.getAttribute('aria-hidden') === 'true') return true;
+    if (DROP_ROLES.has(attrOf(el, 'role'))) return true;
+    if (el.hidden || attrOf(el, 'aria-hidden') === 'true') return true;
     // The page header (not an article's or section's own header).
     if (tag === 'HEADER' && !el.parentElement?.closest('article,section')) return true;
     if (!el.getClientRects().length) {
@@ -2473,9 +2536,9 @@ if (!globalThis.__pw) {
   // the articles say (an article page, its teaser cards aside); when none does (a list: every item an `<article>`, as
   // product grids, blog indexes and search results are), what holds them all. Else the body.
   const pickRoot = () => {
-    const main = document.querySelector('main, [role=main]');
+    const main = pageDoc.querySelector('main, [role=main]');
     if (main) return main;
-    const tops = Array.from(document.querySelectorAll('article')).filter((a) => !a.parentElement?.closest('article'));
+    const tops = Array.from(pageDoc.querySelectorAll('article')).filter((a) => !a.parentElement?.closest('article'));
     let best = null;
     let all = 0;
     for (const a of tops) {
@@ -2489,7 +2552,7 @@ if (!globalThis.__pw) {
       best = holder;
     }
     // A document still being replaced may have no body yet.
-    return best || document.body || document.documentElement;
+    return best || pageDoc.body || pageDoc.documentElement;
   };
 
   // `absolute`: every link as its full address (the built-in assistant tells the user where a link goes), not a path
@@ -2509,14 +2572,14 @@ if (!globalThis.__pw) {
       switch (tag) {
         case 'BR': return '\n';
         case 'IMG': {
-          const alt = clean(el.getAttribute('alt'));
+          const alt = clean(attrOf(el, 'alt'));
           return alt && !el.src.startsWith('data:') ? `![${alt}](${el.src})` : '';
         }
         case 'A': {
           // A picture that only repeats a link beside it (a card's thumbnail and its title go to the same page): once.
-          if (!el.textContent.trim() && el.querySelector('img')) {
-            const item = el.closest(ITEM);
-            const twin = item && Array.from(item.querySelectorAll('a[href]'))
+          if (!el.textContent.trim() && qsOf(el, 'img')) {
+            const item = closestOf(el, ITEM);
+            const twin = item && Array.from(qsaOf(item, 'a[href]'))
               .some((o) => o !== el && o.href === el.href && o.textContent.trim());
             if (twin) return '';
           }
@@ -2524,10 +2587,10 @@ if (!globalThis.__pw) {
           // A title the site cut short ("A Year in Provence ...") whose whole form is the link's title: the whole one,
           // so finding it takes no trip to the linked page.
           const cut = /\s*(\.\.\.|…)$/.exec(text);
-          const whole = cut && clean(el.getAttribute('title'));
+          const whole = cut && clean(attrOf(el, 'title'));
           if (whole && whole.length > text.length - cut[0].length
               && whole.toLowerCase().startsWith(text.slice(0, cut.index).toLowerCase())) text = whole;
-          const href = el.getAttribute('href') || '';
+          const href = attrOf(el, 'href') || '';
           if (!text) return '';
           if (!href || href.startsWith('#') || href.startsWith('javascript:')) return text;
           // As `view` gives it: a path on the page's own site (the page's address says which), else the full URL.
@@ -2581,8 +2644,8 @@ if (!globalThis.__pw) {
         }
         case 'TABLE': {
           // Layout tables (old-style page structure, e.g. Hacker News) convert as plain containers.
-          const role = el.getAttribute('role');
-          const layout = role === 'presentation' || role === 'none' || el.querySelector('table') ||
+          const role = attrOf(el, 'role');
+          const layout = role === 'presentation' || role === 'none' || qsOf(el, 'table') ||
             Array.from(el.rows || []).every((r) => r.cells.length <= 1);
           if (layout) {
             const out = [];
@@ -2590,8 +2653,8 @@ if (!globalThis.__pw) {
             return out;
           }
           const rows = [];
-          for (const tr of el.querySelectorAll('tr')) {
-            if (tr.closest('table') !== el) continue;
+          for (const tr of qsaOf(el, 'tr')) {
+            if (closestOf(tr, 'table') !== el) continue;
             const cells = Array.from(tr.children)
               .filter((c) => c.tagName === 'TD' || c.tagName === 'TH')
               .map((c) => escapeCell(inline(c).replace(/\s+/g, ' ').trim()));
@@ -2630,7 +2693,7 @@ if (!globalThis.__pw) {
     };
 
     const root = pickRoot();
-    const title = clean(document.title);
+    const title = clean(pageDoc.title);
     const body = blocks(root).join('\n\n');
     const first = body.split('\n', 1)[0];
     // Lead with the page title unless the content already starts with a heading.
@@ -2638,7 +2701,7 @@ if (!globalThis.__pw) {
     return { text: text.replace(/\n{3,}/g, '\n\n') };
   };
 
-  const read = () => ({ text: document.body ? deepText() : '' });
+  const read = () => ({ text: pageDoc.body ? deepText() : '' });
 
   // Every link and button the page shows, wherever it is (its header, its menus, its footer, a form, the content),
   // with where it goes when that can be known without running anything: a link's address, the form a button sends,
@@ -2670,39 +2733,39 @@ if (!globalThis.__pw) {
       for (let up = el.parentElement; up; up = up.parentElement) {
         for (const [sel, region] of LINK_REGIONS) {
           // An article's or a section's own header or footer is part of the content.
-          if (up.matches(sel) && !(/^(HEADER|FOOTER)$/.test(up.tagName) && up.parentElement?.closest('article, section'))) return region;
+          if (matchesOf(up, sel) && !(/^(HEADER|FOOTER)$/.test(up.tagName) && up.parentElement?.closest('article, section'))) return region;
         }
       }
       return 'page';
     };
     const named = (el) =>
-      clean(el.getAttribute('aria-label')) || clean(el.innerText || el.textContent) || clean(el.getAttribute('title')) ||
-      clean(el.querySelector('img[alt]')?.getAttribute('alt')) || clean(el.value) || '';
+      clean(attrOf(el, 'aria-label')) || clean(el.innerText || el.textContent) || clean(attrOf(el, 'title')) ||
+      clean(qsOf(el, 'img[alt]')?.getAttribute('alt')) || clean(el.value) || '';
     const scripted = (el) => {
       for (const a of ['data-href', 'data-url', 'data-link']) {
-        const v = el.getAttribute(a);
+        const v = attrOf(el, a);
         if (v && !v.startsWith('#')) return abs(v);
       }
-      const m = SCRIPTED.exec(el.getAttribute('onclick') || '');
+      const m = SCRIPTED.exec(attrOf(el, 'onclick') || '');
       return m ? abs(m[1]) : undefined;
     };
     const items = [];
     const seen = new Set();
     let total = 0;
-    const all = document.querySelectorAll(
+    const all = pageDoc.querySelectorAll(
       'a[href], area[href], a[onclick], button, [role=button], [role=link], [role=menuitem], [role=tab], input[type=submit], input[type=button], input[type=image]'
     );
     for (const el of all) {
-      if (!el.getClientRects().length || el.closest('[hidden], [aria-hidden=true]')) continue;
+      if (!el.getClientRects().length || closestOf(el, '[hidden], [aria-hidden=true]')) continue;
       const text = named(el);
-      const link = el.matches('a[href], area[href]');
-      const raw = link ? (el.getAttribute('href') || '').trim() : '';
-      const item = { text, where: regionOf(el), kind: link || el.matches('[role=link]') ? 'link' : 'button' };
+      const link = matchesOf(el, 'a[href], area[href]');
+      const raw = link ? (attrOf(el, 'href') || '').trim() : '';
+      const item = { text, where: regionOf(el), kind: link || matchesOf(el, '[role=link]') ? 'link' : 'button' };
       if (link && raw && raw !== '#' && !/^javascript:/i.test(raw)) {
         item.url = el.href;
         item.via = 'link';
         if (el.target === '_blank') item.tab = 'new';
-      } else if (!link && el.form && (el.type === 'submit' || el.type === 'image') && !el.matches('[role]')) {
+      } else if (!link && el.form && (el.type === 'submit' || el.type === 'image') && !matchesOf(el, '[role]')) {
         // A button's own `formaction` if it has one (without it `formAction` is the page's own address), else its form's.
         item.url = el.hasAttribute('formaction') ? el.formAction : FORM_ACTION.call(el.form);
         item.via = 'form';
@@ -2742,8 +2805,8 @@ if (!globalThis.__pw) {
   const ONE_TIME = /(one[- ]?time|verification|confirmation|2fa|two[- ]?(factor|step)|authenticat\w*|sms|6[- ]?digit)\W*(code|pin)|one[- ]?time[- ]?password|\botp\b/i;
   const challenge = () => {
     const shown = (el) => visible(el, el.getBoundingClientRect());
-    for (const f of document.querySelectorAll('iframe[src]')) {
-      const src = f.getAttribute('src') || '';
+    for (const f of pageDoc.querySelectorAll('iframe[src]')) {
+      const src = attrOf(f, 'src') || '';
       const hit = CAPTCHA_FRAMES.find(([re]) => re.test(src));
       // reCAPTCHA v3 / invisible widgets aren't something to answer.
       if (hit && !/size=invisible/.test(src) && shown(f) && f.getBoundingClientRect().height > 30) {
@@ -2752,20 +2815,20 @@ if (!globalThis.__pw) {
     }
     // Interstitials, in any language: Cloudflare's carry links to its challenge help and with a `challenge` UTM
     // source (its script alone isn't one: Cloudflare adds that to ordinary pages too).
-    const cf = document.querySelector(
+    const cf = pageDoc.querySelector(
       '#challenge-form, #cf-challenge-running, .cf-turnstile, a[href*="/cdn-cgi/challenge-platform/help"], a[href*="utm_source=challenge"]',
     );
-    if (cf || /^just a moment/i.test(document.title || '')) {
-      return { kind: 'captcha', provider: 'cloudflare', evidence: cf ? (cf.id || cf.getAttribute('href') || '') : document.title };
+    if (cf || /^just a moment/i.test(pageDoc.title || '')) {
+      return { kind: 'captcha', provider: 'cloudflare', evidence: cf ? (cf.id || attrOf(cf, 'href') || '') : pageDoc.title };
     }
-    if (document.querySelector('#px-captcha')) return { kind: 'captcha', provider: 'perimeterx', evidence: '#px-captcha' };
-    for (const input of document.querySelectorAll('input')) {
+    if (pageDoc.querySelector('#px-captcha')) return { kind: 'captcha', provider: 'perimeterx', evidence: '#px-captcha' };
+    for (const input of pageDoc.querySelectorAll('input')) {
       if (!shown(input) || ['hidden', 'checkbox', 'radio', 'submit', 'button'].includes(input.type)) continue;
       const labels = [
-        input.getAttribute('autocomplete'), input.name, input.id, input.getAttribute('aria-label'),
-        input.getAttribute('placeholder'), ...Array.from(input.labels || []).map((l) => l.innerText),
+        attrOf(input, 'autocomplete'), input.name, input.id, attrOf(input, 'aria-label'),
+        attrOf(input, 'placeholder'), ...Array.from(input.labels || []).map((l) => l.innerText),
       ].map(asText).join(' ');
-      if (input.getAttribute('autocomplete') === 'one-time-code' || ONE_TIME.test(labels)) {
+      if (attrOf(input, 'autocomplete') === 'one-time-code' || ONE_TIME.test(labels)) {
         return { kind: 'two_factor', provider: null, evidence: clean(labels) };
       }
     }
@@ -2787,7 +2850,7 @@ if (!globalThis.__pw) {
     };
     const describeEl = (el) => {
       const n = node(el);
-      const item = el.parentElement && el.parentElement.closest('article, [role="article"], li, [role="listitem"]');
+      const item = el.parentElement && closestOf(el.parentElement, 'article, [role="article"], li, [role="listitem"]');
       return {
         role: n.role,
         name: n.name,
@@ -2797,12 +2860,12 @@ if (!globalThis.__pw) {
     };
     const field = (el) => el.tagName === 'TEXTAREA' || el.tagName === 'SELECT' ||
       (el.tagName === 'INPUT' && !['button', 'submit', 'reset', 'image'].includes(el.type));
-    document.addEventListener('click', (e) => {
-      const el = e.target && e.target.closest && e.target.closest(INTERACTIVE);
+    pageDoc.addEventListener('click', (e) => {
+      const el = e.target && e.target.closest && closestOf(e.target, INTERACTIVE);
       if (!el || field(el)) return;
       post({ kind: 'click', target: describeEl(el) });
     }, true);
-    document.addEventListener('change', (e) => {
+    pageDoc.addEventListener('change', (e) => {
       const el = e.target;
       if (!el || !el.tagName) return;
       if (el.tagName === 'SELECT') {
@@ -2814,7 +2877,7 @@ if (!globalThis.__pw) {
         post({ kind: 'type', target: describeEl(el), secret, text: secret ? null : el.value });
       }
     }, true);
-    document.addEventListener('keydown', (e) => {
+    pageDoc.addEventListener('keydown', (e) => {
       if (e.key === 'Enter' && e.target && field(e.target) && e.target.tagName !== 'TEXTAREA') {
         post({ kind: 'press', key: 'Enter', target: describeEl(e.target) });
       }

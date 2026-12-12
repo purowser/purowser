@@ -28661,3 +28661,33 @@ fn it440_a_dash_finds_its_other_forms() {
     );
     app.quit();
 }
+
+/// IT-441: a page can't blind the browser's helpers by naming things like the document's or a form's own properties
+/// (DOM clobbering: `<img name=querySelector>`, a form field named `getAttribute`): its view, its text, a find, typing
+/// and a press all work there.
+#[test]
+#[ignore]
+fn it441_a_clobbered_page_is_still_seen() {
+    use serde_json::json;
+    let fx = Fixtures::start();
+    let mut app = App::launch(&["--control", &fx.url("/page?title=Human")]);
+    app.wait(None, "finished", 0);
+    let mut a = Agent::connect(app.profile());
+    a.ok("hello", json!({"protocol": "0.1"}));
+    let p = a.ok("page.open", json!({"url": fx.url("/clobbered")}))["page"].clone();
+    let view = a.ok("tree.view", json!({"page": p}));
+    let q = node(&view, "textbox", "Query")["ref"].clone();
+    let go = node(&view, "button", "Go")["ref"].clone();
+    let read = a.ok("tree.read", json!({"page": p}))["text"].to_string();
+    assert!(read.contains("Words to read on a clobbered page"), "{read}");
+    let found = a.ok("tree.view", json!({"page": p, "find": "Query"}));
+    assert!(found.to_string().contains("Query"), "{found}");
+    a.ok(
+        "act.type",
+        json!({"page": p, "target": {"ref": q}, "text": "hello"}),
+    );
+    a.ok("act.click", json!({"page": p, "target": {"ref": go}}));
+    let read = a.ok("tree.read", json!({"page": p}))["text"].to_string();
+    assert!(read.contains("sent hello"), "{read}");
+    app.quit();
+}
