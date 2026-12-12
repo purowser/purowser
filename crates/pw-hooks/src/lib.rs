@@ -196,6 +196,13 @@ pub enum Command {
     },
     /// The texts of the site panel as it shows now (`null` when it isn't open); doesn't open it.
     SitePanelTexts,
+    /// The open site panel's texts that don't show whole: each label whose text needs more room at its width than it
+    /// has, or that reaches past the view it sits in (a card), with what it needs and has.
+    SitePanelCut,
+    /// A picture of the open site panel (taken from its own views, never the screen), written to `path` as PNG.
+    SitePanelPicture {
+        path: String,
+    },
     /// Whether the window shows a sheet (the certificate viewer, a save panel …).
     HasSheet,
     /// Forgets which sites refused requests (the slower pace their origins got), as a new launch would.

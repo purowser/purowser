@@ -5176,6 +5176,47 @@ fn it446_a_pinch_on_the_users_page_is_scaled_by_the_browser() {
     app.quit();
 }
 
+/// IT-447: the site panel shows its texts whole, in every maintained language: a hint that wraps to one line more in
+/// one language (a longer Turkish line) gets the room for it, inside its card; nothing is cut. With `PW_SHOTS=<dir>`
+/// set, pictures of the panel too (light and dark, each language).
+#[test]
+#[ignore]
+fn it447_the_site_panel_shows_its_texts_whole() {
+    let fx = Fixtures::start();
+    let shots = std::env::var_os("PW_SHOTS").map(std::path::PathBuf::from);
+    for lang in ["en", "tr"] {
+        let mut app = App::launch_env(
+            &[&fx.url("/page?title=Site")],
+            &[("PUROWSER_UI_LANG", lang)],
+        );
+        app.wait(None, "finished", 0);
+        for tone in ["light", "dark"] {
+            app.call(Command::Theme {
+                appearance: Some(tone.into()),
+                accent: None,
+                tint: None,
+            });
+            app.call(Command::SitePanel { press: None });
+            std::thread::sleep(Duration::from_millis(300));
+            if let Some(dir) = &shots {
+                app.call(Command::SitePanelPicture {
+                    path: dir
+                        .join(format!("site-panel-{lang}-{tone}.png"))
+                        .display()
+                        .to_string(),
+                });
+            }
+            let cut = app.call(Command::SitePanelCut);
+            assert_eq!(
+                cut,
+                serde_json::json!([]),
+                "{lang}, {tone}: texts cut in the site panel"
+            );
+        }
+        app.quit();
+    }
+}
+
 /// IT-364: the chat never scrolls sideways: a long address, a long word, a wide code
 /// block in an answer, a long question. Words wrap; a code block scrolls within itself.
 #[test]

@@ -187,8 +187,7 @@ fn show(mtm: MainThreadMarker, parent: &NSWindow, anchor: NSRect, place: Place, 
         card.icon.setHidden(detail.is_empty());
 
         // The title takes up to two lines; the rest follows it.
-        card.title.setPreferredMaxLayoutWidth(WIDTH - 2.0 * PAD);
-        let title_h = card.title.fittingSize().height.ceil().min(36.0);
+        let title_h = ui::wrapped_height(&card.title, WIDTH - 2.0 * PAD).min(36.0);
         let mut y = PAD;
         card.title
             .setFrame(ui::rect(PAD, y, WIDTH - 2.0 * PAD, title_h));

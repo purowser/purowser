@@ -645,8 +645,7 @@ fn hint_row(mtm: MainThreadMarker, text: &str, color: &NSColor) -> (Retained<PwV
     let label = NSTextField::wrappingLabelWithString(&NSString::from_str(text), mtm);
     label.setFont(Some(&NSFont::systemFontOfSize(12.0)));
     label.setTextColor(Some(&NSColor::secondaryLabelColor()));
-    label.setPreferredMaxLayoutWidth(width);
-    let height = label.fittingSize().height.ceil();
+    let height = ui::wrapped_height(&label, width);
     label.setFrame(ui::rect(CARD_PAD + 26.0, 9.0, width, height));
     row.addSubview(&icon);
     row.addSubview(&label);
@@ -704,8 +703,18 @@ fn agents_row(
     }
     targets.push(target);
     let width = CARD_WIDTH - 2.0 * CARD_PAD;
-    let menu_width = popup.fittingSize().width.ceil().max(130.0);
-    popup.setFrame(ui::rect(CARD_PAD - 3.0, 8.0, menu_width, 22.0));
+    // The menu's bezel, not its frame (a control's frame reaches past what it draws), starts on the card's text
+    // column, where the line under it and the other cards' texts start, 10 points below the card's top.
+    let size = popup.fittingSize();
+    let inset = popup.alignmentRectInsets();
+    let bezel_height = size.height.ceil() - inset.top - inset.bottom;
+    popup.setFrame(ui::rect(
+        CARD_PAD + ui::LABEL_TEXT_INSET - inset.left,
+        10.0 - inset.top,
+        size.width.ceil().max(130.0),
+        size.height.ceil(),
+    ));
+    let below = 10.0 + bezel_height + 6.0;
     let hint = if fixed {
         pw_i18n::SITE_PANEL_AGENTS_FIXED()
     } else {
@@ -714,12 +723,11 @@ fn agents_row(
     let label = NSTextField::wrappingLabelWithString(&NSString::from_str(hint), mtm);
     label.setFont(Some(&NSFont::systemFontOfSize(11.5)));
     label.setTextColor(Some(&NSColor::secondaryLabelColor()));
-    label.setPreferredMaxLayoutWidth(width);
-    let height = label.fittingSize().height.ceil();
-    label.setFrame(ui::rect(CARD_PAD, 36.0, width, height));
+    let height = ui::wrapped_height(&label, width);
+    label.setFrame(ui::rect(CARD_PAD, below, width, height));
     row.addSubview(&popup);
     row.addSubview(&label);
-    let mut bottom = 36.0 + height + 10.0;
+    let mut bottom = below + height + 10.0;
     // D-50's "Always for this site", said in the bar: shown here, and taken back.
     if sends && !fixed {
         let again = unsafe {
@@ -739,8 +747,7 @@ fn agents_row(
         note.setFont(Some(&NSFont::systemFontOfSize(11.5)));
         note.setTextColor(Some(&NSColor::labelColor()));
         let note_width = width - again_width - 8.0;
-        note.setPreferredMaxLayoutWidth(note_width);
-        let note_height = note.fittingSize().height.ceil().max(20.0);
+        let note_height = ui::wrapped_height(&note, note_width).max(20.0);
         note.setFrame(ui::rect(CARD_PAD, bottom, note_width, note_height));
         again.setFrame(ui::rect(
             CARD_PAD + note_width + 8.0,
@@ -885,6 +892,64 @@ pub fn texts() -> Option<Vec<String>> {
     })
 }
 
+#[cfg(feature = "test-hooks")]
+/// Test hooks: the open panel's texts that don't show whole: a label whose text needs more height at its width than
+/// its frame has (measured as it draws), one whose single line is wider than its frame, or one reaching past the view
+/// it sits in.
+pub fn cut_texts() -> Option<Vec<serde_json::Value>> {
+    use objc2_foundation::{NSPoint, NSRect};
+    OPEN.with(|o| o.borrow().is_some()).then(|| {
+        views()
+            .iter()
+            .filter_map(|v| {
+                let f = v.downcast_ref::<NSTextField>()?;
+                if f.isHidden() || f.stringValue().length() == 0 {
+                    return None;
+                }
+                let cell = f.cell()?;
+                let frame = f.frame();
+                let w = frame.size.width;
+                let need = cell
+                    .cellSizeForBounds(NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(w, 1e6)));
+                let one_line = cell.cellSize();
+                let wraps = cell.wraps();
+                let taller = need.height > frame.size.height + 0.5;
+                let wider = !wraps && one_line.width > w + 0.5;
+                let past = unsafe { f.superview() }.is_some_and(|s| {
+                    let b = s.bounds();
+                    frame.origin.x < b.origin.x - 0.5
+                        || frame.origin.y < b.origin.y - 0.5
+                        || frame.origin.x + w > b.origin.x + b.size.width + 0.5
+                        || frame.origin.y + frame.size.height > b.origin.y + b.size.height + 0.5
+                });
+                (taller || wider || past).then(|| {
+                    serde_json::json!({
+                        "text": f.stringValue().to_string(),
+                        "frame": [frame.origin.x, frame.origin.y, w, frame.size.height],
+                        "needs": [if wraps { w } else { one_line.width }, need.height],
+                        "past_its_view": past,
+                    })
+                })
+            })
+            .collect()
+    })
+}
+
+#[cfg(feature = "test-hooks")]
+/// Test hooks: a picture of the open panel, from its own views (PNG).
+pub fn picture() -> Option<Vec<u8>> {
+    let view = OPEN.with(|o| {
+        o.borrow()
+            .as_ref()
+            .and_then(|(p, _)| p.contentViewController())
+            .map(|c| c.view())
+    })?;
+    let bounds = view.bounds();
+    let rep = view.bitmapImageRepForCachingDisplayInRect(bounds)?;
+    view.cacheDisplayInRect_toBitmapImageRep(bounds, &rep);
+    crate::window::encode_png(&rep)
+}
+
 #[cfg_attr(not(feature = "test-hooks"), allow(dead_code))] // used by test hooks
 /// Presses the open panel's first button titled `title`.
 pub fn press(title: &str) -> bool {
@@ -954,8 +1019,7 @@ fn show_steps(anchor: &NSView, name: &str, steps: &[String]) {
         label.setFont(Some(&NSFont::systemFontOfSize(12.0)));
         label.setSelectable(false);
         label.setToolTip(Some(&NSString::from_str(text)));
-        label.setPreferredMaxLayoutWidth(width);
-        let height = label.fittingSize().height.ceil().max(16.0);
+        let height = ui::wrapped_height(&label, width).max(16.0);
         label.setFrame(ui::rect(CARD_PAD + NUMBER, y, width, height));
         list.addSubview(&number);
         list.addSubview(&label);

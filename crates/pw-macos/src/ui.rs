@@ -1330,6 +1330,23 @@ pub fn visible_marks(text: &str) -> String {
     out
 }
 
+/// The height a wrapping label needs in a frame `width` wide, measured as it draws. AppKit's fitting size with a
+/// preferred width lets a line run a few points past that width, so a text that just fits that way wraps one line
+/// more once drawn in a frame of that width, and its last line falls outside its frame.
+pub fn wrapped_height(label: &NSTextField, width: f64) -> f64 {
+    label.setPreferredMaxLayoutWidth(width);
+    match label.cell() {
+        Some(cell) => cell
+            .cellSizeForBounds(NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(width, 1e6)))
+            .height
+            .ceil(),
+        None => label.fittingSize().height.ceil(),
+    }
+}
+
+/// Where a label's text starts in its frame (its cell's own inset).
+pub const LABEL_TEXT_INSET: f64 = 2.0;
+
 pub fn label(mtm: MainThreadMarker, text: &str, size: f64) -> Retained<NSTextField> {
     let l = NSTextField::labelWithString(&NSString::from_str(text), mtm);
     l.setFont(Some(&NSFont::systemFontOfSize(size)));

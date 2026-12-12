@@ -659,6 +659,16 @@ fn handle(command: Command) -> Reply {
             Ok(json!(texts))
         }),
         Command::SitePanelTexts => on_main(move |_| Ok(json!(crate::site_panel::texts()))),
+        Command::SitePanelCut => on_main(move |_| {
+            crate::site_panel::cut_texts()
+                .map(|c| json!(c))
+                .ok_or_else(|| "no site panel".into())
+        }),
+        Command::SitePanelPicture { path } => on_main(move |_| {
+            let png = crate::site_panel::picture().ok_or("no site panel")?;
+            std::fs::write(&path, png).map_err(|e| e.to_string())?;
+            Ok(Value::Null)
+        }),
         Command::HasSheet => on_main(move |mtm| {
             let w = target_window(mtm)?;
             let w = w.try_borrow().map_err(|_| "window busy".to_string())?;

@@ -7328,7 +7328,7 @@ fn present_open_panel(
     panel.beginSheetModalForWindow_completionHandler(window, &block);
 }
 
-fn encode_png(rep: &objc2_app_kit::NSBitmapImageRep) -> Option<Vec<u8>> {
+pub fn encode_png(rep: &objc2_app_kit::NSBitmapImageRep) -> Option<Vec<u8>> {
     let props = objc2_foundation::NSDictionary::new();
     let data = unsafe {
         rep.representationUsingType_properties(objc2_app_kit::NSBitmapImageFileType::PNG, &props)
