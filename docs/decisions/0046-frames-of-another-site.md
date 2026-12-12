@@ -56,7 +56,8 @@ view, and an agent could press it by a point and nothing else.
   frame's own document (D-44); in a frame larger than the viewport, the page turns by its own wheel (over a place
   where the page itself takes it, a few strokes at most, waited for) until the element's point shows, and the frame
   is asked again where the element is; from script where the wheel isn't the way (a frame as wide as the page).
-- A hover, a check box, a list's pick, a fill, a scroll and a drag in such a frame go the way a press does: the
+- A hover, a check box, a list's pick, a fill, a scroll and a drag by the pointer (an HTML5 drag there is untried)
+  in such a frame go the way a press does: the
   element is located in the frame's document, the pointer goes to where the page shows it and the frame must see it
   arrive, and the points the frame's document gives (a wheel's place, a drag's two ends) are put in the page by the
   frame's place. A drag's two ends are in one document: from a frame to the page, or to another frame, is refused.

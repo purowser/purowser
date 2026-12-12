@@ -95,9 +95,13 @@ pub fn policy_for(url: &str) -> Policy {
     for_url(url).map_or(Policy::Allow, |(_, e, _)| e.policy)
 }
 
-/// Whether agents' sends on the site of an address go without the user's yes (D-50: "Always for this site").
+/// Whether agents' sends on the site of an address go without the user's yes (D-50: "Always for this site"). A
+/// permission, so it holds for the site it was given for only, not its subdomains (a policy that restricts does).
 pub fn sends_go(url: &str) -> bool {
-    for_url(url).is_some_and(|(_, e, _)| e.sends)
+    let Some(host) = pw_core::site_notes::site_of(url) else {
+        return false;
+    };
+    for_url(url).is_some_and(|(site, e, _)| e.sends && site == host)
 }
 
 /// Lets agents' sends on `site` go without the user's yes, or asks again (D-50), from the bar or the site panel.

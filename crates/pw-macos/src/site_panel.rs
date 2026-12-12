@@ -663,10 +663,10 @@ fn agents_row(
     use pw_core::site_policies::Policy;
     let row = PwView::new(mtm);
     let url = format!("https://{host}/");
-    let (policy, fixed, sends) = crate::site_policy::for_url(&url)
-        .map_or((Policy::Allow, false, false), |(_, e, fixed)| {
-            (e.policy, fixed, e.sends)
-        });
+    let (policy, fixed) = crate::site_policy::for_url(&url)
+        .map_or((Policy::Allow, false), |(_, e, fixed)| (e.policy, fixed));
+    // The site's own "Always for this site" (a parent site's doesn't reach it).
+    let sends = crate::site_policy::sends_go(&url);
     let title = |p: Policy| match p {
         Policy::Allow => pw_i18n::SITE_PANEL_AGENTS_ALLOW(),
         Policy::Ask => pw_i18n::SITE_PANEL_AGENTS_ASK(),

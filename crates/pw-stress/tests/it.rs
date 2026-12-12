@@ -28337,7 +28337,46 @@ fn it437_a_send_goes_as_the_user_saw_it() {
         "{}",
         url(&mut a, &p)
     );
-    // The guard went with its send: a later press of the page's own is never stopped by it.
+
+    // A no takes the guard off with its send: the form changed afterwards and let go without a question (the site's
+    // Always) goes, never stopped by the guard of the send the user refused.
+    let p = open(&mut a, "none");
+    let asked = send(p.clone(), "act.click", click.clone());
+    let deadline = Instant::now() + Duration::from_secs(8);
+    while !app.state()["windows"][0]["agent_bar"]
+        .as_str()
+        .is_some_and(|b| b.contains("wants to press"))
+    {
+        assert!(Instant::now() < deadline, "no question");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    app.call(Command::Click {
+        control: "agent_bar_secondary".into(),
+    });
+    let (r, said) = asked.join().unwrap();
+    assert_eq!(r, Err("forbidden".into()), "{said}");
+    a.ok(
+        "act.type",
+        json!({"page": p, "target": {"selector": "#m"}, "text": " and more"}),
+    );
+    std::fs::write(
+        app.profile().join("agent-site-policies.json"),
+        json!({ "version": 1, "sites": { "127.0.0.1": { "policy": "allow", "sends": true } } })
+            .to_string(),
+    )
+    .unwrap();
+    std::thread::sleep(Duration::from_millis(1100));
+    let (r, said) = send(p.clone(), "act.click", click.clone()).join().unwrap();
+    assert_eq!(r, Ok(()), "{said}");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !url(&mut a, &p).contains("title=Sent") {
+        assert!(
+            Instant::now() < deadline,
+            "the unasked send didn't go: {}",
+            url(&mut a, &p)
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
     app.quit();
 }
 
@@ -28432,6 +28471,34 @@ fn it438_a_workflows_send_asks_the_user() {
         assert!(Instant::now() < deadline, "the yes didn't let it go");
         std::thread::sleep(Duration::from_millis(100));
     }
+    // A line break typed into a one-line field is Enter, which sends the form: refused in a workflow's step as in an
+    // agent's own call, never a way around the question.
+    for p in a.ok("page.list", json!({}))["pages"]
+        .as_array()
+        .unwrap()
+        .clone()
+    {
+        a.ok("page.close", json!({"page": p["page"]}));
+    }
+    a.ok(
+        "workflow.save",
+        json!({"name": "send-by-enter", "scope": {"origin": "fixture.test"}, "steps": [
+            {"kind": "open", "url": format!("http://{host}/guard?mode=none")},
+            {"kind": "find", "into": "m", "role": "textbox", "name": "Message"},
+            {"kind": "act", "action": "type", "target": "m", "text": "hello\n"},
+            {"kind": "result", "value": "typed"}
+        ]}),
+    );
+    let r = a.call(
+        "workflow.run",
+        json!({"name": "send-by-enter", "allow_side_effects": true}),
+    );
+    assert!(
+        r.as_ref().map_or(true, |v| v["status"] != "done"),
+        "a line break went around the question: {r:?}"
+    );
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(!sent(&mut a), "nothing went by Enter");
     app.quit();
 }
 
@@ -28689,5 +28756,128 @@ fn it441_a_clobbered_page_is_still_seen() {
     a.ok("act.click", json!({"page": p, "target": {"ref": go}}));
     let read = a.ok("tree.read", json!({"page": p}))["text"].to_string();
     assert!(read.contains("sent hello"), "{read}");
+    app.quit();
+}
+
+/// IT-442: "Always for this site" is a permission for the site it was given for: its sends go without a question,
+/// a subdomain's still ask, and in a frame of that site on a page whose own policy asks first, the question is put.
+#[test]
+#[ignore]
+fn it442_always_for_a_site_reaches_that_site_only() {
+    use serde_json::json;
+    let fx = Fixtures::start();
+    let port = fx.port();
+    let hosts =
+        format!("fixture.test:{port}=127.0.0.1:{port},shop.fixture.test:{port}=127.0.0.1:{port}");
+    let profile = tempfile::tempdir().unwrap();
+    std::fs::write(
+        profile.path().join("agent-site-policies.json"),
+        json!({ "version": 1, "sites": {
+            "fixture.test": { "policy": "allow", "sends": true },
+            "localhost": { "policy": "allow", "sends": true },
+            "127.0.0.1": { "policy": "ask" }
+        } })
+        .to_string(),
+    )
+    .unwrap();
+    let mut app = App::launch_env_in(
+        profile,
+        &[
+            "--control",
+            "--approval",
+            "sends=ask",
+            &format!("http://fixture.test:{port}/page?title=Human"),
+        ],
+        &[("PUROWSER_NET_HOSTS", &hosts)],
+    );
+    app.wait(None, "finished", 0);
+    let profile = app.profile().to_path_buf();
+    let mut a = Agent::connect(app.profile());
+    a.ok("hello", json!({"protocol": "0.1", "token": "keeper"}));
+    let press = |page: Value, target: Value| {
+        let profile = profile.clone();
+        std::thread::spawn(move || {
+            let mut x = Agent::connect(&profile);
+            x.ok("hello", json!({"protocol": "0.1", "token": "keeper"}));
+            x.call(
+                "act.click",
+                json!({"page": page, "target": target, "timeout_ms": 15000}),
+            )
+            .map(|_| ())
+        })
+    };
+    // Waits for the bar's question (true) or for the press to end without one (false).
+    let asked =
+        |app: &mut App, t: &std::thread::JoinHandle<Result<(), String>>| -> Option<String> {
+            let deadline = Instant::now() + Duration::from_secs(8);
+            loop {
+                let st = app.state();
+                if let Some(b) = st["windows"][0]["agent_bar"]
+                    .as_str()
+                    .filter(|b| b.contains("wants to press"))
+                {
+                    return Some(b.to_string());
+                }
+                if t.is_finished() {
+                    return None;
+                }
+                assert!(
+                    Instant::now() < deadline,
+                    "neither a question nor an answer"
+                );
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        };
+    let guard = |a: &mut Agent, host: &str| -> Value {
+        let p = a.ok(
+            "page.open",
+            json!({"url": format!("http://{host}:{port}/guard?mode=none")}),
+        )["page"]
+            .clone();
+        a.ok(
+            "act.type",
+            json!({"page": p, "target": {"selector": "#m"}, "text": "hi"}),
+        );
+        p
+    };
+    // The site given: goes without a question.
+    let p = guard(&mut a, "fixture.test");
+    let t = press(p, json!({"selector": "#b"}));
+    assert_eq!(asked(&mut app, &t), None, "the site's own send asked");
+    assert_eq!(t.join().unwrap(), Ok(()));
+    // Its subdomain: asked.
+    let p = guard(&mut a, "shop.fixture.test");
+    let t = press(p, json!({"selector": "#b"}));
+    assert!(
+        asked(&mut app, &t).is_some(),
+        "a subdomain's send went without a question"
+    );
+    app.call(Command::Click {
+        control: "agent_bar_secondary".into(),
+    });
+    assert!(t.join().unwrap().is_err());
+    // A frame of a site with Always, on a page whose policy asks first: asked, naming the frame's site.
+    let p = a.ok("page.open", json!({"url": fx.url("/frames/outer")}))["page"].clone();
+    let deadline = Instant::now() + Duration::from_secs(8);
+    let pay = loop {
+        let view = a.ok("tree.view", json!({"page": p}));
+        if let Some(n) = view["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|n| n["role"] == "button" && n["name"] == "Pay now" && !n["frame"].is_null())
+        {
+            break n["ref"].clone();
+        }
+        assert!(Instant::now() < deadline, "{view}");
+        std::thread::sleep(Duration::from_millis(150));
+    };
+    let t = press(p, json!({"ref": pay}));
+    let bar = asked(&mut app, &t).expect("the page's own policy asks first");
+    assert!(bar.contains("on localhost"), "{bar}");
+    app.call(Command::Click {
+        control: "agent_bar_secondary".into(),
+    });
+    assert!(t.join().unwrap().is_err());
     app.quit();
 }

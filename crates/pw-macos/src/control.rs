@@ -11073,20 +11073,24 @@ fn send_question(
         .as_deref()
         .filter(|s| !s.is_empty())
         .map(|s| format!("https://{s}/"));
-    let site_asks = url
-        .iter()
-        .chain(framed_url.iter())
-        .any(|u| crate::site_policy::policy_for(u) == pw_core::site_policies::Policy::Ask);
+    let asks = |u: &Option<String>| {
+        u.as_deref().is_some_and(|u| {
+            crate::site_policy::policy_for(u) == pw_core::site_policies::Policy::Ask
+        })
+    };
+    let (page_asks, frame_asks) = (asks(&url), asks(&framed_url));
+    let site_asks = page_asks || frame_asks;
     let answer = crate::approvals::answer(Approval::Sends);
     if answer == Answer::Refuse {
         return Err(refused(Approval::Sends));
     }
-    // The user's "Always for this site", for the site the send goes to (the frame's, in a frame of another site).
-    if framed_url
-        .as_deref()
-        .or(url.as_deref())
-        .is_some_and(crate::site_policy::sends_go)
-    {
+    // The user's "Always for this site", for the site the send goes to; in a frame of another site, the frame's, and
+    // the page's own policy still asks if it does (both sites count, D-46).
+    let always = match framed_url.as_deref() {
+        Some(frame) => crate::site_policy::sends_go(frame) && !page_asks,
+        None => url.as_deref().is_some_and(crate::site_policy::sends_go),
+    };
+    if always {
         return Ok(None);
     }
     if answer == Answer::Allow && !site_asks {
@@ -12755,7 +12759,8 @@ fn line_break_guard(
     target: Option<&pw_protocol::types::Target>,
     text: &str,
 ) -> Rpc<()> {
-    if !text.contains(['\n', '\r']) || IN_WORKFLOW.with(std::cell::Cell::get) {
+    // A workflow's step too: its Enter would go around the user's question (D-50).
+    if !text.contains(['\n', '\r']) {
         return Ok(());
     }
     if field_lines(agent, page, target)?.one_line

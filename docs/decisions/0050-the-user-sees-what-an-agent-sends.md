@@ -35,8 +35,10 @@ says whether it asks.**
 - **The setting `sends`**, with D-42's answers: `ask` (the default), `allow` (D-48's hold only, as before), `refuse`.
 - **One question per send.** A site whose agent policy asks first (D-49) asks here, at the send, whatever the setting,
   and not again for the click that sends. "Always for this site" in the bar lets that send go and the site's later
-  sends go without a question (for the site the send goes to: a frame's own, in a frame of another site), kept with
-  the site's policy where the user sees it and asks again (the site panel, `pw site-policy <site> sends-ask`). A send in a frame of another site (D-46) goes to the frame's
+  sends go without a question, kept with the site's policy where the user sees it and asks again (the site panel,
+  `pw site-policy <site> sends-ask`). A permission, it holds for the site the question named only: not its
+  subdomains (a policy that restricts holds for them), and in a frame of another site, for the frame's site while the
+  page's own policy doesn't ask first. A send in a frame of another site (D-46) goes to the frame's
   site: its policy asks too, and the question names it.
 - **The assistant** asks in its own panel, as before; it is not asked twice.
 - **With no one to ask** (headless, or no dialogs), `ask` refuses: an unattended agent never sends by default. The
@@ -44,7 +46,10 @@ says whether it asks.**
   sends=allow` for every session a daemon starts, `pw approval sends allow` for a profile (with or without the
   browser running), or Settings → Agent Approvals… in the browser. Test runs and benchmarks set it explicitly.
 - **Workflows.** A learned workflow's step that sends (D-38) asks the same way when it runs: the run's
-  `allow_side_effects` stands in for the agent's confirm, not for the user's yes. A no stops the run there.
+  `allow_side_effects` stands in for the agent's confirm, not for the user's yes. A no stops the run there; the
+  step counts as started, so the run isn't resumed past it (a new run asks again). A line break typed into a
+  one-line field whose form sends is refused in a workflow's step as in an agent's own call. Not covered: a data
+  step that posts and is declared a read (`read: true`), which is the agent's declaration.
 - **The confirm step stays.** The agent still sees what would go and confirms; the user's yes comes after it, so an
   agent never sends what it didn't check, and a user never sees a send the agent didn't mean.
 
