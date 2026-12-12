@@ -13364,12 +13364,16 @@ fn it394_a_frame_of_another_site() {
         "{}",
         a.last_error
     );
-    // What isn't asked of frames yet is refused, not asked of the page.
+    // One call about elements of two documents is refused, not asked of either.
     let email = inside(&view, "textbox", "Email").unwrap();
+    let outer_field = node(&view, "textbox", "Outer field")["ref"].clone();
     assert_eq!(
         a.call(
-            "act.focus",
-            json!({"page": p, "target": {"ref": email["ref"]}})
+            "act.fill_form",
+            json!({"page": p, "fields": [
+                {"target": {"ref": email["ref"]}, "text": "x"},
+                {"target": {"ref": outer_field}, "text": "y"}
+            ]})
         ),
         Err("unsupported".into())
     );
@@ -28023,6 +28027,26 @@ fn it436_every_action_in_a_frame_of_another_site() {
         "{said}"
     );
 
+    // A form's fields in the frame, at once; a focus there.
+    let notes = look(&mut a, "textbox", "Notes");
+    let agree = look(&mut a, "checkbox", "Agree");
+    let colour = look(&mut a, "combobox", "Colour");
+    a.ok(
+        "act.fill_form",
+        json!({"page": p, "fields": [
+            {"target": r(&notes), "text": "by the form"},
+            {"target": r(&agree), "checked": false},
+            {"target": r(&colour), "label": "Blue"}
+        ]}),
+    );
+    let said = log(&mut a, "select=Blue");
+    assert!(
+        said.contains("notes=by the form")
+            && said.contains("check=false/T")
+            && said.contains("select=Blue"),
+        "{said}"
+    );
+    a.ok("act.focus", json!({"page": p, "target": r(&notes)}));
     // The page's text holds the frame's, marked with its site (it has fields a person fills in).
     let read = a.ok("tree.read", json!({"page": p}))["text"]
         .as_str()

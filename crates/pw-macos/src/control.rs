@@ -5375,8 +5375,8 @@ fn frame_named_in(page: &PageId, arg: &Value) -> Option<Result<u64, ()>> {
 fn not_in_frames_yet() -> RpcError {
     RpcError::new(
         ErrorKind::Unsupported,
-        "this element is in a frame of another site: pressing, typing, hovering, checking, picking from a list, \
-         filling, scrolling and dragging work there by ref; this doesn't yet",
+        "this names elements of a frame of another site that this doesn't reach yet (by ref, every action works in \
+         one such frame; a call about elements of two documents doesn't)",
     )
     .with("reason", "frame_of_another_site")
 }
@@ -5641,6 +5641,8 @@ const FRAME_METHODS: &[&str] = &[
     "act.select",
     "act.scroll",
     "act.drag",
+    "act.focus",
+    "act.fill_form",
 ];
 
 /// The frame of another site a ref belongs to (`None`: the page's own document, or a frame it can walk into).
@@ -11972,6 +11974,7 @@ fn act_fill_secret(agent: &AgentId, p: m::ActFillSecretParams) -> Rpc<m::ActionR
 }
 
 fn act_focus(agent: &AgentId, p: m::ActTargetParams) -> Rpc<m::ActionResult> {
+    let _frame = FrameScope::of(&p.page, Some(&p.target));
     action(
         agent,
         &p.page,
@@ -12595,6 +12598,13 @@ const FIELD_WAIT: Duration = Duration::from_secs(2);
 /// cost a settle grace per field; a field that isn't there yet (it appears after an earlier one) is waited for
 /// once instead.
 fn act_fill_form(agent: &AgentId, p: m::ActFillFormParams) -> Rpc<m::ActionResult> {
+    // Fields in a frame of another site: all in the same one, filled there as in the page (D-46); one form of fields
+    // from two documents is refused.
+    let targets: Vec<Value> = p.fields.iter().map(|f| target_json(&f.target)).collect();
+    if let Some(Err(())) = frame_named_in(&p.page, &json!(targets)) {
+        return Err(not_in_frames_yet());
+    }
+    let _frame = FrameScope::of(&p.page, p.fields.first().map(|f| &f.target));
     for field in &p.fields {
         if field.text.is_some() || field.value.is_some() {
             let password = field_guard(agent, &p.page, Some(&field.target))?;

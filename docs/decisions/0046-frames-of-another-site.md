@@ -1,7 +1,7 @@
 # D-46: Frames of another site
 
-- Status: Decided (built: the view; by ref, pressing, typing, hovering, checking, picking from a list, filling,
-  scrolling and dragging)
+- Status: Decided (built: the view and the text; by ref, pressing, typing, hovering, checking, picking from a list,
+  filling, a form's fields at once, focusing, scrolling and dragging)
 
 ## Context
 A sign-in or a payment form is often another site's document in a frame of the page. The engine keeps the two
@@ -65,8 +65,10 @@ view, and an agent could press it by a point and nothing else.
 - **Reading** (`tree.read`): the text of such a frame that holds a field a person fills in (a sign-in, a payment
   form) comes after the page's own, marked with the frame's site (`[In a frame of pay.example]`), 2 KB at most each,
   six frames at most; a frame with no such field (an advertisement) adds nothing.
-- Not yet: selectors and names that reach into such frames (`wait.*`, `fill_form`, a selector target); `act.focus`
-  there; frames inside frames of another site; a saved sign-in for the frame's own site.
+- A form's fields filled at once (`act.fill_form`) are all in one document: fields of the page and of a frame, or of
+  two frames, in one call are refused.
+- Not yet: selectors and names that reach into such frames (`wait.*`, a selector target); frames inside frames of
+  another site; a saved sign-in for the frame's own site.
 - IT-394 holds all of the above on a form served by the same server under its other name; IT-395 a frame inside a
   closed shadow root with a border and padding, and a see-through check box; IT-436 every kind of action there, and
   the frame's site asking before a send.
