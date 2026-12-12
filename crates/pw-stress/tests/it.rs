@@ -26517,6 +26517,49 @@ fn it425_closing_the_inspector_gives_the_page_its_room_back() {
         );
         std::thread::sleep(Duration::from_millis(50));
     }
+
+    // Closed while its console had the keys (the user typed there): the keys come back to a view in the window,
+    // and the window's key equivalents and presses work, each time.
+    dev(&mut app, "show");
+    let start = Instant::now();
+    while width(&mut app) >= whole {
+        assert!(start.elapsed() < Duration::from_secs(10), "no dock");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    dev(&mut app, "console");
+    let held = dev(&mut app, "state")["first_responder"].clone();
+    assert!(
+        held["class"].as_str().is_some_and(|c| c.contains("WK")),
+        "the console has the keys: {held}"
+    );
+    dev(&mut app, "close");
+    let start = Instant::now();
+    while width(&mut app) != whole {
+        assert!(start.elapsed() < Duration::from_secs(10), "no room back");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let after = dev(&mut app, "state")["first_responder"].clone();
+    assert_eq!(
+        after["in_window"], true,
+        "the keys went to a view gone from the window: {after}"
+    );
+    for round in 1..=2 {
+        let before = loads(&mut app);
+        app.call(Command::Key {
+            key: "r".into(),
+            modifiers: "cmd".into(),
+            key_code: None,
+        });
+        let start = Instant::now();
+        while loads(&mut app) < before + 2 {
+            assert!(
+                start.elapsed() < Duration::from_secs(10),
+                "⌘R {round} did nothing after the inspector closed with the keys: {}",
+                dev(&mut app, "state")
+            );
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
     app.quit();
 }
 

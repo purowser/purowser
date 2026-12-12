@@ -931,7 +931,41 @@ fn handle(command: Command) -> Reply {
                 }
                 Ok(Value::Null)
             }
+            // The console takes the keys: the inspector's own view becomes the window's first responder.
+            "console" => {
+                if let Some(p) = w.active_tab().and_then(|t| w.page_of(t)) {
+                    p.focus_inspector_console();
+                }
+                if let Some(content) = w.ns_window().contentView() {
+                    let page = w.active_tab().and_then(|t| w.page_of(t));
+                    let mut stack = vec![content];
+                    while let Some(v) = stack.pop() {
+                        let is_web: bool = unsafe {
+                            objc2::msg_send![&*v, isKindOfClass: <objc2_web_kit::WKWebView as objc2::ClassType>::class()]
+                        };
+                        let ours = page.as_ref().is_some_and(|p| {
+                            std::ptr::eq(
+                                std::ptr::from_ref::<objc2_app_kit::NSView>(&v),
+                                std::ptr::from_ref(&**p.webview()).cast(),
+                            )
+                        });
+                        if is_web && !ours {
+                            w.ns_window().makeFirstResponder(Some(&v));
+                            break;
+                        }
+                        stack.extend(v.subviews().iter());
+                    }
+                }
+                Ok(Value::Null)
+            }
             "state" => Ok(json!({
+                "first_responder": w.ns_window().firstResponder().map(|r| {
+                    let view: Option<&objc2_app_kit::NSView> = r.downcast_ref();
+                    json!({
+                        "class": r.class().name().to_string_lossy().to_string(),
+                        "in_window": view.is_none_or(|v| v.window().is_some()),
+                    })
+                }),
                 "page_view": w.shown_view(),
                 "allowed": crate::app::web_inspector_allowed(),
                 "inspectable": w.active_inspectable(),

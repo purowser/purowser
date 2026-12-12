@@ -1255,6 +1255,23 @@ impl Page {
         }
     }
 
+    /// Test hook: the docked inspector's console takes the keys, as when the user types in it.
+    #[cfg(feature = "test-hooks")]
+    pub fn focus_inspector_console(&self) {
+        let has: bool =
+            unsafe { msg_send![&*self.webview, respondsToSelector: objc2::sel!(_inspector)] };
+        if !has {
+            return;
+        }
+        let inspector: *mut AnyObject = unsafe { msg_send![&*self.webview, _inspector] };
+        if let Some(i) = unsafe { inspector.as_ref() } {
+            let can: bool = unsafe { msg_send![i, respondsToSelector: objc2::sel!(showConsole)] };
+            if can {
+                let _: () = unsafe { msg_send![i, showConsole] };
+            }
+        }
+    }
+
     /// Closes the Web Inspector, as its close button does (test hooks).
     #[cfg_attr(not(feature = "test-hooks"), allow(dead_code))]
     pub fn close_inspector(&self) {
