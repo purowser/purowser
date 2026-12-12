@@ -18,17 +18,18 @@
 //!   long to lay itself out gets fewer, larger steps, never a queue of them, and a frame of its own between them
 //!   (answering at once to WebKit's word that an update was shown left a very large page more of its frames over
 //!   100 ms while pinching: 211 and 164 against 34 and 40, in two runs of the same recorded pinches);
-//! - the content under the fingers stays where it is.
+//! - the content under the fingers stays where it is (on a PDF too, which takes the point differently).
 //!
-//! Never an agent's page.
+//! Only a page of the user's own that no agent holds (never an agent's page, nor one lent to an agent).
 
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::time::Duration;
 
-use objc2::rc::Weak;
+use objc2::rc::{Retained, Weak};
+use objc2::{msg_send, sel};
 use objc2_app_kit::{NSEvent, NSEventPhase, NSEventType};
-use objc2_foundation::NSPoint;
+use objc2_foundation::{NSPoint, NSString};
 use objc2_web_kit::WKWebView;
 
 /// The page's normal size and the most a pinch magnifies it (WebKit's own pinch has the same range).
@@ -77,7 +78,7 @@ pub fn unhandled(webview: &WKWebView, event: &NSEvent) -> bool {
     }
     let phase = event.phase();
     if phase.contains(NSEventPhase::Began) {
-        let on = crate::app::pinch_zoom() && !crate::net::agent_view(key(webview));
+        let on = crate::app::pinch_zoom() && crate::net::users_own_view(key(webview));
         let now = unsafe { webview.magnification() };
         let anchor = webview.convertPoint_fromView(event.locationInWindow(), None);
         with(webview, |p| {
@@ -132,7 +133,11 @@ fn apply(webview: &WKWebView) {
     set(webview, from, to, anchor);
     let weak = Weak::from(webview);
     let answered = weak.clone();
-    crate::page::call_isolated_on(webview, None, DRAWN, move |_| drawn(&answered, generation));
+    crate::page::call_isolated_on(webview, None, DRAWN, move |answer| match answer {
+        Ok(_) => drawn(&answered, generation),
+        // No script runs in this page (a site that turns them off): WebKit's word that an update was shown.
+        Err(_) => after_shown(&answered, generation),
+    });
     // On the main thread's run loop (the view lives there).
     let late = block2::RcBlock::new(move |_: std::ptr::NonNull<objc2_foundation::NSTimer>| {
         drawn(&weak, generation)
@@ -144,6 +149,21 @@ fn apply(webview: &WKWebView) {
             &late,
         );
     }
+}
+
+/// The next target once WebKit has shown an update of the page (without its call, once `DRAWN_WAIT` is up).
+fn after_shown(webview: &Weak<WKWebView>, generation: u64) {
+    let Some(webview) = webview.load() else {
+        return;
+    };
+    let can: bool =
+        unsafe { msg_send![&*webview, respondsToSelector: sel!(_doAfterNextPresentationUpdate:)] };
+    if !can {
+        return;
+    }
+    let weak = Weak::from(&*webview);
+    let block = block2::RcBlock::new(move || drawn(&weak, generation));
+    let _: () = unsafe { msg_send![&*webview, _doAfterNextPresentationUpdate: &*block] };
 }
 
 /// The page drew the scale set as `generation` (or gave no word in time): the next target, if there is one.
@@ -164,17 +184,32 @@ fn drawn(webview: &Weak<WKWebView>, generation: u64) {
 }
 
 /// Scales the page from `from` to `to`, keeping the content under `anchor` (a point in the view) where it is.
-/// `setMagnification:centeredAtPoint:` doesn't keep its point in place: the page's process sets the new scroll
-/// position to (scroll − point) × (to / from). The point that keeps the content under `anchor` is
-/// anchor × (from / to − 1).
+/// `setMagnification:centeredAtPoint:` doesn't keep its point in place: the page's process turns the point into
+/// (scroll − point) × (to / from) and takes that as the new scroll position, so the point that keeps the content
+/// under `anchor` is anchor × (from / to − 1). A PDF takes it as the point to keep (its own scrolling, none of the
+/// page's): there the point is −anchor × (from / to).
 fn set(webview: &WKWebView, from: f64, to: f64, anchor: NSPoint) {
-    let k = if from > 0.0 && to > 0.0 {
-        from / to - 1.0
-    } else {
-        0.0
+    let k = match (from > 0.0 && to > 0.0, is_pdf(webview)) {
+        (false, _) => 0.0,
+        (true, false) => from / to - 1.0,
+        (true, true) => -from / to,
     };
     let point = NSPoint::new(anchor.x * k, anchor.y * k);
     unsafe { webview.setMagnification_centeredAtPoint(to, point) };
+}
+
+/// Whether the page shown is a PDF (WebKit's own word where it has one, else the document's type).
+fn is_pdf(webview: &WKWebView) -> bool {
+    let says: bool = unsafe { msg_send![webview, respondsToSelector: sel!(_isDisplayingPDF)] };
+    if says {
+        return unsafe { msg_send![webview, _isDisplayingPDF] };
+    }
+    let has: bool = unsafe { msg_send![webview, respondsToSelector: sel!(_MIMEType)] };
+    if !has {
+        return false;
+    }
+    let mime: Option<Retained<NSString>> = unsafe { msg_send![webview, _MIMEType] };
+    mime.is_some_and(|m| m.to_string().eq_ignore_ascii_case("application/pdf"))
 }
 
 /// Back to the page's normal size (Actual Size; the pinch turned off), around the view's middle. A pinch going on

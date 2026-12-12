@@ -4942,9 +4942,10 @@ fn it363_pinch_does_not_magnify() {
 }
 
 /// IT-446: with the pinch turned on (Settings), the browser scales the user's page itself. A pinch in magnifies
-/// around the point under the fingers (a scrolled page too); a pinch out stops at the page's normal size, never under
-/// it; a pinch begun right after another goes on from where that one left the page; ⌘0 takes the page back to its
-/// size; a page that pinches by itself keeps its pinch; an agent's page shown in the window never scales.
+/// around the point under the fingers (a scrolled page, the next page after one left magnified, with Paw open); a
+/// pinch out stops at the page's normal size, never under it; a pinch begun right after another goes on from where
+/// that one left the page; ⌘0 takes the page back to its size; a PDF and a page where no script runs scale too; a
+/// page that pinches by itself keeps its pinch; an agent's page shown in the window never scales.
 #[test]
 #[ignore]
 fn it446_a_pinch_on_the_users_page_is_scaled_by_the_browser() {
@@ -5064,6 +5065,56 @@ fn it446_a_pinch_on_the_users_page_is_scaled_by_the_browser() {
     let (_, m) = pinch(&mut app, vec![0.0, 0.15, 0.15, 0.15, 0.0]);
     assert!(m > 1.3, "scrolled, pinched in: {m}");
     close(before, under(&mut app), "scrolled");
+
+    // Gone elsewhere while magnified: the next page is at its size, and a pinch there starts from it.
+    app.call(Command::Navigate {
+        text: fx.url("/page?title=Next"),
+    });
+    seq = app.wait(Some(human), "finished", seq);
+    app.until("the next page at its size", |s| {
+        s["windows"][0]["page_view"]["magnification"] == 1.0
+    });
+    let before = under(&mut app);
+    let (_, m) = pinch(&mut app, vec![0.0, 0.12, 0.12, 0.12, 0.12, 0.0]);
+    assert!((1.5..1.65).contains(&m), "pinched in on the next page: {m}");
+    close(before, under(&mut app), "the next page");
+
+    // With Paw open (the page area narrower) too.
+    app.call(Command::Key {
+        key: "0".into(),
+        modifiers: "cmd".into(),
+        key_code: None,
+    });
+    app.until("back to its size", |s| {
+        s["windows"][0]["page_view"]["magnification"] == 1.0
+    });
+    app.call(Command::Click {
+        control: "assistant".into(),
+    });
+    app.until("the panel's page is ready", |s| {
+        s["windows"][0]["assistant"]["ready"] == true
+    });
+    let before = under(&mut app);
+    let (_, m) = pinch(&mut app, vec![0.0, 0.12, 0.12, 0.12, 0.12, 0.0]);
+    assert!((1.5..1.65).contains(&m), "pinched in with Paw open: {m}");
+    close(before, under(&mut app), "with Paw open");
+
+    // A PDF (its own scrolling) and a page where no script runs (a site that turns them off) scale too.
+    for (what, path) in [
+        ("a PDF", "/paw/invoice.pdf"),
+        ("no scripts", "/net/sandboxed"),
+    ] {
+        app.call(Command::Navigate { text: fx.url(path) });
+        seq = app.wait(Some(human), "finished", seq);
+        app.until("the page at its size", |s| {
+            s["windows"][0]["page_view"]["magnification"] == 1.0
+        });
+        let (lowest, m) = pinch(&mut app, vec![0.0, 0.12, 0.12, 0.12, 0.12, 0.0]);
+        assert!(
+            lowest >= 0.999 && (1.5..1.65).contains(&m),
+            "{what}: lowest {lowest}, last {m}"
+        );
+    }
 
     // A page that pinches by itself keeps its pinch: the page isn't scaled, its box is.
     app.call(Command::Navigate {

@@ -32,17 +32,23 @@ user's pages itself.** Off by default until it has been used by hand on everyday
   page that takes long to lay itself out gets fewer, larger steps and keeps a frame of its own between them, never a
   queue of scales. Whether the page has drawn is asked in the browser's own script world, which the page can't see.
 - **The content under the fingers stays put.** The scale is set around the point that keeps it there (the web view's
-  own "centered at" point is not a point kept in place, and has to be worked out).
+  own "centered at" point is not a point kept in place, and has to be worked out; a PDF, which scrolls itself, takes
+  the point differently from a page, and is given it the way it takes it).
+- **Pages where no script runs** (a site that turns them off): the browser waits for the system's word that an update
+  was shown instead of the page's frames. A page that answers neither within half a second no longer holds the next
+  scale.
 - **From what the page has.** A pinch starts from the page's scale at its begin: after Actual Size, a navigation, back
   or forward. The end event's own step is left out: the page stays where the fingers left it.
 - **Actual Size** takes a pinched page back to its normal size, and so does turning the pinch off.
-- **Never an agent's page**: decided at each pinch, from who the page is for at that moment.
+- **Only a page of the user's own that no agent holds**, decided at each pinch: never an agent's page, nor a tab of
+  the user's while an agent has it lent, nor a view the browser doesn't know as a page.
 
 ## Costs
-- A page lays itself out again at every scale. On a light page the scale trails the fingers by a few percent; on a
-  very large one (a long article of tens of thousands of words) a scale costs the page about a fifth of a second, so
-  the pinch moves in visible steps there, about five a second. The system gesture scales a picture and is smooth
-  there, with the faults above.
+- A page lays itself out again at every scale, so the browser sets fewer scales than the fingers make steps: about
+  twenty a second on a light page (the fingers' events come about sixty a second), about eight on a very large one
+  (a long article of tens of thousands of words), where the pinch moves in visible steps. A busy page also hands the
+  events back late (a fiftieth of a second typically, a tenth at worst there), never loses one. The system gesture
+  scales a picture and is smooth at any size, with the faults above.
 - A page sees every pinch event as a gesture event, and its visual viewport changes size with each scale rather than
   once at the end. Only on the user's own pages, and only when the user pinches.
 - A two-finger double tap doesn't zoom.
