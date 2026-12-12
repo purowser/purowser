@@ -830,13 +830,17 @@ if (!globalThis.__pw) {
     return n.state.in_viewport ? 0 : y < 0 ? -(y + h) : y - innerHeight;
   };
 
+  // Dashes and quotes as one of each, for comparing (`same_marks` in `pw_core::page_text`): `7–15` finds `7-15`.
+  const sameMarks = (s) => s.replace(/[\u2010-\u2015\u2212\ufe58\ufe63\uff0d]/g, '-')
+    .replace(/[\u2018\u2019\u201b\u2032\uff07]/g, "'").replace(/[\u201c\u201d\u201f\u2033\uff02]/g, '"');
+  const lowMarks = (s) => sameMarks(String(s).toLowerCase());
   // The words of a `find`, as `pw_core::page_text` takes them: lowercase, no punctuation around them, a plural as
   // its singular (it finds both).
   const findWords = (find) => {
     const out = [];
     for (const raw of String(find).split(/\s+/)) {
       const t = raw.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, '');
-      let w = (t || raw).toLowerCase();
+      let w = lowMarks(t || raw);
       if (!w) continue;
       if ([...w].length > 3 && w.endsWith('s') && !w.endsWith('ss')) w = w.slice(0, -1);
       if (!out.includes(w)) out.push(w);
@@ -853,17 +857,17 @@ if (!globalThis.__pw) {
     const hits = new Set();
     const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
     for (let t = walker.nextNode(); t; t = walker.nextNode()) {
-      if (!t.nodeValue || !t.nodeValue.toLowerCase().includes(want[0])) continue;
+      if (!t.nodeValue || !lowMarks(t.nodeValue).includes(want[0])) continue;
       let el = t.parentElement;
       // Up to the element that holds all the words (a message split over a few nodes).
       for (let depth = 0; el && depth < 4; depth++) {
-        const text = (el.innerText || '').toLowerCase();
+        const text = lowMarks(el.innerText || '');
         if (want.every((w) => text.includes(w))) break;
         el = el.parentElement;
       }
       if (!el || hits.has(el) || el === document.body || /^(SCRIPT|STYLE|NOSCRIPT|TEMPLATE|TITLE)$/.test(el.tagName)) continue;
       const text = (el.innerText || '').replace(/\s+/g, ' ').trim();
-      if (!text || text.length > 600 || !want.every((w) => text.toLowerCase().includes(w))) continue;
+      if (!text || text.length > 600 || !want.every((w) => lowMarks(text).includes(w))) continue;
       // A control's own words, the control listed with them already (not any focusable box around: a chat's
       // whole log can be one).
       const control = el.closest(INTERACTIVE);
@@ -895,8 +899,8 @@ if (!globalThis.__pw) {
       // The elements with the words in what names them or where they are (their heading: a section by its name),
       // with the items (rows, posts) they are in.
       const has = (n) => {
-        const t = [n.name, n.value, n.description, n._h, n.form, n.region, n.options && n.options.join(' ')]
-          .filter(Boolean).join(' ').toLowerCase();
+        const t = lowMarks([n.name, n.value, n.description, n._h, n.form, n.region, n.options && n.options.join(' ')]
+          .filter(Boolean).join(' '));
         return want.every((w) => t.includes(w));
       };
       const hit = new Set(nodes.filter((n) => !n._item && has(n)).map((n) => n.ref));

@@ -196,7 +196,20 @@ fn plain(text: &str) -> String {
         rest = &rest[end..];
     }
     out.push_str(rest);
-    out.to_lowercase()
+    same_marks(&out.to_lowercase())
+}
+
+/// Dashes and quotes as one of each: a page's `7-15` is found by `7–15` (a task's text often has the typographer's
+/// dash where the page has a hyphen, or the other way), `it's` by `it’s`. For comparing only, never shown.
+fn same_marks(s: &str) -> String {
+    s.chars()
+        .map(|c| match c {
+            '\u{2010}'..='\u{2015}' | '\u{2212}' | '\u{fe58}' | '\u{fe63}' | '\u{ff0d}' => '-',
+            '\u{2018}' | '\u{2019}' | '\u{201b}' | '\u{2032}' | '\u{ff07}' => '\'',
+            '\u{201c}' | '\u{201d}' | '\u{201f}' | '\u{2033}' | '\u{ff02}' => '"',
+            c => c,
+        })
+        .collect()
 }
 
 /// The words of `find`, lowercase, without quotes or punctuation around them; a plural (`types`) as its singular,
@@ -205,7 +218,7 @@ fn words(find: &str) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for w in find.split_whitespace() {
         let t = w.trim_matches(|c: char| !c.is_alphanumeric());
-        let mut w = if t.is_empty() { w } else { t }.to_lowercase();
+        let mut w = same_marks(&if t.is_empty() { w } else { t }.to_lowercase());
         if w.chars().count() > 3 && w.ends_with('s') && !w.ends_with("ss") {
             w.pop();
         }
@@ -599,6 +612,19 @@ pub fn display_title(title: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_dash_or_a_quote_finds_its_other_forms() {
+        let text = "Fees\n\nCommercial Van (7-15 seats) $125.00\n\nIt’s open all year.";
+        let f = super::find(text, "7–15 seats", false);
+        assert_eq!(f.parts, 1, "{}", f.text);
+        assert!(
+            f.text.contains("7-15"),
+            "shown as the page has it: {}",
+            f.text
+        );
+        assert_eq!(super::find(text, "it's open", false).parts, 1);
+    }
+
     #[test]
     fn an_untitled_tab_shows_its_address_short() {
         use super::untitled_label as l;

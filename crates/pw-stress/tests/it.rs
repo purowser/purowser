@@ -28630,3 +28630,34 @@ fn send_bar_looks() {
         app.quit();
     }
 }
+
+/// IT-440: words to find match a page's dashes and quotes whatever form they take: `7–15` (as a task often writes it)
+/// finds the page's `7-15`, in its text and in its view.
+#[test]
+#[ignore]
+fn it440_a_dash_finds_its_other_forms() {
+    use serde_json::json;
+    let fx = Fixtures::start();
+    let mut app = App::launch(&["--control", &fx.url("/page?title=Human")]);
+    app.wait(None, "finished", 0);
+    let mut a = Agent::connect(app.profile());
+    a.ok("hello", json!({"protocol": "0.1"}));
+    let p = a.ok(
+        "page.open",
+        json!({"url": fx.url("/page?title=Commercial+Van+(7-15+seats)")}),
+    )["page"]
+        .clone();
+    let read = a.ok("tree.read", json!({"page": p, "find": "Van 7–15"}));
+    assert_eq!(read["found"]["parts"], 1, "{read}");
+    assert!(read["text"].to_string().contains("7-15"), "{read}");
+    let view = a.ok("tree.view", json!({"page": p, "find": "Van 7–15"}));
+    assert!(
+        view["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|n| n["name"].as_str().is_some_and(|s| s.contains("7-15"))),
+        "{view}"
+    );
+    app.quit();
+}
