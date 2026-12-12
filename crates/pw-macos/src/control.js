@@ -54,6 +54,10 @@ if (!globalThis.__pw) {
     }
   };
   const attrOf = (el, name) => (kindOf(el) === 1 ? ELEMENT_GET_ATTRIBUTE.call(el, name) : null);
+  // A node's parent element, asked of Node's own getter: a form's field named `parentElement` would answer for the
+  // form, and a walk up from inside that form would go between the two for ever.
+  const NODE_PARENT = Object.getOwnPropertyDescriptor(Node.prototype, 'parentElement').get;
+  const parentOf = (n) => (n == null ? null : NODE_PARENT.call(n));
   // A root to search (a document, a shadow root or an element), a document's through its prototypes.
   const R = (root) => (kindOf(root) === 9 ? realDoc(root) : root);
   const ELEMENT_CLOSEST = Element.prototype.closest;
@@ -115,7 +119,7 @@ if (!globalThis.__pw) {
     const sel = relevantSel();
     const t = r.target;
     if (r.type === 'characterData') {
-      const p = t.parentElement;
+      const p = parentOf(t);
       return !!(p && closestOf(p, sel));
     }
     if (t.nodeType === 1 && (matchesOf(t, sel) || closestOf(t, sel))) return true;
@@ -213,7 +217,7 @@ if (!globalThis.__pw) {
       let s = '';
       const w = pageDoc.createTreeWalker(c, NodeFilter.SHOW_TEXT);
       for (let x = w.nextNode(); x; x = w.nextNode()) {
-        const p = x.parentElement;
+        const p = parentOf(x);
         if (!p || !x.data.trim()) continue;
         const i = closestOf(p, INTERACTIVE);
         if (i && c.contains(i)) continue;
@@ -255,8 +259,8 @@ if (!globalThis.__pw) {
   // The item an element belongs to (a post, a result, a data row; a board's column).
   const itemOf = (el, drops) => {
     const sel = (drops ? ITEM + ',' + DROP_ZONES : ITEM) + ',' + ROW;
-    let item = el.parentElement && closestOf(el.parentElement, sel);
-    while (item && matchesOf(item, ROW) && !dataRow(item)) item = item.parentElement && closestOf(item.parentElement, sel);
+    let item = parentOf(el) && closestOf(parentOf(el), sel);
+    while (item && matchesOf(item, ROW) && !dataRow(item)) item = parentOf(item) && closestOf(parentOf(item), sel);
     return item;
   };
   const dnd = () => {
@@ -461,7 +465,7 @@ if (!globalThis.__pw) {
     // A box placed absolutely is cut only by the boxes its placing box is in (a menu that hangs out of a bar that
     // clips is shown whole when the bar doesn't place it).
     let loose = own === 'absolute';
-    for (let n = el.parentElement; n && n !== doc && n !== pageDoc.body; n = n.parentElement) {
+    for (let n = parentOf(el); n && n !== doc && n !== pageDoc.body; n = parentOf(n)) {
       const cs = getComputedStyle(n);
       if (cs.position === 'fixed') break;
       const places = cs.position !== 'static' || cs.transform !== 'none' || cs.filter !== 'none' ||
@@ -504,7 +508,7 @@ if (!globalThis.__pw) {
     if (r && REGIONS[r]) return REGIONS[r];
     const tag = e.tagName.toLowerCase();
     // <header> / <footer> inside <article> or <section> are not page regions.
-    if ((tag === 'header' || tag === 'footer') && e.parentElement?.closest('article,section,main')) return null;
+    if ((tag === 'header' || tag === 'footer') && closestOf(parentOf(e), 'article,section,main')) return null;
     return REGIONS[tag] && !r ? REGIONS[tag] : null;
   };
 
@@ -526,7 +530,7 @@ if (!globalThis.__pw) {
   const region = (el) => {
     const path = [];
     let found = null;
-    for (let e = el.parentElement; e && e !== pageDoc.body; e = e.parentElement) {
+    for (let e = parentOf(el); e && e !== pageDoc.body; e = parentOf(e)) {
       if (regionMemo.has(e)) {
         found = regionMemo.get(e);
         break;
@@ -769,13 +773,13 @@ if (!globalThis.__pw) {
   const triggerOf = (input) => {
     const labels = [...(input.labels || [])].filter(shown);
     if (labels.length) return labels[0];
-    let up = input.parentElement || (input.getRootNode() && input.getRootNode().host);
+    let up = parentOf(input) || (input.getRootNode() && input.getRootNode().host);
     for (let depth = 0; up && depth < 4; depth++) {
       const near = [...up.querySelectorAll('button,[role=button],label,a[href]')].filter((b) => b !== input && shown(b));
       if (near.length) {
         return near.find((b) => UPLOAD_WORDS.test(name(b) || '')) || (near.length === 1 ? near[0] : null);
       }
-      up = up.parentElement || (up.parentNode && up.parentNode.host);
+      up = parentOf(up) || (up.parentNode && up.parentNode.host);
     }
     return null;
   };
@@ -921,12 +925,12 @@ if (!globalThis.__pw) {
     const walker = pageDoc.createTreeWalker(pageDoc.body, NodeFilter.SHOW_TEXT);
     for (let t = walker.nextNode(); t; t = walker.nextNode()) {
       if (!t.nodeValue || !lowMarks(t.nodeValue).includes(want[0])) continue;
-      let el = t.parentElement;
+      let el = parentOf(t);
       // Up to the element that holds all the words (a message split over a few nodes).
       for (let depth = 0; el && depth < 4; depth++) {
         const text = lowMarks(el.innerText || '');
         if (want.every((w) => text.includes(w))) break;
-        el = el.parentElement;
+        el = parentOf(el);
       }
       if (!el || hits.has(el) || el === pageDoc.body || /^(SCRIPT|STYLE|NOSCRIPT|TEMPLATE|TITLE)$/.test(el.tagName)) continue;
       const text = (el.innerText || '').replace(/\s+/g, ' ').trim();
@@ -1112,7 +1116,7 @@ if (!globalThis.__pw) {
   const bringPlan = (el, r) => {
     if (el.ownerDocument !== document || !(r.width > 0 && r.height > 0)) return null;
     const doc = pageDoc.scrollingElement || pageDoc.documentElement;
-    const up = (n) => n.parentElement || (n.getRootNode() && n.getRootNode().host);
+    const up = (n) => parentOf(n) || (n.getRootNode() && n.getRootNode().host);
     const scrolls = (v) => v === 'auto' || v === 'scroll' || v === 'overlay';
     const boxes = [];
     for (let n = el; n instanceof Element && n !== doc && n !== pageDoc.body; n = up(n)) {
@@ -1305,7 +1309,7 @@ if (!globalThis.__pw) {
     endHover();
     const rules = hoverRules();
     if (!rules.length) return;
-    for (let at = el; at && at.nodeType === 1; at = at.parentElement || (at.getRootNode() && at.getRootNode().host)) {
+    for (let at = el; at && at.nodeType === 1; at = parentOf(at) || (at.getRootNode() && at.getRootNode().host)) {
       at.setAttribute(HOVER_MARK, '');
     }
     hoverSheet = pageDoc.createElement('style');
@@ -1382,7 +1386,7 @@ if (!globalThis.__pw) {
     const b = pageDoc.elementFromPoint(end[0], end[1]);
     if (!a || !b) return { keep: null };
     let box = a;
-    while (box && !box.contains(b)) box = box.parentElement;
+    while (box && !box.contains(b)) box = parentOf(box);
     if (!box || box === pageDoc.body || box === pageDoc.documentElement) return { keep: null };
     return {
       keep: points.map(([x, y], i) => {
@@ -1676,7 +1680,7 @@ if (!globalThis.__pw) {
         const head = t.tHead && t.tHead.rows[0];
         if (head) {
           headers = [...head.cells].map(cellText);
-          body = rows.filter((r) => r.parentElement !== t.tHead);
+          body = rows.filter((r) => parentOf(r) !== t.tHead);
         } else if ([...rows[0].cells].every((c) => c.tagName === 'TH')) {
           headers = [...rows[0].cells].map(cellText);
           body = rows.slice(1);
@@ -1695,7 +1699,7 @@ if (!globalThis.__pw) {
       for (const l of all('ul, ol')) {
         if (out.lists.length >= max) break;
         // Navigation menus are links, not data; nested lists are part of their parent.
-        if (closestOf(l, 'nav') || closestOf(l.parentElement, 'ul, ol')) continue;
+        if (closestOf(l, 'nav') || closestOf(parentOf(l), 'ul, ol')) continue;
         const items = [...l.children].filter((c) => c.tagName === 'LI' && shown(c)).map(cellText).filter(Boolean);
         if (items.length < 2) continue;
         out.lists.push({ ref: refOf(l), ordered: l.tagName === 'OL', items: items.slice(0, max),
@@ -1797,13 +1801,13 @@ if (!globalThis.__pw) {
     }
     for (const t of tries) if (unique(t, doc)) return t;
     const parts = [];
-    for (let e = el; e && e !== R(doc).documentElement && parts.length < 6; e = e.parentElement) {
+    for (let e = el; e && e !== R(doc).documentElement && parts.length < 6; e = parentOf(e)) {
       if (e !== el && e.id && !/\d{4,}/.test(e.id) && unique('#' + cssEscape(e.id), doc)) {
         parts.unshift('#' + cssEscape(e.id));
         break;
       }
       let p = e.tagName.toLowerCase();
-      const same = e.parentElement ? [...e.parentElement.children].filter((c) => c.tagName === e.tagName) : [];
+      const same = parentOf(e) ? [...parentOf(e).children].filter((c) => c.tagName === e.tagName) : [];
       if (same.length > 1) p += `:nth-of-type(${same.indexOf(e) + 1})`;
       parts.unshift(p);
     }
@@ -1844,7 +1848,7 @@ if (!globalThis.__pw) {
     (dx > 0 && box.scrollLeft + box.clientWidth < box.scrollWidth - 1) || (dx < 0 && box.scrollLeft > 0);
   const scrollerOf = (el, dx, dy) => {
     const doc = pageDoc.scrollingElement || pageDoc.documentElement;
-    for (let n = el; n && n !== doc && n !== pageDoc.body; n = n.parentElement || (n.getRootNode() && n.getRootNode().host)) {
+    for (let n = el; n && n !== doc && n !== pageDoc.body; n = parentOf(n) || (n.getRootNode() && n.getRootNode().host)) {
       if (!(n instanceof Element)) break;
       const cs = getComputedStyle(n);
       const scrolls = (v) => v === 'auto' || v === 'scroll' || v === 'overlay';
@@ -2081,7 +2085,7 @@ if (!globalThis.__pw) {
     const index = options.findIndex((o) =>
       value !== undefined && value !== null ? o.value === value : clean(o.textContent) === clean(label));
     const shown = (o) => (o.label || o.text || '').trimStart().toLowerCase();
-    const off = (o) => o.disabled || (o.parentElement instanceof HTMLOptGroupElement && o.parentElement.disabled);
+    const off = (o) => o.disabled || (parentOf(o) instanceof HTMLOptGroupElement && parentOf(o).disabled);
     let key = null;
     if (index >= 0 && index !== el.selectedIndex && !off(options[index])) {
       const letter = shown(options[index])[0];
@@ -2129,7 +2133,7 @@ if (!globalThis.__pw) {
     const options = [...el.options];
     const index = options.findIndex((o) =>
       value !== undefined && value !== null ? o.value === value : clean(o.textContent) === clean(label));
-    const off = (o) => o.disabled || (o.parentElement instanceof HTMLOptGroupElement && o.parentElement.disabled);
+    const off = (o) => o.disabled || (parentOf(o) instanceof HTMLOptGroupElement && parentOf(o).disabled);
     if (index < 0 || off(options[index])) return { index: -1 };
     // The list's rows: its options, and a group's label before the group's options.
     const rows = [];
@@ -2428,7 +2432,7 @@ if (!globalThis.__pw) {
     // alone isn't the content arriving (a list its script fetches comes later).
     if (main === pageDoc.body && content) {
       for (const r of pageDoc.body.querySelectorAll(FRAME_PARTS)) {
-        if (r.parentElement && closestOf(r.parentElement, FRAME_PARTS)) continue;
+        if (parentOf(r) && closestOf(parentOf(r), FRAME_PARTS)) continue;
         content -= (r.innerText || '').trim().length;
       }
     }
@@ -2518,7 +2522,7 @@ if (!globalThis.__pw) {
     if (DROP_ROLES.has(attrOf(el, 'role'))) return true;
     if (el.hidden || attrOf(el, 'aria-hidden') === 'true') return true;
     // The page header (not an article's or section's own header).
-    if (tag === 'HEADER' && !el.parentElement?.closest('article,section')) return true;
+    if (tag === 'HEADER' && !closestOf(parentOf(el), 'article,section')) return true;
     if (!el.getClientRects().length) {
       const d = cs(el).display;
       if (d !== 'contents') return true;
@@ -2538,7 +2542,7 @@ if (!globalThis.__pw) {
   const pickRoot = () => {
     const main = pageDoc.querySelector('main, [role=main]');
     if (main) return main;
-    const tops = Array.from(pageDoc.querySelectorAll('article')).filter((a) => !a.parentElement?.closest('article'));
+    const tops = Array.from(pageDoc.querySelectorAll('article')).filter((a) => !closestOf(parentOf(a), 'article'));
     let best = null;
     let all = 0;
     for (const a of tops) {
@@ -2547,8 +2551,8 @@ if (!globalThis.__pw) {
       if (!best || n > (best.innerText || '').length) best = a;
     }
     if (best && tops.length > 1 && (best.innerText || '').length * 2 < all) {
-      let holder = best.parentElement;
-      while (holder && !tops.every((a) => holder.contains(a))) holder = holder.parentElement;
+      let holder = parentOf(best);
+      while (holder && !tops.every((a) => holder.contains(a))) holder = parentOf(holder);
       best = holder;
     }
     // A document still being replaced may have no body yet.
@@ -2730,10 +2734,10 @@ if (!globalThis.__pw) {
     };
     // The nearest region it sits in: a menu in the page's header is a menu.
     const regionOf = (el) => {
-      for (let up = el.parentElement; up; up = up.parentElement) {
+      for (let up = parentOf(el); up; up = parentOf(up)) {
         for (const [sel, region] of LINK_REGIONS) {
           // An article's or a section's own header or footer is part of the content.
-          if (matchesOf(up, sel) && !(/^(HEADER|FOOTER)$/.test(up.tagName) && up.parentElement?.closest('article, section'))) return region;
+          if (matchesOf(up, sel) && !(/^(HEADER|FOOTER)$/.test(up.tagName) && closestOf(parentOf(up), 'article, section'))) return region;
         }
       }
       return 'page';
@@ -2850,7 +2854,7 @@ if (!globalThis.__pw) {
     };
     const describeEl = (el) => {
       const n = node(el);
-      const item = el.parentElement && closestOf(el.parentElement, 'article, [role="article"], li, [role="listitem"]');
+      const item = parentOf(el) && closestOf(parentOf(el), 'article, [role="article"], li, [role="listitem"]');
       return {
         role: n.role,
         name: n.name,

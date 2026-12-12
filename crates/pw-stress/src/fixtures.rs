@@ -1380,7 +1380,8 @@ fn serve(stream: TcpStream, log: &Mutex<Vec<String>>, net: &Mutex<Vec<String>>) 
             ),
         ),
         // IT-441: names that stand in for the document's and a form's own properties in every world (DOM
-        // clobbering): pictures named like the document's methods, a form's fields named like the form's.
+        // clobbering): pictures named like the document's methods, a form's fields named like the form's; in the
+        // second form a field named `parentElement`, which answers for its form when asked its parent.
         "/clobbered" => (
             200,
             page(
@@ -1393,7 +1394,11 @@ fn serve(stream: TcpStream, log: &Mutex<Vec<String>>, net: &Mutex<Vec<String>>) 
                    <input type=hidden name=closest value=x><input type=hidden name=matches value=x>
                    <label>Query <input id=q name=q></label>
                    <button id=go type=submit>Go</button>
-                   </form><p id=said role=status></p>"#,
+                   </form><p id=said role=status></p>
+                   <form onsubmit="this.nextElementSibling.textContent = 'kept ' + this.k.value; return false">
+                   <input type=hidden name=parentElement value=x>
+                   <label>Note <input name=k></label><button type=submit>Keep it</button>
+                   </form><p role=status></p>"#,
             ),
         ),
         // IT-437: a form that changes as it is pressed (`mode`): its text on the press's mousedown, a hidden field in

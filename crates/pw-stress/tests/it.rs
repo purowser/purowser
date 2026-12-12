@@ -28779,7 +28779,7 @@ fn it440_a_dash_finds_its_other_forms() {
 
 /// IT-441: a page can't blind the browser's helpers by naming things like the document's or a form's own properties
 /// (DOM clobbering: `<img name=querySelector>`, a form field named `getAttribute`): its view, its text, a find, typing
-/// and a press all work there.
+/// and a press all work there. A form field named `parentElement` can't send a walk up the page round for ever.
 #[test]
 #[ignore]
 fn it441_a_clobbered_page_is_still_seen() {
@@ -28804,6 +28804,15 @@ fn it441_a_clobbered_page_is_still_seen() {
     a.ok("act.click", json!({"page": p, "target": {"ref": go}}));
     let read = a.ok("tree.read", json!({"page": p}))["text"].to_string();
     assert!(read.contains("sent hello"), "{read}");
+    let note = node(&view, "textbox", "Note")["ref"].clone();
+    let keep = node(&view, "button", "Keep it")["ref"].clone();
+    a.ok(
+        "act.type",
+        json!({"page": p, "target": {"ref": note}, "text": "this"}),
+    );
+    a.ok("act.click", json!({"page": p, "target": {"ref": keep}}));
+    let read = a.ok("tree.read", json!({"page": p}))["text"].to_string();
+    assert!(read.contains("kept this"), "{read}");
     app.quit();
 }
 
