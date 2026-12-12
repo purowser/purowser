@@ -5322,6 +5322,8 @@ const FRAME_OPS: &[&str] = &[
     "dragTold",
     "sendGuardArm",
     "sendGuardEnd",
+    "read",
+    "markdown",
 ];
 
 /// The refs handed out by frames of another site: (first, one past the last, WebKit's frame id), in rising order,
@@ -6605,7 +6607,7 @@ fn tree_read(agent: &AgentId, p: m::TreeReadParams) -> Rpc<m::TreeReadResult> {
     let still_changing = !p.now && settle_young(agent, &p.page);
     calltrace::mark("young");
     let mut text = match helper::<Read>(agent, &p.page, op, Value::Null) {
-        Ok(read) => read.text,
+        Ok(read) => read.text + &frames_text(agent, &p.page, op),
         Err(e) if is_no_scripts(&e) => document_text(agent, &p.page)?,
         Err(e) => return Err(e),
     };
@@ -6672,6 +6674,71 @@ fn tree_read(agent: &AgentId, p: m::TreeReadParams) -> Rpc<m::TreeReadResult> {
         outline,
         still_changing,
     })
+}
+
+/// The most a frame of another site adds to a page's text, in bytes.
+const FRAME_TEXT_MAX: usize = 2_000;
+
+/// The text of the page's frames of other sites that hold a field a person fills in (a sign-in, a payment form), after
+/// the page's own (D-46): the page's document can't give it, and a payment's or a sign-in's message is often there.
+/// Each is marked with its site and cut at `FRAME_TEXT_MAX`; an advertisement's frame adds nothing.
+fn frames_text(agent: &AgentId, page: &PageId, op: &'static str) -> String {
+    #[derive(serde::Deserialize)]
+    struct Own {
+        href: String,
+        #[serde(default)]
+        fields: bool,
+    }
+    #[derive(serde::Deserialize)]
+    struct Read {
+        text: String,
+    }
+    let Ok(frames) = frames_of(agent, page) else {
+        return String::new();
+    };
+    let Some(top) = frames.iter().find(|f| f.parent.is_none()) else {
+        return String::new();
+    };
+    let origin = |url: &str| url.splitn(4, '/').take(3).collect::<Vec<_>>().join("/");
+    let mut out = String::new();
+    for f in frames
+        .iter()
+        .filter(|f| {
+            f.parent == Some(top.id)
+                && f.url.starts_with("http")
+                && origin(&f.url) != origin(&top.url)
+                && f.size
+                    .is_none_or(|(w, h)| w >= FRAME_MIN_SIDE && h >= FRAME_MIN_SIDE)
+        })
+        .take(FRAMES_IN_VIEW)
+    {
+        let read = in_frame(Some(f.id), || {
+            let own = helper::<Own>(agent, page, "frameSelf", Value::Null).ok()?;
+            if !own.fields {
+                return None;
+            }
+            let read = helper::<Read>(agent, page, op, Value::Null).ok()?;
+            Some((own.href, read.text))
+        });
+        let Some((href, mut text)) = read else {
+            continue;
+        };
+        let text_trimmed = text.trim();
+        if text_trimmed.is_empty() {
+            continue;
+        }
+        if text.len() > FRAME_TEXT_MAX {
+            let mut cut = FRAME_TEXT_MAX;
+            while !text.is_char_boundary(cut) {
+                cut -= 1;
+            }
+            text.truncate(cut);
+            text.push('…');
+        }
+        let site = pw_core::site_notes::site_of(&href).unwrap_or_default();
+        out.push_str(&format!("\n\n[In a frame of {site}]\n{}", text.trim()));
+    }
+    out
 }
 
 /// The text of a page that runs no scripts, from the document's own bytes: text types only (an image or a PDF

@@ -361,7 +361,10 @@ if (!globalThis.__pw) {
   const pointerSeen = () => ({ at: pointer });
 
   // This document's own account of itself, for the frame element that holds it to be told from the others.
-  const frameSelf = () => ({ href: location.href, name: window.name || '', inner: [innerWidth, innerHeight], doc: DOC });
+  // `fields`: whether the document has a field a person fills in (a sign-in, a payment form): such a frame's text is
+  // read with the page's (`tree.read`); an advertisement's isn't.
+  const frameSelf = () => ({ href: location.href, name: window.name || '', inner: [innerWidth, innerHeight], doc: DOC,
+    fields: !!document.querySelector('input:not([type=hidden]):not([type=submit]):not([type=button]), select, textarea') });
 
   const visible = (el, r) => {
     if (r.width <= 0 || r.height <= 0) return false;

@@ -24282,6 +24282,9 @@ fn it400_out_of_sight_comes_by_the_wheel() {
             view = a.ok("tree.view", json!({"page": q}));
         }
         let button = deep(&view).expect("the frame's button in the view");
+        // A frame with no field a person fills in (as an advertisement's) adds nothing to the page's text.
+        let read = a.ok("tree.read", json!({"page": q}))["text"].to_string();
+        assert!(!read.contains("[In a frame of"), "{path}: {read}");
         let t = Instant::now();
         let r = a.ok(
             "act.click",
@@ -28020,6 +28023,15 @@ fn it436_every_action_in_a_frame_of_another_site() {
         "{said}"
     );
 
+    // The page's text holds the frame's, marked with its site (it has fields a person fills in).
+    let read = a.ok("tree.read", json!({"page": p}))["text"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    assert!(
+        read.contains("[In a frame of localhost]") && read.contains("Hover me"),
+        "{read}"
+    );
     // From the frame to the page: two documents, refused.
     let view = a.ok("tree.view", json!({"page": p}));
     let outer = node(&view, "textbox", "Outer field")["ref"].clone();

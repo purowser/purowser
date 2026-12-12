@@ -62,9 +62,11 @@ view, and an agent could press it by a point and nothing else.
   frame's place. A drag's two ends are in one document: from a frame to the page, or to another frame, is refused.
 - A send held in such a frame (D-48) goes to the frame's site: that site's policy counts for the user's question
   (D-49, D-50) as the page's does, and the question names it.
+- **Reading** (`tree.read`): the text of such a frame that holds a field a person fills in (a sign-in, a payment
+  form) comes after the page's own, marked with the frame's site (`[In a frame of pay.example]`), 2 KB at most each,
+  six frames at most; a frame with no such field (an advertisement) adds nothing.
 - Not yet: selectors and names that reach into such frames (`wait.*`, `fill_form`, a selector target); `act.focus`
-  there; frames inside frames of another site; a saved sign-in for the frame's own site; reading a frame's text
-  (`tree.read`).
+  there; frames inside frames of another site; a saved sign-in for the frame's own site.
 - IT-394 holds all of the above on a form served by the same server under its other name; IT-395 a frame inside a
   closed shadow root with a border and padding, and a see-through check box; IT-436 every kind of action there, and
   the frame's site asking before a send.
