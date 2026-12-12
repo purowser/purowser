@@ -1,7 +1,6 @@
 # D-50: The user sees what an agent sends
 
-- Status: Decided (built: the question, the setting, the compare at the press, workflows' sends; not yet: "Show
-  all", "Always for this site")
+- Status: Decided (built)
 
 ## Context
 D-48 holds every action that can send (a post, a message, an order, a deletion) until the caller confirms it with
@@ -35,8 +34,9 @@ says whether it asks.**
   page's own submit handler, is not: the browser sees no event of the send after it changed.
 - **The setting `sends`**, with D-42's answers: `ask` (the default), `allow` (D-48's hold only, as before), `refuse`.
 - **One question per send.** A site whose agent policy asks first (D-49) asks here, at the send, whatever the setting,
-  and not again for the click that sends. "Always for this site" in the bar lets that site's sends go, kept with the
-  site's policy where the user sees and changes it. A send in a frame of another site (D-46) goes to the frame's
+  and not again for the click that sends. "Always for this site" in the bar lets that send go and the site's later
+  sends go without a question (for the site the send goes to: a frame's own, in a frame of another site), kept with
+  the site's policy where the user sees it and asks again (the site panel, `pw site-policy <site> sends-ask`). A send in a frame of another site (D-46) goes to the frame's
   site: its policy asks too, and the question names it.
 - **The assistant** asks in its own panel, as before; it is not asked twice.
 - **With no one to ask** (headless, or no dialogs), `ask` refuses: an unattended agent never sends by default. The

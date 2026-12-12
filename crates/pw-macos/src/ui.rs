@@ -165,6 +165,41 @@ impl ReusedPopover {
     }
 }
 
+/// Plain text in a popover by `anchor` (selectable, scrolling when long), for a bar that shows only the start of it.
+pub fn show_text_popover(anchor: &NSView, text: &str) {
+    use objc2_app_kit::{NSPopover, NSPopoverBehavior, NSScrollView, NSTextView, NSViewController};
+    use objc2_foundation::{NSRectEdge, NSSize};
+    thread_local! {
+        static SHOWN: ReusedPopover = const { ReusedPopover::new() };
+    }
+    let Some(mtm) = MainThreadMarker::new() else {
+        return;
+    };
+    let (w, h) = (440.0, 240.0);
+    let scroll = NSScrollView::new(mtm);
+    scroll.setFrame(rect(0.0, 0.0, w, h));
+    scroll.setHasVerticalScroller(true);
+    scroll.setDrawsBackground(false);
+    let view = NSTextView::new(mtm);
+    view.setFrame(rect(0.0, 0.0, w, h));
+    view.setEditable(false);
+    view.setSelectable(true);
+    view.setDrawsBackground(false);
+    view.setTextContainerInset(NSSize::new(12.0, 12.0));
+    view.setFont(Some(&objc2_app_kit::NSFont::systemFontOfSize(12.5)));
+    view.setString(&NSString::from_str(text));
+    view.setVerticallyResizable(true);
+    view.setAutoresizingMask(objc2_app_kit::NSAutoresizingMaskOptions::ViewWidthSizable);
+    scroll.setDocumentView(Some(&view));
+    let controller = NSViewController::new(mtm);
+    controller.setView(&scroll);
+    let popover: Retained<NSPopover> = SHOWN.with(|p| p.prepare(mtm));
+    popover.setContentViewController(Some(&controller));
+    popover.setContentSize(NSSize::new(w, h));
+    popover.setBehavior(NSPopoverBehavior::Transient);
+    popover.showRelativeToRect_ofView_preferredEdge(anchor.bounds(), anchor, NSRectEdge::MaxY);
+}
+
 /// The loading ring: a three-quarter arc that Core Animation turns in the render server, so the app does no work per
 /// frame. Still when the user asked for reduced motion. It costs nothing once its view is removed.
 pub fn spinner(mtm: MainThreadMarker, size: f64, color: &NSColor) -> Retained<NSView> {

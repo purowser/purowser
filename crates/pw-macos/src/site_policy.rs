@@ -95,6 +95,16 @@ pub fn policy_for(url: &str) -> Policy {
     for_url(url).map_or(Policy::Allow, |(_, e, _)| e.policy)
 }
 
+/// Whether agents' sends on the site of an address go without the user's yes (D-50: "Always for this site").
+pub fn sends_go(url: &str) -> bool {
+    for_url(url).is_some_and(|(_, e, _)| e.sends)
+}
+
+/// Lets agents' sends on `site` go without the user's yes, or asks again (D-50), from the bar or the site panel.
+pub fn set_sends(site: &str, sends: bool) -> Result<(), String> {
+    rewrite(|all| all.set_sends(site, sends))
+}
+
 /// Sets a site's policy (`None`: back to `allow`), from the browser's site panel: the file is rewritten under its
 /// lock, read again first (`pw site-policy` may write it too).
 pub fn set(site: &str, policy: Option<Policy>) -> Result<(), String> {

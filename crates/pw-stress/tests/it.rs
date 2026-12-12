@@ -28398,3 +28398,199 @@ fn it438_a_workflows_send_asks_the_user() {
     }
     app.quit();
 }
+
+/// IT-439: a send's question in the bar has "Show all" when the bar cuts what goes (every field, its marks visible,
+/// nothing cut) and "Always for this site": that send goes, and the agents' next send on the site goes without a
+/// question; the site panel says so, and its "Ask again" brings the question back.
+#[test]
+#[ignore]
+fn it439_always_for_this_site_and_show_all() {
+    use serde_json::json;
+    let fx = Fixtures::start();
+    let mut app = App::launch(&[
+        "--control",
+        "--approval",
+        "sends=ask",
+        &fx.url("/page?title=Human"),
+    ]);
+    app.wait(None, "finished", 0);
+    let profile = app.profile().to_path_buf();
+    let mut a = Agent::connect(app.profile());
+    a.ok("hello", json!({"protocol": "0.1", "token": "keeper"}));
+    let long = format!("start {} \u{202e}reversed end-of-text", "word ".repeat(60));
+    let send = |a: &mut Agent| {
+        let p = a.ok("page.open", json!({"url": fx.url("/guard?mode=none")}))["page"].clone();
+        a.ok(
+            "act.fill",
+            json!({"page": p, "target": {"selector": "#m"}, "value": long}),
+        );
+        let profile = profile.clone();
+        let page = p.clone();
+        let asked = std::thread::spawn(move || {
+            let mut x = Agent::connect(&profile);
+            x.ok("hello", json!({"protocol": "0.1", "token": "keeper"}));
+            x.call(
+                "act.click",
+                json!({"page": page, "target": {"selector": "#b"}, "timeout_ms": 15000}),
+            )
+            .map(|_| ())
+        });
+        (p, asked)
+    };
+    let question = |app: &mut App, asked: &std::thread::JoinHandle<Result<(), String>>| -> bool {
+        let deadline = Instant::now() + Duration::from_secs(8);
+        loop {
+            let st = app.state();
+            if st["windows"][0]["agent_bar"]
+                .as_str()
+                .is_some_and(|b| b.contains("wants to press"))
+            {
+                return true;
+            }
+            if asked.is_finished() {
+                return false;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "neither a question nor an answer"
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    };
+    let sent = |a: &mut Agent, p: &Value| -> bool {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let at = a.ok("page.list", json!({}))["pages"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|x| {
+                    x["page"] == *p && x["url"].as_str().is_some_and(|u| u.contains("title=Sent"))
+                });
+            if at || Instant::now() > deadline {
+                return at;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    };
+
+    // Asked, with both buttons; "Show all" shows every field in full, its marks visible.
+    let (p, asked) = send(&mut a);
+    assert!(question(&mut app, &asked), "the first send asks");
+    let st = app.state();
+    let buttons = st["windows"][0]["agent_bar_buttons"].to_string();
+    assert!(
+        buttons.contains("Always for this site") && buttons.contains("Show all"),
+        "{buttons}"
+    );
+    app.call(Command::Click {
+        control: "agent_bar_more".into(),
+    });
+    let all = app.state()["windows"][0]["agent_bar_shown_all"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    assert!(
+        all.contains("end-of-text") && all.contains("⟨RTL⟩"),
+        "{all}"
+    );
+    assert!(!all.contains('\u{202e}'), "{all:?}");
+    assert!(!asked.is_finished(), "showing all doesn't answer");
+    // "Always for this site": this one goes.
+    app.call(Command::Click {
+        control: "agent_bar_always".into(),
+    });
+    assert_eq!(asked.join().unwrap(), Ok(()));
+    assert!(sent(&mut a, &p), "the send went");
+
+    // The next send on the site goes without a question.
+    let (p, asked) = send(&mut a);
+    assert!(!question(&mut app, &asked), "asked again after Always");
+    assert_eq!(asked.join().unwrap(), Ok(()));
+    assert!(sent(&mut a, &p));
+
+    // The site panel says so; "Ask again" brings the question back.
+    let texts = app.call(Command::SitePanel { press: None }).to_string();
+    assert!(texts.contains("go without asking you"), "{texts}");
+    app.call(Command::SitePanel {
+        press: Some("Ask again".into()),
+    });
+    let (p, asked) = send(&mut a);
+    assert!(question(&mut app, &asked), "Ask again asks again");
+    app.call(Command::Click {
+        control: "agent_bar_secondary".into(),
+    });
+    assert!(asked.join().unwrap().is_err());
+    assert!(!sent(&mut a, &p));
+    app.quit();
+}
+
+/// The bar asking before an agent's send, for showing it before it lands: with `PW_SHOTS=<dir>` set, pictures of the
+/// window (taken from its own views) with a send whose fields the bar cuts, light and dark, in English and Turkish.
+/// Without the variable it does nothing.
+#[test]
+#[ignore]
+fn send_bar_looks() {
+    use serde_json::json;
+    let Some(dir) = std::env::var_os("PW_SHOTS").map(std::path::PathBuf::from) else {
+        return;
+    };
+    let fx = Fixtures::start();
+    for lang in ["en", "tr"] {
+        let mut app = App::launch_env(
+            &[
+                "--control",
+                "--approval",
+                "sends=ask",
+                &fx.url("/page?title=Human"),
+            ],
+            &[("PUROWSER_UI_LANG", lang)],
+        );
+        app.wait(None, "finished", 0);
+        let profile = app.profile().to_path_buf();
+        let mut a = Agent::connect(app.profile());
+        a.ok("hello", json!({"protocol": "0.1", "token": "keeper"}));
+        let p = a.ok("page.open", json!({"url": fx.url("/guard?mode=none")}))["page"].clone();
+        let text = format!(
+            "Hello, here is the order note: {}",
+            "two boxes, gift wrapped; ".repeat(12)
+        );
+        a.ok(
+            "act.fill",
+            json!({"page": p, "target": {"selector": "#m"}, "value": text}),
+        );
+        let page = p.clone();
+        let asked = std::thread::spawn(move || {
+            let mut x = Agent::connect(&profile);
+            x.ok("hello", json!({"protocol": "0.1", "token": "keeper"}));
+            let _ = x.call(
+                "act.click",
+                json!({"page": page, "target": {"selector": "#b"}, "timeout_ms": 30000}),
+            );
+        });
+        app.until("the send's question", |s| {
+            s["windows"][0]["agent_bar_buttons"]
+                .as_array()
+                .is_some_and(|b| b.len() == 4)
+        });
+        for tone in ["light", "dark"] {
+            app.call(Command::Theme {
+                appearance: Some(tone.into()),
+                accent: None,
+                tint: None,
+            });
+            std::thread::sleep(Duration::from_millis(400));
+            app.call(Command::Screenshot {
+                path: dir
+                    .join(format!("send-bar-{lang}-{tone}.png"))
+                    .display()
+                    .to_string(),
+            });
+        }
+        app.call(Command::Click {
+            control: "agent_bar_secondary".into(),
+        });
+        asked.join().unwrap();
+        app.quit();
+    }
+}

@@ -126,11 +126,15 @@ impl SitePolicies {
     /// Lets an agent's sends on `site` go without the user's yes (D-50), or asks again.
     pub fn set_sends(&mut self, site: &str, sends: bool) -> Result<(), String> {
         let site = site_key(site)?;
-        let entry = self.sites.entry(site).or_insert(Entry {
+        let entry = self.sites.entry(site.clone()).or_insert(Entry {
             policy: Policy::Allow,
             sends: false,
         });
         entry.sends = sends;
+        // Nothing left to say about the site: it is `allow` and asks before sends, as every site not listed.
+        if !sends && entry.policy == Policy::Allow {
+            self.sites.remove(&site);
+        }
         Ok(())
     }
 

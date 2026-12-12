@@ -11008,10 +11008,20 @@ fn send_question(
         .iter()
         .chain(framed_url.iter())
         .any(|u| crate::site_policy::policy_for(u) == pw_core::site_policies::Policy::Ask);
-    match crate::approvals::answer(Approval::Sends) {
-        Answer::Refuse => return Err(refused(Approval::Sends)),
-        Answer::Allow if !site_asks => return Ok(None),
-        _ => {}
+    let answer = crate::approvals::answer(Approval::Sends);
+    if answer == Answer::Refuse {
+        return Err(refused(Approval::Sends));
+    }
+    // The user's "Always for this site", for the site the send goes to (the frame's, in a frame of another site).
+    if framed_url
+        .as_deref()
+        .or(url.as_deref())
+        .is_some_and(crate::site_policy::sends_go)
+    {
+        return Ok(None);
+    }
+    if answer == Answer::Allow && !site_asks {
+        return Ok(None);
     }
     if !crate::app::can_ask_user() {
         return Err(RpcError::new(

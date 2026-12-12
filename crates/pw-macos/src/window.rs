@@ -426,6 +426,9 @@ pub struct BrowserWindow {
     fill_offer: Option<FillOffer>,
     /// Agents asking for a copy of the user's tab (`page.fork_request`), oldest first.
     fork_requests: VecDeque<ForkRequest>,
+    /// What "Show all" last showed for an agent's send (test hooks read it).
+    #[cfg_attr(not(feature = "test-hooks"), allow(dead_code))]
+    send_shown_all: Option<String>,
     /// Agents asking the user to type a value into their page (`act.fill_secret`).
     secret_requests: VecDeque<SecretRequest>,
     /// Agents asking the user to do something in their tab (`page.ask_help`).
@@ -596,10 +599,13 @@ impl BrowserWindow {
             content.addSubview(&dialog.view);
             let agent_bar = {
                 let (primary, secondary) = (me.clone(), me.clone());
+                let (always, more) = (me.clone(), me.clone());
                 build_agent_bar(
                     mtm,
                     move || with(&primary, |w| w.agent_bar_primary()),
                     move || with(&secondary, |w| w.agent_bar_secondary()),
+                    move || with(&always, |w| w.agent_bar_always()),
+                    move || with(&more, |w| w.agent_bar_more()),
                 )
             };
             content.addSubview(&agent_bar.view);
@@ -768,6 +774,7 @@ impl BrowserWindow {
                 password_notice: None,
                 fill_offer: None,
                 fork_requests: VecDeque::new(),
+                send_shown_all: None,
                 secret_requests: VecDeque::new(),
                 help_requests: VecDeque::new(),
                 bar_help: None,
@@ -3910,6 +3917,9 @@ impl BrowserWindow {
     fn refresh_agent_bar(&mut self) {
         let active = self.model.active();
         let bar = &self.agent_bar;
+        // An agent's send shows them (below); nothing else does.
+        bar.always.setHidden(true);
+        bar.more.setHidden(true);
         bar.secret
             .setHidden(self.fork_requests.front().is_some() || self.secret_requests.is_empty());
         // A request shows (the orange stripe), and which help request (the buttons go by it).
@@ -4040,10 +4050,18 @@ impl BrowserWindow {
                     button,
                     fields,
                     ..
-                } => (
-                    send_words(&req.agent, site, button, fields),
-                    pw_i18n::AGENT_REQUEST_SEND_GO(),
-                ),
+                } => {
+                    bar.always
+                        .setTitle(&NSString::from_str(pw_i18n::AGENT_REQUEST_SEND_ALWAYS()));
+                    bar.always.setHidden(site.is_empty());
+                    bar.more
+                        .setTitle(&NSString::from_str(pw_i18n::AGENT_REQUEST_SEND_MORE()));
+                    bar.more.setHidden(!send_cut(fields));
+                    (
+                        send_words(&req.agent, site, button, fields),
+                        pw_i18n::AGENT_REQUEST_SEND_GO(),
+                    )
+                }
             };
             bar.label
                 .setStringValue(&NSString::from_str(&ui::one_line(&text)));
@@ -5420,6 +5438,41 @@ impl BrowserWindow {
         }
     }
 
+    #[cfg(feature = "test-hooks")]
+    pub fn send_shown_all(&self) -> Option<&str> {
+        self.send_shown_all.as_deref()
+    }
+
+    /// "Always for this site" on an agent's send (D-50): this send goes, and agents' later sends on the site go without
+    /// the user's yes, kept with the site's policy (the site panel shows it and asks again).
+    fn agent_bar_always(&mut self) {
+        let site = match self.fork_requests.front().map(|r| &r.kind) {
+            Some(RequestKind::Send { site, .. }) if !site.is_empty() => site.clone(),
+            _ => return,
+        };
+        if let Err(e) = crate::site_policy::set_sends(&site, true) {
+            crate::log::log(format!("site policy: {e}"));
+        }
+        self.answer_fork(true);
+    }
+
+    /// "Show all" on an agent's send whose fields the bar cuts: all of them, one to a line, by the button.
+    fn agent_bar_more(&mut self) {
+        let Some(req) = self.fork_requests.front() else {
+            return;
+        };
+        let RequestKind::Send { site, fields, .. } = &req.kind else {
+            return;
+        };
+        let title = pw_i18n::fill(
+            pw_i18n::AGENT_REQUEST_SEND_MORE_TITLE(),
+            &[("agent", &req.agent), ("site", site)],
+        );
+        let text = format!("{}\n\n{}", ui::one_line(&title), send_all(fields));
+        self.send_shown_all = Some(text.clone());
+        ui::show_text_popover(&self.agent_bar.more, &text);
+    }
+
     /// The agent bar's button: take over the shown agent tab, or give it back.
     fn toggle_takeover(&mut self) {
         let Some(tab) = self.model.active() else {
@@ -5860,6 +5913,17 @@ impl BrowserWindow {
     /// The agent bar's text while it is shown.
     pub fn agent_bar_text(&self) -> Option<String> {
         (!self.agent_bar.view.isHidden()).then(|| self.agent_bar.label.stringValue().to_string())
+    }
+
+    /// The bar's shown buttons' titles, right to left (test hooks).
+    #[cfg(feature = "test-hooks")]
+    pub fn agent_bar_buttons(&self) -> Vec<String> {
+        let bar = &self.agent_bar;
+        [&bar.button, &bar.secondary, &bar.always, &bar.more]
+            .iter()
+            .filter(|b| !b.isHidden() && !bar.view.isHidden())
+            .map(|b| b.title().to_string())
+            .collect()
     }
 
     pub fn is_taken_over(&self, tab: TabId) -> bool {
@@ -6633,6 +6697,8 @@ impl BrowserWindow {
             "notes" => Some(self.notes_button.clone()),
             "assistant" => Some(self.assistant_button.clone()),
             "agent_bar_secondary" => Some(self.agent_bar.secondary.clone()),
+            "agent_bar_always" => Some(self.agent_bar.always.clone()),
+            "agent_bar_more" => Some(self.agent_bar.more.clone()),
             "memory_sleep" => Some(self.memory_bar.sleep.clone()),
             "memory_always" => Some(self.memory_bar.always.clone()),
             "memory_later" => Some(self.memory_bar.later.clone()),
@@ -8240,9 +8306,13 @@ struct AgentBar {
     button: Retained<NSButton>,
     /// Only for requests (Deny).
     secondary: Retained<NSButton>,
+    /// Only for an agent's send (D-50): "Always for this site".
+    always: Retained<NSButton>,
+    /// Only for an agent's send whose fields are cut in the bar: "Show all".
+    more: Retained<NSButton>,
     /// Only for secret requests: what the user types for the agent's page.
     secret: Retained<objc2_app_kit::NSSecureTextField>,
-    _targets: [Retained<Target>; 2],
+    _targets: [Retained<Target>; 4],
 }
 
 struct SecretRequest {
@@ -8293,6 +8363,26 @@ const SEND_SHOWN: usize = 240;
 /// A held send in the bar's words (D-50): who, where, the button, and what the form holds, its line breaks and
 /// direction marks drawn as visible marks first (the bar then makes it one line), cut where it would get too long,
 /// saying so. A send that isn't in a form says that what goes can't be shown.
+/// Whether the bar cuts what a send's fields hold (`send_words`): then "Show all" shows the rest.
+fn send_cut(fields: &[String]) -> bool {
+    let shown: usize = fields
+        .iter()
+        .map(|f| ui::visible_marks(f).chars().count())
+        .sum::<usize>()
+        + 2 * fields.len().saturating_sub(1);
+    shown > SEND_SHOWN
+}
+
+/// All of what a send's fields hold, one field to a line, its marks visible (`ui::visible_marks`): what "Show all"
+/// shows. Nothing in it can draw a line of its own or turn the text around.
+fn send_all(fields: &[String]) -> String {
+    fields
+        .iter()
+        .map(|f| ui::visible_marks(f))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 fn send_words(agent: &str, site: &str, button: &str, fields: &[String]) -> String {
     if fields.is_empty() {
         return pw_i18n::fill(
@@ -8409,6 +8499,8 @@ fn build_agent_bar(
     mtm: MainThreadMarker,
     on_button: impl Fn() + 'static,
     on_secondary: impl Fn() + 'static,
+    on_always: impl Fn() + 'static,
+    on_more: impl Fn() + 'static,
 ) -> AgentBar {
     let view = PwView::new(mtm);
     view.on_paint(|v, _| {
@@ -8441,6 +8533,10 @@ fn build_agent_bar(
     let (button, target) = make(Target::new(mtm, on_button));
     let (secondary, secondary_target) = make(Target::new(mtm, on_secondary));
     secondary.setHidden(true);
+    let (always, always_target) = make(Target::new(mtm, on_always));
+    always.setHidden(true);
+    let (more, more_target) = make(Target::new(mtm, on_more));
+    more.setHidden(true);
     let secret = objc2_app_kit::NSSecureTextField::new(mtm);
     secret.setHidden(true);
     // Enter in the field is the main button (Fill).
@@ -8455,6 +8551,8 @@ fn build_agent_bar(
     view.addSubview(&label);
     view.addSubview(&button);
     view.addSubview(&secondary);
+    view.addSubview(&always);
+    view.addSubview(&more);
     view.addSubview(&secret);
     let (l, btn, sec, sf, st) = (
         label.clone(),
@@ -8463,6 +8561,7 @@ fn build_agent_bar(
         secret.clone(),
         stripe.clone(),
     );
+    let (alw, mor) = (always.clone(), more.clone());
     view.on_layout(move |v| {
         st.setFrame(ui::rect(0.0, 0.0, 3.0, v.bounds().size.height));
         let b = v.bounds();
@@ -8474,6 +8573,13 @@ fn build_agent_bar(
             let sw = sec.fittingSize().width.max(70.0);
             right -= sw + 8.0;
             sec.setFrame(ui::rect(right, y, sw, 24.0));
+        }
+        for extra in [&alw, &mor] {
+            if !extra.isHidden() {
+                let w = extra.fittingSize().width.max(70.0);
+                right -= w + 8.0;
+                extra.setFrame(ui::rect(right, y, w, 24.0));
+            }
         }
         if !sf.isHidden() {
             right -= 220.0 + 8.0;
@@ -8492,8 +8598,10 @@ fn build_agent_bar(
         label,
         button,
         secondary,
+        always,
+        more,
         secret,
-        _targets: [target, secondary_target],
+        _targets: [target, secondary_target, always_target, more_target],
     }
 }
 

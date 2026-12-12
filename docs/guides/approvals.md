@@ -55,7 +55,10 @@ confirms it with the key the hold gave (D-48). With `sends` on `ask`, the confir
 says which agent, which site and which button, and what the form holds, field by field. Line breaks and direction
 marks in the text show as ⏎, ⟨RTL⟩ and ⟨LTR⟩, so the text can't pass itself off as another line. A send that isn't in
 a form (a message box with its own Post button) says that what goes can't be shown there. **Send** lets it go;
-**Deny** refuses it, and the agent is told nothing was sent.
+**Deny** refuses it, and the agent is told nothing was sent. When the bar has to cut what the form holds, **Show all**
+shows every field in full, its marks still visible. **Always for this site** lets this send go and agents' later sends
+on that site go without asking you; the site panel says so under "Agents on this site", and its **Ask again** takes it
+back (`pw site-policy <site> sends-ask` does the same; `sends-go` sets it).
 
 What **Send** lets go is the form as you saw it. If the page changes it as the button is pressed (its text, a hidden
 field, or where it goes), the press is stopped and nothing goes; the agent gets

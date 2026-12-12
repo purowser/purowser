@@ -663,8 +663,10 @@ fn agents_row(
     use pw_core::site_policies::Policy;
     let row = PwView::new(mtm);
     let url = format!("https://{host}/");
-    let (policy, fixed) = crate::site_policy::for_url(&url)
-        .map_or((Policy::Allow, false), |(_, e, fixed)| (e.policy, fixed));
+    let (policy, fixed, sends) = crate::site_policy::for_url(&url)
+        .map_or((Policy::Allow, false, false), |(_, e, fixed)| {
+            (e.policy, fixed, e.sends)
+        });
     let title = |p: Policy| match p {
         Policy::Allow => pw_i18n::SITE_PANEL_AGENTS_ALLOW(),
         Policy::Ask => pw_i18n::SITE_PANEL_AGENTS_ASK(),
@@ -717,7 +719,52 @@ fn agents_row(
     label.setFrame(ui::rect(CARD_PAD, 36.0, width, height));
     row.addSubview(&popup);
     row.addSubview(&label);
-    (row, 36.0 + height + 10.0)
+    let mut bottom = 36.0 + height + 10.0;
+    // D-50's "Always for this site", said in the bar: shown here, and taken back.
+    if sends && !fixed {
+        let again = unsafe {
+            NSButton::buttonWithTitle_target_action(
+                &NSString::from_str(pw_i18n::SITE_PANEL_AGENTS_SENDS_OFF()),
+                None,
+                None,
+                mtm,
+            )
+        };
+        again.setControlSize(objc2_app_kit::NSControlSize::Small);
+        let again_width = again.fittingSize().width.ceil().max(70.0);
+        let note = NSTextField::wrappingLabelWithString(
+            &NSString::from_str(pw_i18n::SITE_PANEL_AGENTS_SENDS()),
+            mtm,
+        );
+        note.setFont(Some(&NSFont::systemFontOfSize(11.5)));
+        note.setTextColor(Some(&NSColor::labelColor()));
+        let note_width = width - again_width - 8.0;
+        note.setPreferredMaxLayoutWidth(note_width);
+        let note_height = note.fittingSize().height.ceil().max(20.0);
+        note.setFrame(ui::rect(CARD_PAD, bottom, note_width, note_height));
+        again.setFrame(ui::rect(
+            CARD_PAD + note_width + 8.0,
+            bottom - 1.0,
+            again_width,
+            22.0,
+        ));
+        let (site, shown_note, shown_button) = (host.to_string(), note.clone(), again.clone());
+        let target = Target::new(mtm, move || {
+            let _ = crate::site_policy::set_sends(&site, false);
+            shown_note.setHidden(true);
+            shown_button.setHidden(true);
+        });
+        unsafe {
+            again.setTarget(Some(&target));
+            again.setAction(Some(Target::selector()));
+        }
+        again.setAccessibilityIdentifier(Some(&NSString::from_str("site_panel_sends_off")));
+        targets.push(target);
+        row.addSubview(&note);
+        row.addSubview(&again);
+        bottom += note_height + 10.0;
+    }
+    (row, bottom)
 }
 
 /// A borderless button whose title takes `color`.

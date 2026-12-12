@@ -673,7 +673,7 @@ const HELP: &str = "commands: pages | open <url> | view <page> [--all] | read <p
     (the agents' shared vault; with --agent <name>, that agent's own)
   | credential-grant <agent> <site>
   | approvals | approval <name> <ask|allow|refuse|default>   (what Purowser does when an agent asks; yours only)
-  | site-policies | site-policy <site> <allow|ask|read-only|block|default>   (what agents may do on a site; yours only)
+  | site-policies | site-policy <site> <allow|ask|read-only|block|default|sends-go|sends-ask>   (what agents may do on a site; yours only)
   | workflows [--url U] | workflow-save <file.json|-> | workflow-show <name> | workflow-run <name> [--params JSON] [--allow-side-effects]
   | workflow-delete <name>";
 
@@ -982,19 +982,30 @@ fn site_policies(profile: &std::path::Path) -> Value {
     serde_json::to_value(&all.sites).unwrap_or_default()
 }
 
-/// `pw site-policy <site> <allow|ask|read-only|block|default>`.
+/// `pw site-policy <site> <allow|ask|read-only|block|default|sends-go|sends-ask>`: `sends-go` is the bar's "Always
+/// for this site" for agents' sends (D-50), `sends-ask` takes it back.
 fn set_site_policy(profile: &std::path::Path, site: &str, policy: &str) -> Result<Value, String> {
     use pw_core::site_policies::{FILE, Policy, SitePolicies, site_key};
     let key = site_key(site)?;
+    let sends = match policy {
+        "sends-go" => Some(true),
+        "sends-ask" => Some(false),
+        _ => None,
+    };
     let policy = match policy {
-        "default" => None,
+        "default" | "sends-go" | "sends-ask" => None,
         other => Some(Policy::from_name(other).ok_or_else(|| {
-            format!("{key} takes allow, ask, read-only, block or default, not {other:?}")
+            format!(
+                "{key} takes allow, ask, read-only, block, default, sends-go or sends-ask, not {other:?}"
+            )
         })?),
     };
     pw_core::sealed::rewrite(&profile.join(FILE), |now| {
         let mut all = now.map(SitePolicies::from_json).unwrap_or_default();
-        all.set(&key, policy)?;
+        match sends {
+            Some(go) => all.set_sends(&key, go)?,
+            None => all.set(&key, policy)?,
+        }
         Ok(Some(all.to_json()))
     })?;
     Ok(
