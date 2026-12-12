@@ -2829,7 +2829,8 @@ impl Exec {
         p: m::WorkflowRunParams,
     ) -> Rpc<pw_protocol::workflow::RunOutcome> {
         use pw_protocol::workflow::{RunOutcome, RunState};
-        // A learned workflow's sends are its declared side effects (run once, never repeated): its clicks go.
+        // A learned workflow's sends are its declared side effects (run once, never repeated): its clicks go without
+        // the agent's confirm, and with the user's yes where they are asked (D-50, `hold_send`).
         let _sends = InWorkflow::enter();
         let started = Instant::now();
         let w = match &p.resume {
@@ -10909,16 +10910,16 @@ fn hold_send<'a>(
     what: MaySend,
     confirm: Option<&str>,
 ) -> Rpc<Option<SendGuard<'a>>> {
-    if IN_WORKFLOW.with(std::cell::Cell::get) {
-        return Ok(None);
-    }
     let Some(hold) = hold_for(agent, page, what)? else {
         return Ok(None);
     };
     let Hold {
         name, fields, key, ..
     } = hold;
-    if confirm == Some(key.as_str()) {
+    // A learned workflow's send is a side effect its run was let do (`allow_side_effects`, D-38): that stands in for
+    // the agent's confirm. The user's yes is asked as for any send (D-50).
+    let in_workflow = IN_WORKFLOW.with(std::cell::Cell::get);
+    if in_workflow || confirm == Some(key.as_str()) {
         // A send from a frame of another site goes to that site: its policy asks too, and the question names it.
         let target = match what {
             MaySend::Click(t) => Some(t),

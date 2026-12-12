@@ -1,7 +1,7 @@
 # D-50: The user sees what an agent sends
 
-- Status: Decided (built: the question, the setting, the compare at the press; not yet: "Show all", "Always for
-  this site", workflows' steps)
+- Status: Decided (built: the question, the setting, the compare at the press, workflows' sends; not yet: "Show
+  all", "Always for this site")
 
 ## Context
 D-48 holds every action that can send (a post, a message, an order, a deletion) until the caller confirms it with
@@ -43,7 +43,8 @@ says whether it asks.**
   user lets unattended sessions send in one of three places, which agents can't reach: `purowserd --approval
   sends=allow` for every session a daemon starts, `pw approval sends allow` for a profile (with or without the
   browser running), or Settings → Agent Approvals… in the browser. Test runs and benchmarks set it explicitly.
-- **Workflows.** A learned workflow's step that sends (D-38) asks the same way when it runs.
+- **Workflows.** A learned workflow's step that sends (D-38) asks the same way when it runs: the run's
+  `allow_side_effects` stands in for the agent's confirm, not for the user's yes. A no stops the run there.
 - **The confirm step stays.** The agent still sees what would go and confirms; the user's yes comes after it, so an
   agent never sends what it didn't check, and a user never sees a send the agent didn't mean.
 

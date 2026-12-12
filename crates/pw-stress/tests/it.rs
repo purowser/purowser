@@ -28304,3 +28304,97 @@ fn it437_a_send_goes_as_the_user_saw_it() {
     // The guard went with its send: a later press of the page's own is never stopped by it.
     app.quit();
 }
+
+/// IT-438: a learned workflow's send, which its run was let do (`allow_side_effects`), waits for the user's yes as an
+/// agent's own send does (D-50): the bar shows it; a no stops the run and nothing goes; a yes lets it go.
+#[test]
+#[ignore]
+fn it438_a_workflows_send_asks_the_user() {
+    use serde_json::json;
+    let fx = Fixtures::start();
+    let host = format!("fixture.test:{}", fx.port());
+    let hosts = format!("{host}=127.0.0.1:{}", fx.port());
+    let mut app = App::launch_env(
+        &[
+            "--control",
+            "--approval",
+            "sends=ask",
+            &fx.url("/page?title=Human"),
+        ],
+        &[("PUROWSER_NET_HOSTS", &hosts)],
+    );
+    app.wait(None, "finished", 0);
+    let mut a = Agent::connect(app.profile());
+    a.ok("hello", json!({"protocol": "0.1", "token": "keeper"}));
+    a.ok(
+        "workflow.save",
+        json!({"name": "send-once", "scope": {"origin": "fixture.test"}, "steps": [
+            {"kind": "open", "url": format!("http://{host}/guard?mode=none")},
+            {"kind": "find", "into": "send", "role": "button", "name": "Send"},
+            {"kind": "act", "action": "click", "target": "send", "side_effect": true},
+            {"kind": "result", "value": "sent"}
+        ]}),
+    );
+    let profile = app.profile().to_path_buf();
+    let run = |answer: &'static str, app: &mut App, a: &mut Agent| -> Value {
+        let r = a.ok("workflow.run", json!({"name": "send-once"}));
+        assert_eq!(r["status"], "needs_input", "{r}");
+        let held = r["state"].clone();
+        let profile = profile.clone();
+        let asked = std::thread::spawn(move || {
+            let mut c = Agent::connect(&profile);
+            c.ok("hello", json!({"protocol": "0.1", "token": "keeper"}));
+            c.call(
+                "workflow.run",
+                json!({"name": "send-once", "resume": held, "allow_side_effects": true}),
+            )
+        });
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let st = app.state();
+            if st["windows"][0]["agent_bar"]
+                .as_str()
+                .is_some_and(|b| b.contains("wants to press “Send”"))
+            {
+                break;
+            }
+            if asked.is_finished() {
+                panic!(
+                    "the run went on without the user: {:?}",
+                    asked.join().unwrap()
+                );
+            }
+            assert!(
+                Instant::now() < deadline,
+                "no question for the workflow's send"
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        app.call(Command::Click {
+            control: answer.into(),
+        });
+        match asked.join().unwrap() {
+            Ok(v) => v,
+            Err(e) => json!({"error": e}),
+        }
+    };
+    let sent = |a: &mut Agent| -> bool {
+        a.ok("page.list", json!({}))["pages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|p| p["url"].as_str().is_some_and(|u| u.contains("title=Sent")))
+    };
+    let no = run("agent_bar_secondary", &mut app, &mut a);
+    assert_ne!(no["status"], "done", "a no stops the run: {no}");
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(!sent(&mut a), "nothing went after a no");
+    let yes = run("agent_bar", &mut app, &mut a);
+    assert_eq!(yes["status"], "done", "{yes}");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !sent(&mut a) {
+        assert!(Instant::now() < deadline, "the yes didn't let it go");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    app.quit();
+}

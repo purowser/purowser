@@ -63,7 +63,8 @@ field, or where it goes), the press is stopped and nothing goes; the agent gets
 the form and then sends by script, after the press went by, isn't caught this way (see D-50).
 
 A send in a frame of another site (a payment form, say) counts that site's agent policy (below) as well as the page's,
-and the question names the frame's site.
+and the question names the frame's site. A learned workflow's send step asks the same way when the workflow runs with
+`allow_side_effects`; a **Deny** stops the run there.
 
 On a site whose agent policy is `ask` (below), a send asks once, here, whatever `sends` says; the click that sends
 isn't asked about separately. The built-in assistant asks in its own panel instead (or not, in YOLO).
