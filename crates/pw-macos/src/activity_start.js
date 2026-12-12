@@ -6,7 +6,10 @@
   if (globalThis.__pwEarly) return;
   const DATA = new Set(['fetch', 'xmlhttprequest', 'script']);
   const at = performance.now();
-  const early = { dom: at, net: at, data: at };
+  // `done`: the data requests that ended lately, each as its address, when it began and when it ended. The browser
+  // itself is told nothing of one answered "not modified" (`endedOf` in `control.js`, which adds the request a
+  // record answered for).
+  const early = { dom: at, net: at, data: at, done: [] };
   globalThis.__pwEarly = early;
   try {
     new MutationObserver(() => { early.dom = performance.now(); })
@@ -16,7 +19,12 @@
     new PerformanceObserver((list) => {
       const t = performance.now();
       early.net = t;
-      if (list.getEntries().some((e) => DATA.has(e.initiatorType))) early.data = t;
+      for (const e of list.getEntries()) {
+        if (!DATA.has(e.initiatorType)) continue;
+        early.data = t;
+        early.done.push([e.name, e.startTime, e.responseEnd || t]);
+        if (early.done.length > 64) early.done.shift();
+      }
     }).observe({ type: 'resource', buffered: true });
   } catch (e) {}
 })();

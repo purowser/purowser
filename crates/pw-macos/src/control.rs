@@ -4906,6 +4906,9 @@ fn wait_ready_after(agent: &AgentId, page: &PageId, arrival: Arrival) -> Rpc<m::
         /// Images in view that haven't loaded (recordings only:).
         #[serde(default)]
         images: usize,
+        /// For each request asked about (`loads_to_ask`): how long ago it ended, if it has.
+        #[serde(default)]
+        ended: Vec<Option<u64>>,
     }
     fn some_scripts() -> usize {
         1
@@ -4961,15 +4964,24 @@ fn wait_ready_after(agent: &AgentId, page: &PageId, arrival: Arrival) -> Rpc<m::
             max
         };
         let left = cap.saturating_sub(start.elapsed()).max(MIN_CALL);
-        let state =
-            helper_for::<State>(agent, page, "readiness", arg.clone(), left).map(|mut s| {
-                // A spinner on a page that has its text is a part of it still loading (one further down that waits to
-                // be scrolled to spins for good), not the page: only a page without its text waits for one.
-                if s.busy.as_deref() == Some(SPINNER) && s.content >= READY_CONTENT_CHARS {
-                    s.busy = None;
-                }
-                s
-            });
+        // The same look says which of the requests still counted as in flight have ended, by the page's own
+        // record: one WebKit never tells the end of isn't waited for.
+        let asked = loads_to_ask(agent, page);
+        let mut look = arg.clone();
+        if !asked.is_empty() {
+            look["asked"] = asked_arg(&asked);
+        }
+        let state = helper_for::<State>(agent, page, "readiness", look, left).map(|mut s| {
+            // A spinner on a page that has its text is a part of it still loading (one further down that waits to
+            // be scrolled to spins for good), not the page: only a page without its text waits for one.
+            if s.busy.as_deref() == Some(SPINNER) && s.content >= READY_CONTENT_CHARS {
+                s.busy = None;
+            }
+            s
+        });
+        if let Ok(s) = &state {
+            end_loads(agent, page, &asked, &s.ended);
+        }
         if record.is_some() {
             let loads = data_loads(agent, page);
             let flying_now = {
@@ -5106,6 +5118,59 @@ fn wait_ready_after(agent: &AgentId, page: &PageId, arrival: Arrival) -> Rpc<m::
         serde_json::to_value(&readiness).unwrap_or_default(),
     );
     Ok(readiness)
+}
+
+/// A request counted as in flight for this long is asked about (`loads_to_ask`): most end sooner, and are told.
+const LOAD_ASK_AFTER: Duration = Duration::from_millis(100);
+/// A request the browser saw go out is the one the page began at most this long before it, or this long after
+/// (the page counts from when it asked, before a connection was there; the two clocks are read a call apart).
+/// Requests to one address that lie closer together than the two together can't be told apart, and aren't asked
+/// about.
+const LOAD_BEGAN_BEFORE: Duration = Duration::from_millis(250);
+const LOAD_BEGAN_AFTER: Duration = Duration::from_millis(50);
+
+/// The requests in flight the page is asked about with the next look at it (`asked` of `readiness` and
+/// `activitySince`, whose answer's `ended` goes to `end_loads`). WebKit tells the browser of every request's end
+/// but one: a request answered "not modified" ends in silence, and counted as in flight until it was too old to.
+/// Every page of a site visited before, whose data is asked about again on each visit, was held three seconds
+/// for it, and an action that set off such a request waited as long as an action waits for one.
+fn loads_to_ask(agent: &AgentId, page: &PageId) -> Vec<(u64, String, u64)> {
+    let (a, p) = (agent.clone(), page.clone());
+    on_main(move |_| Ok(loads_unconfirmed(&live_page(&a, &p)?.0))).unwrap_or_default()
+}
+/// On the main thread: the page's requests to ask it about.
+fn loads_unconfirmed(page: &crate::page::Page) -> Vec<(u64, String, u64)> {
+    page.loads_unconfirmed(
+        LOAD_ASK_AFTER,
+        READY_REQUEST_MAX_AGE,
+        LOAD_BEGAN_BEFORE + LOAD_BEGAN_AFTER,
+    )
+}
+/// The question as the page's helper takes it: the requests (address, ms in flight, id), and how far the browser's
+/// account of when one went out may lie from the page's own of when it began.
+fn asked_arg(asked: &[(u64, String, u64)]) -> Value {
+    json!({
+        "fit": [LOAD_BEGAN_BEFORE.as_millis() as u64, LOAD_BEGAN_AFTER.as_millis() as u64],
+        "of": asked
+            .iter()
+            .map(|(id, url, age)| json!([url, age, id]))
+            .collect::<Vec<_>>(),
+    })
+}
+fn end_loads(agent: &AgentId, page: &PageId, asked: &[(u64, String, u64)], ended: &[Option<u64>]) {
+    let ended: Vec<(u64, Duration)> = asked
+        .iter()
+        .zip(ended)
+        .filter_map(|((id, _, _), ago)| Some((*id, Duration::from_millis((*ago)?))))
+        .collect();
+    if ended.is_empty() {
+        return;
+    }
+    let (a, p) = (agent.clone(), page.clone());
+    let _ = on_main(move |_| {
+        live_page(&a, &p)?.0.loads_ended(&ended);
+        Ok(())
+    });
 }
 
 /// The page's content-bringing requests as WebKit reports them (`Page::data_loads`); `None` where it doesn't.
@@ -7468,10 +7533,13 @@ fn settle(
                 #[serde(default)]
                 doc: u64,
                 state: Option<StateToken>,
+                /// For each request asked about (`loads_to_ask`): how long ago it ended, if it has.
+                #[serde(default)]
+                ended: Vec<Option<u64>>,
             }
             // Loading, and the requests in flight that started since the action (WebKit's own account): whether
             // there is one, and whether one is worth waiting for.
-            let (loading, waiting) = {
+            let (loading, waiting, asked) = {
                 let (a, p) = (agent.clone(), page.clone());
                 // The action's requests: started since its input (what the pointer brought on its way, a link's
                 // preload under it, isn't the reaction) and before the wait for a first sign was over (what a
@@ -7483,15 +7551,21 @@ fn settle(
                     since + Duration::from_millis(30),
                     since.saturating_sub(if learnable { full } else { grace }),
                 );
+                // With the same look at the page's requests: the ones to ask it about (below).
                 on_main(move |_| {
                     Ok(live_page(&a, &p)
                         .map(|pg| {
                             (
                                 pg.0.is_loading(),
                                 !typing && pg.0.loads_since(oldest, youngest, SETTLE_REQUEST_WAIT),
+                                if typing {
+                                    Vec::new()
+                                } else {
+                                    loads_unconfirmed(&pg.0)
+                                },
                             )
                         })
-                        .unwrap_or((false, false)))
+                        .unwrap_or((false, false, Vec::new())))
                 })?
             };
             if waiting {
@@ -7502,8 +7576,16 @@ fn settle(
             let wait = SETTLE_MAX
                 .saturating_sub(start.elapsed())
                 .min(SETTLE_ASK_MAX);
-            let since =
-                helper_for::<Since>(agent, page, "activitySince", json!({ "state": true }), wait);
+            // The same look says which requests still counted as in flight have ended (one answered "not
+            // modified" is never told to the browser): the next look at the action's requests no longer has them.
+            let mut look = json!({ "state": true });
+            if !asked.is_empty() {
+                look["asked"] = asked_arg(&asked);
+            }
+            let since = helper_for::<Since>(agent, page, "activitySince", look, wait);
+            if let Ok(s) = &since {
+                end_loads(agent, page, &asked, &s.ended);
+            }
             state = since.as_ref().ok().and_then(|s| s.state.clone());
             if let Ok(s) = &since {
                 changed = changed || s.raw > mark.raw || s.doc != mark.doc;

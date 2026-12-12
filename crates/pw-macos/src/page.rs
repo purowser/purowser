@@ -447,6 +447,24 @@ struct Loads {
     last: Option<std::time::Instant>,
     /// How many the site refused with 429 or 503.
     refused: u32,
+    /// The data requests that started lately, ended or not, each as its address (hashed, without a fragment), when
+    /// it started and WebKit's id: what says whether another went to the same address about then
+    /// (`Page::loads_unconfirmed`). Oldest first.
+    seen: std::collections::VecDeque<(u64, std::time::Instant, u64)>,
+    /// When the youngest one dropped from `seen` for room started: of the requests up to then, not all are known.
+    seen_lost: Option<std::time::Instant>,
+}
+
+/// How long a request stays in `Loads::seen`, and the most it holds.
+const LOAD_SEEN_FOR: std::time::Duration = std::time::Duration::from_secs(10);
+const LOADS_SEEN: usize = 512;
+
+/// A request's address as `Loads::seen` keeps it.
+fn address_key(url: &str) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    url.split('#').next().unwrap_or(url).hash(&mut h);
+    h.finish()
 }
 
 /// One content-bringing request in flight.
@@ -455,9 +473,15 @@ struct Load {
     /// WebKit's `_WKResourceLoadInfoResourceType`.
     kind: isize,
     host: String,
+    /// Its address, to ask the page whether it has ended (`Page::loads_unconfirmed`); none for one too long to
+    /// be worth sending there.
+    url: Option<String>,
     /// Not a GET (a POST may bring content too: a GraphQL query).
     sends: bool,
 }
+
+/// The longest address of a request that is kept to ask the page about.
+const LOAD_URL_MAX: usize = 2048;
 
 /// This WebKit says when a document is parsed (the private callback fired at least once in this launch).
 static PARSED_IS_TOLD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -476,6 +500,9 @@ pub struct DataLoads {
     /// Of those in flight: fetch and XHR requests to the page's own site (not a script, not another site's).
     pub own_in_flight: usize,
 }
+
+/// The most requests the page is asked about at once (`Page::loads_unconfirmed`).
+const IN_FLIGHT_ASKED: usize = 16;
 
 /// WebKit's `_WKResourceLoadInfoResourceType` values for requests that bring a page its content: fetch, script,
 /// XMLHttpRequest. Images, fonts, styles, beacons, pings and sub-frames' documents don't count, as in the page's
@@ -540,11 +567,37 @@ define_class!(
                     .and_then(|u| u.host())
                     .map(|h| h.to_string())
                     .unwrap_or_default();
+                let url = request
+                    .URL()
+                    .and_then(|u| u.absoluteString())
+                    .map(|u| u.to_string());
+                let key = address_key(url.as_deref().unwrap_or_default());
+                let url = url.filter(|u| u.len() <= LOAD_URL_MAX);
                 let mut loads = self.ivars().loads.borrow_mut();
+                while loads
+                    .seen
+                    .front()
+                    .is_some_and(|(_, at, _)| at.elapsed() >= LOAD_SEEN_FOR)
+                {
+                    loads.seen.pop_front();
+                }
+                if loads.seen.len() >= LOADS_SEEN {
+                    loads.seen_lost = loads.seen.pop_front().map(|(_, at, _)| at);
+                }
+                loads.seen.push_back((key, started, id));
                 let sends = request
                     .HTTPMethod()
                     .is_some_and(|m| m.to_string() != "GET");
-                loads.open.insert(id, Load { started, kind, host, sends });
+                loads.open.insert(
+                    id,
+                    Load {
+                        started,
+                        kind,
+                        host,
+                        url,
+                        sends,
+                    },
+                );
                 loads.last = Some(started);
             }
         }
@@ -1435,6 +1488,68 @@ impl Page {
                 let age = l.started.elapsed();
                 age <= oldest && age >= youngest && age < max_age
             })
+    }
+
+    /// Requests still counted as in flight that went out at least `after` ago and less than `max_age` ago, each as
+    /// (WebKit's id, its address, ms in flight): the ones worth asking the page about. WebKit reports a request's
+    /// end, except for one answered "not modified": the page is handed its kept copy and no end is told, so that
+    /// request would count until too old to (three seconds for every page of a site visited before).
+    ///
+    /// The page knows a request by its address and when it began, so only a request that can't be taken for
+    /// another is asked about: a GET (only one is answered "not modified"), with no other request to the same
+    /// address, ended or not, started within `apart` of it. A request past `max_age` is never asked about again:
+    /// its address is let go.
+    pub fn loads_unconfirmed(
+        &self,
+        after: std::time::Duration,
+        max_age: std::time::Duration,
+        apart: std::time::Duration,
+    ) -> Vec<(u64, String, u64)> {
+        let mut loads = self.delegate.ivars().loads.borrow_mut();
+        let max_age = max_age.min(LOAD_SEEN_FOR.saturating_sub(apart));
+        for l in loads.open.values_mut() {
+            if l.started.elapsed() >= max_age {
+                l.url = None;
+            }
+        }
+        let alone = |id: u64, started: std::time::Instant, key: u64| {
+            let near =
+                |at: std::time::Instant| at.max(started).duration_since(at.min(started)) < apart;
+            loads
+                .seen_lost
+                .is_none_or(|lost| lost < started && !near(lost))
+                && !loads
+                    .seen
+                    .iter()
+                    .any(|(k, at, other)| *k == key && *other != id && near(*at))
+        };
+        let mut asked: Vec<_> = loads
+            .open
+            .iter()
+            .filter(|(_, l)| !l.sends && l.started.elapsed() >= after)
+            .filter_map(|(id, l)| {
+                let url = l.url.as_ref()?;
+                alone(*id, l.started, address_key(url))
+                    .then(|| (*id, url.clone(), l.started.elapsed().as_millis() as u64))
+            })
+            .collect();
+        asked.sort_by_key(|l| l.0);
+        asked.truncate(IN_FLIGHT_ASKED);
+        asked
+    }
+    pub fn loads_ended(&self, ended: &[(u64, std::time::Duration)]) {
+        let mut loads = self.delegate.ivars().loads.borrow_mut();
+        for (id, ago) in ended {
+            if loads.open.remove(id).is_none() {
+                continue;
+            }
+            let at = std::time::Instant::now()
+                .checked_sub(*ago)
+                .unwrap_or_else(std::time::Instant::now);
+            if loads.last.is_none_or(|last| last < at) {
+                loads.last = Some(at);
+            }
+        }
     }
 
     /// The requests in flight, each as (WebKit's id, its resource type, host, not a GET, ms in flight): for

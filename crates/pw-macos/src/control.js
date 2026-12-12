@@ -2348,6 +2348,7 @@ if (!globalThis.__pw) {
     const since = { dom: Math.round(now - activity.dom), net: Math.round(now - activity.net), count: activity.count,
       raw: activity.raw, doc: DOC };
     if (opts && opts.state) since.state = token();
+    if (opts && opts.asked) since.ended = endedOf(opts.asked);
     return since;
   };
 
@@ -2357,6 +2358,32 @@ if (!globalThis.__pw) {
     startActivity();
     const now = performance.now();
     return { dom: Math.round(now - activity.dom), net: Math.round(now - activity.data), age: Math.round(now) };
+  };
+
+  // Of requests the browser still counts as in flight (`asked.of`: each one's address, how long ago it went out and
+  // the browser's id for it), how long ago each ended, by the page's own record of what it loaded; null for one
+  // that hasn't. Asked with a look the browser takes anyway (`readiness`, `activitySince`), never by a call of its
+  // own. WebKit tells the browser when a request ends, except one answered "not modified": the page gets its kept
+  // copy and nothing is said. A record answers for a request that began where the browser saw it go out
+  // (`asked.fit`: at most so long before, so long after), and for that one only, for good: it carries the id of
+  // the request it answered. The browser asks only about a request with no other to the same address near it; one
+  // that two records could answer for is left alone all the same. A request taken for none is waited for as
+  // before. A worker's requests aren't in the page's record: one of those answered so still counts until it is
+  // too old.
+  const endedOf = (asked) => {
+    const done = (globalThis.__pwEarly && globalThis.__pwEarly.done) || [];
+    const now = performance.now();
+    const bare = (u) => String(u).split('#')[0];
+    const [before, after] = asked.fit;
+    return asked.of.map(([url, age, id]) => {
+      const fits = done.filter((d) => {
+        const off = now - d[1] - age;
+        return (d[3] === undefined || d[3] === id) && bare(d[0]) === bare(url) && off > -after && off < before;
+      });
+      if (fits.length !== 1) return null;
+      fits[0][3] = id;
+      return Math.max(0, Math.round(now - fits[0][2]));
+    });
   };
 
   // Whether a page that just loaded is ready (`page.open` / `navigate`): how long the DOM and the network have
@@ -2385,13 +2412,39 @@ if (!globalThis.__pw) {
     '[role=complementary]';
   // A busy-looking element saying this much is content that came in, whatever its class says.
   const STALE_MARKER_CHARS = 200;
-  const readiness = ({ selectors, images }) => {
+  // A marker nobody can see says nothing is loading: a bar for the site's requests left in the page faded out, a
+  // spinner kept see-through until it is needed (its own opacity or that of something around it, through shadow
+  // roots), and what is clipped to a dot for screen readers alone (a select box's announcer is an empty
+  // `role=log`: no message list). One being faded in or out counts (`fadesIn`). What a page says outright
+  // (`aria-busy`) isn't a look.
+  // Coming into view: an animation or a transition of its own that runs is changing how see-through it is. One
+  // inside it that runs (a spinner turning in a wrapper nobody sees) says nothing of that.
+  const fadesIn = (el) => {
+    try {
+      return el.getAnimations().some((a) => a.playState === 'running' && (a.transitionProperty === 'opacity' ||
+        (a.effect && a.effect.getKeyframes().some((k) => 'opacity' in k)))) ||
+        !!qsOf(el, ':scope > animate[attributeName="opacity"]');
+    } catch (e) {
+      return false;
+    }
+  };
+  const unseen = (el) => {
+    if (attrOf(el, 'aria-busy') === 'true') return false;
+    const r = el.getBoundingClientRect();
+    if (r.width < 2 && r.height < 2) return true;
+    for (let at = el; kindOf(at) === 1; at = parentOf(at) || (at.getRootNode() && at.getRootNode().host)) {
+      if (Number(cs(at).opacity) === 0 && !fadesIn(at)) return true;
+    }
+    return false;
+  };
+  const readiness = ({ selectors, images, asked }) => {
     const markers = deepQuery(BUSY + ',' + LOADER + ',' + LISTS);
     const since = activitySince();
     let busy = null;
     let spinner = false;
     for (const el of markers) {
       if (!shown(el)) continue;
+      if (unseen(el)) continue;
       if (matchesOf(el, LOADER) && !matchesOf(el, BUSY)) {
         spinner = spinner || ((el.innerText || '').trim().length < STALE_MARKER_CHARS && animates(el));
         continue;
@@ -2447,7 +2500,7 @@ if (!globalThis.__pw) {
     }
     // A document without scripts can't fill itself in later.
     return { dom: since.dom, net: since.net, busy, missing, content, scripts: pageDoc.scripts.length,
-      images: pending };
+      images: pending, ended: asked ? endedOf(asked) : undefined };
   };
 
   // After the pointer travelled to an element (`mouse_at`): whether the page has seen it arrive at (x, y) yet

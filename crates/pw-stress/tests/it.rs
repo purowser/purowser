@@ -28938,3 +28938,131 @@ fn it442_always_for_a_site_reaches_that_site_only() {
     assert!(t.join().unwrap().is_err());
     app.quit();
 }
+
+/// IT-443: data the browser keeps and asks about again on each visit ("not modified") doesn't hold the second
+/// visit's page: that request ended when its answer came, though nothing says it completed.
+#[test]
+#[ignore]
+fn it443_a_request_answered_not_modified_has_ended() {
+    use serde_json::json;
+    let fx = Fixtures::start();
+    let mut app = App::launch(&["--control", &fx.url("/page?title=Human")]);
+    app.wait(None, "finished", 0);
+    let mut a = Agent::connect(app.profile());
+    a.ok("hello", json!({"protocol": "0.1", "token": "it443"}));
+    for visit in 1..=3 {
+        let opened = a.ok(
+            "page.open",
+            json!({"url": fx.url(&format!("/ready/kept-data?visit={visit}"))}),
+        );
+        assert_eq!(
+            opened["readiness"]["ready"], true,
+            "visit {visit}: {opened}"
+        );
+        let text = a.ok("tree.read", json!({"page": opened["page"]}))["text"].clone();
+        assert!(
+            text.as_str().unwrap().contains("Data arrived"),
+            "visit {visit}: {opened} {text}"
+        );
+        // A request counted as in flight until it is too old to count would hold the page for three seconds.
+        let ms = opened["readiness"]["ms"].as_u64().unwrap();
+        assert!(ms < 1500, "visit {visit} waited {ms} ms: {opened}");
+    }
+    // The later visits did ask again, and were told the kept answer still holds.
+    let asked_again = fx
+        .net_requests()
+        .iter()
+        .filter(|r| r.starts_with("GET /net/kept") && r.contains("if-none-match"))
+        .count();
+    assert!(asked_again >= 1, "{:?}", fx.net_requests());
+    app.quit();
+}
+
+/// IT-445: a request that has ended says nothing of another one to the same address. A page asks one address twice
+/// a moment apart and one answer comes late: the page is handed over with what the late one brought, whichever of
+/// the two is late, sent with GET or POST, answered in full or "not modified", and when the late one is asked for
+/// by the page the first one moved on to.
+#[test]
+#[ignore]
+fn it445_a_request_that_ended_is_not_another_to_the_same_address() {
+    use serde_json::json;
+    let fx = Fixtures::start();
+    let mut app = App::launch(&["--control", &fx.url("/page?title=Human")]);
+    app.wait(None, "finished", 0);
+    let mut a = Agent::connect(app.profile());
+    a.ok("hello", json!({"protocol": "0.1", "token": "it445"}));
+    // The browser keeps the answer the "not modified" case asks about again.
+    let seeded = a.ok(
+        "page.open",
+        json!({"url": fx.url("/ready/pair-data?how=kept&run=1&seed=1")}),
+    );
+    assert_eq!(seeded["readiness"]["ready"], true, "{seeded}");
+    let mut early = Vec::new();
+    for (how, late) in [
+        ("get", "Part 2 arrived"),
+        ("post", "Part 2 arrived"),
+        ("swapped", "Part 1 arrived"),
+        ("kept", "Part 2 arrived"),
+        ("moved", "Part 2 arrived"),
+    ] {
+        let opened = a.ok(
+            "page.open",
+            json!({"url": fx.url(&format!("/ready/pair-data?how={how}&run=1"))}),
+        );
+        let text = a.ok("tree.read", json!({"page": opened["page"]}))["text"].clone();
+        if !text.as_str().unwrap().contains(late) || opened["readiness"]["ready"] != true {
+            early.push(format!("{how}: {} {text}", opened["readiness"]));
+        }
+    }
+    assert!(
+        early.is_empty(),
+        "handed over before the late answer: {early:#?}"
+    );
+    // The "not modified" case did ask twice more, and was told twice the kept answer still holds.
+    let asked_again = fx
+        .net_requests()
+        .iter()
+        .filter(|r| r.starts_with("GET /net/pair/kept/1") && r.contains("if-none-match"))
+        .count();
+    assert_eq!(asked_again, 2, "{:?}", fx.net_requests());
+    app.quit();
+}
+
+/// IT-444: a busy marker nobody can see doesn't hold a page that is all there: a bar for the site's requests left
+/// in the page full and faded out, a spinner inside a see-through wrapper (still or turning), a select box's empty
+/// live region for screen readers (no message list about to fill). One that is fading in is waited for.
+#[test]
+#[ignore]
+fn it444_a_marker_nobody_can_see_holds_nothing() {
+    use serde_json::json;
+    let fx = Fixtures::start();
+    let mut app = App::launch_env(
+        &["--control", &fx.url("/page?title=Human")],
+        &[("PUROWSER_READY_MAX_MS", "4000")],
+    );
+    app.wait(None, "finished", 0);
+    let mut a = Agent::connect(app.profile());
+    a.ok("hello", json!({"protocol": "0.1", "token": "it444"}));
+    for kind in ["bar", "parent", "spinning", "announcer"] {
+        let opened = a.ok(
+            "page.open",
+            json!({"url": fx.url(&format!("/ready/unseen-marker?kind={kind}"))}),
+        );
+        assert_eq!(opened["readiness"]["ready"], true, "{kind}: {opened}");
+        // Not after the two seconds a marker left behind costs.
+        let ms = opened["readiness"]["ms"].as_u64().unwrap();
+        assert!(ms < 1200, "{kind} waited {ms} ms: {opened}");
+    }
+    // Still see-through, but on its way in: the content it stands for is waited for.
+    let opened = a.ok(
+        "page.open",
+        json!({"url": fx.url("/ready/unseen-marker?kind=fading")}),
+    );
+    assert_eq!(opened["readiness"]["ready"], true, "{opened}");
+    let text = a.ok("tree.read", json!({"page": opened["page"]}))["text"].clone();
+    assert!(
+        text.as_str().unwrap().contains("Loaded content"),
+        "handed over before its content: {opened} {text}"
+    );
+    app.quit();
+}

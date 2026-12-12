@@ -661,6 +661,9 @@ fn serve(stream: TcpStream, log: &Mutex<Vec<String>>, net: &Mutex<Vec<String>>) 
         if let Some(t) = header("x-test") {
             line.push_str(&format!(" x-test={t}"));
         }
+        if header("if-none-match").is_some() {
+            line.push_str(" if-none-match");
+        }
         if let Some(t) = header("authorization") {
             line.push_str(&format!(" auth={t}"));
         }
@@ -2630,6 +2633,85 @@ audio.play().then(() => document.title = 'Sound playing', e => document.title = 
                 ),
             ),
         ),
+        // Its data is kept by the browser and asked about again on each visit (`/net/kept`): the second visit's
+        // request is answered "not modified".
+        "/ready/kept-data" => (
+            200,
+            page(
+                "Kept",
+                "<main><h1>Report</h1><div id=out></div></main>\
+                 <script>fetch('/net/kept').then((r) => r.json()).then((d) => { \
+                 document.getElementById('out').textContent = 'Data ' + d.state; });</script>",
+            ),
+        ),
+        // One address asked for twice a moment apart (`/net/pair/<how>/<run>`), one answer quick and one late; each
+        // answer adds its part to the page. `how=get`: the quick one first; `how=post`: the same, sent with POST;
+        // `how=swapped`: the late one first, the quick one right behind it; `how=kept`: both answered "not
+        // modified" (`seed=1`, a visit before, asks once so the browser keeps the answer); `how=moved`: the page
+        // asks once and moves on to a page (`how=next`) that asks the same address, answered late.
+        "/ready/pair-data" => {
+            let how = param("how").unwrap_or_else(|| "get".into());
+            let run = param("run").unwrap_or_default();
+            let address = format!("/net/pair/{}/{run}", if how == "next" { "moved" } else { how.as_str() });
+            let method = if how == "post" { "POST" } else { "GET" };
+            let first = if how == "next" { 2 } else { 1 };
+            let then = match (how.as_str(), param("seed").is_some()) {
+                (_, true) | ("next", _) => String::new(),
+                ("moved", _) => format!(
+                    "setTimeout(() => {{ location.href = '/ready/pair-data?how=next&run={run}'; }}, 150);"
+                ),
+                ("swapped", _) => "setTimeout(() => ask(2), 30);".to_string(),
+                _ => "setTimeout(() => ask(2), 120);".to_string(),
+            };
+            (
+                200,
+                page(
+                    "Pair",
+                    &format!(
+                        "<main><h1>Report</h1><div id=out></div></main>\
+                         <script>const ask = (n) => fetch('{address}', {{ method: '{method}' }})\
+                         .then((r) => r.json()).then(() => {{ \
+                         document.getElementById('out').append('Part ' + n + ' arrived. '); }}); \
+                         ask({first}); {then}</script>"
+                    ),
+                ),
+            )
+        }
+        // Busy markers nobody can see, left in a page that is all there: `kind=bar`, a bar for the site's data
+        // requests, full and faded out; `kind=parent`, a spinner inside a see-through wrapper; `kind=spinning`, the
+        // same with the spinner turning for good; `kind=announcer`, a select box's empty live region for screen
+        // readers, clipped to a dot. `kind=fading`: a placeholder that is fading in (still see-through for a
+        // second) while the content is on its way.
+        "/ready/unseen-marker" => {
+            let body = match param("kind").as_deref() {
+                Some("announcer") => "<span aria-live=polite aria-atomic=false role=log style=\"position:absolute;\
+                     width:1px;height:1px;overflow:hidden;clip:rect(1px,1px,1px,1px);border:0;padding:0;\
+                     white-space:nowrap\"></span><h1>Entry</h1><p>All of it is here.</p>"
+                    .to_string(),
+                Some("parent") => {
+                    "<div style=\"opacity:0\"><span class=spinner style=\"display:inline-block;width:24px;\
+                     height:24px\"></span></div><h1>Entry</h1><p>All of it is here.</p>"
+                        .to_string()
+                }
+                Some("spinning") => "<style>@keyframes turn { to { transform: rotate(360deg) } } \
+                     .spinner { display: inline-block; width: 24px; height: 24px; \
+                     animation: turn 1s linear infinite }</style>\
+                     <div style=\"opacity:0\"><span class=spinner></span></div>\
+                     <h1>Entry</h1><p>All of it is here.</p>"
+                    .to_string(),
+                Some("fading") => "<style>@keyframes show { from { opacity: 0 } to { opacity: 1 } } \
+                     #sk { height: 80px; background: #ddd; animation: show 300ms 1s both }</style>\
+                     <div id=sk class=skeleton></div>\
+                     <script>setTimeout(() => { sk.remove(); document.body.insertAdjacentHTML('beforeend', \
+                     '<p id=content>Loaded content</p>'); }, 1500)</script>"
+                    .to_string(),
+                _ => "<span role=progressbar aria-label=\"Progress for requests\" aria-valuenow=1 aria-valuemin=0 \
+                     aria-valuemax=1 style=\"display:block;height:3px;background:#07c;transform:scaleX(1);\
+                     opacity:0\"></span><h1>Entry</h1><p>All of it is here.</p>"
+                    .to_string(),
+            };
+            (200, page("Unseen marker", &body))
+        }
         // Content that comes late with no busy marker: only a site ready hook knows to wait.
         "/ready/late" => (
             200,
@@ -3729,6 +3811,7 @@ fn with_headers(status: u16, content_type: &str, body: &[u8], headers: &[(&str, 
         .map(|(k, v)| format!("{k}: {v}\r\n"))
         .collect();
     let reason = match status {
+        200 => "OK",
         429 => "Too Many Requests",
         503 => "Service Unavailable",
         _ => "Error",
@@ -3767,6 +3850,59 @@ fn net_route(
 ) -> Option<Vec<u8>> {
     match path {
         "/net" => Some(plain(200, "text/html; charset=utf-8", NET_PAGE.as_bytes())),
+        // `/net/pair/<how>/<run>`: one address asked for twice by a page (`/ready/pair-data`). The second request
+        // is answered a second and a half late; `swapped`: the first one is. `kept`: the answer is kept by the
+        // browser and asked about again on each use, and it is the second such question that is answered late.
+        p if p.starts_with("/net/pair/") => {
+            let how = p["/net/pair/".len()..].split('/').next().unwrap_or("");
+            let asks_again = headers.iter().any(|(k, _)| k == "if-none-match");
+            // This request is in the log already.
+            let nth = net
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|l| l.split_whitespace().nth(1) == Some(p))
+                .filter(|l| how != "kept" || l.contains("if-none-match"))
+                .count();
+            let late = match how {
+                "swapped" => nth == 1,
+                "kept" => asks_again && nth == 2,
+                _ => nth == 2,
+            };
+            if late {
+                std::thread::sleep(std::time::Duration::from_millis(1500));
+            }
+            Some(if how == "kept" && asks_again {
+                b"HTTP/1.1 304 Not Modified\r\nETag: \"v1\"\r\nCache-Control: no-cache\r\nContent-Length: 0\r\n\
+                  Connection: close\r\n\r\n"
+                    .to_vec()
+            } else if how == "kept" {
+                with_headers(
+                    200,
+                    "application/json",
+                    b"{\"state\": \"arrived\"}",
+                    &[("ETag", "\"v1\""), ("Cache-Control", "no-cache")],
+                )
+            } else {
+                plain(200, "application/json", b"{\"state\": \"arrived\"}")
+            })
+        }
+        // Data the browser keeps and asks about again on each use (`no-cache` with an entity tag): from the second
+        // request on the answer is "not modified", and the kept copy is what the page gets.
+        "/net/kept" => Some(
+            if headers.iter().any(|(k, _)| k == "if-none-match") {
+                b"HTTP/1.1 304 Not Modified\r\nETag: \"v1\"\r\nCache-Control: no-cache\r\nContent-Length: 0\r\n\
+                  Connection: close\r\n\r\n"
+                    .to_vec()
+            } else {
+                with_headers(
+                    200,
+                    "application/json",
+                    b"{\"state\": \"arrived\"}",
+                    &[("ETag", "\"v1\""), ("Cache-Control", "no-cache")],
+                )
+            },
+        ),
         // A side effect the server counts (`POST /net/order` in `net_requests`); the page never says it's done.
         "/net/shop" => Some(plain(
             200,
