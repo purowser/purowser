@@ -1,6 +1,7 @@
 # D-46: Frames of another site
 
-- Status: Decided (first part built: the view, and typing and pressing by ref)
+- Status: Decided (built: the view; by ref, pressing, typing, hovering, checking, picking from a list, filling,
+  scrolling and dragging)
 
 ## Context
 A sign-in or a payment form is often another site's document in a frame of the page. The engine keeps the two
@@ -55,8 +56,15 @@ view, and an agent could press it by a point and nothing else.
   frame's own document (D-44); in a frame larger than the viewport, the page turns by its own wheel (over a place
   where the page itself takes it, a few strokes at most, waited for) until the element's point shows, and the frame
   is asked again where the element is; from script where the wheel isn't the way (a frame as wide as the page).
-- Not yet: selectors and names that reach into such frames (`wait.*`, `fill_form`, a selector target); `act.select`,
-  `check`, `hover`, `scroll`, `fill` there; frames inside frames of another site; a saved sign-in for the frame's
-  own site; reading a frame's text (`tree.read`).
+- A hover, a check box, a list's pick, a fill, a scroll and a drag in such a frame go the way a press does: the
+  element is located in the frame's document, the pointer goes to where the page shows it and the frame must see it
+  arrive, and the points the frame's document gives (a wheel's place, a drag's two ends) are put in the page by the
+  frame's place. A drag's two ends are in one document: from a frame to the page, or to another frame, is refused.
+- A send held in such a frame (D-48) goes to the frame's site: that site's policy counts for the user's question
+  (D-49, D-50) as the page's does, and the question names it.
+- Not yet: selectors and names that reach into such frames (`wait.*`, `fill_form`, a selector target); `act.focus`
+  there; frames inside frames of another site; a saved sign-in for the frame's own site; reading a frame's text
+  (`tree.read`).
 - IT-394 holds all of the above on a form served by the same server under its other name; IT-395 a frame inside a
-  closed shadow root with a border and padding, and a see-through check box.
+  closed shadow root with a border and padding, and a see-through check box; IT-436 every kind of action there, and
+  the frame's site asking before a send.

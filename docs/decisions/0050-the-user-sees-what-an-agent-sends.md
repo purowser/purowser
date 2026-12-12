@@ -26,7 +26,8 @@ says whether it asks.**
 - **The setting `sends`**, with D-42's answers: `ask` (the default), `allow` (D-48's hold only, as before), `refuse`.
 - **One question per send.** A site whose agent policy asks first (D-49) asks here, at the send, whatever the setting,
   and not again for the click that sends. "Always for this site" in the bar lets that site's sends go, kept with the
-  site's policy where the user sees and changes it.
+  site's policy where the user sees and changes it. A send in a frame of another site (D-46) goes to the frame's
+  site: its policy asks too, and the question names it.
 - **The assistant** asks in its own panel, as before; it is not asked twice.
 - **With no one to ask** (headless, or no dialogs), `ask` refuses: an unattended agent never sends by default. The
   user lets unattended sessions send in one of three places, which agents can't reach: `purowserd --approval

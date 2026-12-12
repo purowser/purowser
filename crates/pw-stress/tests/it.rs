@@ -13365,18 +13365,11 @@ fn it394_a_frame_of_another_site() {
         a.last_error
     );
     // What isn't asked of frames yet is refused, not asked of the page.
-    assert_eq!(
-        a.call(
-            "act.hover",
-            json!({"page": p, "target": {"ref": pay["ref"]}})
-        ),
-        Err("unsupported".into())
-    );
     let email = inside(&view, "textbox", "Email").unwrap();
     assert_eq!(
         a.call(
-            "act.fill",
-            json!({"page": p, "target": {"ref": email["ref"]}, "value": "x"})
+            "act.focus",
+            json!({"page": p, "target": {"ref": email["ref"]}})
         ),
         Err("unsupported".into())
     );
@@ -27871,6 +27864,197 @@ fn it413_an_emptied_stage_goes_at_once() {
         now,
         with_two - 1,
         "the closed page's stage is still on screen"
+    );
+    app.quit();
+}
+
+/// IT-436: every kind of action in a frame of another site, by ref: a hover, a check box, a list's option, a field
+/// filled, a list in the frame turned by the wheel, and a drag from one of its elements to another. The frame's
+/// document hears each from the browser (`isTrusted`) where a person's hand would make it. A drag between the frame
+/// and the page is refused. A held send in such a frame asks when the frame's site asks first, even where the user
+/// lets sends go (D-49, D-50), and the question names the frame's site.
+#[test]
+#[ignore]
+fn it436_every_action_in_a_frame_of_another_site() {
+    use serde_json::json;
+    let fx = Fixtures::start();
+    let mut app = App::launch(&["--control", &fx.url("/page?title=Human")]);
+    app.wait(None, "finished", 0);
+    let mut a = Agent::connect(app.profile());
+    a.ok("hello", json!({"protocol": "0.1"}));
+    let p = a.ok("page.open", json!({"url": fx.url("/frames/kit")}))["page"].clone();
+    let inside = |v: &Value, role: &str, name: &str| -> Option<Value> {
+        v["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|n| {
+                n["role"] == role
+                    && n["name"].as_str().is_some_and(|s| s.starts_with(name))
+                    && !n["frame"].is_null()
+            })
+            .cloned()
+    };
+    let look = |a: &mut Agent, role: &str, name: &str| -> Value {
+        let deadline = Instant::now() + Duration::from_secs(8);
+        loop {
+            let view = a.ok("tree.view", json!({"page": p}));
+            if let Some(n) = inside(&view, role, name) {
+                return n;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "no {role} “{name}” in the frame: {view}"
+            );
+            std::thread::sleep(Duration::from_millis(150));
+        }
+    };
+    let log = |a: &mut Agent, want: &str| -> String {
+        let deadline = Instant::now() + Duration::from_secs(4);
+        loop {
+            let name = look(a, "alert", "log:")["name"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string();
+            if name.contains(want) || Instant::now() > deadline {
+                return name;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    };
+    let r = |n: &Value| json!({"ref": n["ref"]});
+
+    let hover = look(&mut a, "button", "Hover me");
+    let done = a.ok("act.hover", json!({"page": p, "target": r(&hover)}));
+    assert_eq!(done["trusted"], true, "{done}");
+    assert!(log(&mut a, "hover=T").contains("hover=T"));
+
+    // Dragged before the list's pick: after a pick from a list's menu, WebKit gives the next press no `pointerdown`
+    // (a person's in Safari likewise), and the fixture's drag listens for one.
+    let from = look(&mut a, "button", "Drag me");
+    let to = look(&mut a, "button", "Drop here");
+    let done = a.ok(
+        "act.drag",
+        json!({"page": p, "target": r(&from), "to": r(&to)}),
+    );
+    let said = log(&mut a, "drop=");
+    assert!(said.contains("drop=in/TT"), "{said} {done}");
+
+    let agree = look(&mut a, "checkbox", "Agree");
+    let done = a.ok(
+        "act.check",
+        json!({"page": p, "target": r(&agree), "checked": true}),
+    );
+    assert_eq!(done["trusted"], true, "{done}");
+    assert!(log(&mut a, "check=true/T").contains("check=true/T"));
+
+    let colour = look(&mut a, "combobox", "Colour");
+    let done = a.ok(
+        "act.select",
+        json!({"page": p, "target": r(&colour), "label": "Green"}),
+    );
+    assert!(
+        log(&mut a, "select=Green").contains("select=Green"),
+        "{done}"
+    );
+
+    let notes = look(&mut a, "textbox", "Notes");
+    a.ok(
+        "act.fill",
+        json!({"page": p, "target": r(&notes), "value": "filled in"}),
+    );
+    assert!(log(&mut a, "notes=filled in").contains("notes=filled in"));
+
+    // The list itself is no element to act on: the wheel turns over one of its items, and the list scrolls.
+    let item = look(&mut a, "link", "Item 1");
+    a.ok(
+        "act.scroll",
+        json!({"page": p, "target": r(&item), "dy": 200}),
+    );
+    let said = log(&mut a, "scrolled=yes");
+    assert!(
+        said.contains("wheel=T") && said.contains("scrolled=yes"),
+        "{said}"
+    );
+
+    // From the frame to the page: two documents, refused.
+    let view = a.ok("tree.view", json!({"page": p}));
+    let outer = node(&view, "textbox", "Outer field")["ref"].clone();
+    assert_eq!(
+        a.call(
+            "act.drag",
+            json!({"page": p, "target": r(&from), "to": {"ref": outer}})
+        ),
+        Err("unsupported".into())
+    );
+    app.quit();
+
+    // The frame's site asks first; the user lets sends go. The held send in the frame still asks, naming the frame's
+    // site, and a no keeps it.
+    let profile = tempfile::tempdir().unwrap();
+    std::fs::write(
+        profile.path().join("agent-site-policies.json"),
+        json!({ "version": 1, "sites": { "localhost": { "policy": "ask" } } }).to_string(),
+    )
+    .unwrap();
+    let mut app = App::launch_env_in(
+        profile,
+        &[
+            "--control",
+            "--approval",
+            "sends=allow",
+            &fx.url("/page?title=Human"),
+        ],
+        &[],
+    );
+    app.wait(None, "finished", 0);
+    let mut a = Agent::connect(app.profile());
+    a.ok("hello", json!({"protocol": "0.1", "token": "keeper"}));
+    let p = a.ok("page.open", json!({"url": fx.url("/frames/outer")}))["page"].clone();
+    let deadline = Instant::now() + Duration::from_secs(8);
+    let pay = loop {
+        let view = a.ok("tree.view", json!({"page": p}));
+        if let Some(n) = inside(&view, "button", "Pay now") {
+            break n;
+        }
+        assert!(Instant::now() < deadline, "{view}");
+        std::thread::sleep(Duration::from_millis(150));
+    };
+    let profile = app.profile().to_path_buf();
+    let (page, target) = (p.clone(), r(&pay));
+    let asked = std::thread::spawn(move || {
+        let mut x = Agent::connect(&profile);
+        x.ok("hello", json!({"protocol": "0.1", "token": "keeper"}));
+        let r = x.call(
+            "act.click",
+            json!({"page": page, "target": target, "timeout_ms": 15000}),
+        );
+        (
+            r.map(|_| ()),
+            x.last_error["message"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string(),
+        )
+    });
+    let shown = app.until("the send's question", |s| {
+        s["windows"][0]["agent_bar"]
+            .as_str()
+            .is_some_and(|b| b.contains("wants to press"))
+    })["windows"][0]["agent_bar"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(shown.contains("“Pay now” on localhost"), "{shown}");
+    app.call(Command::Click {
+        control: "agent_bar_secondary".into(),
+    });
+    let (r, said) = asked.join().unwrap();
+    assert_eq!(r, Err("forbidden".into()), "{said}");
+    let view = a.ok("tree.view", json!({"page": p}));
+    assert!(
+        inside(&view, "alert", "paid").is_none(),
+        "nothing was paid: {view}"
     );
     app.quit();
 }

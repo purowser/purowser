@@ -5302,6 +5302,23 @@ const FRAME_OPS: &[&str] = &[
     "frameSelf",
     "pointerSeen",
     "view",
+    "pointerOver",
+    "hover",
+    "checkedOf",
+    "fill",
+    "selectShown",
+    "select",
+    "selectPlan",
+    "selectedIs",
+    "listPick",
+    "focus",
+    "scroll",
+    "wheelPlan",
+    "wheelLeft",
+    "wheelFinish",
+    "dragPlan",
+    "drag",
+    "dragTold",
 ];
 
 /// The refs handed out by frames of another site: (first, one past the last, WebKit's frame id), in rising order,
@@ -5353,7 +5370,8 @@ fn frame_named_in(page: &PageId, arg: &Value) -> Option<Result<u64, ()>> {
 fn not_in_frames_yet() -> RpcError {
     RpcError::new(
         ErrorKind::Unsupported,
-        "this element is in a frame of another site: pressing and typing work there by ref; this doesn't yet",
+        "this element is in a frame of another site: pressing, typing, hovering, checking, picking from a list, \
+         filling, scrolling and dragging work there by ref; this doesn't yet",
     )
     .with("reason", "frame_of_another_site")
 }
@@ -5612,6 +5630,12 @@ const FRAME_METHODS: &[&str] = &[
     "act.press",
     "act.fill_secret",
     "act.fill_credential",
+    "act.hover",
+    "act.check",
+    "act.fill",
+    "act.select",
+    "act.scroll",
+    "act.drag",
 ];
 
 /// The frame of another site a ref belongs to (`None`: the page's own document, or a frame it can walk into).
@@ -6893,6 +6917,22 @@ fn located_in_frame_once(
     Ok(at)
 }
 
+/// Where the page shows the frame of another site the running action acts in, for points its document gives
+/// (`(0, 0)`: the page's own document). The target is located first, as for a press: the frame and the target come
+/// into view, and the pointer goes there and must be seen arriving by the frame's document (never acted on unseen).
+fn frame_origin_for(agent: &AgentId, page: &PageId, target: Option<&Target>) -> Rpc<(f64, f64)> {
+    let (Some(target), Some(_)) = (target, ACT_FRAME.with(|f| f.get())) else {
+        return Ok((0.0, 0.0));
+    };
+    for _ in 0..3 {
+        let at = located(agent, page, "locate", target)?;
+        if mouse_at(agent, page, at.x, at.y, Some(at.node), &[], false)? {
+            return Ok(FRAME_ORIGIN.with(|o| o.get()));
+        }
+    }
+    Err(frame_not_found())
+}
+
 fn frame_not_found() -> RpcError {
     RpcError::new(
         ErrorKind::NotActionable,
@@ -7635,8 +7675,11 @@ fn action(
     notes: Option<(NoteAction, Option<&Target>)>,
     act: impl FnOnce() -> Rpc<Option<u32>>,
 ) -> Rpc<m::ActionResult> {
-    // An element in a frame of another site: what is asked about it goes to the frame's document, to the end.
-    let _frame = FrameScope::of(page, notes.and_then(|(_, target)| target));
+    // An element in a frame of another site: what is asked about it goes to the frame's document, to the end. An
+    // action that names no target here keeps the frame its caller acts in (a hover or a scroll in such a frame).
+    let _frame = notes
+        .and_then(|(_, target)| target)
+        .map(|target| FrameScope::of(page, Some(target)));
     // Read (and cleared) first: an early return mustn't leave it to the next action.
     let mark_in_act = MARK_IN_ACT.with(|m| m.replace(false));
     ACT_MARK.with(|m| m.set(None));
@@ -10873,7 +10916,12 @@ fn hold_send(agent: &AgentId, page: &PageId, what: MaySend, confirm: Option<&str
         ..
     } = hold;
     if confirm == Some(key.as_str()) {
-        return send_leave(agent, page, &name, shown);
+        // A send from a frame of another site goes to that site: its policy asks too, and the question names it.
+        let framed = match what {
+            MaySend::Click(t) => frame_site(page, t),
+            MaySend::Enter(t) => t.and_then(|t| frame_site(page, t)),
+        };
+        return send_leave(agent, page, framed, &name, shown);
     }
     let how = match what {
         MaySend::Click(_) => format!("“{name}”"),
@@ -10904,8 +10952,15 @@ fn hold_send(agent: &AgentId, page: &PageId, what: MaySend, confirm: Option<&str
 /// The user's yes before a held send the agent confirmed goes (D-50): their `sends` setting, else a question in the
 /// bar showing what goes and where. A site whose policy asks first (D-49) asks here whatever the setting, and only
 /// here (`site_check` leaves a send's question to this one). The assistant asked in its own panel already. With no
-/// one to answer, it is refused, saying how the user lets unattended sessions send.
-fn send_leave(agent: &AgentId, page: &PageId, button: &str, shown: Vec<String>) -> Rpc<()> {
+/// one to answer, it is refused, saying how the user lets unattended sessions send. `framed`: the site of the frame
+/// of another site the send is made in (D-46); its policy counts as the page's does, and the question names it.
+fn send_leave(
+    agent: &AgentId,
+    page: &PageId,
+    framed: Option<String>,
+    button: &str,
+    shown: Vec<String>,
+) -> Rpc<()> {
     use pw_core::approvals::{Answer, Approval};
     if agent.0 == ASSISTANT_AGENT {
         return Ok(());
@@ -10917,9 +10972,14 @@ fn send_leave(agent: &AgentId, page: &PageId, button: &str, shown: Vec<String>) 
             .flatten()
             .and_then(|p| p.url().ok()))
     })?;
-    let site_asks = url
+    let framed_url = framed
         .as_deref()
-        .is_some_and(|u| crate::site_policy::policy_for(u) == pw_core::site_policies::Policy::Ask);
+        .filter(|s| !s.is_empty())
+        .map(|s| format!("https://{s}/"));
+    let site_asks = url
+        .iter()
+        .chain(framed_url.iter())
+        .any(|u| crate::site_policy::policy_for(u) == pw_core::site_policies::Policy::Ask);
     match crate::approvals::answer(Approval::Sends) {
         Answer::Refuse => return Err(refused(Approval::Sends)),
         Answer::Allow if !site_asks => return Ok(()),
@@ -10933,10 +10993,13 @@ fn send_leave(agent: &AgentId, page: &PageId, button: &str, shown: Vec<String>) 
              `pw approval sends allow`, or Settings → Agent Approvals; tell them",
         ));
     }
-    let site = url
-        .as_deref()
-        .and_then(pw_core::site_notes::site_of)
-        .unwrap_or_default();
+    let site = match framed.filter(|s| !s.is_empty()) {
+        Some(site) => site,
+        None => url
+            .as_deref()
+            .and_then(pw_core::site_notes::site_of)
+            .unwrap_or_default(),
+    };
     ask_user(
         agent,
         crate::pages::RequestKind::Send {
@@ -11204,7 +11267,10 @@ fn act_drag(agent: &AgentId, p: m::ActDragParams) -> Rpc<m::ActionResult> {
                 system: bool,
             }
             let arg = json!({ "target": target_json(&p.target), "to": target_json(&p.to) });
-            let plan: Plan = helper(agent, &p.page, "dragPlan", arg.clone())?;
+            let (ox, oy) = frame_origin_for(agent, &p.page, Some(&p.target))?;
+            let mut plan: Plan = helper(agent, &p.page, "dragPlan", arg.clone())?;
+            (plan.x, plan.y, plan.tx, plan.ty) =
+                (plan.x + ox, plan.y + oy, plan.tx + ox, plan.ty + oy);
             if plan.system
                 && html5_drag(agent, &p.page, (plan.x, plan.y), (plan.tx, plan.ty))?.is_some()
             {
@@ -11350,7 +11416,9 @@ fn html5_drag(
 fn act_hover(agent: &AgentId, p: m::ActTargetParams) -> Rpc<m::ActionResult> {
     // The page's pointer travels to the target: the page gets the moves, and its `:hover` rules apply. WebKit hands
     // moves only to a page it counts active; one that isn't (the user watches the tab while another app is in
-    // front) gets the events from script instead, and the result says so.
+    // front) gets the events from script instead, and the result says so. In a frame of another site, the frame's
+    // document is asked where the target is and whether the pointer is over it.
+    let _frame = FrameScope::of(&p.page, Some(&p.target));
     action(
         agent,
         &p.page,
@@ -11721,6 +11789,9 @@ fn act_focus(agent: &AgentId, p: m::ActTargetParams) -> Rpc<m::ActionResult> {
 
 fn act_scroll(agent: &AgentId, p: m::ActScrollParams) -> Rpc<m::ActionResult> {
     let before: Option<ScrollMark> = helper(agent, &p.page, "scrollMark", Value::Null).ok();
+    // A target in a frame of another site: the frame's document plans the wheel, over the frame where the page
+    // shows it.
+    let _frame = FrameScope::of(&p.page, p.target.as_ref());
     let mut r = action(
         agent,
         &p.page,
@@ -11731,7 +11802,11 @@ fn act_scroll(agent: &AgentId, p: m::ActScrollParams) -> Rpc<m::ActionResult> {
             let target = p.target.as_ref().map(target_json);
             let arg = json!({ "target": target, "dx": p.dx, "dy": p.dy });
             if p.dx == 0.0 && p.dy == 0.0 {
-                // An element into view.
+                // An element into view. In a frame of another site, the page first, until the frame shows, then
+                // the frame's own document: as for a press there.
+                if let (Some(target), Some(_)) = (p.target.as_ref(), ACT_FRAME.with(|f| f.get())) {
+                    return Ok(Some(located(agent, &p.page, "locate", target)?.node));
+                }
                 return Ok(Some(helper::<Filled>(agent, &p.page, "scroll", arg)?.node));
             }
             // By a distance: the wheel, turned over the target (a list inside the page scrolls) or over the page.
@@ -11751,12 +11826,15 @@ fn act_scroll(agent: &AgentId, p: m::ActScrollParams) -> Rpc<m::ActionResult> {
                 #[serde(default)]
                 wy: f64,
             }
-            let plan: Plan = helper(agent, &p.page, "wheelPlan", arg.clone())?;
+            let (ox, oy) = frame_origin_for(agent, &p.page, p.target.as_ref())?;
+            let mut plan: Plan = helper(agent, &p.page, "wheelPlan", arg.clone())?;
             if !plan.ok {
                 // No place where the page itself takes the wheel: from script, as before.
                 let arg = json!({ "target": Value::Null, "dx": p.dx, "dy": p.dy });
                 return Ok(Some(helper::<Filled>(agent, &p.page, "scroll", arg)?.node));
             }
+            plan.x += ox;
+            plan.y += oy;
             // At the end already, the fingers still flick (the page's wheel listeners hear it; nothing moves).
             let turn = |room: f64, asked: f64| {
                 if room.abs() < 2.0 {

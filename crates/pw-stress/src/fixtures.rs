@@ -1379,6 +1379,54 @@ fn serve(stream: TcpStream, log: &Mutex<Vec<String>>, net: &Mutex<Vec<String>>) 
                    <script>setTimeout(() => { document.getElementById('idle').textContent = 'idle:' + navigator.userActivation.hasBeenActive + '/' + navigator.userActivation.isActive; }, 600);</script>"#,
             ),
         ),
+        // IT-436: every kind of action in a frame of another site (this server under its other name); the frame's
+        // document writes what it heard, and whether the browser made it (`isTrusted`), into its report.
+        "/frames/kit" => (
+            200,
+            page(
+                "Kit",
+                r#"<p>Some text above.</p><p><input id=outer aria-label="Outer field"></p>
+                   <iframe id=f title="Controls" style="width:460px;height:430px;border:2px solid #888;margin:20px 0 0 60px"></iframe>
+                   <script>document.getElementById('f').src = 'http://localhost:' + location.port + '/frames/kit-inner';</script>"#,
+            ),
+        ),
+        "/frames/kit-inner" => (
+            200,
+            page(
+                "Kit inner",
+                r#"<p id=log role=alert style="margin:4px">log:</p>
+                   <button id=hv type=button style="margin:4px">Hover me</button>
+                   <label style="display:block;margin:4px">Agree <input id=ag type=checkbox></label>
+                   <label style="display:block;margin:4px">Colour <select id=co><option>Red</option><option>Green</option><option>Blue</option></select></label>
+                   <label style="display:block;margin:4px">Notes <input id=nt></label>
+                   <button id=src type=button style="margin:4px;touch-action:none">Drag me</button>
+                   <div id=dst role=button aria-label="Drop here" style="width:160px;height:50px;margin:4px;background:#def"></div>
+                   <ul id=ls aria-label="Items" style="height:80px;width:200px;overflow:auto;margin:4px;padding:0 0 0 18px">
+                   </ul>
+                   <script>
+                   const ls = document.getElementById('ls');
+                   for (let i = 1; i <= 12; i++) { const li = document.createElement('li'); const a = document.createElement('a'); a.href = '#i' + i; a.textContent = 'Item ' + i; li.append(a); ls.append(li); }
+                   const got = {};
+                   const say = () => { document.getElementById('log').textContent = 'log:' + Object.keys(got).sort().map(k => k + '=' + got[k]).join(' '); };
+                   const t = e => e.isTrusted ? 'T' : 'F';
+                   document.getElementById('hv').addEventListener('mouseover', e => { got.hover = t(e); say(); });
+                   document.getElementById('ag').addEventListener('click', e => { got.check = document.getElementById('ag').checked + '/' + t(e); say(); });
+                   document.getElementById('co').addEventListener('change', e => { got.select = document.getElementById('co').value; say(); });
+                   document.getElementById('nt').addEventListener('input', e => { got.notes = document.getElementById('nt').value; say(); });
+                   ls.addEventListener('wheel', e => { got.wheel = t(e); say(); }, { passive: true });
+                   ls.addEventListener('scroll', () => { got.scrolled = ls.scrollTop > 0 ? 'yes' : 'no'; say(); });
+                   let dragging = null;
+                   document.getElementById('src').addEventListener('pointerdown', e => { dragging = t(e); got.downs = (got.downs || 0) + 1; say(); });
+                   addEventListener('pointerup', e => {
+                     if (dragging === null) return;
+                     const over = document.elementFromPoint(e.clientX, e.clientY);
+                     got.drop = (over && over.id === 'dst' ? 'in' : 'out') + '/' + dragging + t(e);
+                     got.drops = (got.drops || 0) + 1;
+                     dragging = null; say();
+                   });
+                   </script>"#,
+            ),
+        ),
         // The same form in a frame the page's document can't see: inside a closed shadow root, with a border and
         // padding the holder's box doesn't tell.
         "/frames/hidden" => (
