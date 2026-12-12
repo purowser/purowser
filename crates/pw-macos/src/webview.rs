@@ -128,6 +128,25 @@ define_class!(
             }
         }
 
+        /// A pinch event the page didn't use comes back here (WebKit's own pinch is off): the browser may scale
+        /// the page itself (`pinch`). Anything else goes to WebKit's own handling.
+        #[unsafe(method(_gestureEventWasNotHandledByWebCore:))]
+        fn gesture_not_handled(&self, event: &NSEvent) {
+            if crate::pinch::unhandled(self, event) {
+                return;
+            }
+            // WebKit's own (checked: an override of a method the class lost would call nothing).
+            let theirs: bool = unsafe {
+                msg_send![
+                    <WKWebView as objc2::ClassType>::class(),
+                    instancesRespondToSelector: sel!(_gestureEventWasNotHandledByWebCore:)
+                ]
+            };
+            if theirs {
+                let _: () = unsafe { msg_send![super(self), _gestureEventWasNotHandledByWebCore: event] };
+            }
+        }
+
         /// The page has handled a drop: an agent's drag is over for it then.
         #[unsafe(method(_web_didPerformDragOperation:))]
         fn did_perform_drag(&self, handled: bool) {

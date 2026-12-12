@@ -225,6 +225,10 @@ pub enum Command {
     ///. Answers what each event read back as, at once; the steps arrive after.
     Pinch {
         steps: Vec<f64>,
+        /// Where the fingers are, as shares of the page view's width and height from its top left (its middle
+        /// when not given).
+        #[serde(default)]
+        at: Option<(f64, f64)>,
     },
     /// The app's windows on screen (level and size), menus and panels included. Transparent ones don't count,
     /// except in a run nobody watches, where every window is transparent.

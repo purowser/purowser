@@ -54,3 +54,4 @@ One record per decision. Change a decision in its record and in this table; a ne
 | [D-48](0048-a-send-is-shown-before-it-goes.md) | A send is shown before it goes | Decided |
 | [D-49](0049-what-agents-may-do-on-a-site.md) | What agents may do on a site is the user's | Decided |
 | [D-50](0050-the-user-sees-what-an-agent-sends.md) | The user sees what an agent sends | Decided |
+| [D-51](0051-a-pinch-the-browser-scales.md) | A pinch the browser scales | Decided |

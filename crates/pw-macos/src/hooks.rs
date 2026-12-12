@@ -1463,7 +1463,7 @@ fn handle(command: Command) -> Reply {
                 .pretend_full_screen(on)?;
             Ok(Value::Null)
         }),
-        Command::Pinch { steps } => on_main(move |mtm| {
+        Command::Pinch { steps, at } => on_main(move |mtm| {
             let w = target_window(mtm)?;
             let (window, view) = {
                 let w = w.try_borrow().map_err(|_| "window busy".to_string())?;
@@ -1482,8 +1482,8 @@ fn handle(command: Command) -> Reply {
                 } else {
                     2
                 };
-                let event =
-                    magnify_event(&window, &view, delta, phase).ok_or("no magnify event")?;
+                let event = magnify_event(&window, &view, delta, phase, at.unwrap_or((0.5, 0.5)))
+                    .ok_or("no magnify event")?;
                 read.push(serde_json::json!({ "type": event.r#type().0, "magnification": event.magnification(), "phase": event.phase().0 }));
                 let view = view.clone();
                 let send =
@@ -1504,13 +1504,14 @@ fn handle(command: Command) -> Reply {
     }
 }
 
-/// A magnify event over `view`'s middle: what a trackpad pinch sends (a Quartz gesture event: zoom, `delta`, in
-/// gesture phase `phase`), placed on `window` (test hooks only).
+/// A magnify event over `view` (at `at`: shares of its width and height from its top left): what a trackpad pinch
+/// sends (a Quartz gesture event: zoom, `delta`, in gesture phase `phase`), placed on `window` (test hooks only).
 fn magnify_event(
     window: &objc2_app_kit::NSWindow,
     view: &objc2_web_kit::WKWebView,
     delta: f64,
     phase: i64,
+    at: (f64, f64),
 ) -> Option<objc2::rc::Retained<objc2_app_kit::NSEvent>> {
     #[allow(non_snake_case)]
     unsafe extern "C" {
@@ -1519,8 +1520,9 @@ fn magnify_event(
         fn CGEventSetDoubleValueField(event: *mut std::ffi::c_void, field: u32, value: f64);
     }
     let b = view.bounds();
+    // The web view is flipped: `at` from its top left is a point in its own coordinates.
     let mid = view.convertPoint_toView(
-        objc2_foundation::NSPoint::new(b.size.width / 2.0, b.size.height / 2.0),
+        objc2_foundation::NSPoint::new(b.size.width * at.0, b.size.height * at.1),
         None,
     );
     let on_screen = window.convertPointToScreen(mid);

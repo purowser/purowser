@@ -1184,9 +1184,9 @@ impl Page {
             webview.setNavigationDelegate(Some(ProtocolObject::from_ref(&*delegate)));
             webview.setUIDelegate(Some(ProtocolObject::from_ref(&*delegate)));
             webview.setAllowsBackForwardNavigationGestures(true);
-            // No pinch to magnify: WebKit's own left pages drawn broken after hard pinches (small, in pieces, wider
-            // than the window) while reading normal, and nothing set from outside held on a trackpad. Zoom In and
-            // Zoom Out size a page. The user may turn it on for their own pages in Settings (`set_pinch_zoom`).
+            // WebKit's own pinch stays off: a pinch begun while the last one's end was still settling started from
+            // the scale before it, and the page was drawn moved while pinching. When the user turns the pinch on in
+            // Settings, the browser scales their pages itself (`pinch`). Zoom In and Zoom Out size a page.
             webview.setAllowsMagnification(false);
             // No top inset of WebKit's own guessing: a web view takes one from its window's title bar when that bar
             // isn't transparent. Ours is, but WebKit's full-screen window's isn't, so a page going full screen was
@@ -1247,14 +1247,9 @@ impl Page {
     }
 
     /// Whether Safari's Web Inspector may attach (macOS 13.3+, which the baseline covers).
-    /// Whether a trackpad pinch magnifies the page (the user's setting). Turned off, the page goes back to its size.
-    pub fn set_pinch_zoom(&self, on: bool) {
-        unsafe {
-            self.webview.setAllowsMagnification(on);
-            if !on && self.webview.magnification() != 1.0 {
-                self.webview.setMagnification(1.0);
-            }
-        }
+    /// The pinch was turned off in Settings: a page a pinch magnified goes back to its size.
+    pub fn pinch_off(&self) {
+        crate::pinch::reset(&self.webview);
     }
 
     pub fn set_inspectable(&self, on: bool) {
@@ -1613,8 +1608,10 @@ impl Page {
         }
     }
 
+    /// Actual Size: the page's zoom and a pinch's magnification both go.
     pub fn reset_zoom(&self) {
         unsafe { self.webview.setPageZoom(1.0) };
+        crate::pinch::reset(&self.webview);
     }
 
     /// Evaluates JS in the page world; `done` gets the result's description or an error. Without a user gesture
@@ -2009,52 +2006,7 @@ impl Page {
         body: &str,
         done: impl FnOnce(Result<String, String>) + 'static,
     ) {
-        let mtm = self.webview.mtm();
-        let Some(world) = purowser_world(mtm) else {
-            return done(Err("the browser is quitting".into()));
-        };
-        let done = std::cell::Cell::new(Some(done));
-        let block = block2::RcBlock::new(move |res: *mut AnyObject, err: *mut NSError| {
-            let Some(done) = done.take() else { return };
-            if let Some(e) = unsafe { err.as_ref() } {
-                return done(Err(js_error(e)));
-            }
-            let text = unsafe { res.as_ref() }.map(|r| {
-                let d: Retained<NSString> = unsafe { msg_send![r, description] };
-                d.to_string()
-            });
-            done(Ok(text.unwrap_or_default()));
-        });
-        // WebKit's own entry behind the public call, which says whether a gesture is made up (the public one always
-        // does). Without it (another WebKit), the public call.
-        let with_flag = objc2::sel!(_evaluateJavaScript:asAsyncFunction:withSourceURL:withArguments:forceUserGesture:inFrame:inWorld:completionHandler:);
-        let has_flag: bool = unsafe { msg_send![&*self.webview, respondsToSelector: with_flag] };
-        if has_flag {
-            let _: () = unsafe {
-                msg_send![
-                    &*self.webview,
-                    _evaluateJavaScript: &*NSString::from_str(body),
-                    asAsyncFunction: true,
-                    withSourceURL: None::<&NSURL>,
-                    withArguments: None::<&AnyObject>,
-                    forceUserGesture: false,
-                    inFrame: frame,
-                    inWorld: &*world,
-                    completionHandler: &*block,
-                ]
-            };
-            return;
-        }
-        unsafe {
-            self.webview
-                .callAsyncJavaScript_arguments_inFrame_inContentWorld_completionHandler(
-                    &NSString::from_str(body),
-                    None,
-                    frame,
-                    &world,
-                    Some(&block),
-                )
-        };
+        call_isolated_on(&self.webview, frame, body, done);
     }
 
     /// The document's own bytes and MIME type, from WebKit's web archive: works where the site turned scripts off
@@ -2291,6 +2243,7 @@ impl Drop for Page {
                 .remove(&(std::ptr::from_ref(&*self.webview) as usize))
         });
         crate::pointer::forget(&self.webview);
+        crate::pinch::forget(&self.webview);
         // The content controller keeps the message handler (the delegate) alive otherwise.
         *self.scripts.borrow_mut() = Scripts::default();
         self.install_scripts();
@@ -2466,6 +2419,60 @@ fn loop_reported(report: &str) {
         let _ = std::fs::create_dir_all(&dir); // io-ok: on a thread of its own
         let _ = std::fs::write(dir.join(name), bytes); // io-ok: on a thread of its own
     });
+}
+
+/// `Page::call_isolated` on a web view (the browser's own world, no user gesture), for parts that hold the view only.
+pub fn call_isolated_on(
+    webview: &WKWebView,
+    frame: Option<&objc2_web_kit::WKFrameInfo>,
+    body: &str,
+    done: impl FnOnce(Result<String, String>) + 'static,
+) {
+    let mtm = webview.mtm();
+    let Some(world) = purowser_world(mtm) else {
+        return done(Err("the browser is quitting".into()));
+    };
+    let done = std::cell::Cell::new(Some(done));
+    let block = block2::RcBlock::new(move |res: *mut AnyObject, err: *mut NSError| {
+        let Some(done) = done.take() else { return };
+        if let Some(e) = unsafe { err.as_ref() } {
+            return done(Err(js_error(e)));
+        }
+        let text = unsafe { res.as_ref() }.map(|r| {
+            let d: Retained<NSString> = unsafe { msg_send![r, description] };
+            d.to_string()
+        });
+        done(Ok(text.unwrap_or_default()));
+    });
+    // WebKit's own entry behind the public call, which says whether a gesture is made up (the public one always
+    // does). Without it (another WebKit), the public call.
+    let with_flag = objc2::sel!(_evaluateJavaScript:asAsyncFunction:withSourceURL:withArguments:forceUserGesture:inFrame:inWorld:completionHandler:);
+    let has_flag: bool = unsafe { msg_send![webview, respondsToSelector: with_flag] };
+    if has_flag {
+        let _: () = unsafe {
+            msg_send![
+                webview,
+                _evaluateJavaScript: &*NSString::from_str(body),
+                asAsyncFunction: true,
+                withSourceURL: None::<&NSURL>,
+                withArguments: None::<&AnyObject>,
+                forceUserGesture: false,
+                inFrame: frame,
+                inWorld: &*world,
+                completionHandler: &*block,
+            ]
+        };
+        return;
+    }
+    unsafe {
+        webview.callAsyncJavaScript_arguments_inFrame_inContentWorld_completionHandler(
+            &NSString::from_str(body),
+            None,
+            frame,
+            &world,
+            Some(&block),
+        )
+    };
 }
 
 /// Purowser's own content world: its scripts' globals are hidden from the page and from extensions.

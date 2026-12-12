@@ -1891,10 +1891,6 @@ impl BrowserWindow {
         if !self.is_agent_tab(tab) && crate::app::web_inspector_allowed() {
             page.set_inspectable(true);
         }
-        // A pinch magnifies the user's pages when they asked for it in Settings; never an agent's.
-        if !self.is_agent_tab(tab) && crate::app::pinch_zoom() {
-            page.set_pinch_zoom(true);
-        }
         // The user's passwords are saved and filled on their tabs only; an agent's never runs the script.
         // Not in a private window unless the user asked for it in Settings (D-43).
         if !self.is_agent_tab(tab)
@@ -4638,12 +4634,17 @@ impl BrowserWindow {
     }
 
     /// Settings → a trackpad pinch magnifies: the user's pages (never an agent's).
+    /// The pinch turned on or off in Settings. On, a pinch on the user's pages is scaled by the browser (decided
+    /// at each pinch, `pinch`); off, a page a pinch magnified goes back to its size.
     pub fn apply_pinch_zoom(&self, on: bool) {
+        if on {
+            return;
+        }
         for (id, e) in &self.tabs {
             if !self.is_agent_tab(*id)
                 && let Some(p) = &e.page
             {
-                p.set_pinch_zoom(on);
+                p.pinch_off();
             }
         }
     }

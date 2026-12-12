@@ -211,7 +211,8 @@ pt in `secondaryLabelColor`. Then `memorychip` and "<n> MB memory", or `moon.zzz
   of those, a user who picks one has chosen it. While such a color is in force no fixed swatch has the ring: the
   spectrum swatch has it, with the color in its middle. The colors panel closes with the settings window.
 - Under Experiments, "Zoom pages with a trackpad pinch", off by default: on, a pinch magnifies the user's pages
-  (never an agent's); turned off again, a magnified page goes back to its size.
+  (never an agent's), scaled by the browser rather than by the web view's own pinch (D-51); turned off again, or
+  with Actual Size, a magnified page goes back to its size.
 - A forced appearance is the app's (`NSApp.appearance`): chrome, menus, panels and the user's pages follow; agents' web
   views are pinned to the system's appearance.
 - The tint is a plain layer under the chrome at 10 % (the page covers it: only the frame shows it).

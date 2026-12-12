@@ -2232,6 +2232,21 @@ audio.play().then(() => document.title = 'Sound playing', e => document.title = 
                 r#"<div style="height:5000px;background:linear-gradient(#fff,#888)">tall</div>"#,
             ),
         ),
+        // A page that pinches by itself (as a map does): the box covering it takes the page's gesture events and
+        // zooms its own tiles; `window.__ge` counts what it got.
+        "/pinch-box" => (
+            200,
+            page(
+                "Pinch box",
+                r#"<div id=box style="position:fixed;inset:0;overflow:hidden;background:#cfe8cf">
+                   <div id=tiles style="position:absolute;inset:0;background:repeating-conic-gradient(#9c9 0 25%,#cfc 0 50%) 0 0/40px 40px"></div></div>
+                   <script>window.__ge = { start: 0, change: 0, end: 0, box: 1 }; let base = 1;
+                   box.addEventListener('gesturestart', (e) => { e.preventDefault(); __ge.start++; base = __ge.box; });
+                   box.addEventListener('gesturechange', (e) => { e.preventDefault(); __ge.change++;
+                     __ge.box = Math.min(4, Math.max(0.5, base * e.scale)); tiles.style.transform = `scale(${__ge.box})`; });
+                   box.addEventListener('gestureend', (e) => { e.preventDefault(); __ge.end++; });</script>"#,
+            ),
+        ),
         // Frames: a same-origin iframe (srcdoc) with controls, and a cross-origin one (localhost vs 127.0.0.1).
         "/frames" => {
             let port = param("port").unwrap_or_default();

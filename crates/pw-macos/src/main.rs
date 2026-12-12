@@ -81,6 +81,7 @@ mod passwords_window;
 mod permissions;
 #[cfg(target_os = "macos")]
 mod persist;
+mod pinch;
 mod pointer;
 #[cfg(target_os = "macos")]
 mod popup;

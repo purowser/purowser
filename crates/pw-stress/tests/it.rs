@@ -4858,7 +4858,7 @@ fn it363_pinch_does_not_magnify() {
     // Sends a pinch and samples the magnification while it runs and after: every reading seen.
     let pinch = |app: &mut App, steps: Vec<f64>| -> (f64, f64) {
         let n = steps.len();
-        let read = app.call(Command::Pinch { steps });
+        let read = app.call(Command::Pinch { steps, at: None });
         assert!(
             read.as_array().unwrap().iter().all(|e| e["type"] == 30),
             "magnify events: {read}"
@@ -4939,6 +4939,190 @@ fn it363_pinch_does_not_magnify() {
     let profile = app.quit_keep_profile();
     let text = std::fs::read_to_string(profile.path().join("settings.json")).unwrap();
     assert!(text.contains("\"pinch_zoom\": true"), "{text}");
+}
+
+/// IT-446: with the pinch turned on (Settings), the browser scales the user's page itself. A pinch in magnifies
+/// around the point under the fingers (a scrolled page too); a pinch out stops at the page's normal size, never under
+/// it; a pinch begun right after another goes on from where that one left the page; ⌘0 takes the page back to its
+/// size; a page that pinches by itself keeps its pinch; an agent's page shown in the window never scales.
+#[test]
+#[ignore]
+fn it446_a_pinch_on_the_users_page_is_scaled_by_the_browser() {
+    use serde_json::json;
+    let fx = Fixtures::start();
+    let mut app = App::launch(&["--control", &fx.url("/tall")]);
+    let human = tab_id(&app.active_tab());
+    let mut seq = app.wait(Some(human), "finished", 0);
+    let settings = |app: &mut App, action: &str| {
+        app.call(Command::SettingsWindow {
+            action: action.into(),
+        })
+    };
+    settings(&mut app, "open");
+    settings(&mut app, "pick:pinch_zoom:on");
+    settings(&mut app, "close");
+    let magnification = |app: &mut App| {
+        app.state()["windows"][0]["page_view"]["magnification"]
+            .as_f64()
+            .unwrap()
+    };
+    // Where the fingers are: off the middle, so a point taken upside down shows.
+    let at = (0.3, 0.25);
+    // The page point under `at` (shares of the view from its top left): (x, y) in CSS px.
+    let under = |app: &mut App| -> (f64, f64) {
+        let v = app.call(Command::Eval {
+            tab: None,
+            js: format!(
+                "(() => {{ const v = visualViewport; \
+                 return JSON.stringify([v.pageLeft + v.width * {}, v.pageTop + v.height * {}]); }})()",
+                at.0, at.1
+            ),
+        });
+        let p: Vec<f64> = serde_json::from_str(v.as_str().unwrap()).unwrap();
+        (p[0], p[1])
+    };
+    // Sends a pinch, then reads the magnification until it has held still for 300 ms: the lowest seen and the last.
+    let pinch = |app: &mut App, steps: Vec<f64>| -> (f64, f64) {
+        let n = steps.len();
+        app.call(Command::Pinch {
+            steps,
+            at: Some(at),
+        });
+        let mut lowest = f64::MAX;
+        let (mut last, mut since) = (magnification(app), Instant::now());
+        let start = Instant::now();
+        loop {
+            let m = magnification(app);
+            lowest = lowest.min(m);
+            if (m - last).abs() > 1e-6 {
+                (last, since) = (m, Instant::now());
+            }
+            if start.elapsed() > Duration::from_millis(30 * n as u64 + 300)
+                && since.elapsed() > Duration::from_millis(300)
+            {
+                break;
+            }
+            assert!(start.elapsed() < Duration::from_secs(10), "never settled");
+            std::thread::sleep(Duration::from_millis(15));
+        }
+        (lowest, last)
+    };
+    let close = |a: (f64, f64), b: (f64, f64), what: &str| {
+        assert!(
+            (a.0 - b.0).abs() <= 8.0 && (a.1 - b.1).abs() <= 8.0,
+            "{what}: the point under the fingers moved from {a:?} to {b:?}"
+        );
+    };
+
+    // In: magnified around the point under the fingers (the begin's own step and the end's are not steps).
+    let before = under(&mut app);
+    let (_, m) = pinch(&mut app, vec![0.0, 0.12, 0.12, 0.12, 0.12, 0.0]);
+    assert!((1.5..1.65).contains(&m), "pinched in: {m}");
+    close(before, under(&mut app), "pinched in");
+    // Out hard: down to the normal size and no further, at no moment under it.
+    let (lowest, m) = pinch(&mut app, vec![0.0, -0.3, -0.3, -0.3, 0.0]);
+    assert!(
+        lowest >= 0.999 && (m - 1.0).abs() < 1e-3,
+        "out hard: lowest {lowest}, last {m}"
+    );
+    // Out at the normal size: nothing.
+    let (lowest, m) = pinch(&mut app, vec![0.0, -0.15, -0.15, 0.0]);
+    assert!(
+        lowest >= 0.999 && (m - 1.0).abs() < 1e-3,
+        "out at normal: lowest {lowest}, last {m}"
+    );
+
+    // In to the most, then out 150 ms after it ended (a hand going back and forth): the second goes on from 3.
+    app.call(Command::Pinch {
+        steps: vec![0.0, 0.3, 0.3, 0.3, 0.3, 0.3, 0.0],
+        at: Some(at),
+    });
+    std::thread::sleep(Duration::from_millis(30 * 7 + 150));
+    let (_, m) = pinch(&mut app, vec![0.0, -0.09, -0.09, -0.08, -0.06, -0.04, 0.0]);
+    assert!(
+        (1.4..1.85).contains(&m),
+        "the pinch right after: {m} (from 3 its steps give 1.62)"
+    );
+
+    // ⌘0 (Actual Size): the page's size again.
+    app.call(Command::Key {
+        key: "0".into(),
+        modifiers: "cmd".into(),
+        key_code: None,
+    });
+    app.until("back to its size", |s| {
+        s["windows"][0]["page_view"]["magnification"] == 1.0
+    });
+
+    // A scrolled page keeps the point under the fingers too.
+    app.call(Command::Eval {
+        tab: None,
+        js: "scrollTo(0, 1200); scrollY".into(),
+    });
+    std::thread::sleep(Duration::from_millis(300));
+    let before = under(&mut app);
+    let (_, m) = pinch(&mut app, vec![0.0, 0.15, 0.15, 0.15, 0.0]);
+    assert!(m > 1.3, "scrolled, pinched in: {m}");
+    close(before, under(&mut app), "scrolled");
+
+    // A page that pinches by itself keeps its pinch: the page isn't scaled, its box is.
+    app.call(Command::Navigate {
+        text: fx.url("/pinch-box"),
+    });
+    seq = app.wait(Some(human), "finished", seq);
+    app.until("the new page at its size", |s| {
+        s["windows"][0]["page_view"]["magnification"] == 1.0
+    });
+    let (_, m) = pinch(&mut app, vec![0.0, 0.12, 0.12, 0.12, 0.12, 0.0]);
+    assert!(
+        (m - 1.0).abs() < 1e-3,
+        "the page that pinches by itself was scaled: {m}"
+    );
+    let got = app.call(Command::Eval {
+        tab: None,
+        js: "JSON.stringify(window.__ge)".into(),
+    });
+    let got: serde_json::Value = serde_json::from_str(got.as_str().unwrap()).unwrap();
+    assert!(
+        got["start"].as_u64().unwrap() >= 1 && got["box"].as_f64().unwrap() > 1.2,
+        "the page's own pinch: {got}"
+    );
+
+    // An agent's page shown in the window never scales.
+    let mut agent = Agent::connect(app.profile());
+    agent.ok(
+        "hello",
+        json!({"protocol": pw_protocol::PROTOCOL_VERSION, "token": "it446"}),
+    );
+    let p = agent.ok("page.open", json!({"url": fx.url("/tall")}))["page"].clone();
+    let tab: u64 = p
+        .as_str()
+        .unwrap()
+        .rsplit('.')
+        .next()
+        .unwrap()
+        .parse()
+        .unwrap();
+    app.call(Command::SelectTab { tab });
+    std::thread::sleep(Duration::from_millis(500));
+    let (_, m) = pinch(&mut app, vec![0.0, 0.12, 0.12, 0.12, 0.12, 0.0]);
+    assert!((m - 1.0).abs() < 1e-3, "an agent's page was scaled: {m}");
+
+    // Turned off: the user's page goes back to its size, and a pinch does nothing.
+    app.call(Command::SelectTab { tab: human });
+    app.call(Command::Navigate {
+        text: fx.url("/tall"),
+    });
+    app.wait(Some(human), "finished", seq);
+    let (_, m) = pinch(&mut app, vec![0.0, 0.12, 0.12, 0.0]);
+    assert!(m > 1.1, "on again before turning off: {m}");
+    settings(&mut app, "open");
+    settings(&mut app, "pick:pinch_zoom:off");
+    settings(&mut app, "close");
+    assert_eq!(magnification(&mut app), 1.0, "turned off: back to its size");
+    let (_, m) = pinch(&mut app, vec![0.0, 0.12, 0.12, 0.12, 0.0]);
+    assert_eq!(m, 1.0, "turned off, a pinch does nothing");
+    app.quit();
 }
 
 /// IT-364: the chat never scrolls sideways: a long address, a long word, a wide code
