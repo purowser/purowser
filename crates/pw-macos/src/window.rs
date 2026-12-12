@@ -3919,6 +3919,7 @@ impl BrowserWindow {
         let bar = &self.agent_bar;
         // An agent's send shows them (below); nothing else does.
         bar.always.setHidden(true);
+        bar.always.setTag(0);
         bar.more.setHidden(true);
         bar.secret
             .setHidden(self.fork_requests.front().is_some() || self.secret_requests.is_empty());
@@ -4053,6 +4054,7 @@ impl BrowserWindow {
                 } => {
                     bar.always
                         .setTitle(&NSString::from_str(pw_i18n::AGENT_REQUEST_SEND_ALWAYS()));
+                    bar.always.setTag(isize::from(!site.is_empty()));
                     bar.always.setHidden(site.is_empty());
                     bar.more
                         .setTitle(&NSString::from_str(pw_i18n::AGENT_REQUEST_SEND_MORE()));
@@ -4071,6 +4073,8 @@ impl BrowserWindow {
                 .setTitle(&NSString::from_str(pw_i18n::AGENT_REQUEST_DENY()));
             bar.secondary.setHidden(false);
             bar.view.setHidden(false);
+            // Which buttons fit is decided by the bar's width.
+            bar.view.relayout();
         } else if let Some(req) = self.help_for_bar() {
             // An agent asks the user to do something in its tab: shown on whatever tab the user is on, until answered.
             request_shown = true;
@@ -6955,6 +6959,18 @@ impl BrowserWindow {
         ));
         self.content.relayout();
         self.layout_content();
+        // The content's own layout fills it with each page; the shown one gives the agent bar its room back (a
+        // window resized while the bar asks the user something or a watched tab's bar shows covered the bar).
+        if self.glass_tab.is_none()
+            && let Some(id) = self.shown_page
+            && let Some(page) = self.tabs.get(&id).and_then(|e| e.page.clone())
+            && self.in_content(page.webview())
+        {
+            let want = self.page_frame(id);
+            if page.webview().frame() != want {
+                page.webview().setFrame(want);
+            }
+        }
     }
 
     /// The toolbar's end as it is laid out, and its menu's items (test hooks).
@@ -7950,6 +7966,8 @@ fn build_dialog(
 }
 
 const AGENT_BAR_HEIGHT: f64 = 34.0;
+/// The least room the agent bar keeps for its words before a button gives way.
+const AGENT_BAR_LABEL_MIN: f64 = 240.0;
 /// The space between the page area and the assistant's panel.
 const ASSISTANT_GAP: f64 = 6.0;
 
@@ -8574,11 +8592,20 @@ fn build_agent_bar(
             right -= sw + 8.0;
             sec.setFrame(ui::rect(right, y, sw, 24.0));
         }
-        for extra in [&alw, &mor] {
-            if !extra.isHidden() {
-                let w = extra.fittingSize().width.max(70.0);
+        // "Show all", then "Always for this site" (tag 1: the bar wants it) only while the question keeps room to
+        // be read: in a narrow window "Always" gives way first (Send, Deny and Show all stay).
+        if !mor.isHidden() {
+            let w = mor.fittingSize().width.max(70.0);
+            right -= w + 8.0;
+            mor.setFrame(ui::rect(right, y, w, 24.0));
+        }
+        if alw.tag() == 1 {
+            let w = alw.fittingSize().width.max(70.0);
+            let room = right - w - 8.0 - 24.0;
+            alw.setHidden(room < AGENT_BAR_LABEL_MIN);
+            if !alw.isHidden() {
                 right -= w + 8.0;
-                extra.setFrame(ui::rect(right, y, w, 24.0));
+                alw.setFrame(ui::rect(right, y, w, 24.0));
             }
         }
         if !sf.isHidden() {

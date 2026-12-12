@@ -28586,6 +28586,36 @@ fn it439_always_for_this_site_and_show_all() {
         buttons.contains("Always for this site") && buttons.contains("Show all"),
         "{buttons}"
     );
+    // A window made narrow while the question waits: the page keeps below the bar (it covered the bar before), and
+    // Always gives way so the question keeps room to be read; Show all stays.
+    let wide = st["windows"][0]["frame"].clone();
+    app.call(Command::WindowSize {
+        w: 560.0,
+        h: 420.0,
+        steps: None,
+    });
+    let narrow = app.state();
+    assert_eq!(
+        narrow["windows"][0]["page_view"]["y"], 34.0,
+        "{}",
+        narrow["windows"][0]["page_view"]
+    );
+    let buttons = narrow["windows"][0]["agent_bar_buttons"].to_string();
+    assert!(
+        buttons.contains("Show all") && !buttons.contains("Always"),
+        "{buttons}"
+    );
+    app.call(Command::WindowSize {
+        w: wide["w"].as_f64().unwrap(),
+        h: wide["h"].as_f64().unwrap(),
+        steps: None,
+    });
+    assert!(
+        app.state()["windows"][0]["agent_bar_buttons"]
+            .to_string()
+            .contains("Always for this site"),
+        "Always comes back with the room"
+    );
     app.call(Command::Click {
         control: "agent_bar_more".into(),
     });
@@ -28690,6 +28720,24 @@ fn send_bar_looks() {
                     .to_string(),
             });
         }
+        // At the window's narrowest.
+        app.call(Command::Theme {
+            appearance: Some("light".into()),
+            accent: None,
+            tint: None,
+        });
+        app.call(Command::WindowSize {
+            w: 560.0,
+            h: 420.0,
+            steps: None,
+        });
+        std::thread::sleep(Duration::from_millis(500));
+        app.call(Command::Screenshot {
+            path: dir
+                .join(format!("send-bar-{lang}-narrow.png"))
+                .display()
+                .to_string(),
+        });
         app.call(Command::Click {
             control: "agent_bar_secondary".into(),
         });
