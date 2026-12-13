@@ -5217,6 +5217,42 @@ fn it447_the_site_panel_shows_its_texts_whole() {
     }
 }
 
+/// IT-448: a script's actions are its own after the browser restarts: the same script run again on the same profile,
+/// by the same agent, presses again (an action's automatic idempotency key is the run's, not a counter that starts
+/// over with each launch and would hand back the earlier run's result).
+#[test]
+#[ignore]
+fn it448_a_scripts_actions_are_its_own_after_a_restart() {
+    use serde_json::json;
+    let fx = Fixtures::start();
+    let source = format!(
+        "const p = await browser.open({});\nawait p.click('#b');\nresult(await p.read({{format: 'text'}}));",
+        serde_json::to_string(&fx.url("/clicker")).unwrap()
+    );
+    let run = |app: &App| -> String {
+        let mut a = Agent::connect(app.profile());
+        a.ok(
+            "hello",
+            json!({"protocol": pw_protocol::PROTOCOL_VERSION, "token": "it448"}),
+        );
+        let r = a.ok("script.run", json!({"source": source}));
+        r["result"].as_str().unwrap_or_default().to_string()
+    };
+    let mut app = App::launch(&["--control", &fx.url("/page?title=Start")]);
+    app.wait(None, "finished", 0);
+    let first = run(&app);
+    assert!(first.contains("presses 1"), "{first}");
+    let profile = app.quit_keep_profile();
+    let mut app = App::launch_env_in(profile, &["--control", &fx.url("/page?title=Start")], &[]);
+    app.wait(None, "finished", 0);
+    let again = run(&app);
+    assert!(
+        again.contains("presses 1"),
+        "the press after the restart happened: {again}"
+    );
+    app.quit();
+}
+
 /// IT-364: the chat never scrolls sideways: a long address, a long word, a wide code
 /// block in an answer, a long question. Words wrap; a code block scrolls within itself.
 #[test]

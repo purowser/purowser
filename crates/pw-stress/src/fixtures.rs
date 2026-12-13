@@ -2232,6 +2232,15 @@ audio.play().then(() => document.title = 'Sound playing', e => document.title = 
                 r#"<div style="height:5000px;background:linear-gradient(#fff,#888)">tall</div>"#,
             ),
         ),
+        // A button that counts its presses, and shows the count.
+        "/clicker" => (
+            200,
+            page(
+                "Clicker",
+                r#"<button id=b onclick="out.textContent = 'presses ' + (++window.n)">Press</button>
+                   <output id=out>presses 0</output><script>window.n = 0;</script>"#,
+            ),
+        ),
         // A page that pinches by itself (as a map does): the box covering it takes the page's gesture events and
         // zooms its own tiles; `window.__ge` counts what it got.
         "/pinch-box" => (

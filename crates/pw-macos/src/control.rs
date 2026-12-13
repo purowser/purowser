@@ -1057,6 +1057,22 @@ impl Drop for Conn {
 
 static NEXT_SUBSCRIPTION: AtomicU64 = AtomicU64::new(1);
 static NEXT_SCRIPT: AtomicU64 = AtomicU64::new(1);
+/// This launch's own random word, in the idempotency keys the host makes up for scripts' actions: the script counter
+/// starts over with each launch, the keys of done requests outlive it in the journal (a day), and a key reused by a
+/// later launch would hand back an earlier run's result instead of acting.
+static LAUNCH_NONCE: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+    use ring::rand::SecureRandom;
+    let mut b = [0u8; 8];
+    if ring::rand::SystemRandom::new().fill(&mut b).is_err() {
+        // No system randomness: the clock and the process, still apart from any earlier launch's.
+        let t = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        b = ((t as u64) ^ u64::from(std::process::id()).rotate_left(32)).to_le_bytes();
+    }
+    b.iter().map(|x| format!("{x:02x}")).collect()
+});
 /// For the test hooks: forgets which sites refused requests (their slower pace), as a new launch would.
 #[cfg(feature = "test-hooks")]
 pub fn forget_refusals() {
@@ -3420,8 +3436,9 @@ impl Exec {
         if (method.starts_with("act.") || method == m::PageNavigate::NAME)
             && let Some(o) = params.as_object_mut()
         {
-            o.entry("request_id")
-                .or_insert_with(|| json!(format!("{script}-{}", *actions + *navs)));
+            o.entry("request_id").or_insert_with(|| {
+                json!(format!("{script}.{}-{}", *LAUNCH_NONCE, *actions + *navs))
+            });
         }
         Ok(params)
     }
