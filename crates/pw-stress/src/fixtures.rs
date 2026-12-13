@@ -2280,6 +2280,25 @@ audio.play().then(() => document.title = 'Sound playing', e => document.title = 
             ),
         ),
         // Frames: a same-origin iframe (srcdoc) with controls, and a cross-origin one (localhost vs 127.0.0.1).
+        "/root-churn" => {
+            let n: usize = param("n").and_then(|n| n.parse().ok()).unwrap_or(2000);
+            (
+                200,
+                page(
+                    "Roots",
+                    &format!(
+                        r#"<button id=drop onclick="box.replaceChildren()">Drop</button>
+                           <div id=box></div><script>
+                           for (let i = 0; i < {n}; i++) {{
+                             const host = document.createElement('div');
+                             host.attachShadow({{mode:'open'}}).innerHTML = '<input>';
+                             box.append(host);
+                           }}
+                           </script>"#
+                    ),
+                ),
+            )
+        }
         // Many small frames of another site (`n`), then a large one with a card form, last on the page.
         "/many-frames" => {
             let port = param("port").unwrap_or_default();

@@ -107,7 +107,9 @@ fn file() -> SitePolicies {
 
 /// Whether any site has a policy (the user's file or the host's flags): with none, nothing needs checking.
 pub fn any() -> bool {
-    !flags().sites.is_empty() || !file().sites.is_empty()
+    let file = file();
+    // A file that can't be read restricts every site (`ask`): there is something to check then too.
+    !flags().sites.is_empty() || file.unreadable || !file.sites.is_empty()
 }
 
 /// The answer for an address and the site it was set for: the host's flag when one covers it, else the user's file.

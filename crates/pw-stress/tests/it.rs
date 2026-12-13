@@ -29556,3 +29556,77 @@ fn it451_a_wait_ends_at_its_time_on_a_busy_page() {
     );
     app.quit();
 }
+
+/// IT-453: a look after collection sheds dropped shadow roots without waiting for the page to make
+/// more. A host kept for reuse counts again when reattached. A replaced frame document stops counting.
+#[test]
+#[ignore]
+fn it453_the_state_walk_sheds_old_roots() {
+    use serde_json::json;
+    let fx = Fixtures::start();
+    let mut app = App::launch(&["--control", &fx.url("/page?title=Start")]);
+    app.wait(None, "finished", 0);
+    let mut a = Agent::connect(app.profile());
+    a.ok(
+        "hello",
+        json!({"protocol": pw_protocol::PROTOCOL_VERSION, "token": "it453"}),
+    );
+    let p = a.ok("page.open", json!({"url": fx.url("/root-churn?n=2000")}))["page"].clone();
+    let tab = Some(page_tab(&p));
+    let eval = |app: &mut App, js: &str| app.call(Command::EvalIsolated { tab, js: js.into() });
+    let look = |a: &mut Agent| a.ok("tree.view", json!({"page": p, "budget_bytes": 0}));
+    let count = "return String(globalThis.__pw.refsKept().roots);";
+    look(&mut a);
+    assert_eq!(eval(&mut app, count), "2000");
+    eval(
+        &mut app,
+        "globalThis.saved = document.querySelector('#box div'); return 'ok';",
+    );
+    a.ok(
+        "act.click",
+        json!({"page": p, "target": {"selector": "#drop"}}),
+    );
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        assert_eq!(app.call(Command::CollectGarbage { tab }), true);
+        std::thread::sleep(Duration::from_millis(200));
+        look(&mut a);
+        let kept = eval(&mut app, count);
+        if kept == "1" {
+            break;
+        }
+        assert!(Instant::now() < deadline, "root entries left: {kept}");
+    }
+    assert_eq!(
+        eval(
+            &mut app,
+            r#"
+            document.body.append(saved);
+            const before = __pw.state();
+            saved.shadowRoot.querySelector('input').value = 'changed';
+            return String(before !== __pw.state());"#
+        ),
+        "true"
+    );
+    assert_eq!(
+        eval(
+            &mut app,
+            r#"
+            const f = document.createElement('iframe');
+            document.body.append(f);
+            for (let i = 0; i < 5; i++) {
+              const old = f.contentDocument;
+              old.body.innerHTML = '<input>';
+              __pw.view(0);
+              f.remove();
+              document.body.append(f);
+              const before = __pw.state();
+              old.querySelector('input').value = 'changed';
+              if (before !== __pw.state()) return 'stale';
+            }
+            return String(__pw.refsKept().roots);"#
+        ),
+        "1"
+    );
+    app.quit();
+}
