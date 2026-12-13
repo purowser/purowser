@@ -1778,8 +1778,8 @@ fn it260_find_save_and_attach_an_image() {
             .with_file_name("gone.txt")
             .exists()
     );
-    // A download that never ends and gives no length is stopped at the limit as it comes (25 MB), and leaves
-    // no file: not written on till the save's minute is up.
+    // An unknown-length download is stopped as it crosses 25 MiB. Allow for buffered data,
+    // but rejecting the file only after all 200 MiB arrived must fail this check.
     let started = Instant::now();
     let endless = a.call(
         "net.save",
@@ -1793,10 +1793,18 @@ fn it260_find_save_and_attach_an_image() {
         "{}",
         a.last_error
     );
+    while fx.download_bytes() == 0 && started.elapsed() < Duration::from_secs(30) {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let sent = fx.download_bytes();
+    eprintln!("IT-260: server wrote {sent} bytes");
     assert!(
         started.elapsed() < Duration::from_secs(30),
-        "stopped as it came: {:?}",
-        started.elapsed()
+        "slow cancellation"
+    );
+    assert!(
+        (25 << 20..64 << 20).contains(&sent),
+        "server wrote {sent} bytes"
     );
     assert!(
         !std::path::Path::new(&path)

@@ -3,6 +3,7 @@
 
 use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpListener, TcpStream};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 pub struct Fixtures {
@@ -11,6 +12,7 @@ pub struct Fixtures {
     host: &'static str,
     log: Arc<Mutex<Vec<String>>>,
     net: Arc<Mutex<Vec<String>>>,
+    download_bytes: Arc<AtomicUsize>,
 }
 
 impl Fixtures {
@@ -29,10 +31,13 @@ impl Fixtures {
         let log = Arc::new(Mutex::new(Vec::new()));
         let net = Arc::new(Mutex::new(Vec::new()));
         let (log2, net2) = (log.clone(), net.clone());
+        let download_bytes = Arc::new(AtomicUsize::new(0));
+        let bytes = download_bytes.clone();
         std::thread::spawn(move || {
             for stream in listener.incoming().flatten() {
                 let (log, net) = (log2.clone(), net2.clone());
-                std::thread::spawn(move || serve(stream, &log, &net));
+                let bytes = bytes.clone();
+                std::thread::spawn(move || serve(stream, &log, &net, &bytes));
             }
         });
         Self {
@@ -40,12 +45,19 @@ impl Fixtures {
             host,
             log,
             net,
+            download_bytes,
         }
     }
 
     /// Requests under `/net` as `METHOD path[ x-test=…][ body=…]` (the server-side truth for network capture tests).
     pub fn net_requests(&self) -> Vec<String> {
         self.net.lock().unwrap().clone()
+    }
+
+    /// Complete chunks written before the client closed the unbounded download, in bytes.
+    /// Zero until the server has stopped writing.
+    pub fn download_bytes(&self) -> usize {
+        self.download_bytes.load(Ordering::Relaxed)
     }
 
     pub fn port(&self) -> u16 {
@@ -69,7 +81,12 @@ impl Fixtures {
     }
 }
 
-fn serve(stream: TcpStream, log: &Mutex<Vec<String>>, net: &Mutex<Vec<String>>) {
+fn serve(
+    stream: TcpStream,
+    log: &Mutex<Vec<String>>,
+    net: &Mutex<Vec<String>>,
+    download_bytes: &AtomicUsize,
+) {
     let mut reader = BufReader::new(stream.try_clone().expect("clone stream"));
     let mut request_line = String::new();
     if reader.read_line(&mut request_line).is_err() {
@@ -2157,11 +2174,19 @@ function render() {{
                 return;
             }
             let chunk = vec![7u8; 64 * 1024];
+            let mut sent = 0;
             for _ in 0..3200 {
                 if stream.write_all(&chunk).is_err() {
-                    return; // the client stopped it
+                    break;
+                }
+                sent += chunk.len();
+                // Pace the stream after 25 MiB so even a fast loopback leaves time to observe
+                // cancellation before the server runs out of data.
+                if sent >= 25 << 20 {
+                    std::thread::sleep(std::time::Duration::from_millis(1));
                 }
             }
+            download_bytes.store(sent, Ordering::Relaxed);
             return;
         }
         "/slow-download" => {
