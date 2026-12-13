@@ -161,10 +161,7 @@ if (!globalThis.__pw) {
     if (!root || watched.has(root)) return;
     watched.add(root);
     observer.observe(root, { subtree: true, childList: true, attributes: true, characterData: true });
-    if (root !== document) {
-      roots.push(new WeakRef(root));
-      compactRoots();
-    }
+    if (root !== document) roots.push(new WeakRef(root));
     if (kindOf(root) === 9) {
       for (const type of ['input', 'change', 'focusin', 'focusout', 'reset']) R(root).addEventListener(type, bump, true);
       R(root).addEventListener('load', (e) => {
@@ -175,23 +172,29 @@ if (!globalThis.__pw) {
       }, true);
     }
   };
-  // The list keeps a reference for every root it ever watched: the dead ones (collected) leave it now and then, so a
-  // page that keeps making and dropping shadow roots or frames doesn't grow it, and every token's walk, for good. A
-  // root off the page but alive stays: it may come back, and it isn't watched again.
-  let compactAt = 64;
-  function compactRoots() {
-    if (roots.length < compactAt) return;
+  // Compact in the walk we already make. A page can drop all its roots without adding another.
+  // Keep live detached hosts for reuse, but a frame's previous document no longer belongs to the page.
+  const visitRoots = (visit) => {
+    visit(document);
     let kept = 0;
-    for (const ref of roots) if (ref.deref()) roots[kept++] = ref;
+    for (const ref of roots) {
+      const root = ref.deref();
+      if (!root) continue;
+      const frame = kindOf(root) === 9;
+      if (frame) {
+        const owner = realDoc(root).defaultView?.frameElement;
+        if (!owner?.isConnected || frameDoc(owner) !== root) continue;
+      }
+      roots[kept++] = ref;
+      if (frame || root.host.isConnected) visit(root);
+    }
     roots.length = kept;
-    compactAt = Math.max(64, 2 * kept);
-  }
+  };
   watch(document);
   // The token: this document, the changes counted so far, and the URL with the form fields' values (a value or a
   // checkbox a page script sets fires no event).
   const token = () => {
     seen(observer.takeRecords());
-    compactRoots();
     let values = location.href;
     const valuesIn = (root) => {
       for (const el of R(root).querySelectorAll('input, textarea, select')) {
@@ -200,11 +203,7 @@ if (!globalThis.__pw) {
         else if (!isSecret(el)) values += '|' + el.value;
       }
     };
-    valuesIn(document);
-    for (const ref of roots) {
-      const root = ref.deref();
-      if (root && (kindOf(root) === 9 || root.host?.isConnected)) valuesIn(root);
-    }
+    visitRoots(valuesIn);
     return 's:' + docId + '.' + changes.toString(36) + '.' + hash(values);
   };
 
@@ -2290,10 +2289,14 @@ if (!globalThis.__pw) {
   let contentMark = null;
   // The document and the shadow roots / frames seen so far (a view finds them): one query each, no tree walk, so
   // the mark costs an action little.
-  const knownRoots = () => [document, ...roots.map((r) => r.deref()).filter((r) => r && (!r.host || r.host.isConnected))];
+  const knownRoots = () => {
+    const found = [];
+    visitRoots((root) => found.push(root));
+    return found;
+  };
   const markContent = () => {
     const imgs = new WeakSet();
-    const live = new Map();
+    const live = new WeakMap();
     const rs = knownRoots();
     for (const r of rs) {
       for (const el of R(r).querySelectorAll('img,' + LIVE)) {
@@ -2301,7 +2304,7 @@ if (!globalThis.__pw) {
         else live.set(el, el.innerText || '');
       }
     }
-    contentMark = { doc: DOC, imgs, live, roots: new Set(rs) };
+    contentMark = { doc: DOC, imgs, live, roots: new WeakSet(rs) };
   };
   const textLines = (t) => t.split('\n').map(clean).filter(Boolean);
   const regionName = (r) => {
