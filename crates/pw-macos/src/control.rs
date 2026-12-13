@@ -2668,7 +2668,7 @@ impl Exec {
                         "interception rules can't carry secret placeholders; hold the request and resolve it, or replay it",
                     ));
                 }
-                out(net()?.add_rule(rule, Some(agent.0.clone()), crate::app::headless()))
+                out(net()?.add_rule(rule, Some(agent.0.clone()), false))
             }
             n if n == m::NetRules::NAME => out(m::NetRulesResult {
                 rules: net()?.rules(Some(&agent.0)),

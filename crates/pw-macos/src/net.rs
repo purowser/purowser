@@ -574,10 +574,9 @@ fn attribute(r: &RequestMeta<'_>) -> Attribution {
     })
 }
 
-/// Whether `agent` may see (and intercept) an exchange: its own pages', a user tab's it was given access to, or
-/// every exchange of a headless session (the session is the agents' own browser).
+/// The caller's traffic and that of a tab currently lent to it, including headless.
 pub fn may_see(agent: &str, a: &Attribution) -> bool {
-    if crate::app::headless() || a.owner.as_deref() == Some(agent) {
+    if a.owner.as_deref() == Some(agent) {
         return true;
     }
     let Some(page) = &a.page else { return false };

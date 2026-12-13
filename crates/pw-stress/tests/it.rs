@@ -29395,3 +29395,36 @@ fn it444_a_marker_nobody_can_see_holds_nothing() {
     );
     app.quit();
 }
+
+/// IT-459: two agents sharing a headless profile see only their own traffic.
+#[test]
+#[ignore]
+fn it459_headless_traffic_is_scoped() {
+    use serde_json::json;
+    let fx = Fixtures::start();
+    let host = format!("fixture.test:{}", fx.port());
+    let hosts = format!("{host}=127.0.0.1:{}", fx.port());
+    let mut app = App::launch_env(
+        &["--headless", &fx.url("/page?title=Host")],
+        &[("PUROWSER_NET_HOSTS", &hosts)],
+    );
+    app.wait(None, "finished", 0);
+    let mut owner = Agent::connect(app.profile());
+    let mut other = Agent::connect(app.profile());
+    owner.ok("hello", json!({"protocol":"0.1","token":"owner"}));
+    other.ok("hello", json!({"protocol":"0.1","token":"other"}));
+    owner.ok(
+        "page.open",
+        json!({"url":format!("http://{host}/net/after")}),
+    );
+    let q = json!({"url":"/net/after"});
+    let list = owner.ok("net.list", q.clone());
+    assert!(!list["exchanges"].as_array().unwrap().is_empty(), "{list}");
+    assert!(
+        other.ok("net.list", q)["exchanges"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    app.quit();
+}
