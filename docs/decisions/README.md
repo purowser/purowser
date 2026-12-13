@@ -56,3 +56,4 @@ One record per decision. Change a decision in its record and in this table; a ne
 | [D-50](0050-the-user-sees-what-an-agent-sends.md) | The user sees what an agent sends | Decided |
 | [D-51](0051-a-pinch-the-browser-scales.md) | A pinch the browser scales | Decided |
 | [D-52](0052-shared-web-session.md) | The profile is the trust boundary | Decided |
+| [D-54](0054-agent-names.md) | Who can use an agent name | Decided |
