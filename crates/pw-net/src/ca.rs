@@ -1,7 +1,7 @@
 //! The session's own certificate authority (D-14): created once per profile, kept in its directory (never in a
 //! system trust store), and trusted only by that session's pages. Leaves are minted per host on first use.
 
-use std::collections::HashMap;
+use std::collections::VecDeque;
 use std::io::Write;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
@@ -21,10 +21,35 @@ const KEY_FILE: &str = "ca.key";
 pub struct Ca {
     issuer: Issuer<'static, KeyPair>,
     der: CertificateDer<'static>,
-    /// Per host and protocol offer (`h2` too, or HTTP/1.1 only: whatever the server behind speaks).
-    leaves: Mutex<HashMap<(String, bool), Arc<ServerConfig>>>,
-    /// One leaf per host, whatever the protocol offer (one key generation per host).
-    minted: Mutex<HashMap<String, (Vec<CertificateDer<'static>>, PrivateKeyDer<'static>)>>,
+    leaves: Mutex<LeafCache>,
+}
+
+// Both protocol offers leave with the certificate. A live connection owns its own Arc.
+const MAX_HOSTS: usize = 256;
+const MAX_MATERIAL: usize = 1 << 20;
+const VALID_DAYS: i64 = 390;
+
+#[derive(Default)]
+struct LeafCache {
+    hosts: VecDeque<Leaf>,
+    /// Host names and encoded chains and keys. The host count bounds the TLS configurations.
+    bytes: usize,
+}
+
+struct Leaf {
+    host: String,
+    day: i64,
+    chain: Vec<CertificateDer<'static>>,
+    key: PrivateKeyDer<'static>,
+    configs: [Option<Arc<ServerConfig>>; 2],
+}
+
+impl Leaf {
+    fn bytes(&self) -> usize {
+        self.host.len()
+            + self.chain.iter().map(|c| c.len()).sum::<usize>()
+            + self.key.secret_der().len()
+    }
 }
 
 /// Fixed, so a CA re-loaded from its key signs leaves that chain to the certificate stored on first creation
@@ -77,7 +102,6 @@ impl Ca {
             issuer: Issuer::new(ca_params(), key),
             der,
             leaves: Default::default(),
-            minted: Default::default(),
         }
     }
 
@@ -86,49 +110,69 @@ impl Ca {
         &self.der
     }
 
-    /// A TLS server configuration presenting a leaf for `host` (minted once per host and process), offering `h2`
-    /// only when the real server speaks it.
+    /// Offer HTTP/2 only when the upstream server speaks it.
     pub fn server_config(&self, host: &str, h2: bool) -> Result<Arc<ServerConfig>, String> {
-        let cache_key = (host.to_string(), h2);
-        if let Some(c) = self.leaves.lock().unwrap().get(&cache_key) {
-            return Ok(c.clone());
-        }
-        let (chain, key) = self.minted(host)?;
-        let mut config = ServerConfig::builder_with_provider(crate::provider())
-            .with_safe_default_protocol_versions()
-            .map_err(|e| e.to_string())?
-            .with_no_client_auth()
-            .with_single_cert(chain, key)
-            .map_err(|e| e.to_string())?;
-        config.alpn_protocols = if h2 {
-            vec![b"h2".to_vec(), b"http/1.1".to_vec()]
-        } else {
-            vec![b"http/1.1".to_vec()]
-        };
-        let config = Arc::new(config);
-        self.leaves
-            .lock()
-            .unwrap()
-            .insert(cache_key, config.clone());
-        Ok(config)
+        self.with_leaf(host, |leaf| {
+            let cached = &mut leaf.configs[usize::from(h2)];
+            if let Some(config) = cached {
+                return Ok(config.clone());
+            }
+            let mut config = ServerConfig::builder_with_provider(crate::provider())
+                .with_safe_default_protocol_versions()
+                .map_err(|e| e.to_string())?
+                .with_no_client_auth()
+                .with_single_cert(leaf.chain.clone(), leaf.key.clone_key())
+                .map_err(|e| e.to_string())?;
+            config.alpn_protocols = if h2 {
+                vec![b"h2".to_vec(), b"http/1.1".to_vec()]
+            } else {
+                vec![b"http/1.1".to_vec()]
+            };
+            Ok(cached.insert(Arc::new(config)).clone())
+        })
     }
 
     /// The chain presented for `host` (leaf, then the session CA), DER.
     pub fn chain(&self, host: &str) -> Result<Vec<Vec<u8>>, String> {
-        Ok(self.minted(host)?.0.iter().map(|c| c.to_vec()).collect())
+        self.with_leaf(host, |leaf| {
+            Ok(leaf.chain.iter().map(|c| c.to_vec()).collect())
+        })
     }
 
-    fn minted(
+    fn with_leaf<T>(
         &self,
         host: &str,
-    ) -> Result<(Vec<CertificateDer<'static>>, PrivateKeyDer<'static>), String> {
-        let mut minted = self.minted.lock().unwrap();
-        if let Some((chain, key)) = minted.get(host) {
-            return Ok((chain.clone(), key.clone_key()));
+        use_leaf: impl FnOnce(&mut Leaf) -> Result<T, String>,
+    ) -> Result<T, String> {
+        let mut cache = self.leaves.lock().unwrap();
+        let day = today();
+        if let Some(i) = cache.hosts.iter().rposition(|l| l.host == host) {
+            let mut leaf = cache.hosts.remove(i).unwrap();
+            if (leaf.day - 1..leaf.day + VALID_DAYS).contains(&day) {
+                let result = use_leaf(&mut leaf);
+                cache.hosts.push_back(leaf);
+                return result;
+            }
+            cache.bytes -= leaf.bytes();
         }
         let (chain, key) = self.leaf(host).map_err(|e| e.to_string())?;
-        minted.insert(host.to_string(), (chain.clone(), key.clone_key()));
-        Ok((chain, key))
+        let mut leaf = Leaf {
+            host: host.to_owned(),
+            day,
+            chain,
+            key,
+            configs: [None, None],
+        };
+        let result = use_leaf(&mut leaf)?;
+        let bytes = leaf.bytes();
+        if bytes <= MAX_MATERIAL {
+            while cache.hosts.len() >= MAX_HOSTS || cache.bytes + bytes > MAX_MATERIAL {
+                cache.bytes -= cache.hosts.pop_front().unwrap().bytes();
+            }
+            cache.bytes += bytes;
+            cache.hosts.push_back(leaf);
+        }
+        Ok(result)
     }
 
     fn leaf(
@@ -143,7 +187,7 @@ impl Ca {
         // Within the validity limits platforms apply to TLS server certificates (≤ 398 days).
         let (y, m, d) = civil_today(-1);
         p.not_before = rcgen::date_time_ymd(y, m, d);
-        let (y, m, d) = civil_today(390);
+        let (y, m, d) = civil_today(VALID_DAYS);
         p.not_after = rcgen::date_time_ymd(y, m, d);
         let key = KeyPair::generate()?;
         let cert = p.signed_by(&key, &self.issuer)?;
@@ -156,11 +200,15 @@ impl Ca {
 
 /// Today plus `offset` days (UTC) as (year, month, day).
 fn civil_today(offset: i64) -> (i32, u8, u8) {
+    civil_from_days(today() + offset)
+}
+
+fn today() -> i64 {
     let secs = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
         .unwrap_or(0);
-    civil_from_days(secs.div_euclid(86_400) + offset)
+    secs.div_euclid(86_400)
 }
 
 /// Days since 1970-01-01 → (year, month, day), proleptic Gregorian (H. Hinnant's algorithm).
@@ -186,6 +234,39 @@ mod tests {
         assert_eq!(civil_from_days(0), (1970, 1, 1));
         assert_eq!(civil_from_days(19_723), (2024, 1, 1));
         assert_eq!(civil_from_days(20_515), (2026, 3, 3));
+    }
+
+    #[test]
+    fn a_busy_session_evicts_cold_hosts_without_invalidating_live_connections() {
+        let key = KeyPair::generate().unwrap();
+        let der = ca_params().self_signed(&key).unwrap().der().clone();
+        let ca = Ca::new(key, der);
+        let old = ca.server_config("cold.test", true).unwrap();
+        let old_chain = ca.chain("cold.test").unwrap();
+        let hot = ca.server_config("hot.test", false).unwrap();
+        let hot_chain = ca.chain("hot.test").unwrap();
+        for i in 0..1024 {
+            ca.server_config(&format!("site{i}.test"), i % 2 == 0)
+                .unwrap();
+            assert!(Arc::ptr_eq(
+                &hot,
+                &ca.server_config("hot.test", false).unwrap()
+            ));
+        }
+        assert_eq!(ca.chain("hot.test").unwrap(), hot_chain);
+        {
+            let mut cache = ca.leaves.lock().unwrap();
+            assert_eq!(cache.hosts.len(), MAX_HOSTS);
+            assert!(cache.bytes <= MAX_MATERIAL);
+            cache.hosts.back_mut().unwrap().day -= VALID_DAYS;
+        }
+        assert_ne!(ca.chain("hot.test").unwrap(), hot_chain);
+        assert_eq!(old.alpn_protocols[0], b"h2");
+        assert!(!Arc::ptr_eq(
+            &old,
+            &ca.server_config("cold.test", true).unwrap()
+        ));
+        assert_ne!(ca.chain("cold.test").unwrap(), old_chain);
     }
 
     #[test]
