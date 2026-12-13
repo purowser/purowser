@@ -27908,6 +27908,36 @@ fn it415_a_loader_holds_the_page_until_its_content() {
         "{opened}"
     );
     app.quit();
+    // A malformed limit leaves the extension for a changing shell in effect.
+    let mut app = App::launch_env(
+        &["--control", &fx.url("/page?title=Human")],
+        &[
+            ("PUROWSER_READY_MAX_MS", "invalid"),
+            ("PUROWSER_SETTLE_GRACE_MS", "312"),
+        ],
+    );
+    app.wait(None, "finished", 0);
+    let mut a = Agent::connect(app.profile());
+    a.ok("hello", json!({"protocol":"0.1","token":"shell"}));
+    let opened = a.ok(
+        "page.open",
+        json!({"url": fx.url("/ready/loader?ms=5600&shell=1")}),
+    );
+    assert_eq!(opened["readiness"]["ready"], true, "{opened}");
+    assert!(
+        a.ok("tree.read", json!({"page":opened["page"]}))["text"]
+            .as_str()
+            .unwrap()
+            .contains("Entry version")
+    );
+    let log = std::fs::read_to_string(app.profile().join("logs/purowser.log")).unwrap();
+    assert_eq!(
+        log.lines()
+            .filter_map(|line| line.split_once("timing overrides: ").map(|(_, keys)| keys))
+            .collect::<Vec<_>>(),
+        ["PUROWSER_SETTLE_GRACE_MS"]
+    );
+    app.quit();
 }
 
 /// IT-414: a load that fails before its page comes is `nav_failed` with WebKit's reason, not an empty page handed

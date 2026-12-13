@@ -832,6 +832,43 @@ const LOAD_GRACE: Duration = Duration::from_secs(10);
 /// content. Waiting for all of them cost up to `LOAD_GRACE` on pages that had long been readable.
 const PARSED_GRACE: Duration = Duration::from_millis(1000);
 
+fn timing_override(key: &str) -> Option<Duration> {
+    std::env::var(key)
+        .ok()?
+        .parse()
+        .ok()
+        .map(Duration::from_millis)
+}
+
+/// Only recognized switches, never their values or arbitrary environment entries.
+pub fn log_timing_overrides() {
+    let mut keys = vec![
+        "PUROWSER_READY_MAX_MS",
+        "PUROWSER_SETTLE_QUIET_MS",
+        "PUROWSER_SETTLE_GRACE_MS",
+    ];
+    if cfg!(feature = "test-hooks") {
+        keys.extend([
+            "PUROWSER_PARSED_GRACE_MS",
+            "PUROWSER_READY_RECORD_MS",
+            "PUROWSER_RUN_INTERVAL_MS",
+            "PUROWSER_RUN_TABS",
+            "PUROWSER_RUN_BURST",
+        ]);
+    }
+    keys.retain(|key| timing_override(key).is_some());
+    if std::env::var("PUROWSER_PACE")
+        .ok()
+        .and_then(|s| crate::pointer::Pace::named(&s))
+        .is_some()
+    {
+        keys.push("PUROWSER_PACE");
+    }
+    if !keys.is_empty() {
+        crate::log::log(format!("timing overrides: {}", keys.join(", ")));
+    }
+}
+
 /// `PARSED_GRACE`, or what a measurement asks for (`PUROWSER_PARSED_GRACE_MS`, test builds:).
 fn parsed_grace() -> Duration {
     static GRACE: std::sync::LazyLock<Duration> = std::sync::LazyLock::new(|| {
@@ -4957,29 +4994,23 @@ fn wait_ready_after(agent: &AgentId, page: &PageId, arrival: Arrival) -> Rpc<m::
         .collect();
     // Without a hook, a page that never stops changing (tickers, ads) shouldn't cost much; a hook says the wait
     // is worth it.
-    let max = std::env::var("PUROWSER_READY_MAX_MS")
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .map(Duration::from_millis)
-        .unwrap_or(if hooks.is_empty() || arrival == Arrival::Route {
-            READY_MAX_GUESS
-        } else {
-            READY_MAX
-        });
+    let limit = timing_override("PUROWSER_READY_MAX_MS");
+    let max = limit.unwrap_or(if hooks.is_empty() || arrival == Arrival::Route {
+        READY_MAX_GUESS
+    } else {
+        READY_MAX
+    });
     // A page still loading its first content (a busy marker that keeps changing, next to almost no content: an
     // app's empty shell) gets the long wait without a hook: handing it over then shows nothing to act on.
-    let overridden = std::env::var("PUROWSER_READY_MAX_MS").is_ok();
+    let overridden = limit.is_some();
     let mut empty_shell = false;
     // Until when the wait goes on past `max`: a while after the shell was last seen, for its content to settle.
     let mut shell_until: Option<Instant> = None;
     let mut arg = json!({ "selectors": hooks });
     // A recording for (test builds, with the call trace on): the page's state at every look, for this long
     // after the load, whatever the wait decides meanwhile. Rules are then compared on the same recordings.
-    let record = std::env::var("PUROWSER_READY_RECORD_MS")
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .map(Duration::from_millis)
-        .filter(|_| cfg!(feature = "test-hooks"));
+    let record =
+        timing_override("PUROWSER_READY_RECORD_MS").filter(|_| cfg!(feature = "test-hooks"));
     if record.is_some() {
         arg["images"] = json!(true);
     }
@@ -7289,11 +7320,7 @@ fn input_now() {
 /// The settle quiet window: no navigation loading, no structural DOM change and no finished network
 /// resource for this long. `PUROWSER_SETTLE_QUIET_MS` overrides it (0 = loading only, the earlier rule).
 fn settle_quiet() -> Duration {
-    std::env::var("PUROWSER_SETTLE_QUIET_MS")
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .map(Duration::from_millis)
-        .unwrap_or(SETTLE_QUIET)
+    timing_override("PUROWSER_SETTLE_QUIET_MS").unwrap_or(SETTLE_QUIET)
 }
 
 /// How long to wait for the first sign of a reaction (a DOM change, a request starting or finishing, a load)
@@ -7301,10 +7328,7 @@ fn settle_quiet() -> Duration {
 /// (pages that answer over a socket to their server among them) and within 470 ms in all; a third of all clicks
 /// changed nothing, and each of those waits this long. Override with `PUROWSER_SETTLE_GRACE_MS`.
 fn grace_override() -> Option<Duration> {
-    std::env::var("PUROWSER_SETTLE_GRACE_MS")
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .map(Duration::from_millis)
+    timing_override("PUROWSER_SETTLE_GRACE_MS")
 }
 
 /// How an action waits for the first sign of a reaction.

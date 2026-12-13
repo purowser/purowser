@@ -1630,6 +1630,7 @@ pub fn run() -> ExitCode {
     }
 
     crate::log::init(profile.dir().to_path_buf());
+    crate::control::log_timing_overrides();
     crate::log::log(format!(
         "start {} pid {}",
         env!("CARGO_PKG_VERSION"),

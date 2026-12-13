@@ -71,6 +71,9 @@ pub fn serve_with(
     client: Client,
     groups: ToolGroups,
 ) -> std::io::Result<()> {
+    if look_now() {
+        eprintln!("timing overrides: PUROWSER_MCP_LOOK_NOW");
+    }
     // Speculative workflows' tools are listed (with the core ones, from the start) only when this server was started
     // with them: the client then asks the browser for the feature. Otherwise nothing here knows of them.
     let speculative = speculative(&client);

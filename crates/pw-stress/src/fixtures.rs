@@ -2562,7 +2562,7 @@ audio.play().then(() => document.title = 'Sound playing', e => document.title = 
             page(
                 "Loader",
                 &format!(
-                    "<style>@keyframes spin {{ to {{ transform: rotate(360deg) }} }} \
+                    "{}<style>@keyframes spin {{ to {{ transform: rotate(360deg) }} }} \
                      svg.loader {{ width: 24px; height: 24px; animation: spin 1s linear infinite }}</style>\
                      <h1>Entry</h1><p>The entry's header is here at once.</p>\
                      <span class=\"chart__half loader\" style=\"display:inline-block;width:12px;height:12px\"></span>\
@@ -2570,6 +2570,7 @@ audio.play().then(() => document.title = 'Sound playing', e => document.title = 
                      <circle cx=5 cy=5 r=4 fill=none stroke=gray></circle></svg></div>\
                      <script>setTimeout(() => {{ wait.remove(); document.body.insertAdjacentHTML('beforeend', \
                      '<table><tr><th>Entry version</th></tr><tr><td>220</td></tr></table>'); }}, {})</script>",
+                    if param("shell").is_some() {"<script>fetch('/slow?ms=3800')</script>"} else {""},
                     // How long the section takes (`ms`): a second by default.
                     param("ms").and_then(|m| m.parse::<u64>().ok()).unwrap_or(1000)
                 ),
