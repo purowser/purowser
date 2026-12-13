@@ -26376,6 +26376,59 @@ fn it433_page_text_cant_steer_the_browser() {
     app.quit();
 }
 
+/// IT-454: with a damaged policy file at launch, an agent's POST asks first even when sends
+/// are generally allowed. Declining the request keeps it off the wire.
+#[test]
+#[ignore]
+fn it454_a_damaged_policy_file_still_asks_before_sending() {
+    use serde_json::json;
+    let fx = Fixtures::start();
+    let profile = tempfile::tempdir().unwrap();
+    std::fs::write(profile.path().join("agent-site-policies.json"), b"{").unwrap();
+    let mut app = App::launch_in(
+        profile,
+        &[
+            "--control",
+            "--approval",
+            "sends=allow",
+            &fx.url("/page?title=Human"),
+        ],
+    );
+    app.wait(None, "finished", 0);
+    let profile = app.profile().to_path_buf();
+    let url = fx.url("/net/policy-send");
+    let send = std::thread::spawn(move || {
+        let mut a = Agent::connect(&profile);
+        a.ok(
+            "hello",
+            json!({"protocol": pw_protocol::PROTOCOL_VERSION, "token": "keeper"}),
+        );
+        a.call(
+            "net.send",
+            json!({"method": "POST", "url": url, "timeout_ms": 20000}),
+        )
+    });
+    let state = app.until("the site policy question", |s| {
+        send.is_finished()
+            || s["windows"][0]["agent_bar"]
+                .as_str()
+                .is_some_and(|b| b.contains("asks first"))
+    });
+    let bar = &state["windows"][0]["agent_bar"];
+    assert!(
+        bar.as_str()
+            .is_some_and(|b| b.contains("127.0.0.1") && b.contains("asks first")),
+        "no site question: {bar}, requests: {:?}",
+        fx.net_requests()
+    );
+    app.call(Command::Click {
+        control: "agent_bar_secondary".into(),
+    });
+    assert_eq!(send.join().unwrap(), Err("forbidden".into()));
+    assert!(fx.requests_matching("/net/policy-send").is_empty());
+    app.quit();
+}
+
 /// IT-434: what agents may do on a site is the user's (D-49), enforced by the browser for every way an agent acts.
 /// `block`: the site is never opened, not by an open, a redirect or a link, and its server sees no request.
 /// `read-only`: opening, reading and looking work; clicks, typing, a dialog's OK and a request that isn't a plain read
