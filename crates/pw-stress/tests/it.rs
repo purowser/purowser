@@ -6857,7 +6857,10 @@ fn it371_scroll_says_what_came() {
         "read_pages",
         json!({"urls": [fx.url("/alertloop")], "find": ["loop", "one more"]}),
     );
-    eprintln!("it371 read_pages of an alert loop: {failed}");
+    assert!(
+        failed.contains("(failed: "),
+        "expected the read to fail: {failed}"
+    );
     let listed = tool("list_pages", json!({}));
     assert!(
         !listed.contains("/alertloop"),
