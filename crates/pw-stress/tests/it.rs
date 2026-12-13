@@ -15955,7 +15955,7 @@ fn it239_workflows() {
 /// paused before its side effect, resumed with it allowed, and the browser is `kill -9`ed as soon as the server
 /// counts the order, while the run still waits. Resuming the same paused state after the restart is allowed (the
 /// run ended with the browser), but the marked step isn't repeated: the server still counts one order. A click
-/// sent with a `request_id` before the kill returns its first result when retried after it, without acting.
+/// sent with a `request_id` before the kill reports completion without retaining its result.
 #[test]
 #[ignore]
 fn it247_side_effect_once_after_kill() {
@@ -16075,8 +16075,25 @@ fn it247_side_effect_once_after_kill() {
     assert_eq!(went["status"], "diverged", "{went}");
     assert_eq!(went["step"], 3, "{went}");
     std::thread::sleep(Duration::from_millis(500));
-    // The plain click's retry: its first result, without clicking (the page doesn't even exist any more).
-    assert_eq!(a.ok("act.click", click.clone()), first);
+    // The completion survives even though the result and page are gone.
+    let disk = std::process::Command::new("sqlite3")
+        .arg(app.profile().join("journal.db"))
+        .arg("select count(*) from requests where id='order-1' and result is null")
+        .output()
+        .unwrap();
+    assert_eq!(disk.stdout, b"1\n");
+    assert_eq!(
+        a.call_raw("act.click", click.clone()),
+        Err("invalid_request".into())
+    );
+    assert!(
+        a.last_error["message"]
+            .as_str()
+            .unwrap()
+            .contains("already done; its result isn't kept across restarts"),
+        "{}",
+        a.last_error
+    );
     let mut other = click.clone();
     other["target"]["ref"] = json!(9999);
     assert!(

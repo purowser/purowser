@@ -41,7 +41,7 @@ Parameters:
 | `checked` | boolean |  |  |
 | `expect_state` | `StateToken` |  | Fail with `stale_state` instead of acting if the page changed since this token (D-27). |
 | `page` | string | yes |  |
-| `request_id` | string |  | Idempotency key (D-28): a repeated call with the same key returns the first result instead of acting twice. |
+| `request_id` | string |  | Idempotency key (D-28). A repeat returns the cached result or reports completion after restart. |
 | `target` | `Target` | yes |  |
 
 Result: `ActionResult`
@@ -55,7 +55,7 @@ Parameters:
 | `confirm` | string |  | For a click on a button that sends, posts, buys or deletes: the key a `needs_confirmation` answer gave, after checking what would go out. Without it (or with a key for other contents) the click is held. |
 | `expect_state` | `StateToken` |  | Fail with `stale_state` instead of acting if the page changed since this token (D-27). |
 | `page` | string | yes |  |
-| `request_id` | string |  | Idempotency key (D-28): a repeated call with the same key returns the first result instead of acting twice. |
+| `request_id` | string |  | Idempotency key (D-28). A repeat returns the cached result or reports completion after restart. |
 | `target` | `Target` | yes |  |
 
 Result: `ActionResult`
@@ -70,7 +70,7 @@ Parameters:
 |---|---|---|---|
 | `expect_state` | `StateToken` |  | Fail with `stale_state` instead of acting if the page changed since this token (D-27). |
 | `page` | string | yes |  |
-| `request_id` | string |  | Idempotency key (D-28): a repeated call with the same key returns the first result instead of acting twice. |
+| `request_id` | string |  | Idempotency key (D-28). A repeat returns the cached result or reports completion after restart. |
 | `target` | `Target` |  | The image (or an element with one inside); or give `url`. |
 | `url` | string |  | An image's address, downloaded with the page's session. |
 
@@ -85,7 +85,7 @@ Parameters:
 | `confirm` | string |  | For a click on a button that sends, posts, buys or deletes: the key a `needs_confirmation` answer gave, after checking what would go out. Without it (or with a key for other contents) the click is held. |
 | `expect_state` | `StateToken` |  | Fail with `stale_state` instead of acting if the page changed since this token (D-27). |
 | `page` | string | yes |  |
-| `request_id` | string |  | Idempotency key (D-28): a repeated call with the same key returns the first result instead of acting twice. |
+| `request_id` | string |  | Idempotency key (D-28). A repeat returns the cached result or reports completion after restart. |
 | `target` | `Target` | yes |  |
 
 Result: `ActionResult`
@@ -100,7 +100,7 @@ Parameters:
 |---|---|---|---|
 | `expect_state` | `StateToken` |  | Fail with `stale_state` instead of acting if the page changed since this token (D-27). |
 | `page` | string | yes |  |
-| `request_id` | string |  | Idempotency key (D-28): a repeated call with the same key returns the first result instead of acting twice. |
+| `request_id` | string |  | Idempotency key (D-28). A repeat returns the cached result or reports completion after restart. |
 | `target` | `Target` | yes |  |
 | `to` | `Target` | yes |  |
 
@@ -114,7 +114,7 @@ Parameters:
 |---|---|---|---|
 | `expect_state` | `StateToken` |  | Fail with `stale_state` instead of acting if the page changed since this token (D-27). |
 | `page` | string | yes |  |
-| `request_id` | string |  | Idempotency key (D-28): a repeated call with the same key returns the first result instead of acting twice. |
+| `request_id` | string |  | Idempotency key (D-28). A repeat returns the cached result or reports completion after restart. |
 | `target` | `Target` | yes |  |
 | `value` | string | yes |  |
 
@@ -131,7 +131,7 @@ Parameters:
 | `expect_state` | `StateToken` |  | Fail with `stale_state` instead of acting if the page changed since this token (D-27). |
 | `field` | `CredentialField` | yes |  |
 | `page` | string | yes |  |
-| `request_id` | string |  | Idempotency key (D-28): a repeated call with the same key returns the first result instead of acting twice. |
+| `request_id` | string |  | Idempotency key (D-28). A repeat returns the cached result or reports completion after restart. |
 | `site` | string |  | Default: the page's site. |
 | `target` | `Target` | yes |  |
 | `timeout_ms` | integer |  | How long to wait for the user's leave, the first time (default and max 120 000). |
@@ -150,7 +150,7 @@ Parameters:
 | `expect_state` | `StateToken` |  | Fail with `stale_state` instead of acting if the page changed since this token (D-27). |
 | `fields` | [`FormField`] | yes | In the order they are filled. |
 | `page` | string | yes |  |
-| `request_id` | string |  | Idempotency key (D-28): a repeated call with the same key returns the first result instead of acting twice. |
+| `request_id` | string |  | Idempotency key (D-28). A repeat returns the cached result or reports completion after restart. |
 
 Result: `ActionResult`
 
@@ -164,7 +164,7 @@ Parameters:
 |---|---|---|---|
 | `expect_state` | `StateToken` |  | Fail with `stale_state` instead of acting if the page changed since this token (D-27). |
 | `page` | string | yes |  |
-| `request_id` | string |  | Idempotency key (D-28): a repeated call with the same key returns the first result instead of acting twice. |
+| `request_id` | string |  | Idempotency key (D-28). A repeat returns the cached result or reports completion after restart. |
 | `target` | `Target` | yes |  |
 | `timeout_ms` | integer |  | How long to wait for the user (default and max 300 000). |
 
@@ -179,7 +179,7 @@ Parameters:
 | `confirm` | string |  | For a click on a button that sends, posts, buys or deletes: the key a `needs_confirmation` answer gave, after checking what would go out. Without it (or with a key for other contents) the click is held. |
 | `expect_state` | `StateToken` |  | Fail with `stale_state` instead of acting if the page changed since this token (D-27). |
 | `page` | string | yes |  |
-| `request_id` | string |  | Idempotency key (D-28): a repeated call with the same key returns the first result instead of acting twice. |
+| `request_id` | string |  | Idempotency key (D-28). A repeat returns the cached result or reports completion after restart. |
 | `target` | `Target` | yes |  |
 
 Result: `ActionResult`
@@ -195,7 +195,7 @@ Parameters:
 | `confirm` | string |  | For a click on a button that sends, posts, buys or deletes: the key a `needs_confirmation` answer gave, after checking what would go out. Without it (or with a key for other contents) the click is held. |
 | `expect_state` | `StateToken` |  | Fail with `stale_state` instead of acting if the page changed since this token (D-27). |
 | `page` | string | yes |  |
-| `request_id` | string |  | Idempotency key (D-28): a repeated call with the same key returns the first result instead of acting twice. |
+| `request_id` | string |  | Idempotency key (D-28). A repeat returns the cached result or reports completion after restart. |
 | `target` | `Target` | yes |  |
 
 Result: `ActionResult`
@@ -211,7 +211,7 @@ Parameters:
 | `clipboard` | `ClipboardKind` |  | `agent` (default): the caller's own clipboard, given to the page as a paste event. `system`: through the Mac clipboard, a trusted paste every site takes; only when the user allows it (Purowser menu), else `forbidden`. What the user had on it is put back. |
 | `expect_state` | `StateToken` |  | Fail with `stale_state` instead of acting if the page changed since this token (D-27). |
 | `page` | string | yes |  |
-| `request_id` | string |  | Idempotency key (D-28): a repeated call with the same key returns the first result instead of acting twice. |
+| `request_id` | string |  | Idempotency key (D-28). A repeat returns the cached result or reports completion after restart. |
 | `target` | `Target` |  | Where to paste; default the focused element. |
 
 Result: `ActionResult`
@@ -228,7 +228,7 @@ Parameters:
 | `expect_state` | `StateToken` |  | Fail with `stale_state` instead of acting if the page changed since this token (D-27). |
 | `key` | string | yes | Key name (`Enter`, `Tab`, `Escape`, `Backspace`, `Delete`, `ArrowUp`…, `Home`, `End`, `PageUp`, `PageDown`, `Space`, or one character), optionally with modifiers: `Shift+`, `Control+`, `Alt+`, `Meta+`. |
 | `page` | string | yes |  |
-| `request_id` | string |  | Idempotency key (D-28): a repeated call with the same key returns the first result instead of acting twice. |
+| `request_id` | string |  | Idempotency key (D-28). A repeat returns the cached result or reports completion after restart. |
 | `target` | `Target` |  |  |
 
 Result: `ActionResult`
@@ -245,7 +245,7 @@ Parameters:
 | `dy` | number |  |  |
 | `expect_state` | `StateToken` |  | Fail with `stale_state` instead of acting if the page changed since this token (D-27). |
 | `page` | string | yes |  |
-| `request_id` | string |  | Idempotency key (D-28): a repeated call with the same key returns the first result instead of acting twice. |
+| `request_id` | string |  | Idempotency key (D-28). A repeat returns the cached result or reports completion after restart. |
 | `target` | `Target` |  |  |
 
 Result: `ActionResult`
@@ -261,7 +261,7 @@ Parameters:
 | `expect_state` | `StateToken` |  | Fail with `stale_state` instead of acting if the page changed since this token (D-27). |
 | `label` | string |  | Option text as shown. |
 | `page` | string | yes |  |
-| `request_id` | string |  | Idempotency key (D-28): a repeated call with the same key returns the first result instead of acting twice. |
+| `request_id` | string |  | Idempotency key (D-28). A repeat returns the cached result or reports completion after restart. |
 | `target` | `Target` | yes |  |
 | `value` | string |  | Option `value`; or use `label`. |
 
@@ -278,7 +278,7 @@ Parameters:
 | `clear` | boolean |  | Replace what the field holds: its content is selected and deleted with a real Backspace first. |
 | `expect_state` | `StateToken` |  | Fail with `stale_state` instead of acting if the page changed since this token (D-27). |
 | `page` | string | yes |  |
-| `request_id` | string |  | Idempotency key (D-28): a repeated call with the same key returns the first result instead of acting twice. |
+| `request_id` | string |  | Idempotency key (D-28). A repeat returns the cached result or reports completion after restart. |
 | `target` | `Target` |  | Clicked first to focus it; omitted = type into whatever has focus. |
 | `text` | string | yes |  |
 
@@ -295,7 +295,7 @@ Parameters:
 | `expect_state` | `StateToken` |  | Fail with `stale_state` instead of acting if the page changed since this token (D-27). |
 | `files` | [string] | yes |  |
 | `page` | string | yes |  |
-| `request_id` | string |  | Idempotency key (D-28): a repeated call with the same key returns the first result instead of acting twice. |
+| `request_id` | string |  | Idempotency key (D-28). A repeat returns the cached result or reports completion after restart. |
 | `target` | `Target` | yes |  |
 
 Result: `ActionResult`
@@ -531,7 +531,7 @@ Parameters:
 | `headers` | [`Header`] |  | A `Cookie` header is dropped: the engine sends the site's cookies itself. |
 | `method` | string |  |  |
 | `page` | string | yes |  |
-| `request_id` | string |  | Idempotency key (D-28): a repeated call with the same key returns the first result instead of sending again (a POST is a side effect). Results over 64 KB aren't kept: a repeat then says it was done. |
+| `request_id` | string |  | Idempotency key (D-28). A repeat returns the cached result or reports completion after restart. Results over 64 KiB are never cached. |
 | `timeout_ms` | integer |  | Default 30 000. |
 | `url` | string | yes |  |
 
@@ -590,7 +590,7 @@ Parameters:
 |---|---|---|---|
 | `id` | integer | yes |  |
 | `modify` | `Modification` |  |  |
-| `request_id` | string |  | Idempotency key (D-28): a repeated call with the same key returns the first result instead of sending again (a POST is a side effect). Results over 64 KB aren't kept: a repeat then says it was done. |
+| `request_id` | string |  | Idempotency key (D-28). A repeat returns the cached result or reports completion after restart. Results over 64 KiB are never cached. |
 | `timeout_ms` | integer |  | Default 30 000. |
 
 Result: `Exchange`
@@ -643,7 +643,7 @@ Parameters:
 | `body` | string |  |  |
 | `headers` | [`Header`] |  | Secrets only as placeholders seen in `net.get` (`⟦pw:cookie:…⟧` in a `Cookie` header, `⟦pw:header:…⟧`): the browser resolves them for this URL's site, or the call is `forbidden`. Cookies aren't added on their own. |
 | `method` | string |  | Default `GET`. |
-| `request_id` | string |  | Idempotency key (D-28): a repeated call with the same key returns the first result instead of sending again (a POST is a side effect). Results over 64 KB aren't kept: a repeat then says it was done. |
+| `request_id` | string |  | Idempotency key (D-28). A repeat returns the cached result or reports completion after restart. Results over 64 KiB are never cached. |
 | `timeout_ms` | integer |  | Default 30 000. |
 | `url` | string | yes |  |
 
@@ -838,7 +838,7 @@ Parameters:
 |---|---|---|---|
 | `expect_state` | `StateToken` |  | Fail with `stale_state` instead of acting if the page changed since this token (D-27). |
 | `page` | string | yes |  |
-| `request_id` | string |  | Idempotency key (D-28): a repeated call with the same key returns the first result instead of acting twice. |
+| `request_id` | string |  | Idempotency key (D-28). A repeat returns the cached result or reports completion after restart. |
 | `url` | string | yes |  |
 
 Result: `NavResult`

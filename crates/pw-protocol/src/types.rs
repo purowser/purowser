@@ -50,7 +50,7 @@ pub enum Owner {
 // Fields any mutating call may carry (flattened into its params; a doc comment here would leak into theirs).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct CallMeta {
-    /// Idempotency key (D-28): a repeated call with the same key returns the first result instead of acting twice.
+    /// Idempotency key (D-28). A repeat returns the cached result or reports completion after restart.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub request_id: Option<String>,
     /// Fail with `stale_state` instead of acting if the page changed since this token (D-27).

@@ -31,8 +31,7 @@ struct Entry {
     kind: String,
     action: Option<String>,
     data: String,
-    /// A completed request's `(request_id, digest of method and params)`, with its result in `data`: kept in
-    /// `requests`, not `entries`, so a retry after a restart returns the result instead of acting again (D-28).
+    /// A completed request's id and digest. Its result never goes to the writer.
     request: Option<(String, String)>,
 }
 
@@ -92,7 +91,8 @@ fn connect(path: &Path) -> rusqlite::Result<Connection> {
          CREATE INDEX IF NOT EXISTS entries_agent ON entries(agent, seq);
          CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT);
          CREATE TABLE IF NOT EXISTS requests(agent TEXT NOT NULL, id TEXT NOT NULL, digest TEXT NOT NULL,
-             result TEXT, ts INTEGER NOT NULL, PRIMARY KEY(agent, id));",
+             result TEXT, ts INTEGER NOT NULL, PRIMARY KEY(agent, id));
+         UPDATE requests SET result = NULL WHERE result IS NOT NULL;",
     )?;
     c.pragma_update(None, "synchronous", sync_mode())?;
     Ok(c)
@@ -183,44 +183,34 @@ const REQUEST_MAX_AGE_MS: u64 = 24 * 3600 * 1000;
 /// Results larger than this aren't kept: a retry learns the request was done, without its result.
 const REQUEST_MAX_RESULT: usize = 64 * 1024;
 
-/// Queues a completed request (committed with the next `commit`). False: its result is too large to keep (the
-/// same rule holds for the copy kept in memory).
+/// Queue only completion. The return value tells the caller whether to cache the result in memory.
 pub fn record_request(agent: &str, id: &str, digest: &str, result: &Value) -> bool {
-    let data = result.to_string();
-    let kept = data.len() <= REQUEST_MAX_RESULT;
+    let kept = result.to_string().len() <= REQUEST_MAX_RESULT;
     let entry = Entry {
         ts: now_ms(),
         agent: agent.to_owned(),
         page: None,
         kind: String::new(),
         action: None,
-        data: if kept { data } else { String::new() },
+        data: String::new(),
         request: Some((id.to_owned(), digest.to_owned())),
     };
     queue(entry);
     kept
 }
 
-/// A request done earlier (this launch or a previous one): its digest and result (`None` when too large to keep).
+/// The digest of a completed request.
 /// `Ok(None)`: never done (or no journal). `Err`: the journal can't be read, so whether it was done is unknown.
-pub fn request(agent: &str, id: &str) -> Result<Option<(String, Option<Value>)>, String> {
+pub fn request(agent: &str, id: &str) -> Result<Option<String>, String> {
     let Some(path) = PATH.lock().ok().and_then(|p| p.clone()) else {
         return Ok(None);
     };
     let c = Connection::open_with_flags(&path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
         .map_err(|e| e.to_string())?;
     let found = c.query_row(
-        "SELECT digest, result FROM requests WHERE agent = ?1 AND id = ?2",
+        "SELECT digest FROM requests WHERE agent = ?1 AND id = ?2",
         params![agent, id],
-        |r| {
-            let result: Option<String> = r.get(1)?;
-            Ok((
-                r.get::<_, String>(0)?,
-                result
-                    .filter(|d| !d.is_empty())
-                    .and_then(|d| serde_json::from_str(&d).ok()),
-            ))
-        },
+        |r| r.get::<_, String>(0),
     );
     match found {
         Ok(v) => Ok(Some(v)),
@@ -360,11 +350,11 @@ fn write_batch(c: &mut Connection, entries: &[Entry]) -> rusqlite::Result<()> {
             "INSERT INTO entries(ts, agent, page, kind, action, data) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
         )?;
         let mut req = tx.prepare_cached(
-            "INSERT OR REPLACE INTO requests(agent, id, digest, result, ts) VALUES (?1, ?2, ?3, ?4, ?5)",
+            "INSERT OR REPLACE INTO requests(agent, id, digest, ts) VALUES (?1, ?2, ?3, ?4)",
         )?;
         for e in entries {
             if let Some((id, digest)) = &e.request {
-                req.execute(params![e.agent, id, digest, e.data, e.ts as i64])?;
+                req.execute(params![e.agent, id, digest, e.ts as i64])?;
                 continue;
             }
             st.execute(params![

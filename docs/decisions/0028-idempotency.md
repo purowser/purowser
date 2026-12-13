@@ -6,7 +6,11 @@
 Idempotency. Options considered: request id + TTL.
 
 ## Decision
-`(agent, request_id)`: a repeated request returns the first result without acting; the same id for another request (method or params) is refused. Kept in memory (512) and, since 2026-10-31, a day in `journal.db`, committed with the action, so retries after a restart are safe too (IT-247)
+An agent cannot reuse a request id for different parameters or a different method. The journal retains a completion
+marker and digest for one day, committed with the action. A result can contain page or network data, so only the
+in-memory cache holds it (512 recent entries, up to 64 KiB each). A retry returns a cached result when available.
+After restart the browser reports that the action was already done and its result was not kept. It never repeats
+the action to reconstruct a lost answer. Opening an older journal clears previously stored results (IT-247).
 
 ## Source and evidence
 Prior art

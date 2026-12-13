@@ -1201,7 +1201,7 @@ static DONE: std::sync::LazyLock<std::sync::Mutex<Recent>> =
 enum Slot {
     /// With the digest of its method and params.
     Running(String),
-    /// With its result, unless that was too large to keep (as in the journal: a repeat hears it was done).
+    /// With its result unless too large for the in-memory cache.
     Done(String, Option<Value>),
 }
 
@@ -2247,7 +2247,7 @@ impl Exec {
     }
 
     /// Runs one call of an agent, from a connection or a script (`script`), the one way both take: a repeated
-    /// `request_id` returns its first result instead of acting twice (D-28, across restarts too), and an action is
+    /// `request_id` prevents a second action even after a restart (D-28), and an action is
     /// journaled before its response.
     fn execute(&self, agent: &AgentId, name: &str, p: Value, script: Option<&str>) -> Rpc<Value> {
         // D-49: the user's policy for the site, before anything else (approvals, holds and YOLO come after it).
@@ -2354,18 +2354,15 @@ impl Exec {
                     ));
                 }
             };
-            if let Some((was, result)) = earlier {
-                let answer = if was != *digest {
-                    Err(reused())
-                } else {
-                    result.ok_or_else(too_large_to_keep)
-                };
-                let mut d = DONE.lock().unwrap_or_else(|e| e.into_inner());
-                match &answer {
-                    Ok(v) => d.insert(key.clone(), Slot::Done(was, Some(v.clone()))),
-                    Err(_) => d.remove(key),
+            if let Some(was) = earlier {
+                DONE.lock().unwrap_or_else(|e| e.into_inner()).remove(key);
+                if was != *digest {
+                    return Err(reused());
                 }
-                return answer;
+                return Err(RpcError::new(
+                    ErrorKind::InvalidRequest,
+                    "this request_id was already done; its result isn't kept across restarts",
+                ));
             }
         }
         // The agent called on this page: its sleep timer starts again, and a sleeping page wakes first.

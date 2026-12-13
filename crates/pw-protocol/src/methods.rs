@@ -1694,8 +1694,8 @@ pub struct NetReplayParams {
     /// Default 30 000.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timeout_ms: Option<u64>,
-    /// Idempotency key (D-28): a repeated call with the same key returns the first result instead of sending
-    /// again (a POST is a side effect). Results over 64 KB aren't kept: a repeat then says it was done.
+    /// Idempotency key (D-28). A repeat returns the cached result or reports completion after restart.
+    /// Results over 64 KiB are never cached.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub request_id: Option<String>,
 }
@@ -1714,8 +1714,8 @@ pub struct NetFetchParams {
     /// Default 30 000.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timeout_ms: Option<u64>,
-    /// Idempotency key (D-28): a repeated call with the same key returns the first result instead of sending
-    /// again (a POST is a side effect). Results over 64 KB aren't kept: a repeat then says it was done.
+    /// Idempotency key (D-28). A repeat returns the cached result or reports completion after restart.
+    /// Results over 64 KiB are never cached.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub request_id: Option<String>,
 }
@@ -1783,8 +1783,8 @@ pub struct NetSendParams {
     /// Default 30 000.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timeout_ms: Option<u64>,
-    /// Idempotency key (D-28): a repeated call with the same key returns the first result instead of sending
-    /// again (a POST is a side effect). Results over 64 KB aren't kept: a repeat then says it was done.
+    /// Idempotency key (D-28). A repeat returns the cached result or reports completion after restart.
+    /// Results over 64 KiB are never cached.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub request_id: Option<String>,
 }
