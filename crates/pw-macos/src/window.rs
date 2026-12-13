@@ -4046,6 +4046,7 @@ impl BrowserWindow {
                     site,
                     button,
                     fields,
+                    files,
                     ..
                 } => {
                     bar.always
@@ -4056,7 +4057,7 @@ impl BrowserWindow {
                         .setTitle(&NSString::from_str(pw_i18n::AGENT_REQUEST_SEND_MORE()));
                     bar.more.setHidden(!send_cut(fields));
                     (
-                        send_words(&req.agent, site, button, fields),
+                        send_words(&req.agent, site, button, fields, *files),
                         pw_i18n::AGENT_REQUEST_SEND_GO(),
                     )
                 }
@@ -8402,7 +8403,7 @@ fn send_all(fields: &[String]) -> String {
         .join("\n")
 }
 
-fn send_words(agent: &str, site: &str, button: &str, fields: &[String]) -> String {
+fn send_words(agent: &str, site: &str, button: &str, fields: &[String], files: bool) -> String {
     if fields.is_empty() {
         return pw_i18n::fill(
             pw_i18n::AGENT_REQUEST_SEND_UNSEEN(),
@@ -8419,7 +8420,11 @@ fn send_words(agent: &str, site: &str, button: &str, fields: &[String]) -> Strin
             what.chars().take(SEND_SHOWN).collect::<String>() + pw_i18n::AGENT_REQUEST_SEND_CUT();
     }
     pw_i18n::fill(
-        pw_i18n::AGENT_REQUEST_SEND(),
+        if files {
+            pw_i18n::AGENT_REQUEST_SEND_FILES()
+        } else {
+            pw_i18n::AGENT_REQUEST_SEND()
+        },
         &[
             ("agent", agent),
             ("site", site),
@@ -8503,6 +8508,7 @@ pub enum RequestKind {
     Send {
         site: String,
         button: String,
+        files: bool,
         fields: Vec<String>,
         site_asks: bool,
     },

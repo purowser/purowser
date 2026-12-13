@@ -288,6 +288,7 @@ agent.request.help_more = {count} istek daha bekliyor
 agent.request.go_to_tab = Sekmeye Git
 agent.request.decline = Reddet
 agent.request.act = {agent}, {site} sitesinde {action} istiyor. Bu site için politikanız önce sormak.
+agent.request.send_files = {agent}, şu dosyaları {site} sitesine göndermek istiyor — {fields}
 agent.request.send = {agent}, {site} sitesinde “{button}” düğmesine basıp şunu göndermek istiyor: {fields}
 agent.request.send_unseen = {agent}, {site} sitesinde “{button}” düğmesine basmak istiyor. Gönderilecek şey bir formda değil, burada gösterilemiyor.
 agent.request.send_go = Gönder

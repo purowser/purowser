@@ -292,6 +292,7 @@ agent.request.help_more = {count} more waiting
 agent.request.go_to_tab = Go to Tab
 agent.request.decline = Decline
 agent.request.act = {agent} wants to {action} on {site}. Your policy for this site asks first.
+agent.request.send_files = {agent} wants to send these files to {site} — {fields}
 agent.request.send = {agent} wants to press “{button}” on {site}, sending: {fields}
 agent.request.send_unseen = {agent} wants to press “{button}” on {site}. What it sends isn't in a form, so it can't be shown here.
 agent.request.send_go = Send

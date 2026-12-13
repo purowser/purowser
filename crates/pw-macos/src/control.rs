@@ -8449,6 +8449,75 @@ fn paste_native(
     )
 }
 
+/// Resolve symlinks before both the decision and the transfer. A grant covers the
+/// destination shown in the question, including a cross-site frame.
+fn approved_files(
+    agent: &AgentId,
+    page: &PageId,
+    target: Option<&Target>,
+    files: &[std::path::PathBuf],
+) -> Rpc<Vec<std::path::PathBuf>> {
+    let root = crate::requests::agent_assets_dir(&agent.0)
+        .canonicalize()
+        .ok();
+    let mut paths = Vec::new();
+    let mut outside = Vec::new();
+    for file in files {
+        let path = file
+            .canonicalize()
+            .ok()
+            .filter(|f| file.is_absolute() && f.is_file())
+            .ok_or_else(|| {
+                RpcError::new(
+                    ErrorKind::InvalidRequest,
+                    format!("no such file: {}", file.display()),
+                )
+            })?;
+        if !root.as_ref().is_some_and(|dir| path.starts_with(dir)) {
+            outside.push(path.display().to_string());
+        }
+        paths.push(path);
+    }
+    if !outside.is_empty() {
+        let destination = || -> Rpc<_> {
+            let url = page_info(agent, page)?.url;
+            let frame = target.and_then(|t| frame_site(page, t));
+            if frame.is_none() && pw_core::site_notes::site_of(&url).is_none() {
+                return Err(RpcError::new(
+                    ErrorKind::Forbidden,
+                    "cannot verify the site for this file",
+                ));
+            }
+            Ok((url, frame))
+        };
+        let before = destination()?;
+        if let Some(q) = send_question(agent, page, before.1.clone())? {
+            ask_user(
+                agent,
+                crate::pages::RequestKind::Send {
+                    site: q.site,
+                    button: String::new(),
+                    fields: outside,
+                    site_asks: q.site_asks,
+                    files: true,
+                },
+                None,
+            )?;
+            if destination()? != before
+                || paths
+                    .iter()
+                    .any(|p| p.canonicalize().as_ref().ok() != Some(p))
+            {
+                return Err(RpcError::new(
+                    ErrorKind::Forbidden,
+                    "the site or file changed while waiting for approval",
+                ));
+            }
+        }
+    }
+    Ok(paths)
+}
+
 fn act_paste(agent: &AgentId, p: m::ActPasteParams) -> Rpc<m::ActionResult> {
     field_guard(agent, &p.page, p.target.as_ref())?;
     let (path, mime) = CLIPBOARDS
@@ -8462,6 +8531,7 @@ fn act_paste(agent: &AgentId, p: m::ActPasteParams) -> Rpc<m::ActionResult> {
                 "nothing copied yet: act.copy_image first",
             )
         })?;
+    let path = approved_files(agent, &p.page, p.target.as_ref(), &[path])?.remove(0);
     let data = std::fs::read(&path).map_err(|e| {
         RpcError::new(
             ErrorKind::InvalidRequest,
@@ -11282,6 +11352,7 @@ fn send_ask(agent: &AgentId, q: SendQuestion, button: &str, shown: Vec<String>) 
         crate::pages::RequestKind::Send {
             site: q.site,
             button: button.to_string(),
+            files: false,
             fields: shown,
             site_asks: q.site_asks,
         },
@@ -11443,14 +11514,7 @@ fn act_upload(agent: &AgentId, p: m::ActUploadParams) -> Rpc<m::ActionResult> {
 
 fn upload_files(agent: &AgentId, p: m::ActUploadParams) -> Rpc<m::ActionResult> {
     let files: Vec<std::path::PathBuf> = p.files.iter().map(std::path::PathBuf::from).collect();
-    for f in &files {
-        if !f.is_absolute() || !f.exists() {
-            return Err(RpcError::new(
-                ErrorKind::InvalidRequest,
-                format!("no such file: {}", f.display()),
-            ));
-        }
-    }
+    let files = approved_files(agent, &p.page, Some(&p.target), &files)?;
     // A hidden file input (or the button over one: a site's "Attach"): the files go to it straight, as its chooser
     // would give them; a click on something invisible can't open anything.
     #[derive(serde::Deserialize)]

@@ -29713,3 +29713,53 @@ fn it453_the_state_walk_sheds_old_roots() {
     );
     app.quit();
 }
+
+/// IT-460: sending a file outside the agent's assets asks for the file and site.
+#[test]
+#[ignore]
+fn it460_external_upload_asks() {
+    use serde_json::json;
+    let fx = Fixtures::start();
+    let mut app = App::launch(&[
+        "--control",
+        "--approval",
+        "sends=ask",
+        &fx.url("/page?title=Human"),
+    ]);
+    app.wait(None, "finished", 0);
+    let mut a = Agent::connect(app.profile());
+    a.ok("hello", json!({"protocol":"0.1","token":"sender"}));
+    let page = a.ok("page.open", json!({"url":fx.url("/upload")}))["page"].clone();
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("sample.txt");
+    std::fs::write(&file, "sample").unwrap();
+    let params = json!({"page":page,"target":{"selector":"input[type=file]"},"files":[file]});
+    for yes in [false, true] {
+        let (profile, params) = (app.profile().to_path_buf(), params.clone());
+        let action = std::thread::spawn(move || {
+            let mut b = Agent::connect(&profile);
+            b.ok("hello", json!({"protocol":"0.1","token":"sender"}));
+            b.call("act.upload", params)
+        });
+        app.until("file and site", |s| {
+            s["windows"][0]["agent_bar"]
+                .as_str()
+                .is_some_and(|bar| bar.contains("sample.txt") && bar.contains("127.0.0.1"))
+        });
+        app.call(Command::Click {
+            control: if yes {
+                "agent_bar"
+            } else {
+                "agent_bar_secondary"
+            }
+            .into(),
+        });
+        let r = action.join().unwrap();
+        if yes {
+            assert!(r.is_ok(), "{r:?}");
+        } else {
+            assert_eq!(r.unwrap_err(), "forbidden");
+        }
+    }
+    app.quit();
+}
