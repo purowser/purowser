@@ -2,7 +2,7 @@
 //! the OS sandbox, then runs the script; its protocol calls go out on stdout and their replies come in on stdin.
 
 use std::collections::HashMap;
-use std::io::{BufRead, Write};
+use std::io::Write;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -71,8 +71,10 @@ fn main() {
     unsafe { libc::signal(libc::SIGTERM, libc::SIG_DFL) };
     let mut stdin = std::io::stdin().lock();
     let mut first = String::new();
-    if stdin.read_line(&mut first).unwrap_or(0) == 0 {
-        return;
+    match pw_protocol::envelope::read_limited(&mut stdin, &mut first, pw_script::MESSAGE_BYTES) {
+        Ok(true) => {}
+        Ok(false) => return,
+        Err(e) => return send(&failed(format!("worker start: {e}"))),
     }
     let Ok(ToWorker::Start {
         source,
@@ -86,6 +88,7 @@ fn main() {
         return;
     };
     drop(stdin);
+    drop(first);
     if let Err(e) = sandbox() {
         send(&failed(format!(
             "the script sandbox could not be set up: {e}"
@@ -97,8 +100,21 @@ fn main() {
     let pending: Pending = Default::default();
     let p = pending.clone();
     std::thread::spawn(move || {
-        for line in std::io::stdin().lock().lines() {
-            let Ok(line) = line else { break };
+        let mut stdin = std::io::stdin().lock();
+        let mut line = String::new();
+        loop {
+            match pw_protocol::envelope::read_limited(
+                &mut stdin,
+                &mut line,
+                pw_script::MESSAGE_BYTES,
+            ) {
+                Ok(true) => {}
+                Ok(false) => break,
+                Err(e) => {
+                    send(&failed(format!("worker reply: {e}")));
+                    break;
+                }
+            }
             if let Ok(ToWorker::Reply { id, result, error }) = serde_json::from_str(&line) {
                 let reply = match error {
                     Some(e) => serde_json::json!({ "error": e }),

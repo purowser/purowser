@@ -3124,7 +3124,6 @@ impl Exec {
     /// through the same dispatch as a client's (limits counted, actions journaled with the run's id).
     fn script_run(&self, agent: &AgentId, p: m::ScriptRunParams) -> Rpc<m::ScriptRunResult> {
         use pw_script::{FromWorker, ToWorker};
-        use std::io::BufRead as _;
         let timeout = Duration::from_millis(p.timeout_ms.unwrap_or(60_000).clamp(100, 600_000));
         let (max_actions, max_navs) = (
             p.max_actions.unwrap_or(200),
@@ -3139,6 +3138,7 @@ impl Exec {
                     .with("capability", "script")
             })?;
         let mut child = std::process::Command::new(worker)
+            .env_clear()
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::null())
@@ -3209,8 +3209,24 @@ impl Exec {
             }
         };
         let mut outcome: Option<Result<Value, RpcError>> = None;
-        for line in std::io::BufReader::new(stdout).lines() {
-            let Ok(line) = line else { break };
+        let mut reader = std::io::BufReader::new(stdout);
+        let mut line = String::new();
+        loop {
+            match pw_protocol::envelope::read_limited(
+                &mut reader,
+                &mut line,
+                pw_script::MESSAGE_BYTES,
+            ) {
+                Ok(true) => {}
+                Ok(false) => break,
+                Err(e) => {
+                    outcome = Some(Err(RpcError::new(
+                        ErrorKind::ScriptFailed,
+                        format!("worker message: {e}"),
+                    )));
+                    break;
+                }
+            }
             let Ok(msg) = serde_json::from_str::<FromWorker>(&line) else {
                 continue;
             };

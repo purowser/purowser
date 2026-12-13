@@ -379,7 +379,8 @@ fn serve(stream: UnixStream) {
     let mut reader = BufReader::new(stream);
     let mut line = String::new();
     loop {
-        match pw_protocol::read_message(&mut reader, &mut line) {
+        // Only session commands come through here. After attach the pipe streams bytes.
+        match pw_protocol::envelope::read_limited(&mut reader, &mut line, 1 << 20) {
             Ok(true) => {}
             Ok(false) | Err(_) => return,
         }
@@ -573,8 +574,18 @@ fn main() -> ExitCode {
         .name("pw-health".into())
         .spawn(health)
         .ok();
+    // Only the accept loop adds connections. Each serving thread releases its place on exit,
+    // including failed handshakes, broken pipes and failed thread creation.
+    let connections = std::sync::Arc::new(());
     for stream in listener.incoming().flatten() {
-        std::thread::spawn(move || serve(stream));
+        if std::sync::Arc::strong_count(&connections) > 128 {
+            continue;
+        }
+        let connection = connections.clone();
+        let _ = std::thread::Builder::new().spawn(move || {
+            serve(stream);
+            drop(connection);
+        });
     }
     drop(lock);
     ExitCode::SUCCESS
@@ -656,6 +667,18 @@ fn stop_orphans() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_oversized_session_request_closes_the_connection() {
+        let (mut client, server) = UnixStream::pair().unwrap();
+        let worker = std::thread::spawn(move || serve(server));
+        let _ = client.write_all(&vec![b'x'; (1 << 20) + 1]);
+        let _ = client.shutdown(std::net::Shutdown::Write);
+        let mut answer = String::new();
+        let _ = BufReader::new(client).read_line(&mut answer);
+        worker.join().unwrap();
+        assert!(answer.is_empty(), "{answer}");
+    }
 
     #[test]
     fn session_ids() {

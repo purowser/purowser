@@ -132,13 +132,23 @@ pub fn read_message(
     reader: &mut impl std::io::BufRead,
     line: &mut String,
 ) -> std::io::Result<bool> {
+    read_limited(reader, line, MAX_MESSAGE)
+}
+
+/// As `read_message` with a smaller limit for a transport that doesn't carry uploads.
+pub fn read_limited(
+    reader: &mut impl std::io::BufRead,
+    line: &mut String,
+    limit: u64,
+) -> std::io::Result<bool> {
     use std::io::{BufRead, Read};
+    let limit = limit.min(MAX_MESSAGE);
     line.clear();
-    let n = reader.by_ref().take(MAX_MESSAGE + 1).read_line(line)?;
-    if n as u64 > MAX_MESSAGE {
+    let n = reader.by_ref().take(limit + 1).read_line(line)?;
+    if n as u64 > limit {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidData,
-            format!("a message over {} MiB", MAX_MESSAGE / (1024 * 1024)),
+            format!("a message over {limit} bytes"),
         ));
     }
     Ok(n > 0)

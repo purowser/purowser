@@ -66,7 +66,7 @@ pub fn serve(
 /// are), answered as each ends; the browser keeps one page's calls in order. `groups` are the tools listed to
 /// start with; `more_tools` turns on others and tells the client its list changed.
 pub fn serve_with(
-    input: impl BufRead,
+    mut input: impl BufRead,
     output: impl Write + Send,
     client: Client,
     groups: ToolGroups,
@@ -88,8 +88,8 @@ pub fn serve_with(
         freed: Default::default(),
     };
     std::thread::scope(|scope| {
-        for line in input.lines() {
-            let line = line?;
+        let mut line = String::new();
+        while pw_protocol::envelope::read_limited(&mut input, &mut line, 16 << 20)? {
             if line.trim().is_empty() {
                 continue;
             }
@@ -126,7 +126,6 @@ pub fn serve_with(
                     let hints = HINTS.with(|v| std::mem::take(&mut *v.borrow_mut()));
                     let (on, mut notes) = turn_on_for(&mut client, hints, groups, seen);
                     notes.extend(run_notes(&mut client));
-                    pool.give(client);
                     if !notes.is_empty()
                         && let Some(text) = result["content"][0]["text"].as_str()
                     {
@@ -136,6 +135,8 @@ pub fn serve_with(
                         let _ = send(&json!({"jsonrpc": "2.0", "method": "notifications/tools/list_changed"}));
                     }
                     let _ = send(&json!({"jsonrpc": "2.0", "id": id, "result": result}));
+                    // A blocked writer must hold its slot too, or queued replies grow without bound.
+                    pool.give(client);
                 });
                 continue;
             }
@@ -5056,6 +5057,15 @@ mod tests {
             initialize(&json!({"protocolVersion": "1999-01-01"}), false)["protocolVersion"],
             MCP_VERSIONS[0]
         );
+    }
+
+    #[test]
+    fn an_oversized_mcp_line_stops_at_the_transport_limit() {
+        let client = Client::new(std::path::PathBuf::from("/nonexistent/pw.sock"), "test");
+        let mut input = std::io::Cursor::new(vec![b' '; 17 << 20]);
+        let error = serve(&mut input, std::io::sink(), client).unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
+        assert_eq!(input.position(), (16 << 20) + 1);
     }
 
     #[test]

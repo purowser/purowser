@@ -11,6 +11,9 @@ use serde_json::Value;
 /// The worker binary's name (next to the app binary in the bundle).
 pub const WORKER: &str = "purowser-script";
 
+/// A line on either worker pipe, independent of the script's JavaScript heap.
+pub const MESSAGE_BYTES: u64 = 16 << 20;
+
 /// Host → worker.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "t", rename_all = "snake_case")]
