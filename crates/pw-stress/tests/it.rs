@@ -26437,6 +26437,25 @@ fn it454_a_damaged_policy_file_still_asks_before_sending() {
     });
     assert_eq!(send.join().unwrap(), Err("forbidden".into()));
     assert!(fx.requests_matching("/net/policy-send").is_empty());
+    // Another failed read must not present the same notice again.
+    std::fs::write(app.profile().join("agent-site-policies.json"), b"[").unwrap();
+    std::thread::sleep(Duration::from_millis(1100));
+    let mut reader = Agent::connect(app.profile());
+    reader.ok(
+        "hello",
+        json!({"protocol":pw_protocol::PROTOCOL_VERSION,"token":"reader"}),
+    );
+    reader.ok("page.open", json!({"url":fx.url("/page?title=Read")}));
+    let log = app.call(Command::Log);
+    let notices: Vec<_> = log
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(Value::as_str)
+        .filter(|s| s.starts_with("site-policy-notice:"))
+        .collect();
+    assert_eq!(notices.len(), 1, "{log}");
+    assert!(notices[0].contains("ask"), "{log}");
     app.quit();
 }
 

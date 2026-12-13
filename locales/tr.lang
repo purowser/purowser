@@ -179,6 +179,9 @@ bookmarks.name = Ad
 bookmarks.address = Adres
 bookmarks.save = Kaydet
 
+site.policy.unreadable.title = Ajanların site izinleri okunamadı
+site.policy.unreadable.ask = agent-site-policies.json dosyasını düzeltene kadar ajanlar gönderimden önce izin isteyecek. Başlatma sırasında belirtilen kurallar geçerliliğini koruyor.
+site.policy.unreadable.previous = Son okunabilen izinler geçerli kalacak. agent-site-policies.json dosyasını kontrol edin.
 session.corrupt.title = Önceki oturumunuz geri yüklenemedi
 session.corrupt.message = Kaydedilen oturum dosyası bozulmuştu. Bir kopyası şurada tutuldu:\n{path}
 downloads.active = {count} dosya indiriliyor

@@ -183,6 +183,9 @@ bookmarks.name = Name
 bookmarks.address = Address
 bookmarks.save = Save
 
+site.policy.unreadable.title = Couldn’t read agent site permissions
+site.policy.unreadable.ask = Agents will ask before sending until you fix agent-site-policies.json. Explicit launch rules still apply.
+site.policy.unreadable.previous = The last readable permissions remain in effect. Check agent-site-policies.json.
 session.corrupt.title = Your previous session couldn't be restored
 session.corrupt.message = The saved session file was damaged. A copy was kept at:\n{path}
 downloads.active = Downloading {count} file(s)

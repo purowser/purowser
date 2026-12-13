@@ -352,6 +352,8 @@ define_class!(
                 open_window(mtm, url.as_deref());
             }
             show_session_notice(mtm);
+            // Check even before the first agent connects, once the notice has a window.
+            crate::site_policy::any();
             // Links another app sent while launching (Purowser as the default browser).
             for url in PENDING_URLS.with(|p| std::mem::take(&mut *p.borrow_mut())) {
                 open_from_elsewhere(mtm, &url);
@@ -679,6 +681,33 @@ pub fn open_window_with_tab_at(
         }
     }
     with_state(|s| s.windows.push(window));
+}
+
+/// Queued from the policy reader so it never opens a sheet while holding the cache lock.
+pub fn site_policy_notice(fallback: bool) {
+    if headless() {
+        return;
+    }
+    let mtm = MainThreadMarker::new().expect("main queue");
+    let Some(window) =
+        key_window(mtm).or_else(|| with_state(|s| s.windows.first().cloned()).flatten())
+    else {
+        return;
+    };
+    let Ok(w) = window.try_borrow() else { return };
+    let message = if fallback {
+        pw_i18n::SITE_POLICY_UNREADABLE_PREVIOUS()
+    } else {
+        pw_i18n::SITE_POLICY_UNREADABLE_ASK()
+    };
+    crate::requests::log(format!("site-policy-notice:{message}"));
+    if std::env::var_os("PUROWSER_NO_DIALOGS").is_some() {
+        return;
+    }
+    let alert = NSAlert::new(mtm);
+    alert.setMessageText(&NSString::from_str(pw_i18n::SITE_POLICY_UNREADABLE_TITLE()));
+    alert.setInformativeText(&NSString::from_str(message));
+    alert.beginSheetModalForWindow_completionHandler(w.ns_window(), None);
 }
 
 /// Tells the user (as a sheet on the first window) that the previous session was damaged and where it was kept.

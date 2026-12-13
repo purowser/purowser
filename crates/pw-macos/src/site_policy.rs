@@ -13,6 +13,7 @@ use std::time::{Duration, Instant, SystemTime};
 use pw_core::site_policies::{Entry, FILE, FLAG, Policy, SitePolicies, parse_flag};
 
 struct Cache {
+    warned: bool,
     profile: PathBuf,
     /// The file as last read, with its modification time then.
     read: Option<(Option<SystemTime>, SitePolicies)>,
@@ -26,6 +27,7 @@ static CACHE: Mutex<Option<Cache>> = Mutex::new(None);
 
 pub fn open(profile: &Path) {
     *CACHE.lock().unwrap_or_else(|e| e.into_inner()) = Some(Cache {
+        warned: false,
         profile: profile.to_path_buf(),
         read: None,
         good: None,
@@ -81,6 +83,12 @@ fn file() -> SitePolicies {
                 // A file that can't be read restricts no less than before: the last reading that worked, else
                 // every site asks first.
                 Err(e) => {
+                    if !cache.warned {
+                        cache.warned = true;
+                        let fallback = cache.good.is_some();
+                        dispatch2::DispatchQueue::main()
+                            .exec_async(move || crate::app::site_policy_notice(fallback));
+                    }
                     crate::log::log(format!(
                         "agent site policies: {FILE} can't be read ({e}); {}",
                         if cache.good.is_some() {
