@@ -2877,7 +2877,12 @@ impl Exec {
                     }
                     // A run that ended with the browser may restart from the state its caller holds; one that
                     // paused or diverged only from where it stopped. Either way its side effects stay done.
-                    if step < r.next_step && !r.crashed {
+                    // A mark advances the cursor before sending. Its own unresolved step
+                    // can still be queried or acknowledged, never performed again.
+                    let pending = step.checked_add(1) == Some(r.next_step)
+                        && r.side_effects.contains(&step)
+                        && !r.confirmed.contains(&step);
+                    if step < r.next_step && !r.crashed && !pending {
                         return Err(format!(
                             "this run already went past step {}: start a new run",
                             step + 1
