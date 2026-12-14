@@ -446,6 +446,13 @@ fn serve(stream: TcpStream, log: &Mutex<Vec<String>>, net: &Mutex<Vec<String>>) 
         let _ = stream.write_all(&plain(200, "text/html; charset=utf-8", body.as_bytes()));
         return;
     }
+    // The request's own headers, one per line: what a request of the browser's carried, for a test to read.
+    if path == "/request-headers" {
+        let mut stream = stream;
+        let body: String = headers.iter().map(|(k, v)| format!("{k}: {v}\n")).collect();
+        let _ = stream.write_all(&plain(200, "text/plain; charset=utf-8", body.as_bytes()));
+        return;
+    }
     if path == "/react-chat" {
         let mut stream = stream;
         let _ = stream.write_all(&plain(

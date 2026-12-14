@@ -29458,3 +29458,35 @@ fn it459_headless_traffic_is_scoped() {
     );
     app.quit();
 }
+
+/// IT-461: a file an agent saves is asked for as the browser's own download asks: with the page's user agent, at a
+/// download's urgency, with the page's cookies. A server can't tell the save from a person's by the request.
+#[test]
+#[ignore]
+fn it461_a_saved_file_is_asked_for_as_the_browser_asks() {
+    use serde_json::json;
+    let fx = Fixtures::start();
+    let mut app = App::launch(&["--control", &fx.url("/page?title=Human")]);
+    app.wait(None, "finished", 0);
+    let page_agent = app.eval("navigator.userAgent");
+    let mut a = Agent::connect(app.profile());
+    a.ok("hello", json!({"protocol": "0.1", "token": "saver"}));
+    let p = a.ok("page.open", json!({"url": fx.url("/page?title=Files")}))["page"].clone();
+    let saved = a.ok(
+        "net.save",
+        json!({"page": p, "url": fx.url("/request-headers"), "name": "asked.txt"}),
+    );
+    let text = std::fs::read_to_string(saved["path"].as_str().unwrap_or("")).unwrap_or_default();
+    let header = |name: &str| {
+        text.lines()
+            .find_map(|l| l.strip_prefix(&format!("{name}: ")))
+            .map(str::to_string)
+    };
+    assert_eq!(
+        header("user-agent").as_deref(),
+        Some(page_agent.as_str()),
+        "{text}"
+    );
+    assert_eq!(header("priority").as_deref(), Some("u=7, i"), "{text}");
+    app.quit();
+}
