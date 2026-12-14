@@ -453,6 +453,56 @@ struct Loads {
     seen: std::collections::VecDeque<(u64, std::time::Instant, u64)>,
     /// When the youngest one dropped from `seen` for room started: of the requests up to then, not all are known.
     seen_lost: Option<std::time::Instant>,
+    /// Requests that left `open` for their age (they no longer hold the page back), by WebKit's id: one that ends
+    /// after all still counts a refusal (429, 503). The newest `LOADS_LATE` only.
+    late: std::collections::VecDeque<u64>,
+}
+
+/// `open` is looked through for old requests once it holds this many.
+const OPEN_AGE_FROM: usize = 64;
+/// A request in flight this long leaves `open` (it stopped holding the page back long before, at 3 s).
+const OPEN_KEEP: std::time::Duration = std::time::Duration::from_secs(60);
+/// The most ids `Loads::late` keeps.
+const LOADS_LATE: usize = 256;
+
+impl Loads {
+    /// Requests long in flight leave `open` for `late`: a page that keeps some open for good (a long poll, a
+    /// stream, an answer WebKit never tells) doesn't grow it.
+    fn age(&mut self) {
+        if self.open.len() < OPEN_AGE_FROM {
+            return;
+        }
+        let old: Vec<u64> = self
+            .open
+            .iter()
+            .filter(|(_, l)| l.started.elapsed() >= OPEN_KEEP)
+            .map(|(id, _)| *id)
+            .collect();
+        for id in old {
+            self.open.remove(&id);
+            if self.late.len() >= LOADS_LATE {
+                self.late.pop_front();
+            }
+            self.late.push_back(id);
+        }
+    }
+
+    /// A request ended: true when it was one of `open` (it counts); one aged out of it counts its refusal only.
+    fn end(&mut self, id: u64, refused: bool) -> bool {
+        if self.open.remove(&id).is_some() {
+            if refused {
+                self.refused += 1;
+            }
+            return true;
+        }
+        if let Some(at) = self.late.iter().position(|l| *l == id) {
+            self.late.remove(at);
+            if refused {
+                self.refused += 1;
+            }
+        }
+        false
+    }
 }
 
 /// How long a request stays in `Loads::seen`, and the most it holds.
@@ -588,6 +638,7 @@ define_class!(
                 let sends = request
                     .HTTPMethod()
                     .is_some_and(|m| m.to_string() != "GET");
+                loads.age();
                 loads.open.insert(
                     id,
                     Load {
@@ -612,18 +663,16 @@ define_class!(
             response: Option<&objc2_foundation::NSURLResponse>,
         ) {
             let id: u64 = unsafe { msg_send![load, resourceLoadID] };
-            let mut loads = self.ivars().loads.borrow_mut();
-            // One of the document before this one, or not a data request: not counted.
-            if loads.open.remove(&id).is_none() {
-                return;
-            }
-            loads.last = Some(std::time::Instant::now());
             let status = response
                 .and_then(|r| r.downcast_ref::<objc2_foundation::NSHTTPURLResponse>())
                 .map(|r| r.statusCode());
-            if matches!(status, Some(429 | 503)) {
-                loads.refused += 1;
+            let mut loads = self.ivars().loads.borrow_mut();
+            // One of the document before this one, or not a data request: not counted (one long in flight counts
+            // its refusal only).
+            if !loads.end(id, matches!(status, Some(429 | 503))) {
+                return;
             }
+            loads.last = Some(std::time::Instant::now());
         }
     }
 
@@ -1518,18 +1567,26 @@ impl Page {
                     .iter()
                     .any(|(k, at, other)| *k == key && *other != id && near(*at))
         };
-        let mut asked: Vec<_> = loads
-            .open
-            .iter()
-            .filter(|(_, l)| !l.sends && l.started.elapsed() >= after)
-            .filter_map(|(id, l)| {
-                let url = l.url.as_ref()?;
-                alone(*id, l.started, address_key(url))
-                    .then(|| (*id, url.clone(), l.started.elapsed().as_millis() as u64))
-            })
-            .collect();
-        asked.sort_by_key(|l| l.0);
-        asked.truncate(IN_FLIGHT_ASKED);
+        // The oldest `IN_FLIGHT_ASKED` (lowest ids) that fit, kept as they come: no list of all of them first.
+        let mut asked: Vec<(u64, String, u64)> = Vec::with_capacity(IN_FLIGHT_ASKED + 1);
+        for (id, l) in loads.open.iter() {
+            if l.sends || l.started.elapsed() < after {
+                continue;
+            }
+            if asked.len() == IN_FLIGHT_ASKED && asked.last().is_some_and(|a| a.0 < *id) {
+                continue;
+            }
+            let Some(url) = l.url.as_ref() else { continue };
+            if !alone(*id, l.started, address_key(url)) {
+                continue;
+            }
+            let at = asked.partition_point(|a| a.0 < *id);
+            asked.insert(
+                at,
+                (*id, url.clone(), l.started.elapsed().as_millis() as u64),
+            );
+            asked.truncate(IN_FLIGHT_ASKED);
+        }
         asked
     }
     pub fn loads_ended(&self, ended: &[(u64, std::time::Duration)]) {
@@ -2515,4 +2572,42 @@ fn make_world(mtm: MainThreadMarker) -> Retained<objc2_web_kit::WKContentWorld> 
     })();
     configured
         .unwrap_or_else(|| unsafe { objc2_web_kit::WKContentWorld::worldWithName(&name, mtm) })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{LOADS_LATE, Load, Loads, OPEN_KEEP};
+    use std::time::{Duration, Instant};
+
+    fn load(age: Duration) -> Load {
+        Load {
+            started: Instant::now() - age,
+            kind: 0,
+            host: "site.test".into(),
+            url: None,
+            sends: false,
+        }
+    }
+
+    /// Requests long in flight leave the open table once it is large; one of them ending later still counts its
+    /// refusal; the late list keeps the newest only.
+    #[test]
+    fn requests_long_in_flight_leave_the_table() {
+        let mut l = Loads::default();
+        for id in 0..70 {
+            l.open.insert(id, load(OPEN_KEEP + Duration::from_secs(1)));
+        }
+        l.open.insert(100, load(Duration::from_secs(1)));
+        l.age();
+        assert_eq!(l.open.len(), 1, "only the young one stays");
+        assert_eq!(l.late.len(), 70);
+        assert!(!l.end(5, true), "an aged one isn't counted as open");
+        assert_eq!(l.refused, 1, "its 503 still counts");
+        assert!(l.end(100, false));
+        for id in 1000..1000 + 2 * LOADS_LATE as u64 {
+            l.open.insert(id, load(OPEN_KEEP * 2));
+        }
+        l.age();
+        assert_eq!(l.late.len(), LOADS_LATE);
+    }
 }

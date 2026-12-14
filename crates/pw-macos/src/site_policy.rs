@@ -16,6 +16,8 @@ struct Cache {
     profile: PathBuf,
     /// The file as last read, with its modification time then.
     read: Option<(Option<SystemTime>, SitePolicies)>,
+    /// The last reading of the file that worked: what stays in force while it can't be read.
+    good: Option<SitePolicies>,
     /// When the file's time was last looked at: at most once a second (navigations ask on the main thread).
     looked: Option<Instant>,
 }
@@ -26,6 +28,7 @@ pub fn open(profile: &Path) {
     *CACHE.lock().unwrap_or_else(|e| e.into_inner()) = Some(Cache {
         profile: profile.to_path_buf(),
         read: None,
+        good: None,
         looked: None,
     });
 }
@@ -63,9 +66,35 @@ fn file() -> SitePolicies {
         // io-ok: one file time at most once a second; the file (a few hundred bytes) read only when it changed.
         let mtime = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
         if cache.read.as_ref().is_none_or(|(t, _)| *t != mtime) {
-            let read = std::fs::read(&path) // io-ok: only when the file changed (see above).
-                .map(|b| SitePolicies::from_json(&b))
-                .unwrap_or_default();
+            // io-ok: only when the file changed (see above).
+            let read = match std::fs::read(&path).map(|b| SitePolicies::read_json(&b)) {
+                Ok(Ok(p)) => Ok(p),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(SitePolicies::default()),
+                Ok(Err(e)) => Err(e),
+                Err(e) => Err(e.to_string()),
+            };
+            let read = match read {
+                Ok(p) => {
+                    cache.good = Some(p.clone());
+                    p
+                }
+                // A file that can't be read restricts no less than before: the last reading that worked, else
+                // every site asks first.
+                Err(e) => {
+                    crate::log::log(format!(
+                        "agent site policies: {FILE} can't be read ({e}); {}",
+                        if cache.good.is_some() {
+                            "the last reading stays in force"
+                        } else {
+                            "every site asks first until it can be"
+                        }
+                    ));
+                    cache.good.clone().unwrap_or(SitePolicies {
+                        unreadable: true,
+                        ..Default::default()
+                    })
+                }
+            };
             cache.read = Some((mtime, read));
         }
     }
@@ -123,8 +152,23 @@ fn rewrite(change: impl FnOnce(&mut SitePolicies) -> Result<(), String>) -> Resu
         .map(|c| c.profile.clone())
         .ok_or("no profile")?;
     let mut change = Some(change);
-    let done = pw_core::sealed::rewrite(&profile.join(FILE), |now| {
-        let mut all = now.map(SitePolicies::from_json).unwrap_or_default();
+    let good = CACHE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .and_then(|c| c.good.clone());
+    let path = profile.join(FILE);
+    let done = pw_core::sealed::rewrite(&path, |now| {
+        // A file that can't be read is kept aside (as `….unreadable`), and the change goes on the last reading that
+        // worked.
+        let mut all = match now.map(SitePolicies::read_json) {
+            None => SitePolicies::default(),
+            Some(Ok(p)) => p,
+            Some(Err(_)) => {
+                let _ = std::fs::copy(&path, path.with_extension("json.unreadable")); // io-ok: a user's change, rare
+                good.clone().unwrap_or_default()
+            }
+        };
         if let Some(change) = change.take() {
             change(&mut all)?;
         }

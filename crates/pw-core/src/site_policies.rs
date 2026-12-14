@@ -68,6 +68,9 @@ pub struct Entry {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SitePolicies {
     pub sites: BTreeMap<String, Entry>,
+    /// The user's file is there and can't be read (cut short, damaged), and no reading of it is known: every site
+    /// is `ask` until it can be, rather than none restricted.
+    pub unreadable: bool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -79,10 +82,15 @@ struct OnDisk {
 
 impl SitePolicies {
     /// Reads the file; a site whose entry or name this build doesn't know (a newer file, a hand edit) is left out.
+    /// A file that isn't of this form at all reads as none.
     pub fn from_json(bytes: &[u8]) -> Self {
-        let Ok(disk) = serde_json::from_slice::<OnDisk>(bytes) else {
-            return Self::default();
-        };
+        Self::read_json(bytes).unwrap_or_default()
+    }
+
+    /// `from_json`, but a file that isn't of this form at all (cut short, damaged) is an error, apart from a file
+    /// with no sites.
+    pub fn read_json(bytes: &[u8]) -> Result<Self, String> {
+        let disk = serde_json::from_slice::<OnDisk>(bytes).map_err(|e| e.to_string())?;
         let sites = disk
             .sites
             .into_iter()
@@ -92,7 +100,10 @@ impl SitePolicies {
                 Some((site, entry))
             })
             .collect();
-        Self { sites }
+        Ok(Self {
+            sites,
+            unreadable: false,
+        })
     }
 
     pub fn to_json(&self) -> Vec<u8> {
@@ -152,6 +163,16 @@ impl SitePolicies {
     /// The answer for an address: its host's (`allow` with no site, for an address that isn't on the web).
     pub fn for_url(&self, url: &str) -> Option<(String, Entry)> {
         let host = crate::site_notes::site_of(url)?;
+        if self.unreadable {
+            let site = site_key(&host).unwrap_or(host);
+            return Some((
+                site,
+                Entry {
+                    policy: Policy::Ask,
+                    sends: false,
+                },
+            ));
+        }
         self.for_host(&host).map(|(s, e)| (s.to_string(), e))
     }
 
@@ -302,5 +323,24 @@ mod tests {
             ("bank.test".into(), Policy::Block)
         );
         assert!(parse_flag("bank.test=never").is_err());
+    }
+
+    /// A file that can't be read isn't one with no sites: the browser keeps apart "none" from "unknown".
+    #[test]
+    fn a_damaged_file_is_not_an_empty_one() {
+        assert!(SitePolicies::read_json(br#"{"version": 1, "sites": {"#).is_err());
+        assert_eq!(
+            SitePolicies::read_json(br#"{"version": 1, "sites": {}}"#),
+            Ok(SitePolicies::default())
+        );
+        let unknown = SitePolicies {
+            unreadable: true,
+            ..Default::default()
+        };
+        assert_eq!(unknown.policy_for("https://shop.test/cart"), Policy::Ask);
+        assert_eq!(
+            unknown.for_url("https://www.shop.test/").map(|(s, _)| s),
+            Some("shop.test".to_string())
+        );
     }
 }

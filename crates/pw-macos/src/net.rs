@@ -421,6 +421,11 @@ pub fn agent_view(view: usize) -> bool {
     with_pages(|p| p.get(&view).is_some_and(|e| e.owner.is_some()))
 }
 
+/// Whether `agent` has a page of its own open.
+pub fn owns_pages(agent: &str) -> bool {
+    with_pages(|p| p.values().any(|e| e.owner.as_deref() == Some(agent)))
+}
+
 /// Whether the web view at `view` shows a page of the user's own that no agent holds: a page the browser knows, of
 /// no agent, lent to none. Anything else (a view it doesn't know of) is not.
 pub fn users_own_view(view: usize) -> bool {

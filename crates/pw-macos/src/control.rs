@@ -1297,6 +1297,14 @@ pub fn connected_agents() -> Vec<String> {
 /// When each agent's last connection closed (while it has none open).
 static GONE: std::sync::LazyLock<Mutex<HashMap<String, Instant>>> =
     std::sync::LazyLock::new(Default::default);
+/// How long an agent gone with no page of its own left is remembered as gone: past the memory rule's five minutes.
+const GONE_KEEP: Duration = Duration::from_secs(600);
+
+/// Forgets agents long gone that have no page left (asked of each by `owns`): a browser serving many short-lived
+/// agents doesn't keep them all. One with a page keeps its time: the memory rule asks for it.
+fn prune_gone(g: &mut HashMap<String, Instant>, owns: impl Fn(&str) -> bool) {
+    g.retain(|agent, since| since.elapsed() < GONE_KEEP || owns(agent));
+}
 
 /// Seconds since `agent`'s last connection this launch closed, while it has none open. `None` while it is connected,
 /// and for one that hasn't connected this launch (the built-in assistant and workflow runs work without one).
@@ -1314,6 +1322,7 @@ fn set_connected(agent: &str, delta: isize) {
         *n = n.saturating_add_signed(delta);
         if let Ok(mut g) = GONE.lock() {
             if *n == 0 {
+                prune_gone(&mut g, crate::net::owns_pages);
                 g.insert(agent.to_owned(), Instant::now());
             } else {
                 g.remove(agent);
@@ -4821,7 +4830,10 @@ fn wait_until(
     let start = Instant::now();
     let timeout = Duration::from_millis(timeout_ms.unwrap_or(10_000).min(60_000));
     loop {
-        match helper::<Yes>(agent, page, op, arg.clone()) {
+        // Each look gets what is left of the wait, not a helper's own 15 s: a page too busy to answer is a timeout
+        // at the time asked.
+        let left = timeout.saturating_sub(start.elapsed()).max(LAST_LOOK);
+        match helper_for::<Yes>(agent, page, op, arg.clone(), left) {
             Ok(y) if y.ok != gone => {
                 return Ok(m::WaitResult {
                     ready_hook: None,
@@ -5966,6 +5978,8 @@ fn ref_floor(page: &PageId) -> u32 {
 
 /// The least a bounded call to the page gets: below this a healthy page can miss it too.
 const MIN_CALL: Duration = Duration::from_millis(500);
+/// The least a look at a page gets at the end of a wait that is up: a page that answers at once is still heard.
+const LAST_LOOK: Duration = Duration::from_millis(100);
 
 /// What a helper call answers in a document without the helpers.
 const HELPERS_MISSING: &str = "__pw_helpers_missing__";
@@ -6369,7 +6383,13 @@ fn settle_young(agent: &AgentId, page: &PageId) -> bool {
         age: u64,
     }
     let start = Instant::now();
-    while let Ok(q) = helper::<Quiet>(agent, page, "quietness", Value::Null) {
+    while let Ok(q) = helper_for::<Quiet>(
+        agent,
+        page,
+        "quietness",
+        Value::Null,
+        YOUNG_MAX.saturating_sub(start.elapsed()).max(LAST_LOOK),
+    ) {
         let quiet = q.dom.min(q.net);
         if q.age > YOUNG_DOC_MS || quiet >= YOUNG_QUIET_MS {
             return false;
@@ -13561,6 +13581,26 @@ fn wheel_at(agent: &AgentId, page: &PageId, x: f64, y: f64, dx: f64, dy: f64) ->
 
 #[cfg(test)]
 mod tests {
+    /// Agents long gone with no page left are forgotten when another goes; one with a page, or gone a moment ago,
+    /// keeps its time.
+    #[test]
+    fn gone_agents_without_pages_are_forgotten() {
+        use super::{GONE_KEEP, prune_gone};
+        use std::collections::HashMap;
+        use std::time::{Duration, Instant};
+        let long = Instant::now() - GONE_KEEP - Duration::from_secs(1);
+        let mut g: HashMap<String, Instant> = HashMap::new();
+        for i in 0..1000 {
+            g.insert(format!("short-{i}"), long);
+        }
+        g.insert("with-a-tab".into(), long);
+        g.insert("just-left".into(), Instant::now());
+        prune_gone(&mut g, |a| a == "with-a-tab");
+        let mut left: Vec<&String> = g.keys().collect();
+        left.sort();
+        assert_eq!(left, ["just-left", "with-a-tab"]);
+    }
+
     #[test]
     fn every_method_has_a_place_in_the_site_policies() {
         let unclassed: Vec<&str> = pw_protocol::methods::ALL

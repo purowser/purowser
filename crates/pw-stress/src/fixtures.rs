@@ -2148,6 +2148,22 @@ function render() {{
             ),
         ),
         // A download that takes its time: `size` bytes in 64 KB chunks, `ms` between chunks.
+        // A download that never ends and says no length: only what the client reads stops it (200 MB at most).
+        "/endless-download" => {
+            let mut stream = stream;
+            let header = "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\n\
+                 Content-Disposition: attachment; filename=\"endless.bin\"\r\nConnection: close\r\n\r\n";
+            if stream.write_all(header.as_bytes()).is_err() {
+                return;
+            }
+            let chunk = vec![7u8; 64 * 1024];
+            for _ in 0..3200 {
+                if stream.write_all(&chunk).is_err() {
+                    return; // the client stopped it
+                }
+            }
+            return;
+        }
         "/slow-download" => {
             let size: usize = param("size")
                 .and_then(|n| n.parse().ok())
@@ -2264,6 +2280,36 @@ audio.play().then(() => document.title = 'Sound playing', e => document.title = 
             ),
         ),
         // Frames: a same-origin iframe (srcdoc) with controls, and a cross-origin one (localhost vs 127.0.0.1).
+        // Many small frames of another site (`n`), then a large one with a card form, last on the page.
+        "/many-frames" => {
+            let port = param("port").unwrap_or_default();
+            let n: usize = param("n").and_then(|n| n.parse().ok()).unwrap_or(30);
+            let small: String = (0..n)
+                .map(|i| {
+                    format!(
+                        "<iframe title=Ad{i} src=\"http://localhost:{port}/page?title=Ad{i}\" \
+                         style=\"width:120px;height:80px\"></iframe>"
+                    )
+                })
+                .collect();
+            (
+                200,
+                page(
+                    "Many frames",
+                    &format!(
+                        "<h1>Checkout</h1>{small}<iframe title=Payment src=\"http://localhost:{port}/frame-pay\" \
+                         style=\"width:520px;height:320px\"></iframe>"
+                    ),
+                ),
+            )
+        }
+        "/frame-pay" => (
+            200,
+            page(
+                "Pay",
+                "<form><label>Card number <input name=card></label><button>Pay</button></form>",
+            ),
+        ),
         "/frames" => {
             let port = param("port").unwrap_or_default();
             let inner = "<p>Frame text</p><input aria-label='Frame input'>\

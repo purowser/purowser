@@ -3659,14 +3659,14 @@ fn read_one(c: &mut Client, url: &str, max: u64, find: &[String]) -> Result<Stri
         // The tab is closed by now: a part of the rest comes by opening it again.
         .map(|r| read_text(&r, None, PART_BY_OPEN))
     };
+    // Whatever the reads give, a tab opened here is closed after them.
     let text = if find.is_empty() {
         read(None)
     } else {
-        let mut parts = Vec::new();
-        for words in find {
-            parts.push(read(Some(words.clone()))?);
-        }
-        Ok(parts.join("\n"))
+        find.iter()
+            .map(|words| read(Some(words.clone())))
+            .collect::<Result<Vec<_>, _>>()
+            .map(|parts| parts.join("\n"))
     };
     if !info.reused {
         let _ = c.call::<m::PageClose>(&m::PageRef {

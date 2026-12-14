@@ -161,7 +161,10 @@ if (!globalThis.__pw) {
     if (!root || watched.has(root)) return;
     watched.add(root);
     observer.observe(root, { subtree: true, childList: true, attributes: true, characterData: true });
-    if (root !== document) roots.push(new WeakRef(root));
+    if (root !== document) {
+      roots.push(new WeakRef(root));
+      compactRoots();
+    }
     if (kindOf(root) === 9) {
       for (const type of ['input', 'change', 'focusin', 'focusout', 'reset']) R(root).addEventListener(type, bump, true);
       R(root).addEventListener('load', (e) => {
@@ -172,11 +175,23 @@ if (!globalThis.__pw) {
       }, true);
     }
   };
+  // The list keeps a reference for every root it ever watched: the dead ones (collected) leave it now and then, so a
+  // page that keeps making and dropping shadow roots or frames doesn't grow it, and every token's walk, for good. A
+  // root off the page but alive stays: it may come back, and it isn't watched again.
+  let compactAt = 64;
+  function compactRoots() {
+    if (roots.length < compactAt) return;
+    let kept = 0;
+    for (const ref of roots) if (ref.deref()) roots[kept++] = ref;
+    roots.length = kept;
+    compactAt = Math.max(64, 2 * kept);
+  }
   watch(document);
   // The token: this document, the changes counted so far, and the URL with the form fields' values (a value or a
   // checkbox a page script sets fires no event).
   const token = () => {
     seen(observer.takeRecords());
+    compactRoots();
     let values = location.href;
     const valuesIn = (root) => {
       for (const el of R(root).querySelectorAll('input, textarea, select')) {
@@ -514,7 +529,8 @@ if (!globalThis.__pw) {
 
   // The nearest enclosing region outside the main content. Results are memoized per view (`regionMemo`), so
   // siblings share their ancestors' answers instead of walking up again.
-  let regionMemo = new Map();
+  // Weak: what the last view found keeps no element alive once the page lets it go (a view may not come again).
+  let regionMemo = new WeakMap();
   // Whether this view gives each element its `key` (`view({keys})`).
   let keysWanted = false;
   // An element's own name in the markup, for finding it again after the page loaded anew: its id, else its form
@@ -958,7 +974,7 @@ if (!globalThis.__pw) {
   // `arg`: the byte budget, or `{budget, find}`.
   const view = (arg) => {
     const budget = typeof arg === 'number' ? arg : arg && arg.budget;
-    regionMemo = new Map();
+    regionMemo = new WeakMap();
     keysWanted = !!(arg && typeof arg === 'object' && arg.keys);
     const want = arg && typeof arg === 'object' && arg.find ? findWords(arg.find) : null;
     let nodes = all();
@@ -2942,6 +2958,6 @@ if (!globalThis.__pw) {
   };
 
   // How many of the elements it gave refs to this document still keeps an entry for.
-  const refsKept = () => ({ kept: els.size });
+  const refsKept = () => ({ kept: els.size, roots: roots.length });
   globalThis.__pw = { sendGuardArm, sendGuardEnd, refsKept, frameBox, frameHost, frameSelf, pointerSeen, refsFrom, contentSince, uploadPlan, setFiles, heldFiles, extract, noteTarget, noteRefs, drag, hasText, activityMark, activitySince, quietness, describe, sendsVia, stepFacts, exists, markdown, links, keyCounts, view, locate, locateMarked, focusPopsUp, hover, pointerOver, under, dragPlan, dragTold, gapless, wheelPlan, wheelLeft, wheelFinish, selectPlan, selectShown, listPick, selectedIs, fill, read, state, focused, keysMayOverlap, selectContents, scroll, scrollMark, focus, checkedOf, select, imageOf, fileOf, pasteFile, readiness, challenge, record };
 }

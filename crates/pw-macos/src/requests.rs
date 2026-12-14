@@ -488,6 +488,9 @@ define_class!(
                 let path = unique_path(&dir, &name.unwrap_or_else(|| suggested.to_string()));
                 let url = NSURL::fileURLWithPath(&NSString::from_str(&path.to_string_lossy()));
                 *self.ivars().destination.borrow_mut() = Some(path);
+                // A length the server didn't say (or said wrong) is held to the limit as the bytes come, not once
+                // they all have.
+                watch_size(self, download, limit);
                 return handler.call((Retained::as_ptr(&url) as *mut NSURL,));
             }
             let dir = self.ivars().dir.clone().unwrap_or_else(downloads_dir);
@@ -574,6 +577,10 @@ define_class!(
 
         #[unsafe(method(download:didFailWithError:resumeData:))]
         fn did_fail(&self, _download: &WKDownload, error: &NSError, resume: Option<&NSData>) {
+            // Stopped here for its size (`watch_size`): answered already.
+            if self.ivars().finished.get() {
+                return;
+            }
             if self.ivars().save.borrow().is_some() {
                 self.finish_save(Err(error.localizedDescription().to_string()));
                 return crate::requests::forget_download(self);
@@ -595,6 +602,47 @@ define_class!(
         }
     }
 );
+
+/// How often a save's bytes so far are held to its limit.
+const SIZE_WATCH: f64 = 0.1;
+
+/// Holds an agent's save to `limit` while it comes: past it, the download stops, its file goes, and the save fails.
+fn watch_size(delegate: &DownloadDelegate, download: &WKDownload, limit: u64) {
+    let (delegate, download) = (
+        objc2::rc::Weak::from(delegate),
+        objc2::rc::Weak::from(download),
+    );
+    let tick = block2::RcBlock::new(move |timer: std::ptr::NonNull<objc2_foundation::NSTimer>| {
+        let stop = || unsafe { timer.as_ref().invalidate() };
+        let (Some(delegate), Some(download)) = (delegate.load(), download.load()) else {
+            return stop();
+        };
+        if delegate.ivars().finished.get() || delegate.ivars().save.borrow().is_none() {
+            return stop();
+        }
+        use objc2_foundation::NSProgressReporting;
+        let got = download.progress().completedUnitCount().max(0) as u64;
+        if got <= limit {
+            return;
+        }
+        stop();
+        delegate.ivars().finished.set(true);
+        unsafe { download.cancel(None) };
+        if let Some(path) = delegate.ivars().destination.borrow().clone() {
+            // io-ok: removes the one file over the limit.
+            let _ = std::fs::remove_file(path);
+        }
+        delegate.finish_save(Err(format!(
+            "more than {limit} bytes came: over the {limit}-byte limit, stopped"
+        )));
+        crate::requests::forget_download(&delegate);
+    });
+    unsafe {
+        objc2_foundation::NSTimer::scheduledTimerWithTimeInterval_repeats_block(
+            SIZE_WATCH, true, &tick,
+        );
+    }
+}
 
 thread_local! {
     /// WKDownload holds its delegate weakly; keep delegates alive until the download ends.

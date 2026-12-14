@@ -1778,6 +1778,31 @@ fn it260_find_save_and_attach_an_image() {
             .with_file_name("gone.txt")
             .exists()
     );
+    // A download that never ends and gives no length is stopped at the limit as it comes (25 MB), and leaves
+    // no file: not written on till the save's minute is up.
+    let started = Instant::now();
+    let endless = a.call(
+        "net.save",
+        json!({"page": p, "url": fx.url("/endless-download"), "name": "endless.bin"}),
+    );
+    assert!(endless.is_err(), "{endless:?}");
+    assert!(
+        a.last_error["message"]
+            .as_str()
+            .is_some_and(|m| m.contains("limit")),
+        "{}",
+        a.last_error
+    );
+    assert!(
+        started.elapsed() < Duration::from_secs(30),
+        "stopped as it came: {:?}",
+        started.elapsed()
+    );
+    assert!(
+        !std::path::Path::new(&path)
+            .with_file_name("endless.bin")
+            .exists()
+    );
     // The agent's own record of what it was asked, next to what it did.
     a.ok(
         "journal.note",
@@ -6819,6 +6844,17 @@ fn it371_scroll_says_what_came() {
     assert!(all.contains("Post 3") && !all.contains("Post 17"), "{all}");
     let whole = tool("read_pages", json!({"urls": &urls[..1]}));
     assert!(whole.contains("Post 17"), "{whole}");
+    // A page whose read fails (its alerts keep coming) with `find`: its tab goes all the same.
+    let failed = tool(
+        "read_pages",
+        json!({"urls": [fx.url("/alertloop")], "find": ["loop", "one more"]}),
+    );
+    eprintln!("it371 read_pages of an alert loop: {failed}");
+    let listed = tool("list_pages", json!({}));
+    assert!(
+        !listed.contains("/alertloop"),
+        "the tab read_pages opened stayed: {listed}"
+    );
     assert!(
         all.len() < whole.len() * 9 / 2,
         "find keeps it small: {} vs {}",
@@ -29488,5 +29524,35 @@ fn it461_a_saved_file_is_asked_for_as_the_browser_asks() {
         "{text}"
     );
     assert_eq!(header("priority").as_deref(), Some("u=7, i"), "{text}");
+    app.quit();
+}
+
+/// IT-451: a wait ends at the time asked, also on a page too busy to answer its looks (its script runs for good):
+/// not after a look's own 15 s.
+#[test]
+#[ignore]
+fn it451_a_wait_ends_at_its_time_on_a_busy_page() {
+    use serde_json::json;
+    let fx = Fixtures::start();
+    let mut app = App::launch(&["--control", &fx.url("/page?title=Start")]);
+    app.wait(None, "finished", 0);
+    let mut a = Agent::connect(app.profile());
+    a.ok(
+        "hello",
+        json!({"protocol": pw_protocol::PROTOCOL_VERSION, "token": "it451"}),
+    );
+    let p = a.ok("page.open", json!({"url": fx.url("/cpuhog")}))["page"].clone();
+    std::thread::sleep(Duration::from_millis(500));
+    let started = Instant::now();
+    let r = a.call(
+        "wait.text",
+        json!({"page": p, "text": "never there", "timeout_ms": 2000}),
+    );
+    assert!(r.is_err(), "{r:?}");
+    assert!(
+        started.elapsed() < Duration::from_millis(4000),
+        "the 2 s wait took {:?}",
+        started.elapsed()
+    );
     app.quit();
 }
