@@ -127,7 +127,7 @@ pub fn parse<T: DeserializeOwned>(s: &str) -> Option<T> {
     serde_json::from_value(serde_json::Value::String(s.to_string())).ok()
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Settings {
     pub tabs: TabLayout,
     /// A side column collapsed to icons.
@@ -157,12 +157,35 @@ pub struct Settings {
     /// A page whose observers call each other without end is made to let go of its thread between turns, so its
     /// memory stays flat, and what looped is kept in the profile's logs. An experiment: off by default.
     pub loop_guard: bool,
-    /// A trackpad pinch magnifies the user's pages. Off by default: the engine may leave a page drawn wrong after
-    /// a hard pinch, and Zoom In and Zoom Out size a page without that.
+    /// A trackpad pinch magnifies the user's pages, scaled by the browser (the web view's own pinch stays off). On
+    /// by default; a file without the key means on.
     pub pinch_zoom: bool,
     /// The interface's language (a language pack's code, `"tr"`); `None`: the Mac's own. In force when Purowser
     /// opens.
     pub language: Option<String>,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Settings {
+            tabs: Default::default(),
+            tabs_collapsed: false,
+            appearance: Default::default(),
+            accent: None,
+            tint: None,
+            translucent: false,
+            web_inspector: false,
+            share_passwords_with_agents: false,
+            private_passwords: false,
+            assistant_read: Default::default(),
+            assistant_model: None,
+            assistant_thinking: None,
+            assistant_provider: None,
+            loop_guard: false,
+            pinch_zoom: true,
+            language: None,
+        }
+    }
 }
 
 impl Settings {
@@ -197,7 +220,10 @@ impl Settings {
             assistant_thinking: field(obj, "assistant_thinking"),
             assistant_provider: field(obj, "assistant_provider"),
             loop_guard: field(obj, "loop_guard"),
-            pinch_zoom: field(obj, "pinch_zoom"),
+            pinch_zoom: obj
+                .get("pinch_zoom")
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(true),
             language: field(obj, "language"),
         })
     }
@@ -226,6 +252,13 @@ mod tests {
         assert_eq!(
             (d.tabs, d.appearance, d.accent, d.tint),
             (TabLayout::Top, Appearance::System, None, None)
+        );
+        // The pinch is on unless the file says otherwise.
+        assert!(d.pinch_zoom);
+        assert!(
+            !Settings::from_json(br#"{"pinch_zoom":false}"#)
+                .unwrap()
+                .pinch_zoom
         );
         let s = Settings {
             tabs: TabLayout::Right,

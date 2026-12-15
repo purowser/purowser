@@ -1156,7 +1156,7 @@ pub fn set_web_inspector_item(item: Retained<NSMenuItem>) {
 
 /// Whether a trackpad pinch magnifies the user's pages (Settings).
 pub fn pinch_zoom() -> bool {
-    try_with_state(|s| s.settings.pinch_zoom).unwrap_or(false)
+    try_with_state(|s| s.settings.pinch_zoom).unwrap_or(true)
 }
 
 /// Lets a trackpad pinch magnify the user's pages (or stops it), in every window, and remembers it.

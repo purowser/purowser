@@ -4867,7 +4867,8 @@ fn it362_assistant_shows_what_it_does() {
     app.quit();
 }
 
-/// IT-363: a trackpad pinch doesn't magnify a page: in, out, hard or ending on a big step, the page keeps its size
+/// IT-363: with the pinch turned off (it is on by default), a trackpad pinch doesn't magnify a page: the web view's
+/// own pinch never runs. In, out, hard or ending on a big step, the page keeps its size
 /// and never scrolls sideways (with Paw open too). Zoom In and Zoom Out size a page. Pinches are sent as the trackpad
 /// sends them (magnify events, began → changed → ended).
 #[test]
@@ -4876,6 +4877,20 @@ fn it363_pinch_does_not_magnify() {
     let fx = Fixtures::start();
     let mut app = App::launch(&[&fx.url("/tall")]);
     app.wait(None, "finished", 0);
+    // On by default; this test is about a pinch with it turned off.
+    let window = |app: &mut App, action: &str| {
+        app.call(Command::SettingsWindow {
+            action: action.into(),
+        })
+    };
+    window(&mut app, "open");
+    assert_eq!(
+        window(&mut app, "state")["pinch_zoom"],
+        true,
+        "on by default"
+    );
+    window(&mut app, "pick:pinch_zoom:off");
+    window(&mut app, "close");
     let magnification = |app: &mut App| {
         app.state()["windows"][0]["page_view"]["magnification"]
             .as_f64()
@@ -4943,7 +4958,7 @@ fn it363_pinch_does_not_magnify() {
         unmoved(&mut app, what);
     }
 
-    // The user may turn the pinch on in Settings: then it magnifies their page, and turned off again the page
+    // Turned on again in Settings, it magnifies the user's page, and turned off again the page
     // goes back to its size and stays there. Kept in the settings file.
     let settings = |app: &mut App, action: &str| {
         app.call(Command::SettingsWindow {
@@ -4954,7 +4969,7 @@ fn it363_pinch_does_not_magnify() {
     assert_eq!(
         settings(&mut app, "state")["pinch_zoom"],
         false,
-        "off by default"
+        "turned off at the start"
     );
     settings(&mut app, "pick:pinch_zoom:on");
     assert_eq!(settings(&mut app, "state")["pinch_zoom"], true);

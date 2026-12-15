@@ -1,6 +1,6 @@
 # D-51: A pinch the browser scales
 
-- Status: Decided (built; off by default)
+- Status: Decided (built; on by default since it was used by hand on everyday pages)
 
 ## Context
 A trackpad pinch on a page is the system web view's own gesture. On the macOS versions Purowser supports, that gesture
@@ -22,7 +22,8 @@ outside during the gesture is overwritten by the page's process reporting an old
 
 ## Decision
 **The web view's pinch stays off. When the user turns the pinch on (Settings → Experiments), the browser scales the
-user's pages itself.** Off by default until it has been used by hand on everyday pages.
+user's pages itself.** Off by default at first, until it had been used by hand on everyday pages; on by default
+since then (a settings file without the key means on).
 
 - **The page first.** The web view still gives every pinch event to the page; a page that uses them (a map that zooms
   itself) keeps them. Only the events the page doesn't use are scaled by the browser.
