@@ -2069,6 +2069,36 @@ function render() {{
                 ),
             )
         }
+        // A manual with a long side menu and a search box in a dialog at the end of the document (IT-462): `?kind=modal`
+        // opens a `<dialog>` as a modal, `?kind=overlay` shows an element with role=dialog over the page.
+        "/search-dialog" => {
+            let menu: String = (0..240)
+                .map(|i| format!("<li><a href=\"/topic/{i}\">Topic {i}: notes on part {i}</a></li>"))
+                .collect();
+            let overlay = query.contains("kind=overlay");
+            let (open, dialog) = if overlay {
+                (
+                    "document.getElementById('sd').hidden=false",
+                    r#"<div id=sd role=dialog aria-label="Search" hidden style="position:fixed;inset:0;background:#fff">
+                       <input type=search aria-label="Search the manual"></div>"#,
+                )
+            } else {
+                (
+                    "document.getElementById('sd').showModal()",
+                    r#"<dialog id=sd><input type=search aria-label="Search the manual"></dialog>"#,
+                )
+            };
+            (
+                200,
+                page(
+                    "Manual",
+                    &format!(
+                        r#"<header><button onclick="{open}">Search</button></header><nav><ul>{menu}</ul></nav>
+                           <main><h1>Manual</h1></main>{dialog}"#
+                    ),
+                ),
+            )
+        }
         // A long reference page: its attribute table and definitions come only after the first 8 KB (IT-284).
         "/manual" => {
             let filler: String = (0..90)

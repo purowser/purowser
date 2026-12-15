@@ -460,6 +460,14 @@ if (!globalThis.__pw) {
   };
 
   // Whether something else is on top of the element at viewport point (x, y).
+  // A dialog shown over the page, in the viewport: a modal `<dialog>`, or an element that says it is a dialog.
+  const openDialog = () => [...document.querySelectorAll('dialog[open], [role=dialog], [role=alertdialog], [aria-modal=true]')]
+    .some((d) => {
+      const r = d.getBoundingClientRect();
+      return r.width > 0 && r.height > 0 && r.bottom > 0 && r.right > 0 && r.top < innerHeight && r.left < innerWidth
+        && getComputedStyle(d).visibility !== 'hidden';
+    });
+
   const covered = (el, x, y) => {
     // Inside a shadow root, the document's hit test returns the host; ask the element's own root.
     const root = el.getRootNode();
@@ -1013,8 +1021,16 @@ if (!globalThis.__pw) {
       // An item (a row, a post) comes with the first of its elements kept, never alone: its box starts above
       // theirs, so by distance alone it would be kept where they are cut.
       const at = new Map(nodes.map((n, i) => [n.ref, i]));
+      // While a dialog or an overlay is over the page (a search box, a sign-in, a consent prompt), what it covers
+      // comes after what is in view and not covered: else the page behind it, first in the document, takes the budget
+      // and the dialog, often last, is cut. An overlay is told by what it covers: at least half of what is in view
+      // (a sticky header covers a few). Without either the order is the page's.
+      const inView = nodes.filter((n) => n.state.in_viewport).length;
+      const covering = nodes.filter((n) => n.state.obscured).length;
+      const over = covering > 0 && (covering * 2 >= inView || openDialog());
       const order = nodes.map((n, i) => i).filter((i) => !nodes[i]._item)
-        .sort((a, b) => (!!nodes[a]._extra - !!nodes[b]._extra) || distance(nodes[a]) - distance(nodes[b]));
+        .sort((a, b) => (!!nodes[a]._extra - !!nodes[b]._extra) || distance(nodes[a]) - distance(nodes[b])
+          || (over ? !!nodes[a].state.obscured - !!nodes[b].state.obscured : 0));
       const keep = new Set();
       let bytes = 0;
       for (const i of order) {

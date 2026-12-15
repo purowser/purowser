@@ -12332,6 +12332,70 @@ fn it285_refs_from_an_earlier_page_are_refused() {
 /// (a heading's name: its section's), with refs to act on; no such element says so.
 #[test]
 #[ignore]
+fn it462_a_dialog_over_the_page_comes_before_what_it_covers() {
+    use serde_json::json;
+    use std::io::{BufRead, BufReader, Write};
+    let fx = Fixtures::start();
+    let mut app = App::launch(&["--control", &fx.url("/page?title=Human")]);
+    app.wait(None, "finished", 0);
+    let socket = pw_mcp::client::socket_from_profile(app.profile()).unwrap();
+    let (in_rx, mut in_tx) = std::io::pipe().unwrap();
+    let (out_rx, out_tx) = std::io::pipe().unwrap();
+    std::thread::spawn(move || {
+        let client = pw_mcp::client::Client::new(socket, "it462");
+        pw_mcp::server::serve(BufReader::new(in_rx), out_tx, client).unwrap();
+    });
+    let mut out = BufReader::new(out_rx);
+    let mut id = 0;
+    let mut call = |name: &str, arguments: Value| -> String {
+        id += 1;
+        let msg = json!({"jsonrpc": "2.0", "id": id, "method": "tools/call",
+            "params": {"name": name, "arguments": arguments}});
+        writeln!(in_tx, "{msg}").unwrap();
+        loop {
+            let mut line = String::new();
+            out.read_line(&mut line).unwrap();
+            let v: Value = serde_json::from_str(&line).unwrap();
+            if v["id"] == id {
+                return v["result"]["content"][0]["text"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_string();
+            }
+        }
+    };
+    // A long menu fills the view's budget; the search box is in a dialog at the end of the document. Once the
+    // dialog is open, its box is listed (the menu behind it is what gets cut), as a `<dialog>` and as role=dialog.
+    for kind in ["modal", "overlay"] {
+        let opened = call(
+            "open_page",
+            json!({"url": fx.url(&format!("/search-dialog?kind={kind}"))}),
+        );
+        let page = opened.split_whitespace().nth(1).unwrap().to_string();
+        assert!(!opened.contains("Search the manual"), "{kind}: {opened}");
+        let button = opened
+            .lines()
+            .find(|l| l.contains("button \"Search\""))
+            .and_then(|l| l.split(']').next())
+            .map(|r| r.trim_start_matches('[').to_string())
+            .unwrap_or_else(|| panic!("{kind}: {opened}"));
+        call(
+            "click",
+            json!({"page": page, "ref": button.parse::<u32>().unwrap()}),
+        );
+        let seen = call("view", json!({"page": page}));
+        assert!(
+            seen.lines()
+                .any(|l| l.contains("searchbox \"Search the manual\"")),
+            "{kind}: {seen}"
+        );
+        assert!(seen.contains("past the budget"), "{kind}: {seen}");
+        call("close_page", json!({"page": page}));
+    }
+}
+
+#[test]
+#[ignore]
 fn it286_elements_past_the_cut() {
     use serde_json::json;
     use std::io::{BufRead, BufReader, Write};
