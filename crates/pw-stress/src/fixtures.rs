@@ -2069,6 +2069,27 @@ function render() {{
                 ),
             )
         }
+        // Choices drawn by the page inside their labels, the radio buttons and the check box see-through and not
+        // pressable themselves (IT-463): a person presses the label.
+        "/hidden-choices" => (
+            200,
+            page(
+                "Quiz",
+                r#"<style>.opt{position:relative;display:block;padding:10px 14px;margin:6px 0;border:1px solid #888;width:260px;cursor:pointer}
+                   .opt input{position:absolute;opacity:0;pointer-events:none}</style>
+                   <h1>Which line?</h1>
+                   <div role=radiogroup aria-label="Line">
+                   <label class=opt><input type=radio name=line data-key="line:1">Line 1</label>
+                   <label class=opt><input type=radio name=line data-key="line:2">Line 2</label>
+                   <label class=opt><input type=radio name=line data-key="line:3">Line 3</label></div>
+                   <label class=opt><input type=checkbox id=sure>I'm sure</label>
+                   <p id=out>none</p>
+                   <script>for (const i of document.querySelectorAll('input')) i.addEventListener('change', () => {
+                     const r = document.querySelector('input[name=line]:checked');
+                     document.getElementById('out').textContent = (r ? r.dataset.key : 'none') + ' ' + (document.getElementById('sure').checked ? 'sure' : 'unsure');
+                   });</script>"#,
+            ),
+        ),
         // A manual with a long side menu and a search box in a dialog at the end of the document (IT-462): `?kind=modal`
         // opens a `<dialog>` as a modal, `?kind=overlay` shows an element with role=dialog over the page.
         "/search-dialog" => {

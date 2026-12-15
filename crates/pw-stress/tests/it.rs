@@ -12347,6 +12347,75 @@ fn it285_refs_from_an_earlier_page_are_refused() {
 /// (a heading's name: its section's), with refs to act on; no such element says so.
 #[test]
 #[ignore]
+fn it463_a_choice_hidden_inside_its_label_is_checked_through_the_label() {
+    use serde_json::json;
+    use std::io::{BufRead, BufReader, Write};
+    let fx = Fixtures::start();
+    let mut app = App::launch(&["--control", &fx.url("/page?title=Human")]);
+    app.wait(None, "finished", 0);
+    let socket = pw_mcp::client::socket_from_profile(app.profile()).unwrap();
+    let (in_rx, mut in_tx) = std::io::pipe().unwrap();
+    let (out_rx, out_tx) = std::io::pipe().unwrap();
+    std::thread::spawn(move || {
+        let client = pw_mcp::client::Client::new(socket, "it463");
+        pw_mcp::server::serve(BufReader::new(in_rx), out_tx, client).unwrap();
+    });
+    let mut out = BufReader::new(out_rx);
+    let mut id = 0;
+    let mut call = |name: &str, arguments: Value| -> (bool, String) {
+        id += 1;
+        let msg = json!({"jsonrpc": "2.0", "id": id, "method": "tools/call",
+            "params": {"name": name, "arguments": arguments}});
+        writeln!(in_tx, "{msg}").unwrap();
+        loop {
+            let mut line = String::new();
+            out.read_line(&mut line).unwrap();
+            let v: Value = serde_json::from_str(&line).unwrap();
+            if v["id"] == id {
+                let r = &v["result"];
+                return (
+                    r["isError"] == true,
+                    r["content"][0]["text"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .to_string(),
+                );
+            }
+        }
+    };
+    let (_, opened) = call("open_page", json!({"url": fx.url("/hidden-choices")}));
+    let page = opened.split_whitespace().nth(1).unwrap().to_string();
+    let ref_of = |text: &str, what: &str| -> u32 {
+        text.lines()
+            .find(|l| l.contains(what))
+            .and_then(|l| l.split(']').next())
+            .and_then(|r| r.trim_start_matches('[').parse().ok())
+            .unwrap_or_else(|| panic!("{what}: {text}"))
+    };
+    // The radio button and the check box themselves are offered, and checking them presses their labels.
+    let third = ref_of(&opened, "radio \"Line 3\"");
+    let sure = ref_of(&opened, "checkbox \"I'm sure\"");
+    let (failed, said) = call(
+        "check",
+        json!({"page": page, "ref": third, "checked": true}),
+    );
+    assert!(!failed, "{said}");
+    let (failed, said) = call("check", json!({"page": page, "ref": sure, "checked": true}));
+    assert!(!failed, "{said}");
+    let (_, text) = call("read", json!({"page": page}));
+    assert!(text.contains("line:3 sure"), "{text}");
+    // Unchecked again the same way.
+    let (failed, said) = call(
+        "check",
+        json!({"page": page, "ref": sure, "checked": false}),
+    );
+    assert!(!failed, "{said}");
+    let (_, text) = call("read", json!({"page": page}));
+    assert!(text.contains("line:3 unsure"), "{text}");
+}
+
+#[test]
+#[ignore]
 fn it462_a_dialog_over_the_page_comes_before_what_it_covers() {
     use serde_json::json;
     use std::io::{BufRead, BufReader, Write};

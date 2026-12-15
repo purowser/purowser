@@ -639,7 +639,8 @@ if (!globalThis.__pw) {
     const r = el.getBoundingClientRect();
     const [ox, oy] = frameOffset(el);
     const f = factsOf(el);
-    const vis = visible(el, r);
+    // A check box or radio button hidden inside a label that shows is there to use: its label is pressed for it.
+    const vis = visible(el, r) || !!labelInstead(el);
     const top = { left: r.left + ox, top: r.top + oy, right: r.right + ox, bottom: r.bottom + oy };
     const n = {
       ref: refOf(el),
@@ -1209,11 +1210,20 @@ if (!globalThis.__pw) {
   // caller to turn the wheel and ask again.
   // Where the element last located was then (`under` tells whether it has moved since).
   let placed = null;
+  // A check box or radio button the page hides and draws in its own way inside its label (see-through, no pointer
+  // events): a person presses the label. The label that shows, or null.
+  const labelInstead = (el) => {
+    if (!matchesOf(el, 'input[type=checkbox], input[type=radio]') || visible(el, el.getBoundingClientRect())) return null;
+    return [...(el.labels || [])].find((l) => visible(l, l.getBoundingClientRect())) || null;
+  };
+
   const locate = (target) => {
     const f = find(target);
     if (f.error) return f;
-    const el = f.el;
-    if (f.point) return { ref: refOf(el), x: f.point[0], y: f.point[1] };
+    if (f.point) return { ref: refOf(f.el), x: f.point[0], y: f.point[1] };
+    // Where to act: the element, or the label in its place; what was asked for keeps its ref and its own state.
+    const asked = f.el;
+    const el = labelInstead(asked) || asked;
     let r = el.getBoundingClientRect();
     const inView = el.ownerDocument === document && r.width > 0 && r.height > 0 && r.top >= 0 && r.left >= 0 &&
       r.bottom <= innerHeight && r.right <= innerWidth && !covered(el, r.left + r.width / 2, r.top + r.height / 2) &&
@@ -1225,7 +1235,7 @@ if (!globalThis.__pw) {
       r = el.getBoundingClientRect();
     }
     if (!visible(el, r)) return { error: 'not_actionable', reason: 'invisible' };
-    if (!enabled(el)) return { error: 'not_actionable', reason: 'disabled' };
+    if (!enabled(asked)) return { error: 'not_actionable', reason: 'disabled' };
     // The middle of what shows of it (all of it, unless a box it is in cuts it).
     const part = shownPart(el, r);
     const shows = part.right > part.left && part.bottom > part.top;
@@ -1250,7 +1260,7 @@ if (!globalThis.__pw) {
       if (hit && (hit === el || el.contains(hit))) { x = hx; y = hy; }
     }
     const [ox, oy] = frameOffset(el);
-    placed = { ref: refOf(el), left: r.left + ox, top: r.top + oy };
+    placed = { ref: refOf(asked), left: r.left + ox, top: r.top + oy };
     return { ref: placed.ref, x: x + ox, y: y + oy };
   };
 
