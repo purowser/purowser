@@ -531,6 +531,8 @@
         return { content: [{ type: 'text', text: read.text }], details: {} };
       },
     };
+    // A test build may leave it out (`page_find` false), to measure what it changes.
+    if (boot.page_find === false) pageQuery = null;
     pageTools = [readPage, pageLinks];
     seesImages = (model.input || []).includes('image');
     made.state.tools = toolsFor(mode);
@@ -787,12 +789,12 @@
     label: s.code_ran,
     description: 'Runs JavaScript (the body of an async function) in a sandbox with no network and no page access of its own. ' +
       'It can call your other tools: `await tools.<name>(args)` returns the tool\'s text (JSON is parsed when it is JSON). ' +
-      '`text(value)` prints; `return` a value. Use it to compute, transform data, or call tools many times in one go. ' +
-      'For the page the user is looking at: `await page.find(css)` gives the first element a CSS selector finds and ' +
+      '`text(value)` prints; `return` a value. Use it to compute, transform data, or call tools many times in one go.' +
+      (boot.page_find === false ? '' : ' For the page the user is looking at: `await page.find(css)` gives the first element a CSS selector finds and ' +
       '`await page.findAll(css, max)` up to max (20), each `{ tag, text, attrs }` (null / [] when none), only what is ' +
       'drawn. Use it for its title, meta (description, og:*), headings, or to collect repeated items (rows, list ' +
       'entries) in code; e.g. `return (await page.find(\'title\')).text`. For anything else, or when it finds nothing, ' +
-      'use read_page.',
+      'use read_page.'),
     parameters: { type: 'object', properties: { code: { type: 'string' } }, required: ['code'] },
     execute: async (id, args, signal) => {
       const own = [...(agent ? agent.state.tools : []).filter((t) => t.name !== 'run_code'), ...(pageQuery ? [pageQuery] : [])];
@@ -1726,6 +1728,7 @@
         images: (Array.isArray(m.content) ? m.content : []).filter((c) => c.type === 'image').length || undefined,
         error: m.isError || undefined,
         stop: m.stopReason,
+        usage: m.usage ? { input: m.usage.input, output: m.usage.output, cacheRead: m.usage.cacheRead, cacheWrite: m.usage.cacheWrite } : undefined,
       })));
     },
     // Which model there is now (signed in, signed out, the sign-in was read), and how a sign-in the user started

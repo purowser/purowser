@@ -26640,6 +26640,144 @@ fn memory_bar_looks() {
     app.quit();
 }
 
+/// Paw with a real model, on real pages (`PW_PAW_BENCH=<out.jsonl>`; `PW_PAW_ARM=find|nofind`; the model's credential
+/// from `PW_PAW_KEY`): each question in a new conversation; one JSON line per answer with the transcript (tools
+/// called, usage) and the time. For measuring what a change to Paw does; never part of a run of the suite.
+#[test]
+#[ignore]
+fn paw_bench() {
+    use std::io::Write;
+    let (Some(out), Ok(key)) = (
+        std::env::var_os("PW_PAW_BENCH"),
+        std::env::var("PW_PAW_KEY"),
+    ) else {
+        return;
+    };
+    let arm = std::env::var("PW_PAW_ARM").unwrap_or_else(|_| "find".into());
+    let questions: Vec<(String, Vec<String>)> = serde_json::from_str(
+        &std::fs::read_to_string(std::env::var("PW_PAW_QUESTIONS").expect("PW_PAW_QUESTIONS"))
+            .unwrap(),
+    )
+    .map(|v: Vec<(String, Vec<String>)>| v)
+    .unwrap();
+    let mut env = vec![
+        ("PUROWSER_ASSISTANT_TEST_PROVIDER", "chatgpt".to_string()),
+        (
+            "PUROWSER_ASSISTANT_TEST_MODEL",
+            std::env::var("PW_PAW_MODEL").unwrap_or_else(|_| "gpt-6.1-terra".into()),
+        ),
+        ("PUROWSER_ASSISTANT_TEST_THINKING", "medium".to_string()),
+        ("PUROWSER_ASSISTANT_TEST_KEY", key),
+    ];
+    if arm == "nofind" {
+        env.push(("PUROWSER_ASSISTANT_NO_PAGE_FIND", "1".to_string()));
+    }
+    let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (*k, v.as_str())).collect();
+    let mut app = App::launch_env(&["about:blank"], &env);
+    app.wait(None, "finished", 0);
+    let tab = tab_id(&app.active_tab());
+    // Silent: a video page plays nothing aloud.
+    app.call(Command::TabMenu {
+        tab,
+        title: "Mute Site".into(),
+    });
+    app.call(Command::Click {
+        control: "assistant".into(),
+    });
+    app.until("the panel's page is ready", |s| {
+        s["windows"][0]["assistant"]["ready"] == true
+    });
+    let ask = |app: &mut App, js: &str| -> String {
+        app.call(Command::AssistantCall { js: js.into() })
+            .as_str()
+            .unwrap_or_default()
+            .to_string()
+    };
+    let mut file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(out)
+        .unwrap();
+    for (url, asks) in &questions {
+        let s = app.seq();
+        app.call(Command::Navigate { text: url.clone() });
+        // Real sites: a slow one is read as far as it got.
+        let _ = app.try_call(Command::Wait {
+            tab: None,
+            kind: "finished".into(),
+            after: s,
+            timeout_ms: Some(45_000),
+        });
+        std::thread::sleep(Duration::from_millis(3000));
+        for q in asks {
+            ask(
+                &mut app,
+                "const fresh = [...document.querySelectorAll('.head .icon')].find((b) => b.textContent === '+'); \
+                 if (fresh) fresh.click(); await new Promise((r) => setTimeout(r, 300)); \
+                 const c = document.querySelector('.permit [data-choice=always]'); if (c) c.click(); return 'ok';",
+            );
+            ask(
+                &mut app,
+                &format!(
+                    "const input = document.querySelector('.compose textarea'); input.value = {q:?}; \
+                     input.dispatchEvent(new Event('input')); document.querySelector('.compose .send').click(); return 'asked';"
+                ),
+            );
+            let started = Instant::now();
+            let mut done = false;
+            while started.elapsed() < Duration::from_secs(240) {
+                std::thread::sleep(Duration::from_millis(500));
+                let state = ask(
+                    &mut app,
+                    "return document.querySelector('.compose .send').dataset.state + '|' + document.querySelectorAll('.talk .note.took').length;",
+                );
+                if state.starts_with("send|") && !state.ends_with("|0") {
+                    done = true;
+                    break;
+                }
+                // Asked whether it may read (a page that holds a sign-in field asks every time): yes.
+                ask(
+                    &mut app,
+                    "const p = document.querySelector('.talk .permit [data-choice=always], .talk .permit [data-choice=once]'); if (p) p.click(); return '';",
+                );
+            }
+            if !done {
+                // Stopped, and idle again before the next question.
+                ask(
+                    &mut app,
+                    "const b = document.querySelector('.compose .send'); if (b.dataset.state !== 'send') b.click(); return '';",
+                );
+                for _ in 0..40 {
+                    std::thread::sleep(Duration::from_millis(250));
+                    if ask(
+                        &mut app,
+                        "return document.querySelector('.compose .send').dataset.state;",
+                    ) == "send"
+                    {
+                        break;
+                    }
+                }
+            }
+            let transcript = ask(&mut app, "return window.pwAssistant.transcript();");
+            let took = ask(
+                &mut app,
+                "return [...document.querySelectorAll('.talk .note.took')].map((n) => n.textContent).join('|');",
+            );
+            let line = serde_json::json!({
+                "arm": arm, "url": url, "question": q, "done": done,
+                "seconds": started.elapsed().as_secs_f64(), "took": took,
+                "transcript": serde_json::from_str::<Value>(&transcript).unwrap_or(Value::Null),
+            });
+            writeln!(file, "{line}").unwrap();
+            eprintln!(
+                "paw_bench {arm} {q:?}: done={done} {:.1} s",
+                started.elapsed().as_secs_f64()
+            );
+        }
+    }
+    app.quit();
+}
+
 /// The chrome's look, for showing a change before it lands: with `PW_SHOTS=<dir>` set, pictures of the window (taken
 /// from its own views, never the screen) in light and dark, with the active tab first, in the middle, and an
 /// agent's tab, and the pointer over another tab. Without the variable it does nothing.

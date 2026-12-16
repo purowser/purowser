@@ -240,6 +240,20 @@ const PROMPT: &str = "You are Paw, the assistant built into the Purowser web bro
      in one go, write JavaScript for run_code; to show numbers as a chart, give them to draw_chart (it draws in the \
      chat).";
 
+/// The prompt's line about `page.find` (left out with it, `page_find`).
+const PAGE_FIND_LINE: &str = " For the page's title, description or headings, or to collect repeated items, page.find in \
+     run_code reads just that; for anything else, or when it finds nothing, read_page.";
+
+/// Whether Paw's code has `page.find`. A test build can leave it out (`PUROWSER_ASSISTANT_NO_PAGE_FIND`), to measure
+/// what it changes.
+fn page_find() -> bool {
+    #[cfg(feature = "test-hooks")]
+    if std::env::var_os("PUROWSER_ASSISTANT_NO_PAGE_FIND").is_some() {
+        return false;
+    }
+    true
+}
+
 /// What the page asks of the window.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Event {
@@ -762,7 +776,8 @@ impl Host {
             "first": crate::app::assistant_read() == pw_core::settings::AssistantRead::Undecided,
             "accent": crate::theme::accent_css(),
             "page": self.ivars().beside.borrow().json(),
-            "prompt": PROMPT,
+            "prompt": if page_find() { PROMPT.to_string() } else { PROMPT.replace(PAGE_FIND_LINE, "") },
+            "page_find": page_find(),
             "acting": ACTING,
             // The browser's tools, as the model is given them (Agent and Auto mode).
             "tools": tools,
@@ -1324,4 +1339,17 @@ fn strings() -> serde_json::Value {
             .map(|(k, v)| (k.to_string(), serde_json::Value::from(*v)))
             .collect(),
     )
+}
+
+#[cfg(test)]
+mod page_find_tests {
+    #[test]
+    fn the_prompt_holds_the_page_find_line_it_can_leave_out() {
+        assert!(super::PROMPT.contains(super::PAGE_FIND_LINE));
+        assert!(
+            !super::PROMPT
+                .replace(super::PAGE_FIND_LINE, "")
+                .contains("page.find")
+        );
+    }
 }
