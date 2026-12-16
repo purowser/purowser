@@ -59,3 +59,5 @@ One record per decision. Change a decision in its record and in this table; a ne
 | [D-53](0053-files-sent-to-sites.md) | Files sent to sites | Decided |
 | [D-54](0054-agent-names.md) | Who can use an agent name | Decided |
 | [D-55](0055-full-screen-nobody-sees.md) | A full screen nobody is to see | Decided |
+| [D-56](0056-media-of-a-tab-opened-behind.md) | The media of a tab opened behind | Decided |
+| [D-57](0057-paw-reads-one-detail.md) | Paw reads one detail of a page | Decided |
