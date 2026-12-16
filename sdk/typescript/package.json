@@ -1,7 +1,7 @@
 {
   "name": "purowser",
   "version": "0.0.1",
-  "description": "Drive the Purowser browser from Node, Bun or Deno (control protocol client)",
+  "description": "Drive the Purowser browser from Node (control protocol client)",
   "license": "Apache-2.0",
   "type": "module",
   "main": "./dist/index.js",
@@ -14,7 +14,7 @@
   "engines": { "node": ">=22.6" },
   "scripts": {
     "build": "tsc -p .",
-    "test": "node --test test/"
+    "test": "node --test --no-warnings test/*.test.ts"
   },
   "devDependencies": {
     "@types/node": "^22.10.0",

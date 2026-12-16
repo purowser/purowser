@@ -1,4 +1,4 @@
-// Purowser client for Node, Bun and Deno: drive the Purowser browser over its control protocol.
+// Purowser client for Node (22.6+): drive the Purowser browser over its control protocol.
 //
 //   import { Browser } from "purowser";
 //

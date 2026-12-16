@@ -54,7 +54,7 @@ with Browser(agent="my-bot") as browser:
 ```
 
 ```ts
-import { Browser } from "purowser";     // sdk/typescript, Node 22.6+ (Bun, Deno)
+import { Browser } from "purowser";     // sdk/typescript, Node 22.6+
 
 const browser = await Browser.connect({ agent: "my-bot" });
 const page = await browser.open("https://duckduckgo.com");
@@ -146,7 +146,7 @@ crates/pw-mcp       MCP server (`purowser-mcp`) bridging MCP clients to the cont
 crates/pw-daemon    session daemon (`purowserd`, in the app bundle): headless sessions, each its own engine host
 crates/pw-cli       `pw` command line client (in the app bundle)
 sdk/python          Python client (`purowser` package, stdlib only)
-sdk/typescript      TypeScript client (`purowser` package, Node / Bun / Deno, no dependencies)
+sdk/typescript      TypeScript client (`purowser` package, Node 22.6+, no dependencies)
 crates/pw-stress    fixture server, integration tests, stress runner
 xtask/              cargo xtask commands
 ```

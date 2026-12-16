@@ -57,10 +57,10 @@ pub fn is_quiet(webview: &WKWebView) -> bool {
         .is_some_and(|w| QUIET.with(|q| q.borrow().contains(&w.windowNumber())))
 }
 
-/// Whose page gets the quiet full screen: every page of a browser nobody watches; elsewhere every page but the
-/// user's own (an agent's, or a user's tab an agent was granted).
+/// Whose page gets the quiet full screen: every page of a browser nobody watches; elsewhere a page known to be an
+/// agent's, or a user's tab an agent was granted. A view the browser doesn't know (a popup's, say) is the user's.
 fn quiet_for(webview: &WKWebView) -> bool {
-    crate::unseen::on() || !crate::net::users_own_view(std::ptr::from_ref(webview) as usize)
+    crate::unseen::on() || crate::net::agents_or_granted_view(std::ptr::from_ref(webview) as usize)
 }
 
 fn web_view_in(view: &NSView) -> Option<Retained<WKWebView>> {

@@ -421,6 +421,14 @@ pub fn agent_view(view: usize) -> bool {
     with_pages(|p| p.get(&view).is_some_and(|e| e.owner.is_some()))
 }
 
+/// Whether the web view at `view` is known to be an agent's page, or a user's tab an agent was granted.
+pub fn agents_or_granted_view(view: usize) -> bool {
+    with_pages(|p| {
+        p.get(&view)
+            .is_some_and(|e| e.owner.is_some() || e.grantee.is_some())
+    })
+}
+
 /// Whether `agent` has a page of its own open.
 pub fn owns_pages(agent: &str) -> bool {
     with_pages(|p| p.values().any(|e| e.owner.as_deref() == Some(agent)))

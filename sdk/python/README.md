@@ -1,6 +1,6 @@
 # purowser (Python)
 
-Drive the Purowser browser from Python. Standard library only, Python ≥ 3.9; synchronous (`Browser`, `Page`)
+Drive the Purowser browser from Python. Standard library only, Python ≥ 3.9 (tested on 3.10–3.13); synchronous (`Browser`, `Page`)
 and `asyncio` (`AsyncBrowser`, `AsyncPage`) with the same methods.
 
 Start the browser with agent control enabled (`--control`), then:

@@ -1,6 +1,6 @@
 # purowser (TypeScript)
 
-Drive the Purowser browser from Node (22.6 or newer), Bun or Deno. No dependencies.
+Drive the Purowser browser from Node (22.6 or newer; Bun and Deno untested). No dependencies.
 
 Start the browser with agent control on (**Purowser → Allow Agent Control**, or `--control`), then:
 
