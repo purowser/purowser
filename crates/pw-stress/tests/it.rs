@@ -5721,7 +5721,7 @@ fn it366_assistant_runs_code_and_draws_charts() {
             "labels": ["2026-11-02", "2026-11-03", "2026-11-04", "2026-11-05", "2026-11-06", "2026-11-07", "2026-11-08", "2026-11-09", "2026-11-10"],
             "series": [{ "values": [0, 2, null, 5, 1, null, 0, 3, 4] }] } }], "stop": "toolUse" },
         { "blocks": [{ "text": "Your days." }] },
-        { "blocks": [{ "tool": "run_code", "args": { "code": "const t = await page.find('title'); const h = await page.findAll('h1, a', 5); const none = await page.find('.nothing-here'); let bad = ''; try { await page.find('[[['); } catch (e) { bad = String(e.message || e); } const kept = await page.findAll('script, style, [hidden]'); const meta = (await page.findAll('meta')).map((m) => m.attrs.content || ''); return { title: t.text, tag: t.tag, found: h.length, none, bad, kept: kept.length, meta };" } }], "stop": "toolUse" },
+        { "blocks": [{ "tool": "run_code", "args": { "code": "const t = await page.find('title'); const h = await page.findAll('h1, a', 5); const none = await page.find('.nothing-here'); let bad = ''; try { await page.find('[[['); } catch (e) { bad = String(e.message || e); } const kept = await page.findAll('script, style, [hidden]'); const meta = (await page.findAll('meta')).map((m) => m.attrs.content || ''); const head = await page.find('head'); const inHead = (await page.findAll('head *', 50)).map((x) => x.text).join('|'); const svg = await page.findAll('svg, svg *', 10); return { title: t.text, tag: t.tag, found: h.length, none, bad, kept: kept.length, meta, head: head && head.text, inHead, svg: svg.length };" } }], "stop": "toolUse" },
         { "blocks": [{ "text": "The title is Kettle-shop." }] },
     ] });
     let mut app = App::launch(&[&fx.url("/kettle-shop")]);
@@ -5894,7 +5894,9 @@ fn it366_assistant_runs_code_and_draws_charts() {
             && !found.contains("hidden-secret")
             && found.contains("Kettles for every kitchen")
             && !found.contains("someone-signed-in")
-            && !found.contains("kettle-csrf"),
+            && !found.contains("kettle-csrf")
+            && found.contains(r#""head":"""#)
+            && found.contains(r#""inHead":"Kettle-shop""#),
         "page.find: {found}"
     );
     // Paw's own tools are in the browser's journal, as Paw's: the code that ran, the one that didn't (its message
@@ -12552,6 +12554,25 @@ fn it467_a_link_opened_from_the_menu_plays_nothing_behind() {
         serde_json::from_str(r.as_str().unwrap_or("{}")).unwrap_or(r)
     };
     let behind = report(&mut app, tab);
+    // The tab the link was opened from holds nothing: a page it goes to plays (the held tab shares its scripts).
+    if !baseline {
+        let s = app.seq();
+        app.call(Command::Navigate {
+            text: fx.url("/autoplay"),
+        });
+        app.wait(None, "finished", s);
+        std::thread::sleep(Duration::from_millis(1500));
+        let opener_now = report(&mut app, opener);
+        assert!(
+            opener_now["a"]["paused"] == false,
+            "the opener plays its own: {opener_now}"
+        );
+        let s = app.seq();
+        app.call(Command::Navigate {
+            text: fx.url("/to-autoplay"),
+        });
+        app.wait(None, "finished", s);
+    }
     app.call(Command::SelectTab { tab });
     std::thread::sleep(Duration::from_millis(2000));
     let shown = report(&mut app, tab);

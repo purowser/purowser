@@ -2346,7 +2346,8 @@ audio.play().then(() => document.title = 'Sound playing', e => document.title = 
             200,
             page(
                 "Kettle-shop",
-                r#"<meta name="description" content="Kettles for every kitchen">
+                r#"<script>document.head.append(Object.assign(document.createElement('script'), { textContent: 'window.__head = "sk-live-head-0987654321";' }));</script>
+                   <meta name="description" content="Kettles for every kitchen">
                    <meta name="user-login" content="someone-signed-in">
                    <meta name="csrf-token" content="kettle-csrf-0123456789abcdef">
                    <h1>Kettles</h1><p>Three kettles, from 20 to 40.</p>

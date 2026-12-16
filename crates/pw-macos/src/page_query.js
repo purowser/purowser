@@ -40,7 +40,11 @@
       const key = (el.getAttribute('name') || el.getAttribute('property') || el.getAttribute('itemprop') || '').toLowerCase();
       if (!DESCRIBES.test(key)) continue;
     }
-    const text = field ? '' : String(el.innerText ?? el.textContent ?? '').replace(/\s+/g, ' ').trim().slice(0, 2000);
+    // Words of what is drawn only (a drawn element's innerText leaves out its scripts and styles), and a title's. An
+    // element not drawn (the head, an svg's) would give its whole source.
+    const rendered = el.getClientRects().length > 0 && typeof el.innerText === 'string';
+    const words = tag === 'title' ? el.text : rendered && !field ? el.innerText : '';
+    const text = String(words || '').replace(/\s+/g, ' ').trim().slice(0, 2000);
     room -= text.length + JSON.stringify(attrs).length;
     if (room < 0) break;
     items.push({ tag, text, attrs });

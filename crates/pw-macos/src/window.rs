@@ -1884,7 +1884,17 @@ impl BrowserWindow {
             defer(move || with(&weak, move |w| w.on_page_event(tab, event)));
         });
         let page = match configuration {
-            Some(c) => Page::with_configuration(self.mtm, c, sink),
+            Some(c) => {
+                // A popup's configuration comes from WebKit with its opener's script controller: the scripts this
+                // page puts there (a held tab's media hold) ran in the opener's next pages, and its script messages
+                // went to this page. A controller of its own keeps the two apart.
+                unsafe {
+                    c.setUserContentController(&objc2_web_kit::WKUserContentController::new(
+                        self.mtm,
+                    ));
+                }
+                Page::with_configuration(self.mtm, c, sink)
+            }
             None => Page::new(self.mtm, &self.config, sink),
         };
         // The user's pages can be inspected when they allowed it (View → Developer); debug builds always.
