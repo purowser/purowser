@@ -13,8 +13,9 @@ Turning full screen off for those pages would keep the screen clear, but a page 
 false, `requestFullscreen` refused), which a person's Safari never shows.
 
 ## Decision
-**Only the user's own pages in a browser a person watches go full screen on the screen. Every other page gets its
-full screen without anything reaching the screen.** The engine's full-screen window is ordered in fully transparent
+**In a browser nobody watches, no page's full screen reaches the screen; in a browser a person watches, only a page
+known to be an agent's (or a user's tab lent to an agent) is held that way. Every other page, a popup's the browser
+doesn't track included, goes full screen as it always has.** The engine's full-screen window is ordered in fully transparent
 and deaf to the mouse, never key; its request to the system is answered at once as done, at the whole screen's size
 and with no title bar over the page. When it ends, the call that would make the browser's window key and front is
 skipped. The page sees what it sees in Safari: the promise kept, `fullscreenchange`, `:fullscreen`, the screen's
