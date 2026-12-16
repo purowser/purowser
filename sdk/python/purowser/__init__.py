@@ -47,3 +47,10 @@ class Browser(_Browser):
         waits: for sites of your own and for measuring)."""
         super().__init__()
         self._connect(agent, profile, socket_path, timeout, secret, session, pace)
+
+    @classmethod
+    def connect(cls, agent: str = "python", profile: Optional[str] = None, socket_path: Optional[str] = None,
+                timeout: float = 150.0, secret: bool = True, session: Optional[str] = None,
+                pace: Optional[str] = None) -> "Browser":
+        """The same as ``Browser(...)``."""
+        return cls(agent, profile, socket_path, timeout, secret, session, pace)

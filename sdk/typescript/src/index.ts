@@ -131,6 +131,11 @@ export class Action {
   }
 }
 
+/** Methods whose result is an action's. */
+type ActMethod = {
+  [M in P.MethodName]: P.Methods[M]["result"] extends P.ActionResult ? (P.Methods[M]["params"] extends { page: string } ? M : never) : never;
+}[P.MethodName];
+
 /** A `Node`, a ref, a CSS selector, or a viewport point `[x, y]`. */
 export type Target = Node | number | string | [number, number];
 
@@ -280,7 +285,7 @@ export class Browser {
 
   /** What this agent did, from the browser's journal. */
   async journal(options: { since?: number; page?: Page; kind?: string; limit?: number } = {}): Promise<P.JournalQueryResult> {
-    return this.call("journal.query", clean({ since: options.since ?? 0, page: options.page?.id, limit: options.limit }) as P.JournalQueryParams);
+    return this.call("journal.query", clean({ since: options.since ?? 0, page: options.page?.id, kind: options.kind, limit: options.limit }) as P.JournalQueryParams);
   }
 
   /** Runs a script in the browser as this agent (one call for many steps). */
@@ -313,8 +318,9 @@ export class Page {
     this.id = id;
   }
 
-  private async act(method: P.MethodName, params: Record<string, unknown>): Promise<Action> {
-    const r = await this.browser.call(method, { page: this.id, ...clean(params) } as never);
+  /** An action method; its params (but the page) are checked against the protocol's types. */
+  private async act<M extends ActMethod>(method: M, params: Omit<P.Methods[M]["params"], "page">): Promise<Action> {
+    const r = await this.browser.call(method, { page: this.id, ...clean(params) } as P.Methods[M]["params"]);
     return new Action(r as P.ActionResult);
   }
 
@@ -355,7 +361,7 @@ export class Page {
 
   /** The first element with `role` whose name equals, then contains, `name` (case-insensitive). */
   async find(role?: string, name?: string, options: { exact?: boolean } = {}): Promise<Node> {
-    const nodes = await this.view();
+    const nodes = await this.view({ budgetBytes: 0 });  // every element, as the other clients search
     const want = name?.toLowerCase();
     const of = nodes.filter((n) => role === undefined || n.role === role);
     const hit =
@@ -404,8 +410,9 @@ export class Page {
     return this.act("act.focus", { target: target(t) });
   }
   /** Types `text` (into `t`, or where the focus is); `submit` presses Enter after it, `clear` empties the field first. */
-  type(t: Target | null, text: string, options: { submit?: boolean; clear?: boolean } = {}): Promise<Action> {
-    return this.act("act.type", { target: t === null ? undefined : target(t), text, submit: options.submit || undefined, clear: options.clear || undefined });
+  async type(t: Target | null, text: string, options: { submit?: boolean; clear?: boolean } = {}): Promise<Action> {
+    const typed = await this.act("act.type", { target: t === null ? undefined : target(t), text, clear: options.clear || undefined });
+    return options.submit ? this.press("Enter") : typed;
   }
   press(key: string): Promise<Action> {
     return this.act("act.press", { key });

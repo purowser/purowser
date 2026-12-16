@@ -1298,6 +1298,26 @@ fn it254_conformance() {
         "python: {said}"
     );
 
+    // The async Python client: the same scenario, calls at once and pushed events; a coroutine left un-awaited fails.
+    let out = std::process::Command::new("python3")
+        .args(["-I", "-W", "error"])
+        .arg(sdk.join("tests/conformance_async.py"))
+        .arg(&sdk)
+        .arg(app.profile())
+        .arg(fx.url("").trim_end_matches('/'))
+        .arg(&scenario_path)
+        .output()
+        .unwrap();
+    let said = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        out.status.success() && said.contains("conformance ok") && !said.contains("never awaited"),
+        "python (async): {said}"
+    );
+
     // TypeScript SDK, from source (Node strips the types), where Node 22.6 or newer is installed.
     let node_version = std::process::Command::new("node").arg("--version").output();
     let modern = node_version.as_ref().is_ok_and(|o| {

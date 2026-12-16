@@ -27,10 +27,13 @@ class FakeBrowser:
         self.server.listen(1)
         self.handle = handle
         self.conn = None
+        self.connections = 0
         threading.Thread(target=self.serve, daemon=True).start()
 
     def serve(self):
         self.conn, _ = self.server.accept()
+        self.connections += 1
+        threading.Thread(target=self.refuse_more, daemon=True).start()
         lock = threading.Lock()
 
         def send(obj):
@@ -39,6 +42,15 @@ class FakeBrowser:
 
         for line in self.conn.makefile("rb"):
             threading.Thread(target=self.handle, args=(json.loads(line), send), daemon=True).start()
+
+    def refuse_more(self):
+        try:
+            while True:
+                extra, _ = self.server.accept()
+                self.connections += 1
+                extra.close()
+        except OSError:
+            pass
 
     def close(self):
         if self.conn:
@@ -154,6 +166,55 @@ class AsyncTransportTests(unittest.TestCase):
 
         with self.assertRaises(ConnectionClosed):
             asyncio.run(run())
+
+
+class ConnectTests(unittest.TestCase):
+    """Connecting opens one connection and says hello once, from every way of making a client."""
+
+    def setUp(self):
+        self.home = os.environ.get("HOME")
+        os.environ["HOME"] = tempfile.mkdtemp(prefix="pw-home-")  # the agent's secret goes here
+
+    def tearDown(self):
+        os.environ["HOME"] = self.home
+
+    def fake(self):
+        seen = []
+
+        def handle(m, send):
+            seen.append(m["method"])
+            if m["method"] == "hello":
+                send({"jsonrpc": "2.0", "id": m["id"], "result": {"agent": {"id": "t"}, "capabilities": {}}})
+
+        fake = FakeBrowser(handle)
+        return fake, seen
+
+    def test_sync_constructor_and_connect(self):
+        import purowser
+        for make in (lambda p: purowser.Browser(agent="t", socket_path=p),
+                     lambda p: purowser.Browser.connect(agent="t", socket_path=p)):
+            fake, seen = self.fake()
+            browser = make(fake.path)
+            self.assertEqual(browser.agent, "t")
+            browser.close()
+            time.sleep(0.05)
+            self.assertEqual(seen, ["hello"])
+            self.assertEqual(fake.connections, 1)
+            fake.close()
+
+    def test_async_connect(self):
+        import purowser
+        fake, seen = self.fake()
+
+        async def run():
+            browser = await purowser.AsyncBrowser.connect(agent="t", socket_path=fake.path)
+            await browser.close()
+            return browser.agent
+
+        self.assertEqual(asyncio.run(run()), "t")
+        self.assertEqual(seen, ["hello"])
+        self.assertEqual(fake.connections, 1)
+        fake.close()
 
 
 if __name__ == "__main__":

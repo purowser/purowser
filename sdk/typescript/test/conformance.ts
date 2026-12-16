@@ -36,5 +36,13 @@ for (const step of steps) {
       throw new Error(`unknown step ${String(step.op)}`);
   }
 }
+// What only this client adds over the scenario: typing with submit, and two pages opened at once.
+const first = String(steps[0].path);
+const [a, b] = await Promise.all([browser.open(base + first), browser.open(base + first)]);
+if (a.id === b.id) throw new Error("two opens gave one page");
+const field = await a.find("textbox", "Query");
+await a.type(field, "submitted-by-ts", { submit: true, clear: true });
+await a.waitForText("submitted submitted-by-ts");
+await Promise.all([a.close(), b.close()]);
 browser.close();
 console.log("conformance ok");
