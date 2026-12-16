@@ -865,10 +865,9 @@
   };
   // How fast the model wrote: its output tokens over the time it was writing (not the tools' time).
   const speedOf = (used) => (used && used.output && used.genMs > 0 ? used.output / (used.genMs / 1000) : 0);
-  // The line under an answer: how long it took (`about`: worked out from the messages' times, for a conversation
-  // kept before the time was) and how fast the model wrote. What it used is in the usage card.
-  const tookLine = (ms, tps, about) => {
-    let text = s.took.replace('{time}', (about ? '~' : '') + duration(ms));
+  // The line under an answer: how long it took and how fast the model wrote. What it used is in the usage card.
+  const tookLine = (ms, tps) => {
+    let text = s.took.replace('{time}', duration(ms));
     if (tps > 0) text += ' \u00b7 ' + s.speed.replace('{n}', tps < 10 ? tps.toFixed(1) : String(Math.round(tps)));
     const line = note(text);
     line.classList.add('took');
@@ -1245,7 +1244,7 @@
     // How long it took, from the question to the answer, and what its model calls used.
     const ms = performance.now() - started;
     const tps = speedOf(spent);
-    tookLine(ms, tps, false);
+    tookLine(ms, tps);
     const asked = agent ? [...agent.state.messages].reverse().find((m) => m.role === 'user') : null;
     if (asked && asked.timestamp) tookByTurn[asked.timestamp] = { ms: Math.round(ms), tps: Math.round(tps * 10) / 10 };
     spent = null;
@@ -1539,17 +1538,15 @@
     // The question being drawn: its time and its answers' usage, for the line under it.
     let turn = null;
     const closeTurn = () => {
-      if (turn && turn.answered) {
-        // Kept as { ms, tps } (a number: the time alone); else worked out from the messages' times.
-        const kept = tookByTurn[turn.at];
-        const ms = typeof kept === 'number' ? kept : kept && typeof kept.ms === 'number' ? kept.ms : turn.last - turn.at;
-        const about = !(typeof kept === 'number' || (kept && typeof kept.ms === 'number'));
-        if (ms >= 0) tookLine(ms, (kept && kept.tps) || 0, about);
-      }
+      // Kept as { ms, tps } (a number: the time alone). A conversation kept before the times were has none to
+      // show: its messages' own times can't tell (a model's answer is stamped when it was asked for, not when it
+      // came), and its usage is in the card.
+      const kept = turn && turn.answered ? tookByTurn[turn.at] : null;
+      const ms = typeof kept === 'number' ? kept : kept && typeof kept.ms === 'number' ? kept.ms : null;
+      if (ms !== null && ms >= 0) tookLine(ms, (kept && kept.tps) || 0);
       turn = null;
     };
     for (const m of messages) {
-      if (turn && m.timestamp) turn.last = Math.max(turn.last, m.timestamp);
       if (m.role === 'toolResult') {
         stepEnd(m.toolCallId, !!m.isError);
         continue;
@@ -1557,7 +1554,7 @@
       endSteps();
       if (m.role === 'user') {
         closeTurn();
-        if (m.timestamp) turn = { at: m.timestamp, last: m.timestamp, answered: false };
+        if (m.timestamp) turn = { at: m.timestamp, answered: false };
         const raw = typeof m.content === 'string' ? m.content : (m.content || []).filter((c) => c.type === 'text').map((c) => c.text).join('\n');
         const names = [...raw.matchAll(FILE_BLOCK)].map((x) => x[1]);
         const pictures = typeof m.content === 'string' ? 0 : (m.content || []).filter((c) => c.type === 'image').length;
