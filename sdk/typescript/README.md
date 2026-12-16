@@ -24,6 +24,9 @@ browser.close();
   types in `purowser/protocol`, generated from the protocol's schema.
 - Events: `browser.events()` polls; `browser.subscribe()` then `for await (const e of browser.stream())` pushes.
 - `browser.runScript(source)` runs a task's steps in the browser in one call.
+- The same methods as the Python client, in camelCase: notes, network (`requests`, `intercept`, `replay`, `send`),
+  workflows (`learnWorkflow`, `runWorkflow`), challenges, credentials (`fillCredential`), `fillForm`, `copyImage` /
+  `paste`, `dialog`, `sleepAfter`.
 
 Build: `npm install && npm run build` (to `dist/`). Tests without a browser: `npm test`. The protocol's reference is in
 `docs/reference/protocol.md` of the Purowser repository.

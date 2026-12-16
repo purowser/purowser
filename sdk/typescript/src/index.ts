@@ -283,6 +283,113 @@ export class Browser {
     }
   }
 
+  /** Events as they happen (long polls), for ever. */
+  async *watch(options: { page?: Page; poll?: number } = {}): AsyncGenerator<P.Event> {
+    while (true) for (const e of await this.events({ timeout: options.poll ?? 30, page: options.page })) yield e;
+  }
+
+  // ── notes (private to this agent; structured fields only) ──
+
+  async notes(page?: Page): Promise<P.Note[]> {
+    return (await this.call("notes.list", page ? { page: page.id } : {})).notes;
+  }
+  async addNote(note: P.NoteSpec): Promise<P.Note> {
+    return this.call("notes.add", { note });
+  }
+  async deleteNote(id: string): Promise<void> {
+    await this.call("notes.delete", { id });
+  }
+  /** A line of this agent's own in the journal. */
+  async note(label: string, text: string): Promise<void> {
+    await this.call("journal.note", { label, text });
+  }
+
+  async cancelScript(script: string): Promise<void> {
+    await this.call("script.cancel", { script });
+  }
+
+  // ── network ──
+
+  async requests(options: { page?: Page; url?: string; state?: P.ExchangeState; since?: number; limit?: number } = {}): Promise<P.NetListResult> {
+    return this.call("net.list", clean({ page: options.page?.id, url: options.url, state: options.state, since: options.since ?? 0, limit: options.limit ?? 200 }));
+  }
+  async request(id: number, bodies = true): Promise<P.Exchange> {
+    return this.call("net.get", { id, bodies });
+  }
+  async networkSettings(options: { decrypt?: boolean; bodies?: boolean; contents?: boolean; timeout?: number } = {}): Promise<P.NetConfigResult> {
+    return this.call("net.config", clean({ decrypt: options.decrypt, bodies: options.bodies, contents: options.contents, timeout_ms: (options.timeout ?? 120) * 1000 }));
+  }
+  /** Adds an interception rule; resolves with its id. */
+  async intercept(action: P.RuleAction, options: { url?: string; method?: string } = {}): Promise<number> {
+    return (await this.call("net.intercept", clean({ action, url: options.url, method: options.method }))).id;
+  }
+  async rules(): Promise<P.RuleInfo[]> {
+    return (await this.call("net.rules", {})).rules;
+  }
+  async removeRule(id: number): Promise<void> {
+    await this.call("net.unintercept", { id });
+  }
+  async resolve(id: number, decision: P.Decision): Promise<void> {
+    await this.call("net.resolve", { id, decision });
+  }
+  async replay(id: number, options: { modify?: P.Modification; timeout?: number } = {}): Promise<P.Exchange> {
+    return this.call("net.replay", clean({ id, modify: options.modify, timeout_ms: (options.timeout ?? 30) * 1000 }));
+  }
+  async send(url: string, options: { method?: string; headers?: P.Header[]; body?: string; timeout?: number } = {}): Promise<P.Exchange> {
+    return this.call("net.send", clean({ url, method: options.method ?? "GET", headers: options.headers, body: options.body, timeout_ms: (options.timeout ?? 30) * 1000 }));
+  }
+
+  // ── workflows ──
+
+  async workflows(url?: string): Promise<P.WorkflowInfo[]> {
+    return (await this.call("workflow.list", url ? { url } : {})).workflows;
+  }
+  async workflow(name: string): Promise<P.Workflow> {
+    return this.call("workflow.get", { name });
+  }
+  async saveWorkflow(spec: P.WorkflowSpec): Promise<P.WorkflowInfo> {
+    return this.call("workflow.save", spec);
+  }
+  async learnWorkflow(name: string, page: Page, options: { inputs?: Record<string, string>; examples?: string[] } = {}): Promise<P.WorkflowLearnResult> {
+    return this.call("workflow.learn", { name, page: page.id, inputs: options.inputs ?? {}, examples: options.examples ?? [] });
+  }
+  async deleteWorkflow(name: string): Promise<void> {
+    await this.call("workflow.delete", { name });
+  }
+  async runWorkflow(name: string, options: { params?: Record<string, unknown>; resume?: unknown; answer?: unknown; allowSideEffects?: boolean; timeout?: number; itHappened?: boolean } = {}): Promise<P.RunOutcome> {
+    return this.call("workflow.run", clean({
+      name,
+      params: options.params,
+      resume: options.resume,
+      answer: options.answer,
+      allow_side_effects: options.allowSideEffects || undefined,
+      it_happened: options.itHappened || undefined,
+      timeout_ms: (options.timeout ?? 120) * 1000,
+    }) as P.WorkflowRunParams);
+  }
+
+  // ── challenges, resources, credentials ──
+
+  async handleChallenges(enabled = true): Promise<void> {
+    await this.call("challenge.handle", { enabled });
+  }
+  async challengeDone(page: Page | string, solved: boolean, note?: string): Promise<void> {
+    await this.call("challenge.done", clean({ page: typeof page === "string" ? page : page.id, solved, note }));
+  }
+  async challenges(): Promise<P.Challenge[]> {
+    return (await this.call("challenge.list", {})).challenges;
+  }
+  /** Stops loading these kinds of resources (`image`, `media`, `font`…) in this agent's pages; resolves with the kinds now blocked. */
+  async blockResources(kinds: string[]): Promise<string[]> {
+    return (await this.call("resources.block", { kinds })).kinds;
+  }
+  async addCredential(site: string, username: string, password: string): Promise<void> {
+    await this.call("credential.add", { site, username, password });
+  }
+  async credentials(): Promise<P.CredentialInfo[]> {
+    return (await this.call("credential.list", {})).credentials;
+  }
+
   /** What this agent did, from the browser's journal. */
   async journal(options: { since?: number; page?: Page; kind?: string; limit?: number } = {}): Promise<P.JournalQueryResult> {
     return this.call("journal.query", clean({ since: options.since ?? 0, page: options.page?.id, kind: options.kind, limit: options.limit }) as P.JournalQueryParams);
@@ -436,6 +543,55 @@ export class Page {
   }
   upload(t: Target, ...files: string[]): Promise<Action> {
     return this.act("act.upload", { target: target(t), files });
+  }
+
+  /** Sleeps after `secs` seconds without a call on it (`null`: never). */
+  async sleepAfter(secs: number | null): Promise<void> {
+    await this.browser.call("page.sleep_after", { page: this.id, secs });
+  }
+  /** Wakes it if it slept; resolves with whether it did. */
+  async awake(): Promise<boolean> {
+    return (await this.browser.call("page.awake", { page: this.id })).woke ?? false;
+  }
+  /** Asks the user to do something in this tab (a sign-in, a check); resolves once they give it back. */
+  async askHelp(reason: string, timeout = 300): Promise<void> {
+    await this.browser.call("page.ask_help", { page: this.id, reason, timeout_ms: timeout * 1000 });
+  }
+  /** Lets the user type a secret into a field; the agent never sees it. */
+  fillSecret(t: Target, timeout = 300): Promise<Action> {
+    return this.act("act.fill_secret", { target: target(t), timeout_ms: timeout * 1000 });
+  }
+  /** Types a saved sign-in's `username` or `password` field; the agent never sees the password. */
+  fillCredential(t: Target, field: P.CredentialField, options: { site?: string; username?: string; timeout?: number } = {}): Promise<Action> {
+    return this.act("act.fill_credential", { target: target(t), field, site: options.site, username: options.username, timeout_ms: (options.timeout ?? 120) * 1000 });
+  }
+  /** Fills several fields at once: text for a text field, `true`/`false` for a check box, `{label}`/`{value}` for a list. */
+  fillForm(fields: Array<[Target, string | boolean | { label: string } | { value: string }]>): Promise<Action> {
+    return this.act("act.fill_form", {
+      fields: fields.map(([t, v]) =>
+        typeof v === "boolean" ? { target: target(t), checked: v } : typeof v === "string" ? { target: target(t), text: v } : { target: target(t), ...v },
+      ),
+    });
+  }
+  /** Saves a file the page links to, with the page's cookies; resolves with where it went. */
+  async save(url: string, options: { name?: string; timeout?: number } = {}): Promise<P.NetSaveResult> {
+    return this.browser.call("net.save", clean({ page: this.id, url, name: options.name, timeout_ms: (options.timeout ?? 60) * 1000 }));
+  }
+  /** Copies an image (an element's, or at `url`) to the agent's clipboard. */
+  async copyImage(options: { target?: Target; url?: string } = {}): Promise<P.ActCopyImageResult> {
+    return this.browser.call("act.copy_image", clean({ page: this.id, target: options.target === undefined ? undefined : target(options.target), url: options.url }));
+  }
+  /** Pastes the agent's clipboard (or, `native`, the system's) into `t` or where the focus is. */
+  paste(t?: Target, options: { native?: boolean } = {}): Promise<Action> {
+    return this.act("act.paste", { target: t === undefined ? undefined : target(t), clipboard: options.native ? "system" : undefined });
+  }
+  /** Pushes this page's DOM changes as `dom.` events (or stops). */
+  async observe(on = true): Promise<void> {
+    await this.browser.call("page.observe", { page: this.id, on });
+  }
+  /** Answers the open dialog (alert, confirm, prompt). */
+  async dialog(accept = true, text?: string): Promise<void> {
+    await this.browser.call("page.dialog", clean({ page: this.id, accept, text }));
   }
 
   /** Structured data: tables, lists, forms, JSON-LD, images. */

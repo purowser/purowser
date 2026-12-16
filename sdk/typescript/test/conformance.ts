@@ -43,6 +43,16 @@ if (a.id === b.id) throw new Error("two opens gave one page");
 const field = await a.find("textbox", "Query");
 await a.type(field, "submitted-by-ts", { submit: true, clear: true });
 await a.waitForText("submitted submitted-by-ts");
+// The rest of the API answers with the protocol's shapes (calls that change nothing outside this agent).
+await browser.note("conformance", "typescript");
+if (!Array.isArray(await browser.notes())) throw new Error("notes");
+if (!Array.isArray(await browser.rules())) throw new Error("rules");
+if (!Array.isArray(await browser.workflows())) throw new Error("workflows");
+if (!Array.isArray(await browser.challenges())) throw new Error("challenges");
+if (!Array.isArray((await browser.requests({ page: a })).exchanges)) throw new Error("requests");
+await a.sleepAfter(600);
+if (typeof (await a.awake()) !== "boolean") throw new Error("awake");
+await a.observe(false);
 await Promise.all([a.close(), b.close()]);
 browser.close();
 console.log("conformance ok");
