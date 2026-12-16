@@ -236,7 +236,6 @@ tab.muted = Sesi kapalı
 tab.audible = Ses çalıyor
 tab.needs_you = size ihtiyaç duyuyor
 page.menu.open_link_new_tab = Bağlantıyı Yeni Sekmede Aç
-page.menu.open_link_background = Bağlantıyı Arka Plan Sekmesinde Aç
 page.menu.search_google = Google ile Ara
 find.placeholder = Sayfada bul
 find.count = {index} / {total}

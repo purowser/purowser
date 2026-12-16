@@ -320,9 +320,14 @@ fn it248_context_menu_open_link() {
         2,
         "one new tab, not a blank one too: {after:?} (menu {seen})"
     );
+    assert_eq!(
+        tab_id(&app.active_tab()),
+        opener,
+        "opened behind: the user stays where they are"
+    );
 
     app.call(Command::SelectTab { tab: opener });
-    menu(&mut app, "Open Link in Background Tab");
+    menu(&mut app, "Open Link in New Tab");
     app.until("background tab", |s| {
         s["windows"][0]["tabs"].as_array().unwrap().len() >= 3
     });
@@ -12528,7 +12533,7 @@ fn it467_a_link_opened_from_the_menu_plays_nothing_behind() {
     app.call(Command::PageMenu {
         x: at[0],
         y: at[1],
-        title: std::env::var("IT467_ITEM").unwrap_or_else(|_| "Open Link in Background Tab".into()),
+        title: std::env::var("IT467_ITEM").unwrap_or_else(|_| "Open Link in New Tab".into()),
     });
     app.until("the link's tab", |s| {
         s["windows"][0]["tabs"]
@@ -12600,21 +12605,21 @@ fn it467_a_link_opened_from_the_menu_plays_nothing_behind() {
             .map_or(Value::Null, |t| t["media_held"].clone())
     };
     assert_eq!(held(&mut app), false, "let go once shown");
-    // A tab opened in front holds nothing: it plays at once.
-    app.call(Command::SelectTab { tab: opener });
-    app.call(Command::PageMenu {
-        x: at[0],
-        y: at[1],
-        title: "Open Link in New Tab".into(),
-    });
-    app.until("a second link tab, in front", |s| {
-        s["windows"][0]["tabs"].as_array().unwrap().len() == 3
-    });
-    std::thread::sleep(Duration::from_millis(1500));
-    let front = tab_id(&app.active_tab());
-    assert!(front != opener && front != tab, "in front");
-    let now = report(&mut app, front);
-    assert!(now["a"]["paused"] == false, "plays at once in front: {now}");
+    // A tab opened in front holds nothing.
+    let front = app.call(Command::OpenTab {
+        url: Some(fx.url("/autoplay")),
+        owner: None,
+        background: None,
+    })["tab"]
+        .as_u64()
+        .unwrap();
+    app.wait(Some(front), "finished", 0);
+    let front_held = app.state()["windows"][0]["tabs"]
+        .as_array()
+        .and_then(|ts| ts.iter().find(|t| t["id"] == front).cloned())
+        .map_or(Value::Null, |t| t["media_held"].clone());
+    assert_eq!(tab_id(&app.active_tab()), front, "in front");
+    assert_eq!(front_held, false, "a tab in front holds nothing");
     app.quit();
 }
 

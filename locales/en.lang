@@ -240,7 +240,6 @@ tab.muted = Muted
 tab.audible = Playing Audio
 tab.needs_you = needs you
 page.menu.open_link_new_tab = Open Link in New Tab
-page.menu.open_link_background = Open Link in Background Tab
 page.menu.search_google = Search with Google
 find.placeholder = Find in page
 find.count = {index} of {total}

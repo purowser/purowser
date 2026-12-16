@@ -1,6 +1,6 @@
 //! `PWWebView`: WKWebView with the browser's context menu adjustments.
-//! - "Open Link in New Window" becomes "Open Link in New Tab" (WebKit's action already opens a tab through the
-//!   popup hook) plus "Open Link in Background Tab".
+//! - "Open Link in New Window" becomes "Open Link in New Tab", which opens the link in a tab behind the one the user
+//!   is in, as in other browsers (WebKit's action, hidden, still does the opening, through the popup hook).
 //! - Cut / Copy / Paste are always present in text contexts (editable fields, selections).
 //! - "Search With Google" searches in a new tab here. WebKit's own item calls the macOS service, which opens the
 //!   default browser.
@@ -15,7 +15,7 @@ use objc2_foundation::{NSRect, NSString};
 use objc2_web_kit::{WKWebView, WKWebViewConfiguration};
 
 thread_local! {
-    /// Set by "Open Link in Background Tab" just before WebKit's open-link action runs; the popup hook reads it.
+    /// Set by "Open Link in New Tab" just before WebKit's open-link action runs; the popup hook reads it.
     /// When it was set: WebKit asks for the popup after a round trip to the web process, so it holds briefly.
     /// The flags name the web view whose menu set them: only that page's next popup is meant (another tab's, an
     /// agent's above all, isn't).
@@ -327,11 +327,11 @@ fn adjust_menu(mtm: MainThreadMarker, menu: &NSMenu, webview: usize) {
         .position(|i| identifier(i) == OPEN_LINK_NEW_WINDOW)
     {
         let open = &items[index];
-        open.setTitle(&NSString::from_str(pw_i18n::PAGE_MENU_OPEN_LINK_NEW_TAB()));
+
         let weak_menu = Weak::from_retained(&menu.retain());
         let weak_item = Weak::from_retained(open);
         let background =
-            crate::ui::menu_item(mtm, pw_i18n::PAGE_MENU_OPEN_LINK_BACKGROUND(), move || {
+            crate::ui::menu_item(mtm, pw_i18n::PAGE_MENU_OPEN_LINK_NEW_TAB(), move || {
                 let (Some(menu), Some(item)) = (weak_menu.load(), weak_item.load()) else {
                     return;
                 };
@@ -343,7 +343,10 @@ fn adjust_menu(mtm: MainThreadMarker, menu: &NSMenu, webview: usize) {
                     menu.performActionForItemAtIndex(index);
                 }
             });
-        menu.insertItem_atIndex(&background, (index + 1) as isize);
+        // In WebKit's place (the list was read before ours went in above it: find it again).
+        open.setHidden(true);
+        let at = menu.indexOfItem(open);
+        menu.insertItem_atIndex(&background, at);
     }
 
     let has = |action: Sel| items.iter().any(|i| i.action() == Some(action));
