@@ -96,6 +96,16 @@ class TransportTests(unittest.TestCase):
         t.close()
         fake.close()
 
+    def test_closing_gives_back_the_connections_file_descriptor(self):
+        fake = FakeBrowser(lambda m, send: None)
+        t = Transport(fake.path, 5)
+        fd = t._sock.fileno()
+        t.close()
+        t._thread.join(2)
+        with self.assertRaises(OSError):
+            os.fstat(fd)  # nothing holds it open: not the socket, not its reader
+        fake.close()
+
     def test_a_closed_connection_fails_what_waits(self):
         fake = FakeBrowser(lambda m, send: None)
         t = Transport(fake.path, 5)

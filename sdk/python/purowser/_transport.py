@@ -67,6 +67,11 @@ class Transport:
             pass
         finally:
             self._closed = True
+            # Its file holds the socket's descriptor open past the socket's own close.
+            try:
+                self._reader.close()
+            except OSError:
+                pass
             with self._pending_lock:
                 left = list(self._pending.values())
                 self._pending.clear()
@@ -116,6 +121,9 @@ class Transport:
         except OSError:
             pass
         self._sock.close()
+        # The reader ends at the shutdown and closes its file; waited for, so the descriptor is free on return.
+        if self._thread is not threading.current_thread():
+            self._thread.join(self.timeout)
 
 
 class AsyncTransport:
