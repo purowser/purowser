@@ -1,12 +1,14 @@
-"""One connection to the browser: JSON-RPC 2.0, one message per line, over its local socket.
+"""One connection to the browser: JSON-RPC 2.0, one message per line, over its local socket. ``AsyncTransport`` for
+``asyncio`` (the async client), ``Transport`` with a reader thread (the sync client): the same behaviour.
 
-Calls from any number of threads share it: each request goes out at once with its own id, and a reader thread hands
+Calls share it: each request goes out at once with its own id, and a reader thread hands
 each response to the call that waits for it, so calls overlap instead of queueing behind each other. Pushed events
 (after ``events.subscribe``) wait in their own queue for whoever reads them.
 """
 
 from __future__ import annotations
 
+import asyncio
 import itertools
 import json
 import queue
@@ -28,6 +30,10 @@ class _Pending:
 
 
 class Transport:
+    @classmethod
+    def open(cls, socket_path: str, timeout: float) -> "Transport":
+        return cls(socket_path, timeout)
+
     def __init__(self, socket_path: str, timeout: float) -> None:
         self.timeout = timeout
         self._sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
@@ -110,3 +116,92 @@ class Transport:
         except OSError:
             pass
         self._sock.close()
+
+
+class AsyncTransport:
+    """The connection for ``asyncio``: a reader task hands each response to the future of the call that waits for it."""
+
+    # A line holds one whole message (a screenshot's too).
+    LIMIT = 1 << 30
+
+    def __init__(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter, timeout: float) -> None:
+        self.timeout = timeout
+        self._reader = reader
+        self._writer = writer
+        self._ids = itertools.count(1)
+        self._pending: Dict[int, "asyncio.Future[dict]"] = {}
+        self.notifications: "asyncio.Queue[Optional[dict]]" = asyncio.Queue()
+        self._closed = False
+        self._task = asyncio.get_running_loop().create_task(self._read())
+
+    @classmethod
+    async def open(cls, socket_path: str, timeout: float) -> "AsyncTransport":
+        reader, writer = await asyncio.open_unix_connection(socket_path, limit=cls.LIMIT)
+        return cls(reader, writer, timeout)
+
+    async def _read(self) -> None:
+        try:
+            while True:
+                line = await self._reader.readline()
+                if not line:
+                    break
+                try:
+                    message = json.loads(line)
+                except ValueError:
+                    continue
+                if message.get("id") is not None and "method" not in message:
+                    waiting = self._pending.pop(message["id"], None)
+                    if waiting is not None and not waiting.done():
+                        waiting.set_result(message)
+                elif "method" in message:
+                    self.notifications.put_nowait(message)
+        except (OSError, ValueError, asyncio.IncompleteReadError):
+            pass
+        finally:
+            self._closed = True
+            for waiting in self._pending.values():
+                if not waiting.done():
+                    waiting.set_exception(ConnectionClosed())
+            self._pending.clear()
+            self.notifications.put_nowait(None)
+
+    async def call(self, method: str, params: Optional[dict] = None, timeout: Optional[float] = None) -> Any:
+        """Sends one request and waits for its response: ``{"result": …}`` or ``{"error": …}`` as sent."""
+        if self._closed:
+            raise ConnectionClosed()
+        request_id = next(self._ids)
+        waiting: "asyncio.Future[dict]" = asyncio.get_running_loop().create_future()
+        self._pending[request_id] = waiting
+        line = json.dumps({"jsonrpc": "2.0", "id": request_id, "method": method, "params": params or {}}).encode() + b"\n"
+        try:
+            self._writer.write(line)
+            await self._writer.drain()
+        except OSError as e:
+            self._pending.pop(request_id, None)
+            raise ConnectionClosed() from e
+        limit = self.timeout if timeout is None else timeout
+        try:
+            return await asyncio.wait_for(waiting, limit)
+        except asyncio.TimeoutError:
+            self._pending.pop(request_id, None)
+            raise TimeoutError(f"{method}: no answer in {limit} s") from None
+
+    async def next_notification(self, timeout: Optional[float]) -> Optional[dict]:
+        """The next pushed message; ``None`` after ``timeout`` seconds without one. Raises when the connection ends."""
+        try:
+            message = await asyncio.wait_for(self.notifications.get(), timeout)
+        except asyncio.TimeoutError:
+            return None
+        if message is None:
+            self.notifications.put_nowait(None)  # the next reader learns it too
+            raise ConnectionClosed()
+        return message
+
+    async def close(self) -> None:
+        self._closed = True
+        self._writer.close()
+        try:
+            await self._writer.wait_closed()
+        except OSError:
+            pass
+        self._task.cancel()

@@ -129,7 +129,66 @@ fn check() -> Result<(), String> {
         eprintln!("==> {name}");
         cargo(args).map_err(|_| format!("check: {name} failed"))?;
     }
+    sdk_tests()?;
     eprintln!("xtask check: ok");
+    Ok(())
+}
+
+/// The SDKs' tests that need no browser: the Python client's (stdlib `unittest`, the generated sync client current)
+/// and, where Node 22.6 or newer is installed, the TypeScript client's.
+fn sdk_tests() -> Result<(), String> {
+    eprintln!("==> sdk (python)");
+    let python = root().join("sdk/python");
+    let ok = Command::new("python3")
+        .args([
+            "-I",
+            "-m",
+            "unittest",
+            "discover",
+            "-q",
+            "-s",
+            "tests",
+            "-p",
+            "test_*.py",
+        ])
+        .current_dir(&python)
+        .status()
+        .map_err(|e| format!("python3: {e}"))?
+        .success();
+    if !ok {
+        return Err("check: sdk (python) failed".into());
+    }
+    let node = Command::new("node").arg("--version").output();
+    let modern = node.as_ref().is_ok_and(|o| {
+        let v = String::from_utf8_lossy(&o.stdout);
+        let mut parts = v
+            .trim()
+            .trim_start_matches('v')
+            .split('.')
+            .map(|p| p.parse::<u32>().unwrap_or(0));
+        let (major, minor) = (parts.next().unwrap_or(0), parts.next().unwrap_or(0));
+        major > 22 || (major == 22 && minor >= 6)
+    });
+    if !modern {
+        eprintln!("==> sdk (typescript): skipped, no Node 22.6+");
+        return Ok(());
+    }
+    eprintln!("==> sdk (typescript)");
+    let ts = root().join("sdk/typescript");
+    let ok = Command::new("node")
+        .args([
+            "--experimental-strip-types",
+            "--no-warnings",
+            "--test",
+            "test/transport.test.ts",
+        ])
+        .current_dir(&ts)
+        .status()
+        .map_err(|e| format!("node: {e}"))?
+        .success();
+    if !ok {
+        return Err("check: sdk (typescript) failed".into());
+    }
     Ok(())
 }
 

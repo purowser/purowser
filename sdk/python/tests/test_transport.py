@@ -14,7 +14,9 @@ import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
-from purowser._transport import ConnectionClosed, Transport  # noqa: E402
+import asyncio  # noqa: E402
+
+from purowser._transport import AsyncTransport, ConnectionClosed, Transport  # noqa: E402
 
 
 class FakeBrowser:
@@ -88,6 +90,70 @@ class TransportTests(unittest.TestCase):
         threading.Timer(0.1, fake.close).start()
         with self.assertRaises(ConnectionClosed):
             t.call("hello", {})
+
+
+class AsyncTransportTests(unittest.TestCase):
+    """The same behaviour from the asyncio connection."""
+
+    def test_calls_overlap_and_each_gets_its_own_answer(self):
+        def handle(m, send):
+            time.sleep(0.06 if m["params"]["n"] == 1 else 0.005)
+            send({"jsonrpc": "2.0", "id": m["id"], "result": {"n": m["params"]["n"]}})
+
+        fake = FakeBrowser(handle)
+
+        async def run():
+            t = await AsyncTransport.open(fake.path, 2)
+            started = time.monotonic()
+            replies = await asyncio.gather(*(t.call("echo", {"n": n}) for n in (1, 2, 3)))
+            took = time.monotonic() - started
+            await t.close()
+            return [r["result"]["n"] for r in replies], took
+
+        ns, took = asyncio.run(run())
+        self.assertEqual(ns, [1, 2, 3])
+        self.assertLess(took, 0.2)
+        fake.close()
+
+    def test_events_errors_and_a_big_line(self):
+        big = "x" * 300_000  # past asyncio's default line limit
+
+        def handle(m, send):
+            send({"jsonrpc": "2.0", "method": "event", "params": {"kind": "page.load", "seq": 1}})
+            if m["method"] == "big":
+                send({"jsonrpc": "2.0", "id": m["id"], "result": {"data": big}})
+            else:
+                send({"jsonrpc": "2.0", "id": m["id"], "error": {"code": -32001, "message": "no", "data": {"kind": "forbidden"}}})
+
+        fake = FakeBrowser(handle)
+
+        async def run():
+            t = await AsyncTransport.open(fake.path, 2)
+            error = await t.call("page.close", {"page": "p1.1"})
+            data = await t.call("big")
+            first = await t.next_notification(0.5)
+            await t.next_notification(0.5)
+            none = await t.next_notification(0.05)
+            await t.close()
+            return error, data, first, none
+
+        error, data, first, none = asyncio.run(run())
+        self.assertEqual(error["error"]["data"]["kind"], "forbidden")
+        self.assertEqual(len(data["result"]["data"]), len(big))
+        self.assertEqual(first["method"], "event")
+        self.assertIsNone(none)
+        fake.close()
+
+    def test_a_closed_connection_fails_what_waits(self):
+        fake = FakeBrowser(lambda m, send: None)
+
+        async def run():
+            t = await AsyncTransport.open(fake.path, 5)
+            threading.Timer(0.1, fake.close).start()
+            await t.call("hello", {})
+
+        with self.assertRaises(ConnectionClosed):
+            asyncio.run(run())
 
 
 if __name__ == "__main__":

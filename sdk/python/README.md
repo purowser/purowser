@@ -48,4 +48,6 @@ asyncio.run(main())
 `purowser.protocol` has every method's params and result as `TypedDict`s, generated from the protocol's schema
 (`purowser.protocol.METHODS` lists them); `browser.call(method, params)` reaches any method by name.
 
-Tests without a browser: `python3 -m unittest discover -s tests -p 'test_*.py'`.
+The async client (`purowser/_async_api.py`) is the one source of the methods: the sync client is generated from it
+(`python3 tools/unasync.py`; a test checks it is current). Tests without a browser:
+`python3 -m unittest discover -s tests -p 'test_*.py'`.
