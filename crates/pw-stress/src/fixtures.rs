@@ -2346,7 +2346,10 @@ audio.play().then(() => document.title = 'Sound playing', e => document.title = 
             200,
             page(
                 "Kettle-shop",
-                r#"<h1>Kettles</h1><p>Three kettles, from 20 to 40.</p>
+                r#"<meta name="description" content="Kettles for every kitchen">
+                   <meta name="user-login" content="someone-signed-in">
+                   <meta name="csrf-token" content="kettle-csrf-0123456789abcdef">
+                   <h1>Kettles</h1><p>Three kettles, from 20 to 40.</p>
                    <script>window.__shop = { token: "sk-live-kettle-1234567890" };</script>
                    <style>.secret-style { color: red }</style>
                    <div hidden>hidden-secret-words</div>"#,

@@ -1,7 +1,7 @@
 // The elements a CSS selector finds on the user's page, for the built-in assistant's code (`page.find`): each one's
 // tag, words and plain attributes, only of what is drawn (and the head's title and meta). Never a form field's value
 // (what the user typed stays theirs), a script's or style's source, or a hidden element; at most `limit` elements and
-// about 20 000 characters in all. In Purowser's world.
+// about 20 000 characters in all; of the meta, only what describes the page. In Purowser's world.
 (selector, limit) => {
   let list;
   try {
@@ -11,6 +11,7 @@
   }
   const PLAIN = ['href', 'src', 'alt', 'title', 'content', 'name', 'property', 'rel', 'lang', 'datetime', 'aria-label',
     'role', 'type', 'id', 'class', 'itemprop'];
+  const DESCRIBES = /^(description|keywords|author|title|application-name|og:[a-z:_]+|twitter:(title|description|image|card|site|creator)|article:[a-z:_]+)$/;
   const items = [];
   let room = 20000;
   for (const el of list.slice(0, limit)) {
@@ -29,8 +30,16 @@
     const field = tag === 'input' || tag === 'textarea' || tag === 'select';
     const code = ['script', 'style', 'noscript', 'template', 'iframe', 'object'].includes(tag);
     const inBody = document.body && document.body.contains(el);
-    const drawn = !inBody || (el.getClientRects().length > 0 && getComputedStyle(el).visibility !== 'hidden');
+    // The page's own description is never drawn, in its head or (microdata) in its body.
+    const describes = tag === 'title' || tag === 'meta' || tag === 'link';
+    const drawn = describes || !inBody || (el.getClientRects().length > 0 && getComputedStyle(el).visibility !== 'hidden');
     if (code || !drawn) continue;
+    // Of the head's meta, only what describes the page (what a link preview shows): a site's meta can also carry who
+    // is signed in or a request token, which the page's reading never gives.
+    if (tag === 'meta') {
+      const key = (el.getAttribute('name') || el.getAttribute('property') || el.getAttribute('itemprop') || '').toLowerCase();
+      if (!DESCRIBES.test(key)) continue;
+    }
     const text = field ? '' : String(el.innerText ?? el.textContent ?? '').replace(/\s+/g, ' ').trim().slice(0, 2000);
     room -= text.length + JSON.stringify(attrs).length;
     if (room < 0) break;

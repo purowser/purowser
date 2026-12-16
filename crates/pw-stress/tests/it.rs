@@ -5721,7 +5721,7 @@ fn it366_assistant_runs_code_and_draws_charts() {
             "labels": ["2026-11-02", "2026-11-03", "2026-11-04", "2026-11-05", "2026-11-06", "2026-11-07", "2026-11-08", "2026-11-09", "2026-11-10"],
             "series": [{ "values": [0, 2, null, 5, 1, null, 0, 3, 4] }] } }], "stop": "toolUse" },
         { "blocks": [{ "text": "Your days." }] },
-        { "blocks": [{ "tool": "run_code", "args": { "code": "const t = await page.find('title'); const h = await page.findAll('h1, a', 5); const none = await page.find('.nothing-here'); let bad = ''; try { await page.find('[[['); } catch (e) { bad = String(e.message || e); } const kept = await page.findAll('script, style, [hidden]'); return { title: t.text, tag: t.tag, found: h.length, none, bad, kept: kept.length };" } }], "stop": "toolUse" },
+        { "blocks": [{ "tool": "run_code", "args": { "code": "const t = await page.find('title'); const h = await page.findAll('h1, a', 5); const none = await page.find('.nothing-here'); let bad = ''; try { await page.find('[[['); } catch (e) { bad = String(e.message || e); } const kept = await page.findAll('script, style, [hidden]'); const meta = (await page.findAll('meta')).map((m) => m.attrs.content || ''); return { title: t.text, tag: t.tag, found: h.length, none, bad, kept: kept.length, meta };" } }], "stop": "toolUse" },
         { "blocks": [{ "text": "The title is Kettle-shop." }] },
     ] });
     let mut app = App::launch(&[&fx.url("/kettle-shop")]);
@@ -5891,7 +5891,10 @@ fn it366_assistant_runs_code_and_draws_charts() {
             && !found.contains(r#""found":0"#)
             && found.contains(r#""kept":0"#)
             && !found.contains("sk-live")
-            && !found.contains("hidden-secret"),
+            && !found.contains("hidden-secret")
+            && found.contains("Kettles for every kitchen")
+            && !found.contains("someone-signed-in")
+            && !found.contains("kettle-csrf"),
         "page.find: {found}"
     );
     // Paw's own tools are in the browser's journal, as Paw's: the code that ran, the one that didn't (its message
@@ -26709,13 +26712,25 @@ fn paw_bench() {
             timeout_ms: Some(45_000),
         });
         std::thread::sleep(Duration::from_millis(3000));
-        for q in asks {
+        for asked in asks {
+            // "agent: …": the question in Agent mode, acting without asking first (the bench only reads pages).
+            let (agent_mode, q) = match asked.strip_prefix("agent: ") {
+                Some(q) => (true, q.to_string()),
+                None => (false, asked.clone()),
+            };
             ask(
                 &mut app,
                 "const fresh = [...document.querySelectorAll('.head .icon')].find((b) => b.textContent === '+'); \
                  if (fresh) fresh.click(); await new Promise((r) => setTimeout(r, 300)); \
                  const c = document.querySelector('.permit [data-choice=always]'); if (c) c.click(); return 'ok';",
             );
+            if agent_mode {
+                ask(
+                    &mut app,
+                    "document.querySelector('.modes [data-mode=agent]').click(); await new Promise((r) => setTimeout(r, 200)); \
+                     const a = document.querySelector('select.approvals'); a.value = 'yolo'; a.dispatchEvent(new Event('change')); return 'agent';",
+                );
+            }
             ask(
                 &mut app,
                 &format!(
@@ -26764,7 +26779,7 @@ fn paw_bench() {
                 "return [...document.querySelectorAll('.talk .note.took')].map((n) => n.textContent).join('|');",
             );
             let line = serde_json::json!({
-                "arm": arm, "url": url, "question": q, "done": done,
+                "arm": arm, "url": url, "question": q, "agent_mode": agent_mode, "done": done,
                 "seconds": started.elapsed().as_secs_f64(), "took": took,
                 "transcript": serde_json::from_str::<Value>(&transcript).unwrap_or(Value::Null),
             });
