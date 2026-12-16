@@ -291,6 +291,20 @@ fn it248_context_menu_open_link() {
         }
     };
 
+    // "Open Link" on a plain link opens it here, not in a new tab.
+    menu(&mut app, "Open Link");
+    app.until("the link, here", |s| {
+        s["windows"][0]["tabs"].as_array().unwrap().len() == 1
+            && s["windows"][0]["tabs"][0]["title"] == "Plain"
+    });
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(tabs(&mut app).len(), 1, "no new tab");
+    let s = app.seq();
+    app.call(Command::Navigate {
+        text: fx.url("/links"),
+    });
+    app.wait(None, "finished", s);
+
     let seen = menu(&mut app, "Open Link in New Tab");
     app.until("link tab", |s| {
         s["windows"][0]["tabs"]
@@ -5707,10 +5721,10 @@ fn it366_assistant_runs_code_and_draws_charts() {
             "labels": ["2026-11-02", "2026-11-03", "2026-11-04", "2026-11-05", "2026-11-06", "2026-11-07", "2026-11-08", "2026-11-09", "2026-11-10"],
             "series": [{ "values": [0, 2, null, 5, 1, null, 0, 3, 4] }] } }], "stop": "toolUse" },
         { "blocks": [{ "text": "Your days." }] },
-        { "blocks": [{ "tool": "run_code", "args": { "code": "const t = await page.find('title'); const h = await page.findAll('h1, a', 5); const none = await page.find('.nothing-here'); let bad = ''; try { await page.find('[[['); } catch (e) { bad = String(e.message || e); } return { title: t.text, tag: t.tag, found: h.length, none, bad };" } }], "stop": "toolUse" },
+        { "blocks": [{ "tool": "run_code", "args": { "code": "const t = await page.find('title'); const h = await page.findAll('h1, a', 5); const none = await page.find('.nothing-here'); let bad = ''; try { await page.find('[[['); } catch (e) { bad = String(e.message || e); } const kept = await page.findAll('script, style, [hidden]'); return { title: t.text, tag: t.tag, found: h.length, none, bad, kept: kept.length };" } }], "stop": "toolUse" },
         { "blocks": [{ "text": "The title is Kettle-shop." }] },
     ] });
-    let mut app = App::launch(&[&fx.url("/page?title=Kettle-shop")]);
+    let mut app = App::launch(&[&fx.url("/kettle-shop")]);
     app.wait(None, "finished", 0);
     app.call(Command::AssistantScript { script });
     app.call(Command::Click {
@@ -5874,7 +5888,10 @@ fn it366_assistant_runs_code_and_draws_charts() {
             && found.contains(r#""tag":"title""#)
             && found.contains(r#""none":null"#)
             && found.contains("not a CSS selector")
-            && !found.contains(r#""found":0"#),
+            && !found.contains(r#""found":0"#)
+            && found.contains(r#""kept":0"#)
+            && !found.contains("sk-live")
+            && !found.contains("hidden-secret"),
         "page.find: {found}"
     );
     // Paw's own tools are in the browser's journal, as Paw's: the code that ran, the one that didn't (its message
@@ -12559,6 +12576,21 @@ fn it467_a_link_opened_from_the_menu_plays_nothing_behind() {
             .map_or(Value::Null, |t| t["media_held"].clone())
     };
     assert_eq!(held(&mut app), false, "let go once shown");
+    // A tab opened in front holds nothing: it plays at once.
+    app.call(Command::SelectTab { tab: opener });
+    app.call(Command::PageMenu {
+        x: at[0],
+        y: at[1],
+        title: "Open Link in New Tab".into(),
+    });
+    app.until("a second link tab, in front", |s| {
+        s["windows"][0]["tabs"].as_array().unwrap().len() == 3
+    });
+    std::thread::sleep(Duration::from_millis(1500));
+    let front = tab_id(&app.active_tab());
+    assert!(front != opener && front != tab, "in front");
+    let now = report(&mut app, front);
+    assert!(now["a"]["paused"] == false, "plays at once in front: {now}");
     app.quit();
 }
 

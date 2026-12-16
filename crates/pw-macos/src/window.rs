@@ -3545,6 +3545,10 @@ impl BrowserWindow {
         {
             // the page stays in the agent stage, shown over the page area.
             leave_quiet_full_screen(page.webview());
+            if page.media_held() {
+                page.release_media();
+                page.set_muted(self.tabs.get(&id).is_some_and(|e| e.muted));
+            }
             self.shown_page = Some(id);
             if !self.strip.view.has_focus() {
                 self.window.makeFirstResponder(None);

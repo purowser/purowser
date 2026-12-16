@@ -2340,10 +2340,27 @@ audio.play().then(() => document.title = 'Sound playing', e => document.title = 
 </script>"#,
             ),
         ),
+        // A shop page that also holds what a reader must never get: an inline script's token, a style, a hidden
+        // element's words (`page.find` in Paw's code).
+        "/kettle-shop" => (
+            200,
+            page(
+                "Kettle-shop",
+                r#"<h1>Kettles</h1><p>Three kettles, from 20 to 40.</p>
+                   <script>window.__shop = { token: "sk-live-kettle-1234567890" };</script>
+                   <style>.secret-style { color: red }</style>
+                   <div hidden>hidden-secret-words</div>"#,
+            ),
+        ),
         // A link to the page whose media starts by itself (`/autoplay`), to open from the page's menu.
         "/to-autoplay" => (
             200,
-            page("Links to media", r#"<p><a id=media href="/autoplay">A video</a></p>"#),
+            page(
+                "Links to media",
+                r#"<p><a id=media href="/autoplay">A video</a></p>
+                   <p><a id=blank href="/autoplay" target=_blank>A video in a new tab</a></p>
+                   <p><a id=image href="/autoplay"><img src="/swatch.png" alt="A video's picture" width=60 height=60></a></p>"#,
+            ),
         ),
         // Media that starts by itself three ways (an `autoplay` element, a script's `play()`, Web Audio), all of it
         // silence; `report()` says what plays.

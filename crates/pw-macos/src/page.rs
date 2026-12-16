@@ -735,7 +735,10 @@ define_class!(
                 // "Open Link in New Tab" gets the link's navigation with the click that started it. Opening it
                 // elsewhere again left this tab blank and opened a second one.
                 let fresh = wv.URL().is_none() && !wv.canGoBack();
-                if is_link && !fresh && (mods.contains(NSEventModifierFlags::Command) || middle) {
+                // "Open Link" from the page's menu: WebKit's navigation for it comes as a middle click's, which
+                // opened the link in a new tab behind instead of here. The menu said where (`take_popup_here`).
+                let menu_here = is_link && middle && crate::webview::take_popup_here(wv);
+                if is_link && !fresh && !menu_here && (mods.contains(NSEventModifierFlags::Command) || middle) {
                     if let Some(url) = action.request().URL().and_then(|u| u.absoluteString()) {
                         let background = !mods.contains(NSEventModifierFlags::Shift);
                         (self.ivars().sink)(PageEvent::OpenInNewTab { url: url.to_string(), background });

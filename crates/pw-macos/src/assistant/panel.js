@@ -788,9 +788,11 @@
     description: 'Runs JavaScript (the body of an async function) in a sandbox with no network and no page access of its own. ' +
       'It can call your other tools: `await tools.<name>(args)` returns the tool\'s text (JSON is parsed when it is JSON). ' +
       '`text(value)` prints; `return` a value. Use it to compute, transform data, or call tools many times in one go. ' +
-      'For a detail of the page the user is looking at (its title, a price, a date, a heading), read just that: ' +
-      '`await page.find(css)` gives the first element the CSS selector finds, `await page.findAll(css, max)` up to max ' +
-      '(20), each `{ tag, text, attrs }` (null / [] when none); e.g. `return (await page.find(\'title\')).text`.',
+      'For the page the user is looking at: `await page.find(css)` gives the first element a CSS selector finds and ' +
+      '`await page.findAll(css, max)` up to max (20), each `{ tag, text, attrs }` (null / [] when none), only what is ' +
+      'drawn. Use it for its title, meta (description, og:*), headings, or to collect repeated items (rows, list ' +
+      'entries) in code; e.g. `return (await page.find(\'title\')).text`. For anything else, or when it finds nothing, ' +
+      'use read_page.',
     parameters: { type: 'object', properties: { code: { type: 'string' } }, required: ['code'] },
     execute: async (id, args, signal) => {
       const own = [...(agent ? agent.state.tools : []).filter((t) => t.name !== 'run_code'), ...(pageQuery ? [pageQuery] : [])];

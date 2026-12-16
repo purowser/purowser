@@ -1,6 +1,7 @@
 // The elements a CSS selector finds on the user's page, for the built-in assistant's code (`page.find`): each one's
-// tag, words and plain attributes. Never a form field's value (what the user typed stays theirs), and at most
-// `limit` elements and about 20 000 characters in all. In Purowser's world.
+// tag, words and plain attributes, only of what is drawn (and the head's title and meta). Never a form field's value
+// (what the user typed stays theirs), a script's or style's source, or a hidden element; at most `limit` elements and
+// about 20 000 characters in all. In Purowser's world.
 (selector, limit) => {
   let list;
   try {
@@ -22,7 +23,14 @@
     // Addresses as the browser resolves them.
     if (attrs.href && el.href && typeof el.href === 'string') attrs.href = el.href;
     if (attrs.src && el.src && typeof el.src === 'string') attrs.src = el.src;
+    // Words only from what a person could read: never a form field's value, never a script's, style's or template's
+    // source, never an element of the page's body that isn't drawn (hidden, or not rendered). The head's title and
+    // its meta's attributes are the page's own description, read as they are.
     const field = tag === 'input' || tag === 'textarea' || tag === 'select';
+    const code = ['script', 'style', 'noscript', 'template', 'iframe', 'object'].includes(tag);
+    const inBody = document.body && document.body.contains(el);
+    const drawn = !inBody || (el.getClientRects().length > 0 && getComputedStyle(el).visibility !== 'hidden');
+    if (code || !drawn) continue;
     const text = field ? '' : String(el.innerText ?? el.textContent ?? '').replace(/\s+/g, ' ').trim().slice(0, 2000);
     room -= text.length + JSON.stringify(attrs).length;
     if (room < 0) break;
