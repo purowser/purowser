@@ -806,6 +806,44 @@
   const follow = (was) => {
     if (was) talk.scrollTop = talk.scrollHeight;
   };
+  // What the model calls of one question cost: summed from each answer's usage (the library reports input without
+  // what came from the provider's cache, the cache's reads and writes apart).
+  let spent = null;
+  const count = (n) => (n >= 1e6 ? (n / 1e6).toFixed(1) + 'M' : n >= 1e3 ? (n / 1e3).toFixed(1) + 'k' : String(n));
+  // A time as a person reads it, in its two largest units: 4.2 s, 42 s, 2 min 5 s, 1 h 3 min, 2 d 4 h, 1 w 3 d
+  // (a unit that is zero left out: 2 min, not 2 min 0 s).
+  const duration = (ms) => {
+    const sec = ms / 1000;
+    if (sec < 10) return s.unit_s.replace('{n}', sec.toFixed(1));
+    let rest = Math.round(sec);
+    const units = [['unit_w', 604800], ['unit_d', 86400], ['unit_h', 3600], ['unit_min', 60], ['unit_s', 1]];
+    const parts = [];
+    for (const [key, size] of units) {
+      const n = Math.floor(rest / size);
+      rest -= n * size;
+      if (n > 0 || (parts.length && parts.length < 2)) parts.push([key, n]);
+      if (parts.length === 2) break;
+    }
+    return parts.filter(([, n], i) => n > 0 || i === 0).map(([key, n]) => s[key].replace('{n}', String(n))).join(' ');
+  };
+  const usageLine = (u) => {
+    if (!u || !u.requests) return '';
+    const input = u.input + u.cacheRead + u.cacheWrite;
+    // A provider that reports no counts (a test's scripted model): nothing to show.
+    if (!input && !u.output) return '';
+    const cached = input ? Math.round((u.cacheRead / input) * 100) : 0;
+    let line = s.usage
+      .replace('{requests}', String(u.requests))
+      .replace('{input}', count(input))
+      .replace('{cached}', String(cached))
+      .replace('{output}', count(u.output));
+    // A price only where the user pays per token (their own key); a subscription's calls cost nothing more.
+    if (u.cost > 0 && modelInfo && modelInfo.provider === 'openrouter') {
+      line += ' \u00b7 $' + (u.cost < 0.01 ? u.cost.toPrecision(2) : u.cost.toFixed(2));
+    }
+    return line;
+  };
+
   const note = (text) => {
     endSteps();
     const was = atBottom();
@@ -970,6 +1008,15 @@
       if (answer) redraw();
       answer = null;
       const m = event.message;
+      if (spent && m && m.role === 'assistant' && m.usage) {
+        const u = m.usage;
+        spent.requests += 1;
+        spent.input += u.input || 0;
+        spent.output += u.output || 0;
+        spent.cacheRead += u.cacheRead || 0;
+        spent.cacheWrite += u.cacheWrite || 0;
+        spent.cost += (u.cost && u.cost.total) || 0;
+      }
       if (m && m.role === 'assistant' && m.stopReason === 'error') {
         note(m.errorMessage ? s.failed + ' ' + m.errorMessage : s.failed);
       }
@@ -1113,15 +1160,25 @@
     input.value = '';
     setRunning(true);
     const started = performance.now();
+    spent = { requests: 0, input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0 };
     try {
       const images = files.filter((a) => a.kind === 'image').map((a) => ({ type: 'image', data: a.data, mimeType: a.mimeType }));
       await agent.prompt(withFiles(question, files), images.length ? images : undefined);
     } catch (e) {
       note(s.failed + ' ' + String((e && e.message) || e));
     }
-    // How long it took, from the question to the answer.
-    const took = note(s.took.replace('{s}', ((performance.now() - started) / 1000).toFixed(1)));
+    // How long it took, from the question to the answer, and what its model calls used.
+    const used = usageLine(spent);
+    const took = note(s.took.replace('{time}', duration(performance.now() - started)) + (used ? ' \u00b7 ' + used : ''));
     took.classList.add('took');
+    if (spent && spent.requests) {
+      took.title = s.usage_detail
+        .replace('{input}', String(spent.input))
+        .replace('{read}', String(spent.cacheRead))
+        .replace('{write}', String(spent.cacheWrite))
+        .replace('{output}', String(spent.output));
+    }
+    spent = null;
     saveChat();
     setRunning(false);
   }

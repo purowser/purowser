@@ -3136,13 +3136,30 @@ fn it374_assistant_sees_images_and_reads_files() {
          for (let i = 0; i < 500; i++) { await new Promise((r) => setTimeout(r, 40)); \
            if (document.querySelector('.compose .send').dataset.state === 'send' && document.querySelector('.answer')) break; } \
          return JSON.stringify({ answer: (document.querySelector('.answer') || {}).textContent || '', \
-           notes: [...document.querySelectorAll('.talk .note:not(.took)')].map((n) => n.textContent) });",
+           notes: [...document.querySelectorAll('.talk .note:not(.took)')].map((n) => n.textContent), took: [...document.querySelectorAll('.talk .note.took')].map((n) => n.textContent) });",
     );
     let drawn: Value = serde_json::from_str(&done).unwrap_or_else(|_| panic!("{done}"));
     assert_eq!(
         drawn["answer"],
         pw_stress::fixtures::ASSISTANT_ANSWER,
         "{drawn}"
+    );
+    // The time an answer took, in units a person reads, then what its model calls used (when the model reports it).
+    let took = drawn["took"][0].as_str().unwrap_or_default().to_string();
+    let mut parts = took.split(" \u{b7} ");
+    let time = parts.next().unwrap_or_default();
+    assert!(
+        time.starts_with("Took ") && (time.ends_with(" s") || time.ends_with(" min")),
+        "took: {took}"
+    );
+    let rest: Vec<&str> = parts.collect();
+    assert!(
+        rest.is_empty()
+            || (rest[0].ends_with(" requests")
+                && rest[1].contains(" tokens in, ")
+                && rest[1].ends_with("% from cache")
+                && rest[2].ends_with(" out")),
+        "usage: {took}"
     );
     let notes = drawn["notes"].to_string();
     assert!(
