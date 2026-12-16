@@ -844,6 +844,35 @@
     return line;
   };
 
+  // Usage summed over model answers (`spent`'s shape).
+  const emptyUsage = () => ({ requests: 0, input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0 });
+  const addUsage = (sum, u) => {
+    sum.requests += 1;
+    sum.input += u.input || 0;
+    sum.output += u.output || 0;
+    sum.cacheRead += u.cacheRead || 0;
+    sum.cacheWrite += u.cacheWrite || 0;
+    sum.cost += (u.cost && u.cost.total) || 0;
+  };
+  // The line under an answer: how long it took (`about`: worked out from the messages' times, for a conversation
+  // kept before the time was), then what its model calls used.
+  const tookLine = (ms, used, about) => {
+    const time = (about ? '~' : '') + duration(ms);
+    const usage = usageLine(used);
+    const line = note(s.took.replace('{time}', time) + (usage ? ' \u00b7 ' + usage : ''));
+    line.classList.add('took');
+    if (used && used.requests) {
+      line.title = s.usage_detail
+        .replace('{input}', String(used.input))
+        .replace('{read}', String(used.cacheRead))
+        .replace('{write}', String(used.cacheWrite))
+        .replace('{output}', String(used.output));
+    }
+    return line;
+  };
+  // Each question's time, by its message's timestamp: kept with the conversation.
+  let tookByTurn = {};
+
   const note = (text) => {
     endSteps();
     const was = atBottom();
@@ -1008,15 +1037,7 @@
       if (answer) redraw();
       answer = null;
       const m = event.message;
-      if (spent && m && m.role === 'assistant' && m.usage) {
-        const u = m.usage;
-        spent.requests += 1;
-        spent.input += u.input || 0;
-        spent.output += u.output || 0;
-        spent.cacheRead += u.cacheRead || 0;
-        spent.cacheWrite += u.cacheWrite || 0;
-        spent.cost += (u.cost && u.cost.total) || 0;
-      }
+      if (spent && m && m.role === 'assistant' && m.usage) addUsage(spent, m.usage);
       if (m && m.role === 'assistant' && m.stopReason === 'error') {
         note(m.errorMessage ? s.failed + ' ' + m.errorMessage : s.failed);
       }
@@ -1160,7 +1181,7 @@
     input.value = '';
     setRunning(true);
     const started = performance.now();
-    spent = { requests: 0, input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0 };
+    spent = emptyUsage();
     try {
       const images = files.filter((a) => a.kind === 'image').map((a) => ({ type: 'image', data: a.data, mimeType: a.mimeType }));
       await agent.prompt(withFiles(question, files), images.length ? images : undefined);
@@ -1168,16 +1189,10 @@
       note(s.failed + ' ' + String((e && e.message) || e));
     }
     // How long it took, from the question to the answer, and what its model calls used.
-    const used = usageLine(spent);
-    const took = note(s.took.replace('{time}', duration(performance.now() - started)) + (used ? ' \u00b7 ' + used : ''));
-    took.classList.add('took');
-    if (spent && spent.requests) {
-      took.title = s.usage_detail
-        .replace('{input}', String(spent.input))
-        .replace('{read}', String(spent.cacheRead))
-        .replace('{write}', String(spent.cacheWrite))
-        .replace('{output}', String(spent.output));
-    }
+    const ms = performance.now() - started;
+    tookLine(ms, spent, false);
+    const asked = agent ? [...agent.state.messages].reverse().find((m) => m.role === 'user') : null;
+    if (asked && asked.timestamp) tookByTurn[asked.timestamp] = Math.round(ms);
     spent = null;
     saveChat();
     setRunning(false);
@@ -1397,6 +1412,7 @@
           // How far it may go and whether acting asks first: the conversation's own, back when it is opened again.
           mode,
           approvals: approvalsPick.value,
+          took: tookByTurn,
           messages,
         }),
       });
@@ -1468,13 +1484,26 @@
   const drawTranscript = (messages) => {
     talk.replaceChildren();
     steps = null;
+    // The question being drawn: its time and its answers' usage, for the line under it.
+    let turn = null;
+    const closeTurn = () => {
+      if (turn && turn.answered) {
+        const kept = tookByTurn[turn.at];
+        const ms = typeof kept === 'number' ? kept : turn.last - turn.at;
+        if (ms >= 0) tookLine(ms, turn.used, typeof kept !== 'number');
+      }
+      turn = null;
+    };
     for (const m of messages) {
+      if (turn && m.timestamp) turn.last = Math.max(turn.last, m.timestamp);
       if (m.role === 'toolResult') {
         stepEnd(m.toolCallId, !!m.isError);
         continue;
       }
       endSteps();
       if (m.role === 'user') {
+        closeTurn();
+        if (m.timestamp) turn = { at: m.timestamp, last: m.timestamp, used: emptyUsage(), answered: false };
         const raw = typeof m.content === 'string' ? m.content : (m.content || []).filter((c) => c.type === 'text').map((c) => c.text).join('\n');
         const names = [...raw.matchAll(FILE_BLOCK)].map((x) => x[1]);
         const pictures = typeof m.content === 'string' ? 0 : (m.content || []).filter((c) => c.type === 'image').length;
@@ -1485,6 +1514,10 @@
         if (kept.length) bubble.append(filesRow(kept));
         if (text || kept.length) talk.append(bubble);
       } else if (m.role === 'assistant') {
+        if (turn) {
+          turn.answered = true;
+          if (m.usage) addUsage(turn.used, m.usage);
+        }
         for (const c of m.content || []) {
           if (c.type === 'text' && c.text) {
             endSteps();
@@ -1504,6 +1537,7 @@
       }
     }
     endSteps();
+    closeTurn();
     talk.scrollTop = talk.scrollHeight;
   };
   async function openChat(id) {
@@ -1520,6 +1554,7 @@
     setMode(kept.mode === 'agent' ? 'agent' : 'ask', true);
     setApprovals(kept.approvals);
     if (agent) agent.state.messages = forModel(kept.messages || []);
+    tookByTurn = kept.took && typeof kept.took === 'object' ? kept.took : {};
     drawTranscript(kept.messages || []);
   }
   // A kept conversation as the model can take it again: a picture is kept without its data, and a model refuses
@@ -1539,6 +1574,7 @@
     hideChats();
     chatId = newId();
     chatCreated = Date.now();
+    tookByTurn = {};
     setMode('ask', true);
     setApprovals('ask');
     if (agent) agent.state.messages = [];

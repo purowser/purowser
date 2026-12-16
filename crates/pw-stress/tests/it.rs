@@ -5616,6 +5616,15 @@ fn it365_assistant_conversations_are_kept() {
         drawn, "What are kettles for?|Kettles boil water.",
         "opened where it was"
     );
+    // The line under its answer is drawn again: the time kept with it (no "~"), and what the model used.
+    let took = ask(
+        &mut app,
+        "return [...document.querySelectorAll('.talk .note.took')].map((n) => n.textContent).join('|');",
+    );
+    assert!(
+        took.starts_with("Took ") && !took.contains('~') && !took.contains('|'),
+        "the answer's line, once: {took}"
+    );
     say(&mut app, "Tell me more.", 2);
     let sent = ask(
         &mut app,
