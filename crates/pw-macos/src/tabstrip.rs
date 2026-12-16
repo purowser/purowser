@@ -32,7 +32,7 @@ pub struct TabVisual {
     pub pinned: bool,
     /// An agent's tab whose agent waits for the user (a request in the bar): an orange dot on its icon.
     pub needs_you: bool,
-    /// Asleep (its page put away to free memory): a moon by its title and its icon faded, until it is opened.
+    /// Asleep (its page put away to free memory): its icon faded, a small "zzz" over its corner, until it is opened.
     pub asleep: bool,
 }
 
@@ -99,7 +99,7 @@ struct Item {
     title: Retained<NSTextField>,
     icon: Retained<NSImageView>,
     muted: Retained<NSImageView>,
-    /// The moon of a tab asleep (`asleep`).
+    /// The "zzz" of a tab asleep (`asleep`), over its icon's top trailing corner.
     sleep: Retained<NSImageView>,
     _close: Retained<PwView>,
     state: Rc<RefCell<TabVisual>>,
@@ -362,7 +362,7 @@ impl TabStrip {
         Some(window.convertRectToScreen(view.convertRect_toView(view.bounds(), None)))
     }
 
-    /// Whether a tab shows the moon of a tab asleep (test hooks).
+    /// Whether a tab shows the "zzz" of a tab asleep (test hooks).
     #[cfg_attr(not(feature = "test-hooks"), allow(dead_code))]
     pub fn sleep_icon(&self, tab: TabId) -> bool {
         self.items
@@ -458,9 +458,7 @@ impl TabStrip {
                         apply(item, t);
                         // The speaker or the moon came or went: this tab lays out again (its title's room), the
                         // strip doesn't.
-                        if (old.muted || old.audible) != (t.muted || t.audible)
-                            || old.asleep != t.asleep
-                        {
+                        if (old.muted || old.audible) != (t.muted || t.audible) {
                             item.view.resizeSubviewsWithOldSize(item.view.bounds().size);
                         }
                     }
@@ -569,11 +567,12 @@ impl TabStrip {
         muted.setHidden(true);
         view.addSubview(&muted);
         let muted_l = muted.clone();
-        // The moon of a tab asleep, in the speaker's place when it has none.
+        // The "zzz" of a tab asleep: over the icon's corner, taking none of the title's room.
         let sleep = ui::passive_image_view(
             mtm,
-            ui::symbol("moon.zzz", pw_i18n::TAB_CARD_SLEEPING()).as_deref(),
+            ui::symbol("zzz", pw_i18n::TAB_CARD_SLEEPING()).as_deref(),
         );
+        sleep.setImageScaling(objc2_app_kit::NSImageScaling::ScaleProportionallyUpOrDown);
         sleep.setContentTintColor(Some(&NSColor::secondaryLabelColor()));
         sleep.setToolTip(Some(&NSString::from_str(pw_i18n::TAB_CARD_SLEEPING())));
         sleep.setHidden(true);
@@ -614,6 +613,13 @@ impl TabStrip {
                     9.0,
                     9.0,
                 ));
+                // The "zzz" in the same corner, a little larger, rising from the icon.
+                sleep_l.setFrame(ui::rect(
+                    icon.origin.x + icon.size.width - 4.0,
+                    icon.origin.y - 5.0,
+                    10.0,
+                    10.0,
+                ));
             };
             // A pinned tab in the top row, and every tab in a collapsed column: the icon alone. A pinned tab in a
             // full column keeps its title (it has the room) without a close button.
@@ -629,7 +635,6 @@ impl TabStrip {
                 title_l.setHidden(true);
                 close_l.setHidden(true);
                 muted_l.setHidden(true);
-                sleep_l.setHidden(true);
                 return;
             }
             title_l.setHidden(false);
@@ -659,14 +664,6 @@ impl TabStrip {
                     (b.size.height - 13.0) / 2.0,
                     17.0,
                     13.0,
-                ));
-                right += 21.0;
-            } else if st.asleep {
-                sleep_l.setFrame(ui::rect(
-                    b.size.width - right - 17.0,
-                    (b.size.height - 14.0) / 2.0,
-                    17.0,
-                    14.0,
                 ));
                 right += 21.0;
             }
@@ -1319,9 +1316,8 @@ fn apply(item: &Item, t: &TabVisual) {
     };
     item.title.setStringValue(&NSString::from_str(title));
     item.muted.setHidden(!(t.muted || t.audible));
-    item.sleep
-        .setHidden(!t.asleep || t.pinned || t.muted || t.audible);
-    // Asleep, its icon fades, as a page put away does (a pinned tab shows only its icon: the fade alone says it).
+    item.sleep.setHidden(!t.asleep);
+    // Asleep, its icon fades, as a page put away does.
     item.icon.setAlphaValue(if t.asleep { 0.45 } else { 1.0 });
     if t.muted || t.audible {
         let (symbol, label, tip) = if t.muted {
