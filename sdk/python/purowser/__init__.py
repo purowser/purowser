@@ -1,7 +1,11 @@
 """Purowser client: drive the Purowser browser from Python.
 
-Pure standard library, synchronous. Start the browser with ``--control``; agents only see and act on the tabs they
-open, which run in the background while the user keeps browsing.
+Pure standard library. Start the browser with ``--control``; agents only see and act on the tabs they open, which run
+in the background while the user keeps browsing.
+
+``Browser`` and ``Page`` are synchronous; calls from several threads share the one connection and overlap (each waits
+only for its own answer). ``AsyncBrowser`` and ``AsyncPage`` (``purowser.aio``) are the same API for ``asyncio``.
+The protocol's types are in ``purowser.protocol`` (generated from its schema).
 
     from purowser import Browser
 
@@ -18,18 +22,19 @@ Protocol reference: ``docs/design/protocol-v0.md`` and ``schema/protocol.json`` 
 from __future__ import annotations
 
 import base64
-import collections
-import itertools
 import json
 import os
-import socket
 import tempfile
 from dataclasses import dataclass, field
 from typing import Any, Iterator, Optional, Union
 
-__all__ = ["Browser", "Page", "Node", "Action", "PurowserError", "PROTOCOL_VERSION"]
+from . import _protocol as protocol
+from ._transport import ConnectionClosed, Transport
 
-PROTOCOL_VERSION = "0.1"
+__all__ = ["Browser", "Page", "Node", "Action", "PurowserError", "PROTOCOL_VERSION", "protocol", "AsyncBrowser",
+           "AsyncPage"]
+
+PROTOCOL_VERSION = protocol.PROTOCOL_VERSION
 PATH_FILE = "control-socket"
 
 
@@ -176,17 +181,10 @@ class Browser:
                     socket_path = f.read().strip()
             except FileNotFoundError:
                 raise PurowserError("engine_crashed", "browser not found; turn on Purowser → Allow Agent Control") from None
-        self._sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        self._sock.settimeout(timeout)
         try:
-            self._sock.connect(socket_path)
+            self._transport = Transport(socket_path, timeout)
         except OSError as e:
             raise PurowserError("engine_crashed", f"browser not reachable ({e}); turn on Purowser → Allow Agent Control")
-        self._file = self._sock.makefile("rwb")
-        self._ids = itertools.count(1)
-        self._timeout = timeout
-        # Notifications of `subscribe` that arrived while waiting for a response.
-        self._pushed: collections.deque = collections.deque()
         if session is not None:
             self.session = self.call("session.attach", {"session": session})
         token = agent_token(agent) if secret else agent
@@ -201,19 +199,12 @@ class Browser:
     # ── plumbing ─────────────────────────────────────────────────────────────────────────────────────────────
 
     def call(self, method: str, params: Optional[dict] = None) -> Any:
-        """Raw protocol call; returns ``result`` or raises ``PurowserError``."""
-        request_id = next(self._ids)
-        message = {"jsonrpc": "2.0", "id": request_id, "method": method, "params": params or {}}
-        self._file.write(json.dumps(message).encode() + b"\n")
-        self._file.flush()
-        while True:
-            line = self._file.readline()
-            if not line:
-                raise PurowserError("engine_crashed", "the browser closed the connection")
-            reply = json.loads(line)
-            if "id" in reply or "method" not in reply:
-                break
-            self._pushed.append(reply)
+        """Raw protocol call; returns ``result`` or raises ``PurowserError``. Safe from several threads at once.
+        ``purowser.protocol.METHODS`` lists the methods with their params and result types."""
+        try:
+            reply = self._transport.call(method, params)
+        except ConnectionClosed:
+            raise PurowserError("engine_crashed", "the browser closed the connection") from None
         if "error" in reply:
             err = reply["error"]
             data = dict(err.get("data") or {})
@@ -221,10 +212,7 @@ class Browser:
         return reply["result"]
 
     def close(self) -> None:
-        try:
-            self._file.close()
-        finally:
-            self._sock.close()
+        self._transport.close()
 
     def __enter__(self) -> "Browser":
         return self
@@ -496,19 +484,12 @@ class Browser:
         ``{"kind": "events.lagged", "since_ts": …}`` item means events were dropped while this reader fell behind:
         ``journal(since_ts=…)`` has them. Stops after ``timeout`` seconds without one (default: never)."""
         while True:
-            if self._pushed:
-                message = self._pushed.popleft()
-            else:
-                self._sock.settimeout(timeout)
-                try:
-                    line = self._file.readline()
-                except (TimeoutError, socket.timeout):
-                    return
-                finally:
-                    self._sock.settimeout(self._timeout)
-                if not line:
-                    raise PurowserError("engine_crashed", "the browser closed the connection")
-                message = json.loads(line)
+            try:
+                message = self._transport.next_notification(timeout)
+            except ConnectionClosed:
+                raise PurowserError("engine_crashed", "the browser closed the connection") from None
+            if message is None:
+                return
             if message.get("method") == "event":
                 yield message["params"]
             elif message.get("method") == "events.lagged":
@@ -747,3 +728,6 @@ class Page:
     def dialog(self, accept: bool = True, text: Optional[str] = None) -> None:
         """Answers the alert / confirm / prompt the page is waiting on."""
         self._call("page.dialog", accept=accept, text=text)
+
+
+from .aio import AsyncBrowser, AsyncPage  # noqa: E402  (they wrap the classes above)

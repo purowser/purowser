@@ -274,6 +274,34 @@ fn committed_schema_is_current() {
     );
 }
 
+/// The Python and TypeScript clients' protocol types must match the schema (generated with it by `cargo xtask schema`).
+#[test]
+fn committed_sdk_types_are_current() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    for (path, fresh) in [
+        (
+            root.join("sdk/python/purowser/_protocol.py"),
+            pw_protocol::sdk_types::python(),
+        ),
+        (
+            root.join("sdk/typescript/src/protocol.ts"),
+            pw_protocol::sdk_types::typescript(),
+        ),
+    ] {
+        if std::env::var_os("PW_UPDATE_SCHEMA").is_some() {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, &fresh).unwrap();
+            continue;
+        }
+        let committed = std::fs::read_to_string(&path).unwrap_or_default();
+        assert!(
+            committed == fresh,
+            "{} is stale: run `cargo xtask schema`",
+            path.display()
+        );
+    }
+}
+
 /// `docs/reference/protocol.md` must match the types (generated with the schema by `cargo xtask schema`).
 #[test]
 fn committed_reference_is_current() {

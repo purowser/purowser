@@ -11,6 +11,7 @@ pub mod methods;
 pub mod net;
 pub mod notes;
 pub mod schema;
+pub mod sdk_types;
 pub mod sends;
 pub mod types;
 pub mod workflow;

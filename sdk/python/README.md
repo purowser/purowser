@@ -1,6 +1,7 @@
 # purowser (Python)
 
-Drive the Purowser browser from Python. Standard library only, synchronous, Python ≥ 3.9.
+Drive the Purowser browser from Python. Standard library only, Python ≥ 3.9; synchronous (`Browser`, `Page`)
+and `asyncio` (`AsyncBrowser`, `AsyncPage`) with the same methods.
 
 Start the browser with agent control enabled (`--control`), then:
 
@@ -26,3 +27,25 @@ with Browser(agent="my-bot") as browser:
   `Action.dialogs` and are answered with `page.dialog(accept, text)`.
 
 Install locally with `pip install -e sdk/python`, or copy the `purowser/` package.
+
+## Several calls at once
+One connection carries calls side by side: each request goes out at once and waits only for its own answer. Call
+from several threads, or `await` several calls together:
+
+```python
+import asyncio
+from purowser import AsyncBrowser
+
+async def main():
+    async with await AsyncBrowser.connect(agent="my-bot") as browser:
+        pages = await asyncio.gather(*(browser.open(u) for u in ["https://example.com", "https://example.org"]))
+        print(await asyncio.gather(*(p.title() for p in pages)))
+
+asyncio.run(main())
+```
+
+## Types
+`purowser.protocol` has every method's params and result as `TypedDict`s, generated from the protocol's schema
+(`purowser.protocol.METHODS` lists them); `browser.call(method, params)` reaches any method by name.
+
+Tests without a browser: `python3 -m unittest discover -s tests -p 'test_*.py'`.

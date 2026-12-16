@@ -1,0 +1,23 @@
+{
+  "name": "purowser",
+  "version": "0.0.1",
+  "description": "Drive the Purowser browser from Node, Bun or Deno (control protocol client)",
+  "license": "Apache-2.0",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": { "types": "./dist/index.d.ts", "default": "./dist/index.js" },
+    "./protocol": { "types": "./dist/protocol.d.ts", "default": "./dist/protocol.js" }
+  },
+  "files": ["dist", "src", "README.md"],
+  "engines": { "node": ">=22.6" },
+  "scripts": {
+    "build": "tsc -p .",
+    "test": "node --test test/"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "typescript": "^5.7.0"
+  }
+}

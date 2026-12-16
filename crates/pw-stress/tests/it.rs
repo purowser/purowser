@@ -1298,6 +1298,42 @@ fn it254_conformance() {
         "python: {said}"
     );
 
+    // TypeScript SDK, from source (Node strips the types), where Node 22.6 or newer is installed.
+    let node_version = std::process::Command::new("node").arg("--version").output();
+    let modern = node_version.as_ref().is_ok_and(|o| {
+        let v = String::from_utf8_lossy(&o.stdout);
+        let mut parts = v
+            .trim()
+            .trim_start_matches('v')
+            .split('.')
+            .map(|p| p.parse::<u32>().unwrap_or(0));
+        let (major, minor) = (parts.next().unwrap_or(0), parts.next().unwrap_or(0));
+        major > 22 || (major == 22 && minor >= 6)
+    });
+    if modern {
+        let ts = root.join("sdk/typescript");
+        let out = std::process::Command::new("node")
+            .arg("--experimental-strip-types")
+            .arg("--no-warnings")
+            .arg(ts.join("test/conformance.ts"))
+            .arg(app.profile())
+            .arg(fx.url("").trim_end_matches('/'))
+            .arg(&scenario_path)
+            .output()
+            .unwrap();
+        let said = format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(
+            out.status.success() && said.contains("conformance ok"),
+            "typescript: {said}"
+        );
+    } else {
+        eprintln!("IT-254: no Node 22.6+, the TypeScript SDK's conformance run is skipped");
+    }
+
     // The pw CLI.
     let pw = pw_stress::app::bundle_path()
         .unwrap()

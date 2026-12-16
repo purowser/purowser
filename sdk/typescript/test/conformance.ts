@@ -1,0 +1,40 @@
+// The conformance scenario (crates/pw-stress/conformance/scenario.json) through the TypeScript SDK.
+// Usage: node conformance.ts <profile> <base url> <scenario.json>   (run from source: Node strips the types)
+
+import { readFileSync } from "node:fs";
+import { Browser, type Page } from "../src/index.ts";
+
+const [profile, base, scenarioPath] = process.argv.slice(2);
+const steps = JSON.parse(readFileSync(scenarioPath, "utf8")).steps as Array<Record<string, string | boolean>>;
+const browser = await Browser.connect({ agent: "conformance-ts", profile });
+let page: Page | undefined;
+for (const step of steps) {
+  const s = (k: string) => String(step[k] ?? "");
+  switch (step.op) {
+    case "open":
+      page = await browser.open(base + s("path"));
+      break;
+    case "type": {
+      const node = await page!.find(s("role"), s("name"));
+      await page!.type(node, s("text"), { clear: step.clear === true });
+      break;
+    }
+    case "press":
+      await page!.press(s("key"));
+      break;
+    case "wait":
+      await page!.waitForText(s("text"));
+      break;
+    case "read_contains":
+      if (!(await page!.read()).includes(s("text"))) throw new Error(`read lacks ${s("text")}`);
+      break;
+    case "close":
+      await page!.close();
+      page = undefined;
+      break;
+    default:
+      throw new Error(`unknown step ${String(step.op)}`);
+  }
+}
+browser.close();
+console.log("conformance ok");
