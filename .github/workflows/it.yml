@@ -1,0 +1,44 @@
+# The integration tests on the oldest macOS versions Purowser supports. Started by hand (Actions → Integration tests
+# → Run workflow): each run takes over an hour of macOS time. macOS 15 runs only after macOS 14 has passed.
+name: Integration tests
+
+on:
+  workflow_dispatch:
+
+jobs:
+  macos-14:
+    runs-on: macos-14
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - name: System
+        run: sw_vers && uname -m && sysctl -n hw.ncpu
+      - name: Integration tests
+        run: |
+          set -o pipefail
+          cargo xtask it 2>&1 | tee it.log
+      - name: Keep the log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: it-macos-14
+          path: it.log
+
+  macos-15:
+    needs: macos-14
+    runs-on: macos-15
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - name: System
+        run: sw_vers && uname -m && sysctl -n hw.ncpu
+      - name: Integration tests
+        run: |
+          set -o pipefail
+          cargo xtask it 2>&1 | tee it.log
+      - name: Keep the log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: it-macos-15
+          path: it.log
