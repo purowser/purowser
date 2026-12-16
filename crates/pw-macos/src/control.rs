@@ -715,6 +715,11 @@ pub fn page_for_assistant(
             "{{ links: globalThis.__pw.links({{ query: {} }}) }}",
             serde_json::json!(query)
         ),
+        Want::Query { selector, limit } => format!(
+            "{{ found: ({})({}, {limit}) }}",
+            include_str!("page_query.js").trim().trim_end_matches(';'),
+            serde_json::json!(selector)
+        ),
     };
     let body = format!(
         "if (!globalThis.__pw) {{\n{HELPERS}\n}}\n\
@@ -724,9 +729,10 @@ pub fn page_for_assistant(
     page.call_isolated(&body, move |result| {
         done(result.and_then(|json| {
             let v: Value = serde_json::from_str(&json).map_err(|e| e.to_string())?;
-            let mut text = match v.get("links") {
-                Some(links) => links_for_assistant(links),
-                None => mask_link_targets(&crate::net::mask_text(
+            let mut text = match (v.get("links"), v.get("found")) {
+                (Some(links), _) => links_for_assistant(links),
+                (_, Some(found)) => found_for_assistant(found),
+                _ => mask_link_targets(&crate::net::mask_text(
                     v["text"].as_str().unwrap_or_default().to_string(),
                 )),
             };
@@ -745,6 +751,43 @@ pub fn page_for_assistant(
             })
         }))
     });
+}
+
+/// What a selector found (`page_query.js`) as JSON for the model's code: words and attribute values masked as the
+/// page's reading is, addresses as links are.
+fn found_for_assistant(found: &Value) -> String {
+    if let Some(error) = found["error"].as_str() {
+        return serde_json::json!({ "error": error }).to_string();
+    }
+    let items: Vec<Value> = found["items"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|item| {
+            let attrs: serde_json::Map<String, Value> = item["attrs"]
+                .as_object()
+                .cloned()
+                .unwrap_or_default()
+                .into_iter()
+                .map(|(k, v)| {
+                    let v = v.as_str().unwrap_or_default().to_string();
+                    let v = if k == "href" || k == "src" {
+                        crate::net::mask_url(v)
+                    } else {
+                        crate::net::mask_text(v)
+                    };
+                    (k, Value::String(v))
+                })
+                .collect();
+            serde_json::json!({
+                "tag": item["tag"],
+                "text": crate::net::mask_text(item["text"].as_str().unwrap_or_default().to_string()),
+                "attrs": attrs,
+            })
+        })
+        .collect();
+    serde_json::json!({ "total": found["total"], "items": items }).to_string()
 }
 
 /// The page's links and buttons (`__pw.links`) as the model reads them: one line each, where it is and where it

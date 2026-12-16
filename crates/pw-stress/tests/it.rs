@@ -5707,6 +5707,8 @@ fn it366_assistant_runs_code_and_draws_charts() {
             "labels": ["2026-11-02", "2026-11-03", "2026-11-04", "2026-11-05", "2026-11-06", "2026-11-07", "2026-11-08", "2026-11-09", "2026-11-10"],
             "series": [{ "values": [0, 2, null, 5, 1, null, 0, 3, 4] }] } }], "stop": "toolUse" },
         { "blocks": [{ "text": "Your days." }] },
+        { "blocks": [{ "tool": "run_code", "args": { "code": "const t = await page.find('title'); const h = await page.findAll('h1, a', 5); const none = await page.find('.nothing-here'); let bad = ''; try { await page.find('[[['); } catch (e) { bad = String(e.message || e); } return { title: t.text, tag: t.tag, found: h.length, none, bad };" } }], "stop": "toolUse" },
+        { "blocks": [{ "text": "The title is Kettle-shop." }] },
     ] });
     let mut app = App::launch(&[&fx.url("/page?title=Kettle-shop")]);
     app.wait(None, "finished", 0);
@@ -5855,6 +5857,26 @@ fn it366_assistant_runs_code_and_draws_charts() {
     if let Ok(path) = std::env::var("PW_SHOT_CALENDAR") {
         app.call(Command::Screenshot { path });
     }
+    // One detail of the page without reading it all: `page.find` / `page.findAll` in the code.
+    say(&mut app, "What is the page's title?", 5);
+    let transcript: Value =
+        serde_json::from_str(&ask(&mut app, "return window.pwAssistant.transcript();")).unwrap();
+    let found = transcript
+        .as_array()
+        .unwrap()
+        .iter()
+        .rev()
+        .find(|m| m["tool"] == "run_code")
+        .map(|m| m["text"].as_str().unwrap_or_default().to_string())
+        .unwrap_or_default();
+    assert!(
+        found.contains(r#""title":"Kettle-shop""#)
+            && found.contains(r#""tag":"title""#)
+            && found.contains(r#""none":null"#)
+            && found.contains("not a CSS selector")
+            && !found.contains(r#""found":0"#),
+        "page.find: {found}"
+    );
     // Paw's own tools are in the browser's journal, as Paw's: the code that ran, the one that didn't (its message
     // only as a length), the chart.
     let profile = app.quit_keep_profile();
@@ -5865,7 +5887,7 @@ fn it366_assistant_runs_code_and_draws_charts() {
         .expect("sqlite3");
     let rows = String::from_utf8_lossy(&rows.stdout).to_string();
     let lines: Vec<&str> = rows.lines().collect();
-    assert_eq!(lines.len(), 4, "{rows}");
+    assert_eq!(lines.len(), 5, "{rows}");
     assert!(
         lines[0].starts_with("assistant.tool {") && lines[0].contains(r#""tool":"run_code""#),
         "{rows}"

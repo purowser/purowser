@@ -507,6 +507,30 @@
       streamFn: (m, context, options) => models.streamSimple(m, context, { ...options, ...extra }),
       ...(standIn ? { getApiKey: async () => standIn } : {}),
     });
+    // One detail of the page beside the panel without reading all of it: the elements a CSS selector finds. Not in
+    // the model's tool list: its code reaches it as `page.find` / `page.findAll` (run_code).
+    pageQuery = {
+      name: 'page_query',
+      label: s.tool_read,
+      description: 'The elements a CSS selector finds on the page the user is looking at.',
+      parameters: {
+        type: 'object',
+        properties: { selector: { type: 'string' }, limit: { type: 'integer' } },
+        required: ['selector'],
+        additionalProperties: false,
+      },
+      execute: async (_id, args) => {
+        const answer = await fetch('tool/page_query', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ selector: String((args && args.selector) || ''), limit: (args && args.limit) || 20 }),
+        });
+        if (answer.status === 403) throw new Error('The user did not allow reading this page.');
+        if (!answer.ok) throw new Error('There is no page to read.');
+        const read = await answer.json();
+        return { content: [{ type: 'text', text: read.text }], details: {} };
+      },
+    };
     pageTools = [readPage, pageLinks];
     seesImages = (model.input || []).includes('image');
     made.state.tools = toolsFor(mode);
@@ -518,6 +542,7 @@
   // The browser's tools (Agent and Auto mode), as the browser describes them. Each call goes to the browser, which
   // decides whether it may happen now (the mode, the user's yes) and runs it in a tab of the assistant's own.
   let pageTools = [];
+  let pageQuery = null;
   // Whether the model takes images: view_image isn't offered to one that doesn't (it would be told nothing).
   let seesImages = true;
   const browserTools = (boot.tools || []).map((t) => ({
@@ -762,10 +787,13 @@
     label: s.code_ran,
     description: 'Runs JavaScript (the body of an async function) in a sandbox with no network and no page access of its own. ' +
       'It can call your other tools: `await tools.<name>(args)` returns the tool\'s text (JSON is parsed when it is JSON). ' +
-      '`text(value)` prints; `return` a value. Use it to compute, transform data, or call tools many times in one go.',
+      '`text(value)` prints; `return` a value. Use it to compute, transform data, or call tools many times in one go. ' +
+      'For a detail of the page the user is looking at (its title, a price, a date, a heading), read just that: ' +
+      '`await page.find(css)` gives the first element the CSS selector finds, `await page.findAll(css, max)` up to max ' +
+      '(20), each `{ tag, text, attrs }` (null / [] when none); e.g. `return (await page.find(\'title\')).text`.',
     parameters: { type: 'object', properties: { code: { type: 'string' } }, required: ['code'] },
     execute: async (id, args, signal) => {
-      const own = (agent ? agent.state.tools : []).filter((t) => t.name !== 'run_code');
+      const own = [...(agent ? agent.state.tools : []).filter((t) => t.name !== 'run_code'), ...(pageQuery ? [pageQuery] : [])];
       let calls = 0;
       const tools = own.map((t) => ({
         name: t.name,
@@ -781,7 +809,12 @@
           }
         },
       }));
-      const code = String((args && args.code) || '');
+      // `page.find` / `page.findAll`, over the page_query tool.
+      // A property of the global object, not a declaration: the model's code may name a variable `page` itself.
+      const code = 'globalThis.page = { find: async (css) => { const r = await tools.page_query({ selector: css, limit: 1 }); ' +
+        'if (r && r.error) throw new Error(r.error); return (r && r.items && r.items[0]) || null; }, ' +
+        'findAll: async (css, max = 20) => { const r = await tools.page_query({ selector: css, limit: max }); ' +
+        'if (r && r.error) throw new Error(r.error); return (r && r.items) || []; } };\n' + String((args && args.code) || '');
       let run = workers ? await inWorker(code, tools, signal) : null;
       const where = run ? 'worker' : 'page';
       if (!run) {
