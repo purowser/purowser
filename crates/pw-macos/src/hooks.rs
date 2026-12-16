@@ -1466,6 +1466,23 @@ fn handle(command: Command) -> Reply {
                 let _ = tx.send(Err(e));
             }
         }),
+        Command::ScreenWatch => on_main(move |mtm| {
+            let app = objc2_app_kit::NSApplication::sharedApplication(mtm);
+            let windows = app.windows();
+            let full: Vec<Value> = windows
+                .iter()
+                .filter(|w| crate::app::is_webkit_full_screen(w))
+                .map(|w| json!({"alpha": w.alphaValue(), "visible": w.isVisible(), "key": w.isKeyWindow()}))
+                .collect();
+            Ok(json!({
+                "active": app.isActive(),
+                "key": app.keyWindow().map(|w| w.class().name().to_string_lossy().into_owned()),
+                "full_screen_style": windows.iter().any(|w| w.styleMask().contains(objc2_app_kit::NSWindowStyleMask::FullScreen)),
+                "presentation": app.currentSystemPresentationOptions().0,
+                "opaque": opaque_windows(),
+                "webkit_full_screen": full,
+            }))
+        }),
         Command::PretendFullScreen { on } => on_main(move |mtm| {
             let w = target_window(mtm)?;
             w.try_borrow_mut()
@@ -1750,6 +1767,31 @@ fn state(mtm: MainThreadMarker) -> Value {
             "downloads": { "active": downloads.active, "last": downloads.last_finished.map(|p| p.to_string_lossy().into_owned()) },
         })
     }
+}
+
+/// This process's windows on screen with any alpha at all (a run nobody watches keeps every one at 0).
+fn opaque_windows() -> usize {
+    use objc2::runtime::AnyObject;
+    use objc2_foundation::{NSArray, NSDictionary, NSNumber, NSString};
+    #[link(name = "CoreGraphics", kind = "framework")]
+    unsafe extern "C" {
+        fn CGWindowListCopyWindowInfo(option: u32, relative_to: u32) -> *mut AnyObject;
+    }
+    let raw = unsafe { CGWindowListCopyWindowInfo(1, 0) };
+    let Some(list) = (unsafe {
+        objc2::rc::Retained::from_raw(raw.cast::<NSArray<NSDictionary<NSString, AnyObject>>>())
+    }) else {
+        return 0;
+    };
+    let me = f64::from(std::process::id());
+    let num = |d: &NSDictionary<NSString, AnyObject>, k: &str| -> f64 {
+        d.objectForKey(&NSString::from_str(k))
+            .and_then(|o| o.downcast::<NSNumber>().ok())
+            .map_or(0.0, |n| n.doubleValue())
+    };
+    list.iter()
+        .filter(|d| num(d, "kCGWindowOwnerPID") == me && num(d, "kCGWindowAlpha") > 0.0)
+        .count()
 }
 
 /// This process's windows on screen and not fully transparent, as the window server lists them (menus, popovers and

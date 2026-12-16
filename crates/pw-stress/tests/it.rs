@@ -12345,6 +12345,150 @@ fn it285_refs_from_an_earlier_page_are_refused() {
 /// IT-286: acting past the view's cut. Over MCP, a view cut by its budget names the headings of what it left out
 /// and says to look with `find`; `view` with `find` gives only the elements with the words in their name or heading
 /// (a heading's name: its section's), with refs to act on; no such element says so.
+/// IT-464: an agent's page that goes full screen in a browser nobody watches gets its full screen, and nothing of it
+/// reaches the user's screen: the app never becomes active, no window of it shows or becomes key, none goes into the
+/// system's full screen, the Dock and menu bar are left alone. The page sees a full screen: its promise kept,
+/// `fullscreenchange`, the screen's size; and leaving it. The video's own full screen too; a tab closed while in full
+/// screen, and quitting while in it.
+#[test]
+#[ignore]
+fn it464_a_full_screen_nobody_watches_never_reaches_the_screen() {
+    use serde_json::json;
+    use std::io::{BufRead, BufReader, Write};
+    let fx = Fixtures::start();
+    let mut app = App::launch(&["--control", &fx.url("/page?title=Human")]);
+    app.wait(None, "finished", 0);
+    let socket = pw_mcp::client::socket_from_profile(app.profile()).unwrap();
+    let (in_rx, mut in_tx) = std::io::pipe().unwrap();
+    let (out_rx, out_tx) = std::io::pipe().unwrap();
+    std::thread::spawn(move || {
+        let client = pw_mcp::client::Client::new(socket, "it464");
+        pw_mcp::server::serve(BufReader::new(in_rx), out_tx, client).unwrap();
+    });
+    let mut out = BufReader::new(out_rx);
+    let mut id = 0;
+    let mut call = |name: &str, arguments: Value| -> String {
+        id += 1;
+        let msg = json!({"jsonrpc": "2.0", "id": id, "method": "tools/call",
+            "params": {"name": name, "arguments": arguments}});
+        writeln!(in_tx, "{msg}").unwrap();
+        loop {
+            let mut line = String::new();
+            out.read_line(&mut line).unwrap();
+            let v: Value = serde_json::from_str(&line).unwrap();
+            if v["id"] == id {
+                return v["result"]["content"][0]["text"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_string();
+            }
+        }
+    };
+    let ref_of = |text: &str, what: &str| -> u32 {
+        text.lines()
+            .find(|l| l.contains(what))
+            .and_then(|l| l.split(']').next())
+            .and_then(|r| r.trim_start_matches('[').parse().ok())
+            .unwrap_or_else(|| panic!("{what}: {text}"))
+    };
+    // Everything that would reach the user's screen, sampled while the page waits for `want` in #out (≤ 4 s).
+    let seen_bad = std::cell::RefCell::new(Vec::<String>::new());
+    let wait = |app: &mut App,
+                call: &mut dyn FnMut(&str, Value) -> String,
+                page: &str,
+                want: &str|
+     -> String {
+        let until = Instant::now() + Duration::from_secs(4);
+        loop {
+            let s = app.call(Command::ScreenWatch);
+            let bad = s["active"] == true
+                || s["key"].as_str().is_some_and(|k| k.contains("FullScreen"))
+                || s["full_screen_style"] == true
+                || s["presentation"] != 0
+                || s["opaque"] != 0
+                || s["webkit_full_screen"]
+                    .as_array()
+                    .is_some_and(|w| w.iter().any(|w| w["alpha"] != 0.0 || w["key"] == true));
+            if bad {
+                seen_bad.borrow_mut().push(s.to_string());
+            }
+            let text = call("read", json!({"page": page}));
+            if text.contains(want) || Instant::now() > until {
+                return text;
+            }
+            std::thread::sleep(Duration::from_millis(40));
+        }
+    };
+    let opened = call("open_page", json!({"url": fx.url("/full-screen")}));
+    let page = opened.split_whitespace().nth(1).unwrap().to_string();
+    // The document: in, at the screen's size, then out.
+    call(
+        "click",
+        json!({"page": page, "ref": ref_of(&opened, "button \"Document full screen\"")}),
+    );
+    let inside = wait(&mut app, &mut call, &page, "in HTML");
+    let leave = ref_of(
+        &call("view", json!({"page": page})),
+        "button \"Leave full screen\"",
+    );
+    call("click", json!({"page": page, "ref": leave}));
+    let left = wait(&mut app, &mut call, &page, "out ");
+    // The video's own full screen, then the tab closed while in it.
+    let opened = call("open_page", json!({"url": fx.url("/full-screen?video")}));
+    let video = opened.split_whitespace().nth(1).unwrap().to_string();
+    call(
+        "click",
+        json!({"page": video, "ref": ref_of(&opened, "button \"Video full screen\"")}),
+    );
+    let video_in = wait(&mut app, &mut call, &video, "in VIDEO");
+    call("close_page", json!({"page": video}));
+    let after_close = app.call(Command::ScreenWatch);
+    // Never quit while a real full screen may be up (that left the Dock hidden): only once nothing showed.
+    let quit_inside = if seen_bad.borrow().is_empty() {
+        let opened = call("open_page", json!({"url": fx.url("/full-screen?again")}));
+        let again = opened.split_whitespace().nth(1).unwrap().to_string();
+        call(
+            "click",
+            json!({"page": again, "ref": ref_of(&opened, "button \"Document full screen\"")}),
+        );
+        wait(&mut app, &mut call, &again, "in HTML")
+    } else {
+        String::new()
+    };
+    app.quit();
+    let seen_bad = seen_bad.into_inner();
+    assert!(seen_bad.is_empty(), "reached the screen: {seen_bad:?}");
+    assert!(inside.contains("in HTML"), "{inside}");
+    assert!(
+        inside.contains("resolved") && inside.contains("change"),
+        "{inside}"
+    );
+    let size = |t: &str, k: &str| {
+        t.split(k)
+            .nth(1)
+            .and_then(|r| r.split_whitespace().next())
+            .unwrap_or("")
+            .to_string()
+    };
+    assert_eq!(
+        size(&inside, "inner="),
+        size(&inside, "screen="),
+        "the page has the whole screen: {inside}"
+    );
+    assert!(
+        left.contains("out ") && left.matches("change").count() >= 2,
+        "{left}"
+    );
+    assert!(video_in.contains("in VIDEO"), "{video_in}");
+    assert!(
+        after_close["webkit_full_screen"]
+            .as_array()
+            .is_none_or(|w| w.iter().all(|w| w["visible"] == false)),
+        "{after_close}"
+    );
+    assert!(quit_inside.contains("in HTML"), "{quit_inside}");
+}
+
 #[test]
 #[ignore]
 fn it463_a_choice_hidden_inside_its_label_is_checked_through_the_label() {

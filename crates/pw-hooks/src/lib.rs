@@ -227,6 +227,10 @@ pub enum Command {
     PretendFullScreen {
         on: bool,
     },
+    /// What reaches the user's screen from this app now, as seen from outside its pages: whether it is the active app,
+    /// the key window's class, any window in the system's full screen, the system presentation options, this
+    /// process's windows on screen that aren't fully transparent, and WebKit's full-screen windows (alpha, shown, key).
+    ScreenWatch,
     /// A two-finger pinch on the shown page, as the trackpad sends one: a magnify event per step (what it adds as a
     /// share of the current magnification), the first beginning the gesture and the last ending it, 30 ms apart
     ///. Answers what each event read back as, at once; the steps arrive after.

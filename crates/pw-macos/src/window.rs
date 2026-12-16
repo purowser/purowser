@@ -3536,6 +3536,7 @@ impl BrowserWindow {
             && let Some(page) = self.tabs.get(&id).and_then(|t| t.page.clone())
         {
             // the page stays in the agent stage, shown over the page area.
+            leave_quiet_full_screen(page.webview());
             self.shown_page = Some(id);
             if !self.strip.view.has_focus() {
                 self.window.makeFirstResponder(None);
@@ -3548,6 +3549,7 @@ impl BrowserWindow {
             && let Some(page) = self.tabs.get(&id).and_then(|t| t.page.clone())
         {
             let wv = page.webview();
+            leave_quiet_full_screen(wv);
             // In element full screen (or going in or out of it) WebKit has the view: never taken back here.
             let webkit_has_it = unsafe { wv.fullscreenState() }
                 != objc2_web_kit::WKFullscreenState::NotInFullscreen;
@@ -7269,6 +7271,14 @@ fn snapshot_into(
 /// title bar of its full-screen window as a page goes full screen, and the page jumps when the bar leaves. A
 /// transparent bar leaves nothing to guess. WebKit keeps that window for the page's later full screens, and it stays
 /// so (its bar only shows when the pointer reaches the top in full screen). Not yet seen on a Mac before 26.
+/// A page about to be shown to a person while it is in a full screen nobody saw (an agent's, `full_screen`): it
+/// leaves it first, as it would if the person had left at once, and WebKit gives its view back.
+fn leave_quiet_full_screen(wv: &WKWebView) {
+    if crate::full_screen::is_quiet(wv) {
+        unsafe { wv.closeAllMediaPresentationsWithCompletionHandler(None) };
+    }
+}
+
 fn keep_full_screen_inset_off(wv: &WKWebView) {
     let sets_insets: bool =
         unsafe { msg_send![wv, respondsToSelector: objc2::sel!(setObscuredContentInsets:)] };

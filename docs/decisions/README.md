@@ -58,3 +58,4 @@ One record per decision. Change a decision in its record and in this table; a ne
 | [D-52](0052-shared-web-session.md) | The profile is the trust boundary | Decided |
 | [D-53](0053-files-sent-to-sites.md) | Files sent to sites | Decided |
 | [D-54](0054-agent-names.md) | Who can use an agent name | Decided |
+| [D-55](0055-full-screen-nobody-sees.md) | A full screen nobody is to see | Decided |

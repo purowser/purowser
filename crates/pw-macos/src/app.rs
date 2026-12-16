@@ -1771,6 +1771,7 @@ pub fn run() -> ExitCode {
         crate::popup::install(mtm);
         crate::clipboard::install();
         crate::unseen::install(mtm);
+        crate::full_screen::install();
         full_screen_comes_back(mtm);
         delegate
     });

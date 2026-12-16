@@ -166,7 +166,10 @@ impl PageConfig {
             config
                 .setApplicationNameForUserAgent(Some(&NSString::from_str(&self.user_agent_suffix)));
             let prefs = config.preferences();
-            prefs.setElementFullscreenEnabled(true);
+            // A browser nobody watches gets it only where its full screen can be kept off the screen (`full_screen`).
+            prefs.setElementFullscreenEnabled(
+                crate::full_screen::available() || !crate::unseen::on(),
+            );
             prefs.setJavaScriptCanOpenWindowsAutomatically(false);
             safari_features(&prefs);
             page_extension_controller(&config);

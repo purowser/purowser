@@ -2069,6 +2069,29 @@ function render() {{
                 ),
             )
         }
+        // A page that asks for full screen (IT-464): the document, a playing video, or the video's own (legacy) full
+        // screen, and leaves it; what it sees is written in #out.
+        "/full-screen" => (
+            200,
+            page(
+                "Full screen",
+                r#"<button id=doc onclick="document.documentElement.requestFullscreen().then(()=>note('resolved'),e=>note('rejected '+e.name))">Document full screen</button>
+                   <button id=legacy onclick="v.webkitEnterFullscreen()">Video full screen</button>
+                   <button id=leave onclick="document.fullscreenElement ? document.exitFullscreen() : v.webkitExitFullscreen()">Leave full screen</button>
+                   <p id=out>none</p><p id=log></p>
+                   <video id=v muted playsinline width=320 height=180></video><canvas id=c width=320 height=180 hidden></canvas>
+                   <script>
+                   const c = document.getElementById('c'), x = c.getContext('2d'), v = document.getElementById('v'); let t = 0;
+                   setInterval(() => { x.fillStyle = `hsl(${t++ % 360},60%,50%)`; x.fillRect(0, 0, 320, 180); }, 40);
+                   v.srcObject = c.captureStream(25); v.play();
+                   const note = (what) => { document.getElementById('log').textContent += what + ';'; show(); };
+                   const show = () => { const f = document.fullscreenElement;
+                     document.getElementById('out').textContent = (f ? 'in ' + f.tagName : 'out') + ' inner=' + innerWidth + 'x' + innerHeight + ' screen=' + screen.width + 'x' + screen.height; };
+                   document.addEventListener('fullscreenchange', () => note('change'));
+                   addEventListener('resize', show);
+                   </script>"#,
+            ),
+        ),
         // Choices drawn by the page inside their labels, the radio buttons and the check box see-through and not
         // pressable themselves (IT-463): a person presses the label.
         "/hidden-choices" => (
