@@ -1949,6 +1949,11 @@ impl BrowserWindow {
             // camera and microphone requests until they are shown again (IT-273).
             page.keep_running_when_occluded();
         }
+        // The user's tab opened behind the one they look at: it loads, but its media waits until they first go to
+        // it. Never an agent's page (it works unseen, as a person's), nor in a window nobody looks at.
+        if !self.is_agent_tab(tab) && holds_background_media() && self.active_tab() != Some(tab) {
+            page.hold_media_until_shown();
+        }
         if self.is_agent_tab(tab) {
             self.park(wv, tab);
         } else {
@@ -3553,6 +3558,11 @@ impl BrowserWindow {
         {
             let wv = page.webview();
             leave_quiet_full_screen(wv);
+            if page.media_held() {
+                page.release_media();
+                // Muted while held: the tab's own mute again.
+                page.set_muted(self.tabs.get(&id).is_some_and(|e| e.muted));
+            }
             // In element full screen (or going in or out of it) WebKit has the view: never taken back here.
             let webkit_has_it = unsafe { wv.fullscreenState() }
                 != objc2_web_kit::WKFullscreenState::NotInFullscreen;
@@ -3815,6 +3825,14 @@ impl BrowserWindow {
     }
 
     #[cfg_attr(not(feature = "test-hooks"), allow(dead_code))] // used by test hooks
+    /// Whether `tab`'s page holds its media until first shown.
+    pub fn tab_media_held(&self, tab: TabId) -> bool {
+        self.tabs
+            .get(&tab)
+            .and_then(|t| t.page.as_ref())
+            .is_some_and(|p| p.media_held())
+    }
+
     pub fn active_tab(&self) -> Option<TabId> {
         self.model.active()
     }
@@ -7313,6 +7331,13 @@ fn view_picture(
 /// so (its bar only shows when the pointer reaches the top in full screen). Not yet seen on a Mac before 26.
 /// A page about to be shown to a person while it is in a full screen nobody saw (an agent's, `full_screen`): it
 /// leaves it first, as it would if the person had left at once, and WebKit gives its view back.
+/// Whether the user's tabs opened behind hold their media until first shown: in a browser a person watches (test
+/// builds: also unseen, with `PUROWSER_TEST_HOLD_MEDIA=1`, so tests stay off the screen).
+fn holds_background_media() -> bool {
+    !crate::unseen::on()
+        || (cfg!(feature = "test-hooks") && std::env::var_os("PUROWSER_TEST_HOLD_MEDIA").is_some())
+}
+
 fn leave_quiet_full_screen(wv: &WKWebView) {
     if crate::full_screen::is_quiet(wv) {
         unsafe { wv.closeAllMediaPresentationsWithCompletionHandler(None) };

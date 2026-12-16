@@ -1186,6 +1186,8 @@ pub struct Page {
     scripts: RefCell<Scripts>,
     /// The page's frames as WebKit last listed them (`frames`), by WebKit's id: what a call into a frame needs.
     frames: RefCell<std::collections::HashMap<u64, Retained<objc2_web_kit::WKFrameInfo>>>,
+    /// Its media held until the user first sees it (`hold_media_until_shown`).
+    media_held: std::cell::Cell<bool>,
 }
 
 /// A frame of a page, as WebKit's frame tree has it.
@@ -1212,6 +1214,8 @@ struct Scripts {
     /// The user's tab: saving and filling their passwords (`passwords.js`), and following the page's own icon
     /// (`icon_watch.js`).
     passwords: bool,
+    /// A tab opened behind: what starts playing waits until it first shows (`media_hold.js`, every frame).
+    hold_media: bool,
 }
 
 impl Page {
@@ -1283,6 +1287,7 @@ impl Page {
             delegate,
             scripts: RefCell::default(),
             frames: RefCell::default(),
+            media_held: std::cell::Cell::new(false),
         }
     }
 
@@ -1919,6 +1924,16 @@ impl Page {
                     ucc.addUserScript(&s);
                 }
             }
+            if scripts.hold_media {
+                let s = WKUserScript::initWithSource_injectionTime_forMainFrameOnly_inContentWorld(
+                    WKUserScript::alloc(mtm),
+                    &NSString::from_str(include_str!("media_hold.js")),
+                    WKUserScriptInjectionTime::AtDocumentStart,
+                    false,
+                    &ours,
+                );
+                ucc.addUserScript(&s);
+            }
             if scripts.activity {
                 script(
                     include_str!("activity_start.js"),
@@ -2233,6 +2248,43 @@ impl Page {
             );
             self.eval(&js, |_| {});
         }
+    }
+
+    /// Holds the page's media until `release_media`: a tab opened behind the one the user looks at loads, but plays
+    /// nothing until they first go to it, then plays what had started. The page is muted meanwhile (nothing is heard
+    /// in the moment between a start and its pause), and `media_hold.js` pauses what starts and remembers it. WebKit
+    /// has no such hold of its own: suspending a page's media, or asking for a visible page to play sound, refuses
+    /// the page's `play()` and nothing starts when it shows.
+    pub fn hold_media_until_shown(&self) {
+        if self.media_held.replace(true) {
+            return;
+        }
+        self.scripts.borrow_mut().hold_media = true;
+        self.install_scripts();
+        self.set_muted(true);
+    }
+
+    /// Lets the media held by `hold_media_until_shown` play (in every frame); nothing if it holds none. The tab's
+    /// own mute is the caller's to put back.
+    pub fn release_media(self: &Rc<Self>) {
+        if !self.media_held.replace(false) {
+            return;
+        }
+        self.scripts.borrow_mut().hold_media = false;
+        self.install_scripts();
+        const RELEASE: &str = "return window.__pwReleaseMedia ? window.__pwReleaseMedia() : '0';";
+        self.call_isolated(RELEASE, |_| {});
+        let me = self.clone();
+        self.frames(move |frames| {
+            for f in frames.iter().filter(|f| f.parent.is_some()) {
+                me.call_isolated_in(f.id, RELEASE, |_| {});
+            }
+        });
+    }
+
+    /// Whether its media is held (`hold_media_until_shown`).
+    pub fn media_held(&self) -> bool {
+        self.media_held.get()
     }
 
     /// Whether the page is playing media (async, public API since macOS 12).

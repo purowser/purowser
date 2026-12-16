@@ -12460,6 +12460,86 @@ fn it285_refs_from_an_earlier_page_are_refused() {
     app.quit();
 }
 
+/// IT-467: a link opened in a background tab from the page's menu (as a video's link is opened behind): the tab
+/// loads, but its player waits until the user goes to it, then plays. Silent media, unseen window (`PUROWSER_TEST_HOLD_MEDIA`); with
+/// `IT467_BASELINE=1`, without the hold, it prints what the page does then.
+#[test]
+#[ignore]
+fn it467_a_link_opened_from_the_menu_plays_nothing_behind() {
+    let fx = Fixtures::start();
+    let baseline = std::env::var_os("IT467_BASELINE").is_some();
+    let env: &[(&str, &str)] = if baseline {
+        &[]
+    } else {
+        &[("PUROWSER_TEST_HOLD_MEDIA", "1")]
+    };
+    let mut app = App::launch_env(&[&fx.url("/to-autoplay")], env);
+    app.wait(None, "finished", 0);
+    let at = app.call(Command::Eval {
+        tab: None,
+        js: "(() => { const r = document.getElementById('media').getBoundingClientRect(); return JSON.stringify([r.x + r.width / 2, r.y + r.height / 2]); })()".into(),
+    });
+    let at: Vec<f64> = serde_json::from_str(at.as_str().unwrap()).unwrap();
+    let opener = tab_id(&app.active_tab());
+    app.call(Command::PageMenu {
+        x: at[0],
+        y: at[1],
+        title: std::env::var("IT467_ITEM").unwrap_or_else(|_| "Open Link in Background Tab".into()),
+    });
+    app.until("the link's tab", |s| {
+        s["windows"][0]["tabs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["title"] == "Autoplay")
+    });
+    let tab = app.state()["windows"][0]["tabs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["title"] == "Autoplay")
+        .map(tab_id)
+        .unwrap();
+    let in_front = tab_id(&app.active_tab()) == tab;
+    std::thread::sleep(Duration::from_millis(2000));
+    let report = |app: &mut App, tab: u64| -> Value {
+        let r = app.call(Command::Eval {
+            tab: Some(tab),
+            js: "report()".into(),
+        });
+        serde_json::from_str(r.as_str().unwrap_or("{}")).unwrap_or(r)
+    };
+    let behind = report(&mut app, tab);
+    app.call(Command::SelectTab { tab });
+    std::thread::sleep(Duration::from_millis(2000));
+    let shown = report(&mut app, tab);
+    eprintln!("IT-467 baseline={baseline} in_front={in_front} behind={behind} shown={shown}");
+    let _ = opener;
+    if baseline {
+        app.quit();
+        return;
+    }
+    // The page's player (an element in it) waits, and plays once shown; a sound the script plays outside the page
+    // (`new Audio()`) goes on unheard (the tab is muted while held) and is heard once shown.
+    assert!(
+        behind["a"]["paused"] == true,
+        "the page's player waits behind: {behind}"
+    );
+    assert!(
+        shown["a"]["paused"] == false,
+        "and plays once shown: {shown}"
+    );
+    assert!(shown["b"]["paused"] == false, "{shown}");
+    let held = |app: &mut App| {
+        app.state()["windows"][0]["tabs"]
+            .as_array()
+            .and_then(|ts| ts.iter().find(|t| t["id"] == tab).cloned())
+            .map_or(Value::Null, |t| t["media_held"].clone())
+    };
+    assert_eq!(held(&mut app), false, "let go once shown");
+    app.quit();
+}
+
 /// IT-286: acting past the view's cut. Over MCP, a view cut by its budget names the headings of what it left out
 /// and says to look with `find`; `view` with `find` gives only the elements with the words in their name or heading
 /// (a heading's name: its section's), with refs to act on; no such element says so.

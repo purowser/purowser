@@ -2340,6 +2340,40 @@ audio.play().then(() => document.title = 'Sound playing', e => document.title = 
 </script>"#,
             ),
         ),
+        // A link to the page whose media starts by itself (`/autoplay`), to open from the page's menu.
+        "/to-autoplay" => (
+            200,
+            page("Links to media", r#"<p><a id=media href="/autoplay">A video</a></p>"#),
+        ),
+        // Media that starts by itself three ways (an `autoplay` element, a script's `play()`, Web Audio), all of it
+        // silence; `report()` says what plays.
+        "/autoplay" => (
+            200,
+            page(
+                "Autoplay",
+                r#"<p>autoplay</p><audio id=a autoplay loop></audio><script>
+const rate = 8000, n = rate, data = new DataView(new ArrayBuffer(44 + n * 2));
+const text = (o, s) => [...s].forEach((c, i) => data.setUint8(o + i, c.charCodeAt(0)));
+text(0, 'RIFF'); data.setUint32(4, 36 + n * 2, true); text(8, 'WAVEfmt ');
+data.setUint32(16, 16, true); data.setUint16(20, 1, true); data.setUint16(22, 1, true);
+data.setUint32(24, rate, true); data.setUint32(28, rate * 2, true); data.setUint16(32, 2, true);
+data.setUint16(34, 16, true); text(36, 'data'); data.setUint32(40, n * 2, true);
+const url = URL.createObjectURL(new Blob([data.buffer], {type: 'audio/wav'}));
+const log = [];
+const a = document.getElementById('a'); a.src = url;
+const b = new Audio(url); b.loop = true;
+let promise = 'pending';
+b.play().then(() => promise = 'resolved', e => promise = 'rejected ' + e.name);
+for (const [name, m] of [['a', a], ['b', b]]) for (const ev of ['play', 'playing', 'pause'])
+  m.addEventListener(ev, () => log.push(name + ':' + ev));
+let ctx = null; try { ctx = new AudioContext(); const o = ctx.createOscillator(), g = ctx.createGain(); g.gain.value = 0; o.connect(g).connect(ctx.destination); o.start(); } catch (e) {}
+document.addEventListener('visibilitychange', () => log.push('visibility:' + document.visibilityState));
+window.report = () => JSON.stringify({visibility: document.visibilityState,
+  a: {paused: a.paused, t: +a.currentTime.toFixed(2)}, b: {paused: b.paused, t: +b.currentTime.toFixed(2), promise},
+  audio_context: ctx && ctx.state, log});
+</script>"#,
+            ),
+        ),
         "/image" => (
             200,
             page(
