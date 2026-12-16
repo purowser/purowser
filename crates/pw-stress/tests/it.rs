@@ -915,6 +915,28 @@ fn it275_memory_saver() {
     for id in [typed, pinned, shown] {
         assert!(!asleep(&mut app, id), "tab {id} stays awake");
     }
+    // Asleep, a tab shows its moon in the strip; the awake ones don't.
+    let moon = |app: &mut App, id: u64| {
+        app.tabs()
+            .iter()
+            .find(|t| tab_id(t) == id)
+            .is_some_and(|t| t["sleep_icon"] == true)
+    };
+    for &id in &plain {
+        assert!(moon(&mut app, id), "plain tab {id} shows the moon");
+    }
+    for id in [typed, shown] {
+        assert!(!moon(&mut app, id), "tab {id} shows no moon");
+    }
+    // Opened, it wakes and its moon goes.
+    app.call(Command::SelectTab { tab: plain[0] });
+    app.until("woken, no moon", |s| {
+        s["windows"][0]["tabs"]
+            .as_array()
+            .and_then(|ts| ts.iter().find(|t| t["id"] == plain[0]).cloned())
+            .is_some_and(|t| t["suspended"] == false && t["sleep_icon"] == false)
+    });
+    app.call(Command::SelectTab { tab: shown });
     assert!(!app.profile().join("memory-saver-auto").exists());
     // A new idle tab: offered again; "Always" takes it and is remembered.
     let more = open(&mut app, "/page?title=More");
@@ -4877,9 +4899,13 @@ fn it362_assistant_shows_what_it_does() {
     });
     let notes: Vec<String> = serde_json::from_value(first["notes"].clone()).unwrap();
     assert_eq!(notes[0], "Opening 127.0.0.1", "{first}");
-    // How long it took, after the answer.
+    // How long it took, after the answer (then what its model calls used, when the model reports it).
+    let time = notes
+        .get(1)
+        .and_then(|n| n.split(" \u{b7} ").next())
+        .unwrap_or_default();
     assert!(
-        notes.len() == 2 && notes[1].starts_with("Took ") && notes[1].ends_with(" s"),
+        notes.len() == 2 && time.starts_with("Took ") && time.ends_with(" s"),
         "{first}"
     );
     assert_eq!(first["answers"], json!(["It is open."]));
@@ -26394,6 +26420,70 @@ fn it418_a_pick_answers_with_the_page_it_led_to() {
     tool("select", json!({"page": page, "ref": kind, "label": "All"}));
     let read = tool("read", json!({"page": page}));
     assert!(read.contains("year 2027 kind All"), "{read}");
+    app.quit();
+}
+
+/// The memory offer bar over a white page, then the tabs it put to sleep, in light and dark, with `PW_SHOTS=<dir>` (pictures of the window from its
+/// own views); its text and buttons must read over any page. Without the variable it does nothing.
+#[test]
+#[ignore]
+fn memory_bar_looks() {
+    let Some(dir) = std::env::var_os("PW_SHOTS").map(std::path::PathBuf::from) else {
+        return;
+    };
+    let fx = Fixtures::start();
+    let env = [
+        ("PUROWSER_SAVER_BUDGET_MB", "1"),
+        ("PUROWSER_SAVER_IDLE_SECS", "0"),
+        ("PUROWSER_SLEEP_CHECK_MS", "300"),
+    ];
+    let mut app = App::launch_env(&[&fx.url("/page?title=White")], &env);
+    app.wait(None, "finished", 0);
+    for i in 1..=2 {
+        let id = app.call(Command::OpenTab {
+            url: Some(fx.url(&format!("/page?title=P{i}"))),
+            owner: None,
+            background: Some(true),
+        })["tab"]
+            .as_u64()
+            .unwrap();
+        app.wait(Some(id), "finished", 0);
+    }
+    app.until("the offer", |s| {
+        s["windows"][0]["memory_bar"].as_str().is_some()
+    });
+    for tone in ["light", "dark"] {
+        app.call(Command::Theme {
+            appearance: Some(tone.into()),
+            accent: None,
+            tint: None,
+        });
+        std::thread::sleep(Duration::from_millis(600));
+        app.call(Command::Screenshot {
+            path: dir
+                .join(format!("memory-bar-{tone}.png"))
+                .display()
+                .to_string(),
+        });
+    }
+    // Then the tabs put to sleep: their moons in the strip.
+    app.call(Command::Click {
+        control: "memory_sleep".into(),
+    });
+    for tone in ["light", "dark"] {
+        app.call(Command::Theme {
+            appearance: Some(tone.into()),
+            accent: None,
+            tint: None,
+        });
+        std::thread::sleep(Duration::from_millis(600));
+        app.call(Command::Screenshot {
+            path: dir
+                .join(format!("tabs-asleep-{tone}.png"))
+                .display()
+                .to_string(),
+        });
+    }
     app.quit();
 }
 

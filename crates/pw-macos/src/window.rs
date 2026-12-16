@@ -2981,6 +2981,7 @@ impl BrowserWindow {
                         .and_then(|e| e.page.as_ref())
                         .is_some_and(|p| p.is_playing_audio()),
                 pinned: t.pinned,
+                asleep: self.tabs.get(&t.id).is_some_and(|e| e.suspended.is_some()),
             })
             .collect();
         self.strip.update(self.mtm, &visuals);
@@ -3136,6 +3137,8 @@ impl BrowserWindow {
                 serde_json::json!({ "reason": reason }),
             );
         }
+        // Its moon shows in the strip.
+        self.refresh_all();
         true
     }
 
@@ -6780,6 +6783,12 @@ impl BrowserWindow {
         self.strip.sound_icon(TabId(tab))
     }
 
+    /// Whether `tab` shows the moon of a tab asleep.
+    #[cfg_attr(not(feature = "test-hooks"), allow(dead_code))] // used by test hooks
+    pub fn sleep_icon(&self, tab: u64) -> bool {
+        self.strip.sleep_icon(TabId(tab))
+    }
+
     /// The tab layout and where the strip, the address field and the content are (x, y from the top left, w, h).
     #[cfg_attr(not(feature = "test-hooks"), allow(dead_code))] // used by test hooks
     pub fn layout_frames(&self) -> (&'static str, bool, [[f64; 4]; 3]) {
@@ -6877,7 +6886,9 @@ impl BrowserWindow {
         });
         let finish = move |rep: Retained<objc2_app_kit::NSBitmapImageRep>| match panel {
             Some((view, at)) => {
-                snapshot_into(rep, &view, at, None, move |rep| done(encode_png(&rep)));
+                snapshot_into(rep, &view, at, Vec::new(), move |rep| {
+                    done(encode_png(&rep))
+                });
             }
             None => done(encode_png(&rep)),
         };
@@ -6888,8 +6899,17 @@ impl BrowserWindow {
         // Where the page really is (agent tabs sit below the agent bar), not the whole content area.
         let wv = page.webview();
         let target = wv.convertRect_toView(wv.bounds(), Some(&root));
-        // What the window draws over the page (a link's address): the page's picture would cover it.
-        let over = self.link_strip.picture(&root);
+        // What the window draws over the page (a link's address, the bars at its top): the page's picture would
+        // cover it.
+        let over: Vec<_> = [
+            self.link_strip.picture(&root),
+            view_picture(&self.memory_bar.view, &root),
+            view_picture(&self.hang_bar.view, &root),
+            view_picture(&self.password_bar.view, &root),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
         snapshot_into(rep, wv, target, over, finish);
     }
 
@@ -7243,7 +7263,7 @@ fn snapshot_into(
     rep: Retained<objc2_app_kit::NSBitmapImageRep>,
     view: &WKWebView,
     target: objc2_foundation::NSRect,
-    over: Option<(Retained<objc2_app_kit::NSImage>, objc2_foundation::NSRect)>,
+    over: Vec<(Retained<objc2_app_kit::NSImage>, objc2_foundation::NSRect)>,
     then: impl FnOnce(Retained<objc2_app_kit::NSBitmapImageRep>) + 'static,
 ) {
     let then = Cell::new(Some(then));
@@ -7254,7 +7274,7 @@ fn snapshot_into(
                 objc2_app_kit::NSGraphicsContext::saveGraphicsState_class();
                 objc2_app_kit::NSGraphicsContext::setCurrentContext(ctx.as_deref());
                 image.drawInRect(target);
-                if let Some((picture, at)) = &over {
+                for (picture, at) in &over {
                     picture.drawInRect(*at);
                 }
                 objc2_app_kit::NSGraphicsContext::restoreGraphicsState_class();
@@ -7265,6 +7285,26 @@ fn snapshot_into(
         },
     );
     unsafe { view.takeSnapshotWithConfiguration_completionHandler(None, &block) };
+}
+
+/// `view`'s picture and where it is in `root`, while it shows: for a picture of the window, where the page's own
+/// picture is drawn over everything in its area.
+fn view_picture(
+    view: &NSView,
+    root: &NSView,
+) -> Option<(Retained<objc2_app_kit::NSImage>, objc2_foundation::NSRect)> {
+    if view.isHiddenOrHasHiddenAncestor() {
+        return None;
+    }
+    let bounds = view.bounds();
+    let rep = view.bitmapImageRepForCachingDisplayInRect(bounds)?;
+    view.cacheDisplayInRect_toBitmapImageRep(bounds, &rep);
+    let image = objc2_app_kit::NSImage::initWithSize(
+        <objc2_app_kit::NSImage as objc2::AnyThread>::alloc(),
+        bounds.size,
+    );
+    image.addRepresentation(&rep);
+    Some((image, view.convertRect_toView(bounds, Some(root))))
 }
 
 /// Before macOS 26 a web view's top inset can't be set (`Page::with_configuration`), so WebKit guesses one from the
@@ -7476,18 +7516,7 @@ impl LinkStrip {
         &self,
         root: &NSView,
     ) -> Option<(Retained<objc2_app_kit::NSImage>, objc2_foundation::NSRect)> {
-        if self.view.isHidden() {
-            return None;
-        }
-        let bounds = self.view.bounds();
-        let rep = self.view.bitmapImageRepForCachingDisplayInRect(bounds)?;
-        self.view.cacheDisplayInRect_toBitmapImageRep(bounds, &rep);
-        let image = objc2_app_kit::NSImage::initWithSize(
-            <objc2_app_kit::NSImage as objc2::AnyThread>::alloc(),
-            bounds.size,
-        );
-        image.addRepresentation(&rep);
-        Some((image, self.view.convertRect_toView(bounds, Some(root))))
+        view_picture(&self.view, root)
     }
 
     /// Gone when it shows `tab`'s link (the pointer left it, or its page went elsewhere).
@@ -8008,18 +8037,7 @@ struct MemoryBar {
 fn build_memory_bar(mtm: MainThreadMarker) -> MemoryBar {
     use crate::memory::Answer;
     let view = PwView::new(mtm);
-    view.on_paint(|v, _| {
-        let b = v.bounds();
-        colors::fill_field().setFill();
-        objc2_app_kit::NSBezierPath::fillRect(b);
-        colors::border().setFill();
-        objc2_app_kit::NSBezierPath::fillRect(ui::rect(
-            0.0,
-            b.size.height - 1.0,
-            b.size.width,
-            1.0,
-        ));
-    });
+    view.on_paint(|v, _| paint_bar(v));
     view.setHidden(true);
     let label = ui::label(mtm, "", 13.0);
     let make = |title: &str, answer: Answer| {
@@ -8091,20 +8109,22 @@ struct HangBar {
 }
 
 /// "This page isn't responding": the memory saver's look, with Wait and Restart Page.
+/// A bar over the top of the page (memory, a page not answering, a password): opaque, in the frame's own color
+/// with the fields' shade over it and a line under it. Opaque, so its text and buttons read over any page: with
+/// only the shade, a light page showed through a dark theme's bar and its light text was lost.
+fn paint_bar(v: &objc2_app_kit::NSView) {
+    let b = v.bounds();
+    crate::theme::frame_color(ui::is_dark(v)).setFill();
+    objc2_app_kit::NSBezierPath::fillRect(b);
+    colors::fill_field().setFill();
+    objc2_app_kit::NSBezierPath::fillRect(b);
+    colors::border().setFill();
+    objc2_app_kit::NSBezierPath::fillRect(ui::rect(0.0, b.size.height - 1.0, b.size.width, 1.0));
+}
+
 fn build_hang_bar(mtm: MainThreadMarker, on_answer: impl Fn(bool) + 'static) -> HangBar {
     let view = PwView::new(mtm);
-    view.on_paint(|v, _| {
-        let b = v.bounds();
-        colors::fill_field().setFill();
-        objc2_app_kit::NSBezierPath::fillRect(b);
-        colors::border().setFill();
-        objc2_app_kit::NSBezierPath::fillRect(ui::rect(
-            0.0,
-            b.size.height - 1.0,
-            b.size.width,
-            1.0,
-        ));
-    });
+    view.on_paint(|v, _| paint_bar(v));
     view.setHidden(true);
     let label = ui::label(mtm, "", 13.0);
     let on_answer = Rc::new(on_answer);
@@ -8201,18 +8221,7 @@ fn build_password_bar(
     on_answer: impl Fn(PasswordAnswer) + 'static,
 ) -> PasswordBar {
     let view = PwView::new(mtm);
-    view.on_paint(|v, _| {
-        let b = v.bounds();
-        colors::fill_field().setFill();
-        objc2_app_kit::NSBezierPath::fillRect(b);
-        colors::border().setFill();
-        objc2_app_kit::NSBezierPath::fillRect(ui::rect(
-            0.0,
-            b.size.height - 1.0,
-            b.size.width,
-            1.0,
-        ));
-    });
+    view.on_paint(|v, _| paint_bar(v));
     view.setHidden(true);
     let label = ui::label(mtm, "", 13.0);
     let on_answer = Rc::new(on_answer);
