@@ -121,6 +121,7 @@ mod typing;
 mod ui;
 #[cfg(target_os = "macos")]
 mod unseen;
+mod updater;
 #[cfg(target_os = "macos")]
 mod web_keys;
 #[cfg(target_os = "macos")]

@@ -24,7 +24,8 @@ fn main() -> ExitCode {
         Some("clean-stores") => clean_stores(args.iter().any(|a| a == "--delete")),
         Some("assistant-pi") => assistant_pi(),
         Some("dist") => dist(args.iter().any(|a| a == "--local")),
-        _ => Err("usage: cargo xtask <check | assistant-pi | bundle [--release] [--hooks] | run [--release] [--hooks] [-- args] | it [-- test filter] | schema | clean-stores [--delete] | dist [--local]>".into()),
+        Some("appcast") => appcast(&args[1..]),
+        _ => Err("usage: cargo xtask <check | assistant-pi | bundle [--release] [--hooks] | run [--release] [--hooks] [-- args] | it [-- test filter] | schema | clean-stores [--delete] | dist [--local] | appcast <dmg> --url <its address> [--ed-key-file <file>]>".into()),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -240,6 +241,9 @@ fn bundle_profile(release: bool, hooks: bool, optimized: bool) -> Result<PathBuf
     let app = profile_dir.join("Purowser.app");
     let macos = app.join("Contents/MacOS");
     std::fs::create_dir_all(&macos).map_err(|e| e.to_string())?;
+    // Only a `dist` build carries the updater: one left by an earlier `dist` in this folder goes.
+    let _ = std::fs::remove_dir_all(app.join("Contents/Frameworks"));
+    let _ = std::fs::remove_file(app.join("Contents/Resources/Sparkle-LICENSE.txt"));
     for bin in [
         "purowser",
         "purowserd",
@@ -324,6 +328,172 @@ fn team_id(identity: &str) -> Option<String> {
 
 /// The notarization credentials' name in the keychain (`xcrun notarytool store-credentials purowser-notary`).
 const NOTARY_PROFILE: &str = "purowser-notary";
+
+/// The updater (Sparkle 2), in `dist` builds only: its release, pinned by its SHA-256.
+const SPARKLE_VERSION: &str = "2.11.0";
+const SPARKLE_SHA256: &str = "34940e60a4f8a0b1c3bcbb8a6ecc15a0708b55d0b667e9a3bfc732df354bb89e";
+/// Where an installed copy looks for a newer one: the feed of the product's latest release.
+const FEED_URL: &str = "https://github.com/purowser/purowser/releases/latest/download/appcast.xml";
+/// The public half of the key updates are signed with (its private half is in the maintainer's keychain).
+const UPDATE_PUBLIC_KEY: &str = "PxKXFqJuHzqbLbNx8oKuXaA6cQhco7hvQp0VZUfdzoo=";
+
+/// The pinned Sparkle release, unpacked in `target/sparkle-<version>` (downloaded once, its checksum checked).
+fn sparkle() -> Result<PathBuf, String> {
+    let dir = root()
+        .join("target")
+        .join(format!("sparkle-{SPARKLE_VERSION}"));
+    if dir.join("Sparkle.framework").exists() && dir.join("bin/sign_update").exists() {
+        return Ok(dir);
+    }
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let archive = dir.join(format!("Sparkle-{SPARKLE_VERSION}.tar.xz"));
+    let url = format!(
+        "https://github.com/sparkle-project/Sparkle/releases/download/{SPARKLE_VERSION}/Sparkle-{SPARKLE_VERSION}.tar.xz"
+    );
+    tool("curl", &["-fsSL", "-o", &archive.to_string_lossy(), &url])?;
+    let sum = tool("shasum", &["-a", "256", &archive.to_string_lossy()])?;
+    if !sum.starts_with(SPARKLE_SHA256) {
+        let _ = std::fs::remove_file(&archive);
+        return Err(format!(
+            "Sparkle {SPARKLE_VERSION}: checksum mismatch ({sum})"
+        ));
+    }
+    tool(
+        "tar",
+        &[
+            "-xf",
+            &archive.to_string_lossy(),
+            "-C",
+            &dir.to_string_lossy(),
+        ],
+    )?;
+    let _ = std::fs::remove_file(&archive);
+    Ok(dir)
+}
+
+/// Puts the updater in a `dist` bundle: Sparkle's framework (without its XPC services, which only a sandboxed app
+/// needs), and the feed, the public key, the build number and automatic checks in Info.plist. `PUROWSER_FEED_URL`,
+/// `PUROWSER_UPDATE_PUBLIC_KEY` and `PUROWSER_BUILD_VERSION` override them (to try an update against a feed of one's
+/// own).
+fn add_updater(app: &Path) -> Result<PathBuf, String> {
+    let sparkle = sparkle()?;
+    let frameworks = app.join("Contents/Frameworks");
+    std::fs::create_dir_all(&frameworks).map_err(|e| e.to_string())?;
+    let framework = frameworks.join("Sparkle.framework");
+    let _ = std::fs::remove_dir_all(&framework);
+    // ditto keeps the framework's symbolic links.
+    tool(
+        "ditto",
+        &[
+            &sparkle.join("Sparkle.framework").to_string_lossy(),
+            &framework.to_string_lossy(),
+        ],
+    )?;
+    // Its licence (MIT) goes with it.
+    std::fs::copy(
+        sparkle.join("LICENSE"),
+        app.join("Contents/Resources/Sparkle-LICENSE.txt"),
+    )
+    .map_err(|e| format!("Sparkle's licence: {e}"))?;
+    for xpc in ["Versions/B/XPCServices", "XPCServices"] {
+        let path = framework.join(xpc);
+        if path.is_symlink() {
+            let _ = std::fs::remove_file(&path);
+        } else {
+            let _ = std::fs::remove_dir_all(&path);
+        }
+    }
+    let env = |name: &str, default: &str| {
+        std::env::var(name)
+            .ok()
+            .filter(|v| !v.is_empty())
+            .unwrap_or_else(|| default.to_string())
+    };
+    let plist = app
+        .join("Contents/Info.plist")
+        .to_string_lossy()
+        .into_owned();
+    let build = env("PUROWSER_BUILD_VERSION", env!("CARGO_PKG_VERSION"));
+    for command in [
+        format!("Set :CFBundleVersion {build}"),
+        format!(
+            "Add :SUFeedURL string {}",
+            env("PUROWSER_FEED_URL", FEED_URL)
+        ),
+        format!(
+            "Add :SUPublicEDKey string {}",
+            env("PUROWSER_UPDATE_PUBLIC_KEY", UPDATE_PUBLIC_KEY)
+        ),
+        "Add :SUEnableAutomaticChecks bool true".to_string(),
+        "Add :SUAutomaticallyUpdate bool false".to_string(),
+    ] {
+        tool("/usr/libexec/PlistBuddy", &["-c", &command, &plist])?;
+    }
+    Ok(framework)
+}
+
+/// An appcast for one update: `dist`'s DMG at `url`, signed with the update key (the keychain's, or `--ed-key-file`),
+/// as `target/release/appcast.xml`, the file a release carries next to the DMG.
+fn appcast(args: &[String]) -> Result<(), String> {
+    let mut dmg = None;
+    let mut url = None;
+    let mut key_file = None;
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--url" => url = it.next().cloned(),
+            "--ed-key-file" => key_file = it.next().cloned(),
+            other => dmg = Some(other.to_string()),
+        }
+    }
+    let (Some(dmg), Some(url)) = (dmg, url) else {
+        return Err(
+            "usage: cargo xtask appcast <dmg> --url <its address> [--ed-key-file <file>]".into(),
+        );
+    };
+    let sparkle = sparkle()?;
+    let mut sign = vec![dmg.as_str()];
+    if let Some(k) = &key_file {
+        sign.extend(["--ed-key-file", k.as_str()]);
+    }
+    let attributes = tool(&sparkle.join("bin/sign_update").to_string_lossy(), &sign)?;
+    let attributes = attributes.trim();
+    if !attributes.contains("sparkle:edSignature=") {
+        return Err(format!("sign_update: {attributes}"));
+    }
+    let build = std::env::var("PUROWSER_BUILD_VERSION")
+        .ok()
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_string());
+    let short = env!("CARGO_PKG_VERSION");
+    let date = tool("date", &["-u", "+%a, %d %b %Y %H:%M:%S +0000"])?;
+    let xml = format!(
+        r#"<?xml version="1.0" encoding="utf-8"?>
+<rss version="2.0" xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle">
+  <channel>
+    <title>Purowser</title>
+    <item>
+      <title>Purowser {short}</title>
+      <pubDate>{date}</pubDate>
+      <sparkle:version>{build}</sparkle:version>
+      <sparkle:shortVersionString>{short}</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+      <enclosure url="{url}" type="application/octet-stream" {attributes}/>
+    </item>
+  </channel>
+</rss>
+"#,
+        date = date.trim(),
+        url = url.replace('&', "&amp;"),
+    );
+    let out = Path::new(&dmg)
+        .parent()
+        .unwrap_or(Path::new("."))
+        .join("appcast.xml");
+    std::fs::write(&out, xml).map_err(|e| e.to_string())?;
+    println!("{}", out.display());
+    Ok(())
+}
 
 /// The Developer ID Application identity's name (`PUROWSER_DIST_IDENTITY` names another).
 fn developer_id_identity() -> Option<String> {
@@ -414,7 +584,13 @@ fn dist(local: bool) -> Result<(), String> {
         args.push(&path);
         tool("codesign", &args).map(|_| ())
     };
-    // Inside out: the helpers, then the app (its main executable with it).
+    // Inside out: the updater's nested code, then its framework (as its documentation orders), the helpers, then
+    // the app (its main executable with it).
+    let framework = add_updater(&app)?;
+    for nested in ["Versions/B/Autoupdate", "Versions/B/Updater.app"] {
+        sign(&framework.join(nested), None)?;
+    }
+    sign(&framework, None)?;
     for helper in ["purowserd", "pw", "purowser-mcp", "purowser-script"] {
         sign(&app.join("Contents/MacOS").join(helper), None)?;
     }
@@ -464,6 +640,11 @@ fn dist(local: bool) -> Result<(), String> {
     tool("codesign", &args)?;
     if local {
         println!("{dmg_s} (signed locally, not notarized)");
+        return Ok(());
+    }
+    // A Developer ID build to try out here (an update against a feed of one's own): signed, not sent to Apple.
+    if std::env::var_os("PUROWSER_DIST_NO_NOTARIZE").is_some() {
+        println!("{dmg_s} (signed with the Developer ID, not notarized)");
         return Ok(());
     }
 

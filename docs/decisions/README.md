@@ -61,3 +61,4 @@ One record per decision. Change a decision in its record and in this table; a ne
 | [D-55](0055-full-screen-nobody-sees.md) | A full screen nobody is to see | Decided |
 | [D-56](0056-media-of-a-tab-opened-behind.md) | The media of a tab opened behind | Decided |
 | [D-57](0057-paw-reads-one-detail.md) | Paw reads one detail of a page | Decided |
+| [D-58](0058-updates.md) | Updates | Decided |
