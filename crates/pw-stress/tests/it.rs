@@ -3166,7 +3166,7 @@ fn it374_assistant_sees_images_and_reads_files() {
         pw_stress::fixtures::ASSISTANT_ANSWER,
         "{drawn}"
     );
-    // The time an answer took, in units a person reads, then what its model calls used (when the model reports it).
+    // The time an answer took, in units a person reads, then how fast the model wrote (when it reports counts).
     let took = drawn["took"][0].as_str().unwrap_or_default().to_string();
     let mut parts = took.split(" \u{b7} ");
     let time = parts.next().unwrap_or_default();
@@ -3176,12 +3176,22 @@ fn it374_assistant_sees_images_and_reads_files() {
     );
     let rest: Vec<&str> = parts.collect();
     assert!(
-        rest.is_empty()
-            || (rest[0].ends_with(" requests")
-                && rest[1].contains(" tokens in, ")
-                && rest[1].ends_with("% from cache")
-                && rest[2].ends_with(" out")),
-        "usage: {took}"
+        rest.is_empty() || (rest.len() == 1 && rest[0].ends_with(" tokens/s")),
+        "the time, then how fast the model wrote: {took}"
+    );
+    // What the conversation used is in the card behind the header's usage button.
+    let card = ask(
+        &mut app,
+        "document.querySelector('.head .usage-button').click(); await new Promise((r) => setTimeout(r, 50)); \
+         const c = document.querySelector('.usage-card'); const r = c.getBoundingClientRect(); const t = c.hidden ? 'hidden' : (r.left >= 0 && r.right <= innerWidth && r.top >= 0 ? '' : 'CLIPPED ') + c.innerText; \
+         document.body.click(); return t + '|' + String(document.querySelector('.usage-card').hidden);",
+    );
+    assert!(
+        card.starts_with("Usage")
+            && card.contains("Requests")
+            && card.contains("Output tokens")
+            && card.ends_with("|true"),
+        "the usage card, then closed by a click elsewhere: {card}"
     );
     let notes = drawn["notes"].to_string();
     assert!(

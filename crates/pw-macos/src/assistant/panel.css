@@ -52,6 +52,23 @@ body {
   width: 24px; height: 24px; border-radius: 6px; font: 400 15px/24px var(--ui); padding: 0;
 }
 .icon:hover { background: var(--press); color: var(--ink); }
+.usage-button .ico { width: 15px; height: 15px; vertical-align: -3px; fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linecap: round; stroke-linejoin: round; }
+.usage-button[aria-expanded="true"] { background: var(--press); color: var(--ink); }
+
+/* What the conversation's model calls used: a card under its button, over the conversation. */
+.head { position: relative; }
+.usage-card {
+  position: absolute; top: calc(100% - 2px); right: 10px; z-index: 5; width: 250px;
+  padding: 10px 12px 11px; border-radius: 10px; background: var(--sheet);
+  box-shadow: 0 0 0 0.5px var(--rule), 0 6px 18px rgba(0, 0, 0, 0.18);
+  font: 400 12px/1.4 var(--ui); -webkit-user-select: text; cursor: auto;
+}
+.usage-card h3 { margin: 0 0 7px; font: 600 12px/1.2 var(--ui); }
+.usage-card dl { display: grid; grid-template-columns: 1fr auto; column-gap: 12px; row-gap: 3px; margin: 0; }
+.usage-card dt { color: var(--ink-soft); }
+.usage-card dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums; }
+.usage-card .hint, .usage-card .none { margin: 8px 0 0; color: var(--ink-soft); font-size: 11px; }
+.usage-card .none { margin-top: 0; }
 
 /* The sight line: what the assistant can see right now. The one loud thing in the panel. */
 .sight {

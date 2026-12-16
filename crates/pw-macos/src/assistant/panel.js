@@ -137,7 +137,28 @@
   chatsButton.title = s.chats;
   chatsButton.setAttribute('aria-label', s.chats);
   chatsButton.addEventListener('click', () => (chatsView.hidden ? showChats() : hideChats()));
-  head.append(modes, fresh, chatsButton, close);
+  // What this conversation's model calls used: a card under the button, drawn from its messages when it opens.
+  const usageButton = el('button', 'icon usage-button');
+  usageButton.type = 'button';
+  usageButton.title = s.usage;
+  usageButton.setAttribute('aria-label', s.usage);
+  usageButton.setAttribute('aria-expanded', 'false');
+  const usageCard = el('div', 'usage-card');
+  usageCard.hidden = true;
+  usageCard.setAttribute('role', 'dialog');
+  usageCard.setAttribute('aria-label', s.usage);
+  usageButton.addEventListener('click', (e) => {
+    e.stopPropagation();
+    if (usageCard.hidden) showUsage();
+    else hideUsage();
+  });
+  document.addEventListener('click', (e) => {
+    if (!usageCard.hidden && !usageCard.contains(e.target)) hideUsage();
+  });
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && !usageCard.hidden) hideUsage();
+  });
+  head.append(modes, fresh, chatsButton, usageButton, close, usageCard);
 
   // The sight line: what the assistant can see.
   const sight = el('section', 'sight');
@@ -336,6 +357,10 @@
   // The user asked to give a key (the bar above the page asks for it).
   let keying = false;
   let agent = null;
+  // The conversation: its id (its file, and the provider's cache key) and when it began. Before the agent is made.
+  const newId = () => 's-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 8);
+  let chatId = newId();
+  let chatCreated = Date.now();
   let running = false;
   // The files for the next question (see Attachments below).
   let attached = [];
@@ -477,6 +502,8 @@
     };
     const made = new pi.Agent({
       initialState: { systemPrompt: boot.prompt, model, ...(thinking ? { thinkingLevel: thinking } : {}) },
+      // The conversation's id: providers that cache prompts keep one cache for its requests (OpenAI's prompt cache key).
+      sessionId: chatId,
       streamFn: (m, context, options) => models.streamSimple(m, context, { ...options, ...extra }),
       ...(standIn ? { getApiKey: async () => standIn } : {}),
     });
@@ -826,26 +853,8 @@
     }
     return parts.filter(([, n], i) => n > 0 || i === 0).map(([key, n]) => s[key].replace('{n}', String(n))).join(' ');
   };
-  const usageLine = (u) => {
-    if (!u || !u.requests) return '';
-    const input = u.input + u.cacheRead + u.cacheWrite;
-    // A provider that reports no counts (a test's scripted model): nothing to show.
-    if (!input && !u.output) return '';
-    const cached = input ? Math.round((u.cacheRead / input) * 100) : 0;
-    let line = s.usage
-      .replace('{requests}', String(u.requests))
-      .replace('{input}', count(input))
-      .replace('{cached}', String(cached))
-      .replace('{output}', count(u.output));
-    // A price only where the user pays per token (their own key); a subscription's calls cost nothing more.
-    if (u.cost > 0 && modelInfo && modelInfo.provider === 'openrouter') {
-      line += ' \u00b7 $' + (u.cost < 0.01 ? u.cost.toPrecision(2) : u.cost.toFixed(2));
-    }
-    return line;
-  };
-
   // Usage summed over model answers (`spent`'s shape).
-  const emptyUsage = () => ({ requests: 0, input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0 });
+  const emptyUsage = () => ({ requests: 0, input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0, genMs: 0 });
   const addUsage = (sum, u) => {
     sum.requests += 1;
     sum.input += u.input || 0;
@@ -854,22 +863,57 @@
     sum.cacheWrite += u.cacheWrite || 0;
     sum.cost += (u.cost && u.cost.total) || 0;
   };
+  // How fast the model wrote: its output tokens over the time it was writing (not the tools' time).
+  const speedOf = (used) => (used && used.output && used.genMs > 0 ? used.output / (used.genMs / 1000) : 0);
   // The line under an answer: how long it took (`about`: worked out from the messages' times, for a conversation
-  // kept before the time was), then what its model calls used.
-  const tookLine = (ms, used, about) => {
-    const time = (about ? '~' : '') + duration(ms);
-    const usage = usageLine(used);
-    const line = note(s.took.replace('{time}', time) + (usage ? ' \u00b7 ' + usage : ''));
+  // kept before the time was) and how fast the model wrote. What it used is in the usage card.
+  const tookLine = (ms, tps, about) => {
+    let text = s.took.replace('{time}', (about ? '~' : '') + duration(ms));
+    if (tps > 0) text += ' \u00b7 ' + s.speed.replace('{n}', tps < 10 ? tps.toFixed(1) : String(Math.round(tps)));
+    const line = note(text);
     line.classList.add('took');
-    if (used && used.requests) {
-      line.title = s.usage_detail
-        .replace('{input}', String(used.input))
-        .replace('{read}', String(used.cacheRead))
-        .replace('{write}', String(used.cacheWrite))
-        .replace('{output}', String(used.output));
-    }
     return line;
   };
+  // The conversation's usage, summed from its kept answers.
+  const usageOf = (messages) => {
+    const sum = emptyUsage();
+    for (const m of messages) if (m.role === 'assistant' && m.usage) addUsage(sum, m.usage);
+    return sum;
+  };
+  function drawUsage() {
+    const u = usageOf(agent ? agent.state.messages : []);
+    const rows = [];
+    const input = u.input + u.cacheRead + u.cacheWrite;
+    if (u.requests) {
+      rows.push([s.usage_requests, String(u.requests)]);
+      rows.push([s.usage_input, count(input)]);
+      const share = input ? Math.round((u.cacheRead / input) * 100) : 0;
+      rows.push([s.usage_cached, count(u.cacheRead) + ' (' + share + '%)']);
+      if (u.cacheWrite) rows.push([s.usage_written, count(u.cacheWrite)]);
+      rows.push([s.usage_output, count(u.output)]);
+      // A price only where the user pays per token (their own key); a subscription's calls cost nothing more.
+      if (u.cost > 0 && modelInfo && modelInfo.provider === 'openrouter') {
+        rows.push([s.usage_cost, '$' + (u.cost < 0.01 ? u.cost.toPrecision(2) : u.cost.toFixed(2))]);
+      }
+    }
+    const title = el('h3', null, s.usage);
+    if (!rows.length) {
+      usageCard.replaceChildren(title, el('p', 'none', s.usage_none));
+      return;
+    }
+    const table = el('dl');
+    for (const [k, v] of rows) table.append(el('dt', null, k), el('dd', null, v));
+    usageCard.replaceChildren(title, table, el('p', 'hint', s.usage_cache_hint));
+  }
+  function showUsage() {
+    drawUsage();
+    usageCard.hidden = false;
+    usageButton.setAttribute('aria-expanded', 'true');
+  }
+  function hideUsage() {
+    usageCard.hidden = true;
+    usageButton.setAttribute('aria-expanded', 'false');
+  }
   // Each question's time, by its message's timestamp: kept with the conversation.
   let tookByTurn = {};
 
@@ -907,6 +951,7 @@
     svg.append(path);
     return svg;
   };
+  usageButton.append(icon('chart'));
   const hostOf = (u) => {
     try {
       return new URL(u).hostname.replace(/^www\./, '');
@@ -1019,7 +1064,11 @@
     follow(was);
   }
 
+  let writingSince = 0;
   function onEvent(event) {
+    if (event.type === 'message_start' && event.message && event.message.role === 'assistant') {
+      writingSince = performance.now();
+    }
     if (event.type === 'message_update' && event.assistantMessageEvent.type === 'text_delta') {
       if (!answer) {
         endSteps();
@@ -1037,7 +1086,12 @@
       if (answer) redraw();
       answer = null;
       const m = event.message;
-      if (spent && m && m.role === 'assistant' && m.usage) addUsage(spent, m.usage);
+      if (spent && m && m.role === 'assistant' && m.usage) {
+        addUsage(spent, m.usage);
+        if (writingSince) spent.genMs += performance.now() - writingSince;
+      }
+      writingSince = 0;
+      if (!usageCard.hidden) drawUsage();
       if (m && m.role === 'assistant' && m.stopReason === 'error') {
         note(m.errorMessage ? s.failed + ' ' + m.errorMessage : s.failed);
       }
@@ -1190,9 +1244,10 @@
     }
     // How long it took, from the question to the answer, and what its model calls used.
     const ms = performance.now() - started;
-    tookLine(ms, spent, false);
+    const tps = speedOf(spent);
+    tookLine(ms, tps, false);
     const asked = agent ? [...agent.state.messages].reverse().find((m) => m.role === 'user') : null;
-    if (asked && asked.timestamp) tookByTurn[asked.timestamp] = Math.round(ms);
+    if (asked && asked.timestamp) tookByTurn[asked.timestamp] = { ms: Math.round(ms), tps: Math.round(tps * 10) / 10 };
     spent = null;
     saveChat();
     setRunning(false);
@@ -1386,9 +1441,6 @@
   });
 
   // ---- Conversations ------------------------------------------------------------------------------------------
-  const newId = () => 's-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 8);
-  let chatId = newId();
-  let chatCreated = Date.now();
   const titleOf = (messages) => {
     const first = messages.find((m) => m.role === 'user');
     const text = first ? (typeof first.content === 'string' ? first.content : (first.content || []).filter((c) => c.type === 'text').map((c) => c.text).join(' ')) : '';
@@ -1488,9 +1540,11 @@
     let turn = null;
     const closeTurn = () => {
       if (turn && turn.answered) {
+        // Kept as { ms, tps } (a number: the time alone); else worked out from the messages' times.
         const kept = tookByTurn[turn.at];
-        const ms = typeof kept === 'number' ? kept : turn.last - turn.at;
-        if (ms >= 0) tookLine(ms, turn.used, typeof kept !== 'number');
+        const ms = typeof kept === 'number' ? kept : kept && typeof kept.ms === 'number' ? kept.ms : turn.last - turn.at;
+        const about = !(typeof kept === 'number' || (kept && typeof kept.ms === 'number'));
+        if (ms >= 0) tookLine(ms, (kept && kept.tps) || 0, about);
       }
       turn = null;
     };
@@ -1503,7 +1557,7 @@
       endSteps();
       if (m.role === 'user') {
         closeTurn();
-        if (m.timestamp) turn = { at: m.timestamp, last: m.timestamp, used: emptyUsage(), answered: false };
+        if (m.timestamp) turn = { at: m.timestamp, last: m.timestamp, answered: false };
         const raw = typeof m.content === 'string' ? m.content : (m.content || []).filter((c) => c.type === 'text').map((c) => c.text).join('\n');
         const names = [...raw.matchAll(FILE_BLOCK)].map((x) => x[1]);
         const pictures = typeof m.content === 'string' ? 0 : (m.content || []).filter((c) => c.type === 'image').length;
@@ -1514,10 +1568,7 @@
         if (kept.length) bubble.append(filesRow(kept));
         if (text || kept.length) talk.append(bubble);
       } else if (m.role === 'assistant') {
-        if (turn) {
-          turn.answered = true;
-          if (m.usage) addUsage(turn.used, m.usage);
-        }
+        if (turn) turn.answered = true;
         for (const c of m.content || []) {
           if (c.type === 'text' && c.text) {
             endSteps();
@@ -1550,11 +1601,13 @@
     }
     hideChats();
     chatId = kept.id || id;
+    if (agent) agent.sessionId = chatId;
     chatCreated = kept.created || Date.now();
     setMode(kept.mode === 'agent' ? 'agent' : 'ask', true);
     setApprovals(kept.approvals);
     if (agent) agent.state.messages = forModel(kept.messages || []);
     tookByTurn = kept.took && typeof kept.took === 'object' ? kept.took : {};
+    hideUsage();
     drawTranscript(kept.messages || []);
   }
   // A kept conversation as the model can take it again: a picture is kept without its data, and a model refuses
@@ -1573,8 +1626,10 @@
     if (running) return;
     hideChats();
     chatId = newId();
+    if (agent) agent.sessionId = chatId;
     chatCreated = Date.now();
     tookByTurn = {};
+    hideUsage();
     setMode('ask', true);
     setApprovals('ask');
     if (agent) agent.state.messages = [];
