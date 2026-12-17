@@ -17,7 +17,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: System
-        run: sw_vers && uname -m && sysctl -n hw.ncpu
+        run: sw_vers && uname -m && sysctl -n hw.ncpu && system_profiler SPDisplaysDataType
       - name: Integration tests
         run: |
           set -o pipefail
