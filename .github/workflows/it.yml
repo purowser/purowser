@@ -4,6 +4,11 @@ name: Integration tests
 
 on:
   workflow_dispatch:
+    inputs:
+      tests:
+        description: Test names to run (space-separated filters); empty runs them all
+        required: false
+        default: ""
 
 jobs:
   macos-15:
@@ -16,7 +21,9 @@ jobs:
       - name: Integration tests
         run: |
           set -o pipefail
-          cargo xtask it 2>&1 | tee it.log
+          cargo xtask it -- $TESTS 2>&1 | tee it.log
+        env:
+          TESTS: ${{ inputs.tests }}
       - name: Keep the log
         if: always()
         uses: actions/upload-artifact@v4
