@@ -194,6 +194,7 @@ define_class!(
             adjust_menu(self.mtm(), menu, self as *const PwWebView as usize);
             search_here(self, menu);
             page_items(self, menu);
+            own_page_items(self, menu);
             if let Some(title) = PICK.with(|p| p.borrow_mut().take()) {
                 choose(menu, &title);
             }
@@ -238,6 +239,45 @@ fn page_items(webview: &PwWebView, menu: &NSMenu) {
         if i > 0 && !menu.itemAtIndex(i - 1).is_some_and(|p| p.isSeparatorItem()) {
             menu.insertItem_atIndex(&NSMenuItem::separatorItem(mtm), i);
         }
+    }
+}
+
+/// On one of the browser's own pages, the menu has nothing that would show, save or inspect what the page holds
+/// (the user's history, passwords): no Inspect Element, View Source, Save Page As… or Print….
+fn own_page_items(webview: &PwWebView, menu: &NSMenu) {
+    let url = unsafe { webview.URL() }
+        .and_then(|u| u.absoluteString())
+        .map(|s| s.to_string())
+        .unwrap_or_default();
+    if !crate::internal_pages::is_internal(&url) {
+        return;
+    }
+    let gone = [
+        pw_i18n::PAGE_MENU_VIEW_SOURCE(),
+        pw_i18n::MENU_FILE_SAVE_PAGE(),
+        pw_i18n::MENU_FILE_PRINT(),
+    ];
+    for item in menu.itemArray().iter() {
+        if identifier(&item) == INSPECT || gone.contains(&item.title().to_string().as_str()) {
+            menu.removeItem(&item);
+        }
+    }
+    // No separator left at an end or next to another.
+    let mut last_was_separator = true;
+    for item in menu.itemArray().iter() {
+        if item.isSeparatorItem() {
+            if last_was_separator {
+                menu.removeItem(&item);
+            }
+            last_was_separator = true;
+        } else {
+            last_was_separator = false;
+        }
+    }
+    if let Some(last) = menu.itemArray().iter().last()
+        && last.isSeparatorItem()
+    {
+        menu.removeItem(&last);
     }
 }
 

@@ -39,6 +39,7 @@ mod full_screen;
 mod hooks;
 mod internal_bookmarks;
 mod internal_pages;
+mod internal_passwords;
 mod internal_settings;
 mod internal_workflows;
 #[cfg(target_os = "macos")]
@@ -77,9 +78,9 @@ mod page;
 #[cfg(target_os = "macos")]
 mod pages;
 #[cfg(target_os = "macos")]
-mod passwords;
+mod password_actions;
 #[cfg(target_os = "macos")]
-mod passwords_window;
+mod passwords;
 #[cfg(target_os = "macos")]
 mod permissions;
 #[cfg(target_os = "macos")]

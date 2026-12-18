@@ -76,6 +76,14 @@ static PAGES: &[PageDef] = &[
         post: crate::internal_bookmarks::post,
     },
     PageDef {
+        name: "passwords",
+        html: include_str!("internal/passwords.html"),
+        css: include_str!("internal/passwords.css"),
+        js: include_str!("internal/passwords.js"),
+        strings: crate::internal_passwords::strings,
+        post: crate::internal_passwords::post,
+    },
+    PageDef {
         name: "settings",
         html: include_str!("internal/settings.html"),
         css: include_str!("internal/settings.css"),
@@ -655,7 +663,8 @@ mod tests {
         assert!(known("PUROWSER://History/"));
         assert!(known("purowser://history/api/list"));
         assert!(known("purowser://settings"));
-        assert!(!known("purowser://passwords"));
+        assert!(known("purowser://passwords"));
+        assert!(!known("purowser://nothing"));
         assert!(!known("https://history"));
         assert!(!known("purowser-assistant://history"));
         assert!(is_internal("purowser:x"));

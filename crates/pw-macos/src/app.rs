@@ -483,7 +483,7 @@ define_class!(
 
         #[unsafe(method(showPasswords:))]
         fn show_passwords(&self, _sender: Option<&AnyObject>) {
-            crate::passwords_window::show(self.mtm());
+            show_internal_page(self.mtm(), "purowser://passwords");
         }
 
         #[unsafe(method(showAbout:))]

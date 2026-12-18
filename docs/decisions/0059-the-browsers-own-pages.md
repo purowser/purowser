@@ -1,7 +1,7 @@
 # D-59: The browser's own pages
 
 - Status: Decided (built: `purowser://history`, `purowser://workflows`, `purowser://bookmarks`,
-  `purowser://settings`, `purowser://about`)
+  `purowser://settings`, `purowser://passwords`, `purowser://about`)
 
 ## Context
 History lived in a window of its own: it had no way to remove one page or a span of time, and it stayed on the
@@ -55,4 +55,11 @@ never from what a page says.**
   A change applies at once, except one that widens what agents may do (sharing saved passwords with them, an
   approval set to Allow): the page's request only asks, the browser puts its own sheet on the window, and the
   setting changes only with the user's yes there. A setting the daemon fixed for the session can't change.
+- Passwords is a page: sites and usernames, never a password in the list. Show and Copy first ask the system to
+  prove it is the user; that unlocks the document that asked (the key it was served with) for two minutes, so a
+  reload or another tab starts locked. A shown password is handed to that document once, and the page lets it go
+  when the unlock ends, when the tab is hidden or left; Copy never gives the page the password (the browser puts it
+  on the clipboard). Delete and Import are the browser's sheets.
+- None of these pages can be inspected, and their menu has no View Page Source, Save Page As… or Print… (View →
+  View Source and Developer → Show Web Inspector do nothing on them): what they show is the user's own.
 - The address field suggests the browser's pages while `purowser:` is typed.

@@ -1058,20 +1058,14 @@ fn handle(command: Command) -> Reply {
             },
         }),
         Command::Passwords { action } => {
-            if let Some(a) = action.strip_prefix("window:") {
+            if let Some(a) = action.strip_prefix("page:") {
                 let a = a.to_string();
                 return on_main(move |mtm| match a.as_str() {
                     "open" => {
-                        crate::passwords_window::show(mtm);
+                        crate::app::show_internal_page(mtm, "purowser://passwords");
                         Ok(Value::Null)
                     }
-                    "close" => {
-                        crate::passwords_window::close();
-                        Ok(Value::Null)
-                    }
-                    "state" => Ok(crate::passwords_window::hook_state()),
-                    other if crate::passwords_window::hook_action(mtm, other) => Ok(Value::Null),
-                    other => Err(format!("unknown passwords window action: {other}")),
+                    other => crate::password_actions::hook(mtm, other),
                 });
             }
             match action.as_str() {

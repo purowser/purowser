@@ -20,6 +20,56 @@ fn launch_with_page(fx: &Fixtures, title: &str) -> App {
     app
 }
 
+/// The passwords page (`purowser://passwords`) in front.
+fn open_passwords_page(app: &mut App) {
+    app.call(Command::Passwords {
+        action: "page:open".into(),
+    });
+    app.until("the passwords page in front", |s| {
+        s["windows"][0]["tabs"].as_array().unwrap().iter().any(|t| {
+            t["active"] == true
+                && t["url"]
+                    .as_str()
+                    .is_some_and(|u| u.starts_with("purowser://passwords"))
+        })
+    });
+    std::thread::sleep(Duration::from_millis(400));
+}
+
+/// The passwords page's rows as it shows them: `[site, username, the shown password's length or null, why it
+/// couldn't be opened or null]`.
+fn password_rows(app: &mut App) -> Value {
+    serde_json::from_str(&app.eval(
+        "JSON.stringify(Array.from(document.querySelectorAll('#list .row')).map((r) => { const q = (c) => r.querySelector(c); return [q('.site').textContent, q('.user').textContent, q('.secret') ? q('.secret').textContent.length : null, q('.failed') ? q('.failed').textContent : null]; }))",
+    ))
+    .unwrap_or(Value::Null)
+}
+
+/// A click on a row's button on the passwords page (`show`, `copy`, `remove`, or `secret`: the shown password).
+fn press_password(app: &mut App, row: usize, what: &str) {
+    let selector = if what == "secret" {
+        ".secret".to_string()
+    } else {
+        format!(".act.{what}")
+    };
+    app.eval(&format!(
+        "(() => {{ document.querySelectorAll('#list .row')[{row}].querySelector('{selector}').click(); return 'ok'; }})()"
+    ));
+}
+
+/// Polls `check` on the passwords page's rows until it holds (5 s).
+fn until_rows(app: &mut App, what: &str, check: impl Fn(&Value) -> bool) -> Value {
+    let mut rows = Value::Null;
+    for _ in 0..50 {
+        rows = password_rows(app);
+        if check(&rows) {
+            return rows;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    panic!("{what}: {rows}");
+}
+
 /// IT-101: launch + load a fixture; URL and title correct. The time is printed, not judged: this is a debug build,
 /// often its first launch since it was built and signed (5.3 s seen once on a loaded machine); launch time has
 /// its own measure on the optimized build (`T-START`).
@@ -9410,6 +9460,16 @@ fn it320_history_page() {
                     .is_some_and(|u| u.starts_with("purowser://history"))
         })
     });
+    // The address changes before the document is back: its search field is what says it is.
+    let mut back = String::new();
+    for _ in 0..50 {
+        back = app.eval("String(!!document.getElementById('q'))");
+        if back == "true" {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert_eq!(back, "true", "the history page's document");
     app.eval("(() => { const q = document.getElementById('q'); q.value = ''; q.dispatchEvent(new Event('input')); return 'ok'; })()");
     std::thread::sleep(Duration::from_millis(500));
 
@@ -9557,6 +9617,12 @@ fn it322_view_source_and_web_inspector() {
         "the server's document as text: {text}"
     );
     assert!(!text.contains("Changed"));
+    // Coloured: the tags, as pieces of their own (the text is the source all the same).
+    let coloured = app.call(Command::Eval {
+        tab: Some(source_tab),
+        js: "String(document.querySelectorAll('pre span.t').length > 2)".into(),
+    });
+    assert_eq!(coloured, "true", "the source is coloured");
     let title = app.call(Command::Eval {
         tab: Some(source_tab),
         js: "document.title".into(),
@@ -9600,6 +9666,65 @@ fn it322_view_source_and_web_inspector() {
         Some(1),
         "only the browser window shows: {st}"
     );
+    // The browser's own pages: not inspectable, no source, and their menu offers neither. The inspector open on
+    // the page goes when the tab goes to one.
+    app.call(Command::Navigate {
+        text: "purowser://history".into(),
+    });
+    app.until("history in front", |s| {
+        s["windows"][0]["tabs"].as_array().unwrap().iter().any(|t| {
+            t["active"] == true
+                && t["url"]
+                    .as_str()
+                    .is_some_and(|u| u.starts_with("purowser://history"))
+        })
+    });
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(dev(&mut app, "state")["inspectable"], false, "an own page");
+    assert_eq!(
+        dev(&mut app, "state")["inspector"]["shown"],
+        false,
+        "the open inspector went"
+    );
+    let tabs = app.tabs().len();
+    dev(&mut app, "view_source");
+    dev(&mut app, "show");
+    // F12, as the keyboard sends it.
+    app.call(Command::Key {
+        key: "\u{F70F}".into(),
+        modifiers: String::new(),
+        key_code: Some(111),
+    });
+    std::thread::sleep(Duration::from_millis(600));
+    assert_eq!(app.tabs().len(), tabs, "no source tab");
+    assert_eq!(
+        dev(&mut app, "state")["inspector"]["shown"],
+        false,
+        "no inspector"
+    );
+    app.call(Command::PageMenu {
+        x: 600.0,
+        y: 500.0,
+        title: "(none)".into(),
+    });
+    let mut titles = Value::Null;
+    for _ in 0..30 {
+        titles = app.call(Command::PageMenuTitles);
+        if !titles.is_null() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let titles = titles.to_string();
+    assert!(titles.contains("Reload"), "the page's menu: {titles}");
+    for gone in [
+        "Inspect Element",
+        "View Page Source",
+        "Save Page As",
+        "Print",
+    ] {
+        assert!(!titles.contains(gone), "{gone} in {titles}");
+    }
     let profile = app.quit_keep_profile();
     let settings = std::fs::read_to_string(profile.path().join("settings.json")).unwrap();
     assert!(settings.contains("\"web_inspector\": true"), "{settings}");
@@ -13370,6 +13495,119 @@ fn it471_the_users_tab_hands_no_one_the_browsers_own_pages() {
         !read[1].as_str().unwrap().contains("Secret Site"),
         "the history reached the assistant: {read}"
     );
+    app.quit();
+}
+
+/// IT-472: a saved password goes only to the passwords page that asked for it, after the user proved it is them.
+/// From another tab's web page, from the history page (another of the browser's pages, with its own key) and from
+/// the page itself with a wrong key, Show and collecting get nothing. Unlocked, the page shows again without a
+/// question; reloaded, it is a new document and locked. While another tab is in front, a shown password goes.
+#[test]
+#[ignore]
+fn it472_a_password_goes_only_to_the_page_that_asked() {
+    use serde_json::json;
+    const SECRET: &str = "CANARY-472-sealed";
+    let fx = Fixtures::start();
+    let mut app = launch_with_page(&fx, "Start");
+    let pw = |app: &mut App, action: &str| {
+        app.call(Command::Passwords {
+            action: format!("page:{action}"),
+        })
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let csv = dir.path().join("export.csv");
+    std::fs::write(
+        &csv,
+        format!("name,url,username,password\r\nSite,https://example.com/,ann,{SECRET}\r\n"),
+    )
+    .unwrap();
+    pw(&mut app, &format!("import:{}", csv.display()));
+    let mut done = Value::Null;
+    for _ in 0..50 {
+        done = pw(&mut app, "state")["import"].clone();
+        if !done.is_null() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert_eq!(done["added"], 1, "{done}");
+
+    open_passwords_page(&mut app);
+    let page_tab = app
+        .tabs()
+        .iter()
+        .find(|t| t["active"] == true)
+        .and_then(|t| t["id"].as_u64())
+        .unwrap();
+    pw(&mut app, "auth:yes");
+    press_password(&mut app, 0, "show");
+    until_rows(&mut app, "shown", |r| r[0][2] == json!(SECRET.len()));
+
+    // A request and what it got: "read:<text>" or "refused".
+    let tried = |app: &mut App, js_fetch: &str| -> String {
+        app.eval(&format!(
+            "(() => {{ window.got = 'waiting'; {js_fetch}.then((r) => r.text()).then((t) => {{ window.got = 'read:' + t; }}, () => {{ window.got = 'refused'; }}); return 'ok'; }})()"
+        ));
+        std::thread::sleep(Duration::from_millis(500));
+        app.eval("String(window.got)")
+    };
+    let collect_from = |key: &str| {
+        format!(
+            "fetch('purowser://passwords/api/collect', {{ method: 'POST', body: JSON.stringify({{ key: {key} }}) }})"
+        )
+    };
+
+    // A web page in another tab.
+    app.call(Command::OpenTab {
+        url: Some(fx.url("/page?title=Web")),
+        owner: None,
+        background: Some(false),
+    });
+    app.wait(None, "finished", 0);
+    for (what, js) in [
+        ("collect", collect_from("''")),
+        (
+            "show",
+            "fetch('purowser://passwords/api/show', { method: 'POST', body: JSON.stringify({ site: 'example.com', username: 'ann' }) })".to_string(),
+        ),
+        (
+            "list",
+            "fetch('purowser://passwords/api/list', { method: 'POST', body: '{}' })".to_string(),
+        ),
+    ] {
+        let got = tried(&mut app, &js);
+        assert_eq!(got, "refused", "a web page's {what}");
+    }
+    // The history page, with a key of its own.
+    app.call(Command::ShowHistory);
+    std::thread::sleep(Duration::from_millis(800));
+    let got = tried(&mut app, &collect_from("KEY"));
+    assert_eq!(got, "refused", "the history page's collect");
+
+    // Back on the passwords page: hidden meanwhile, the shown password went.
+    app.call(Command::SelectTab { tab: page_tab });
+    std::thread::sleep(Duration::from_millis(400));
+    let rows = password_rows(&mut app);
+    assert_eq!(rows[0][2], Value::Null, "hidden while away: {rows}");
+    // Its own document with a wrong key.
+    let got = tried(
+        &mut app,
+        "fetch('/api/show', { method: 'POST', body: JSON.stringify({ key: 'wrong', site: 'example.com', username: 'ann' }) })",
+    );
+    assert_eq!(got, "refused", "a wrong key");
+    // Still unlocked: Show again needs no proof (the proof now says no).
+    pw(&mut app, "auth:no");
+    press_password(&mut app, 0, "show");
+    until_rows(&mut app, "shown while unlocked", |r| {
+        r[0][2] == json!(SECRET.len())
+    });
+    // Reloaded: a new document, locked, and the proof says no: nothing.
+    app.call(Command::Reload);
+    std::thread::sleep(Duration::from_millis(1000));
+    press_password(&mut app, 0, "show");
+    std::thread::sleep(Duration::from_millis(700));
+    let rows = password_rows(&mut app);
+    assert_eq!(rows[0][2], Value::Null, "a reloaded page is locked: {rows}");
     app.quit();
 }
 
@@ -21804,65 +22042,79 @@ fn it330_saved_passwords() {
         host.quit();
     }
 
-    // The passwords window: a password shows only after authentication; Delete removes its record.
+    // The passwords page: a password shows only after the user proves it is them; Copy and a click on the shown
+    // password copy it (to the tests' stand-in, never the user's clipboard); Delete asks on a sheet.
     let w = |app: &mut App, action: &str| {
         app.call(Command::Passwords {
-            action: format!("window:{action}"),
+            action: format!("page:{action}"),
         })
     };
-    w(&mut app, "open");
-    assert_eq!(
-        w(&mut app, "state")["rows"],
-        json!([{"site": "127.0.0.1", "username": "ann", "shown_chars": null}])
+    open_passwords_page(&mut app);
+    until_rows(&mut app, "the saved password listed", |r| {
+        *r == json!([["127.0.0.1", "ann", null, null]])
+    });
+    // The list the page reads carries no password.
+    app.eval("(() => { api('/api/list', { query: '' }).then((r) => { window.listed = JSON.stringify(r); }); return 'ok'; })()");
+    std::thread::sleep(Duration::from_millis(300));
+    let listed = app.eval("String(window.listed)");
+    assert!(
+        listed.contains("ann") && !listed.contains(secret),
+        "{listed}"
     );
     w(&mut app, "auth:no");
-    w(&mut app, "show:0");
-    assert!(w(&mut app, "state")["rows"][0]["shown_chars"].is_null());
+    press_password(&mut app, 0, "show");
+    std::thread::sleep(Duration::from_millis(600));
+    assert_eq!(
+        password_rows(&mut app)[0][2],
+        Value::Null,
+        "refused: nothing shown"
+    );
     w(&mut app, "auth:yes");
-    w(&mut app, "show:0");
+    press_password(&mut app, 0, "show");
     // Read off the main thread (the Keychain may ask first), then shown.
-    let mut shown = Value::Null;
-    for _ in 0..50 {
-        shown = w(&mut app, "state")["rows"][0]["shown_chars"].clone();
-        if !shown.is_null() {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(100));
-    }
-    assert_eq!(shown, json!(secret.len()));
-    // Copy, and a click on the shown password, copy it (to the tests' stand-in, never the user's clipboard) and say
-    // Copied for a moment.
+    until_rows(&mut app, "shown", |r| r[0][2] == json!(secret.len()));
     let copied = |app: &mut App| w(app, "state")["copied_chars"].clone();
-    w(&mut app, "copy:0");
-    let mut said = Value::Null;
+    press_password(&mut app, 0, "copy");
+    let mut said = String::new();
     for _ in 0..50 {
-        said = w(&mut app, "state")["copy_titles"][0].clone();
-        if said == "Copied" {
+        said = app.eval(
+            "String(document.querySelector('#list .row .act.copy').classList.contains('copied'))",
+        );
+        if said == "true" {
             break;
         }
-        std::thread::sleep(Duration::from_millis(100));
+        std::thread::sleep(Duration::from_millis(50));
     }
-    assert_eq!(said, "Copied");
+    assert_eq!(said, "true", "Copy says so");
     assert_eq!(copied(&mut app), json!(secret.len()));
     std::thread::sleep(Duration::from_millis(1700));
     assert_eq!(
-        w(&mut app, "state")["copy_titles"][0],
-        "Copy",
+        app.eval(
+            "String(document.querySelector('#list .row .act.copy').classList.contains('copied'))"
+        ),
+        "false",
         "only for a moment"
     );
     assert_eq!(
-        w(&mut app, "state")["rows"][0]["shown_chars"],
-        json!(secret.len())
+        password_rows(&mut app)[0][2],
+        json!(secret.len()),
+        "still shown"
     );
-    w(&mut app, "click:0");
-    assert_eq!(
-        w(&mut app, "state")["rows"][0]["shown_chars"],
-        json!("Copied".len()),
-        "the shown password says Copied"
-    );
+    press_password(&mut app, 0, "secret");
+    until_rows(&mut app, "the shown password says Copied", |r| {
+        r[0][2] == json!("Copied".len())
+    });
     assert_eq!(copied(&mut app), json!(secret.len()));
-    w(&mut app, "delete:0");
-    assert_eq!(w(&mut app, "state")["rows"], json!([]));
+    // Delete: the browser's sheet, then gone.
+    press_password(&mut app, 0, "remove");
+    for _ in 0..30 {
+        if app.call(Command::HasSheet) == true {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    app.call(Command::AnswerSheet { button: 0 });
+    until_rows(&mut app, "deleted", |r| *r == json!([]));
     assert_eq!(
         app.call(Command::Passwords {
             action: "list".into()
@@ -21881,7 +22133,6 @@ fn it330_saved_passwords() {
         !index.contains("sealed"),
         "the record is gone from the file"
     );
-    w(&mut app, "close");
     app.quit();
 }
 
@@ -23030,11 +23281,10 @@ fn it381_password_suggest_steps_and_import() {
          Here,http://127.0.0.1/,bo@example.com,other\r\n",
     )
     .unwrap();
-    pw(&mut app, "window:open");
-    pw(&mut app, &format!("window:import:{}", csv.display()));
+    pw(&mut app, &format!("page:import:{}", csv.display()));
     let mut done = Value::Null;
     for _ in 0..50 {
-        done = pw(&mut app, "window:state")["import"].clone();
+        done = pw(&mut app, "page:state")["import"].clone();
         if !done.is_null() {
             break;
         }
@@ -23060,10 +23310,10 @@ fn it381_password_suggest_steps_and_import() {
         "imported passwords are sealed"
     );
     // The same file again: nothing new.
-    pw(&mut app, &format!("window:import:{}", csv.display()));
+    pw(&mut app, &format!("page:import:{}", csv.display()));
     let mut again = Value::Null;
     for _ in 0..50 {
-        again = pw(&mut app, "window:state")["import"].clone();
+        again = pw(&mut app, "page:state")["import"].clone();
         if !again.is_null() {
             break;
         }
@@ -23525,27 +23775,19 @@ fn it339_a_locked_password_store_says_why() {
         "the updated password filled",
     );
 
-    // Show in the passwords window says why too.
+    // Show on the passwords page says why too, in the row.
     pw(&mut app, "keys:deny");
-    pw(&mut app, "window:open");
-    pw(&mut app, "window:auth:yes");
-    pw(&mut app, "window:show:0");
-    let mut unread = Value::Null;
-    for _ in 0..50 {
-        unread = pw(&mut app, "window:state")["unread"].clone();
-        if !unread.is_null() {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(100));
-    }
+    open_passwords_page(&mut app);
+    pw(&mut app, "page:auth:yes");
+    press_password(&mut app, 0, "show");
+    let rows = until_rows(&mut app, "why", |r| !r[0][3].is_null());
     assert!(
-        unread
+        rows[0][3]
             .as_str()
             .is_some_and(|u| u.contains("The saved password for 127.0.0.1 couldn't be opened.")),
-        "{unread}"
+        "{rows}"
     );
-    assert!(pw(&mut app, "window:state")["rows"][0]["shown_chars"].is_null());
-    pw(&mut app, "window:close");
+    assert!(rows[0][2].is_null(), "nothing shown");
     app.quit();
 }
 

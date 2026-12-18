@@ -173,12 +173,13 @@ pt in `secondaryLabelColor`. Then `memorychip` and "<n> MB memory", or `moon.zzz
   takes the keyboard, and stays until answered, replaced or the tab closes.
 - Filling: a click into a sign-in field of a site with saved passwords opens a menu under the field with the
   usernames (the last used first), a separator and Passwords….
-- Purowser → Passwords…: a 600 × 500 pt resizable window (460 × 300 at least), built when first opened and kept. A
-  search field on top, a hairline, then 44 pt rows: the site's icon (or `key`), the site in 13 pt medium, the
-  username in 11.5 pt secondary, and Show, Copy and Delete (small buttons) on the right. Show and Copy ask for Touch
-  ID or the login password first; once passed, the window stays unlocked for 2 minutes. A shown password replaces
-  the username line in 12 pt monospaced. A copied one is marked concealed and leaves the clipboard after 90 s unless
-  something else was copied. Delete asks first.
+- Purowser → Passwords… opens `purowser://passwords` in a tab (D-59): the search and Import… on top, then rows:
+  the site's icon, the site, the username in secondary, and Show (an eye), Copy and Delete on the right under the
+  pointer. Show and Copy ask for Touch ID or the login password first (the system's question); once passed, that
+  page (that very document) stays unlocked for 2 minutes. A shown password sits after the username in 12.5 px
+  monospaced on a soft fill, not selectable; a click copies it. It goes on Hide, when the unlock ends, when the tab
+  is hidden or left. A copied one is marked concealed and leaves the clipboard after 90 s unless something else was
+  copied. Delete asks first, on a sheet; Import… is the file panel and a sheet.
 - Settings → Passwords: a Passwords… button, and "Share saved passwords with agents" with an 11 pt secondary hint.
 
 ## Dragging tabs

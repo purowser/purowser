@@ -60,8 +60,9 @@ pub fn post(route: &str, body: &Value) -> Option<Value> {
         "state" => Some(state()),
         "set" => Some(set(mtm, body)),
         "passwords" => {
-            // The passwords window stays native (its unlock is the system's) until it is a page of its own.
-            crate::window::defer(move || crate::passwords_window::show(mtm));
+            crate::window::defer(move || {
+                crate::app::show_internal_page(mtm, "purowser://passwords")
+            });
             Some(json!({ "opened": true }))
         }
         _ => None,

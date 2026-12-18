@@ -2892,6 +2892,21 @@ impl BrowserWindow {
         self.net_sync(tab);
         if matches!(event, PageEvent::Committed) {
             crate::control::count_commit(&crate::control::page_id(self.id, tab));
+            // One of the browser's own pages is never inspectable (not even from another app's developer tools),
+            // and an inspector open on the page before goes; leaving it, the user's setting is back.
+            if !self.is_agent_tab(tab)
+                && let Some(p) = self.tabs.get(&tab).and_then(|e| e.page.clone())
+            {
+                let own = p
+                    .url()
+                    .is_some_and(|u| crate::internal_pages::is_internal(&u));
+                if own {
+                    p.close_inspector();
+                }
+                p.set_inspectable(
+                    !own && (crate::app::web_inspector_allowed() || cfg!(debug_assertions)),
+                );
+            }
             // The woken page is here: what it woke from is no longer what it would go back to.
             if let Some(e) = self.tabs.get_mut(&tab) {
                 e.woke_from = None;
@@ -4732,6 +4747,12 @@ impl BrowserWindow {
         let Some(page) = self.active_page() else {
             return;
         };
+        if page
+            .url()
+            .is_some_and(|u| crate::internal_pages::is_internal(&u))
+        {
+            return;
+        }
         let name = file_name_from_title(&page.title(), "webarchive");
         let panel = objc2_app_kit::NSSavePanel::savePanel(self.mtm);
         panel.setNameFieldStringValue(&NSString::from_str(&name));
@@ -4821,6 +4842,10 @@ impl BrowserWindow {
             return;
         };
         let url = page.url().unwrap_or_default();
+        // The browser's own pages have no source to show and nothing to inspect (what they show is the user's).
+        if crate::internal_pages::is_internal(&url) {
+            return;
+        }
         let me = self.me.clone();
         // An agent's page runs nothing for the user: its live document, from WebKit's web archive.
         if self.model.active().is_some_and(|t| self.is_agent_tab(t)) {
@@ -4862,12 +4887,31 @@ impl BrowserWindow {
                 .replace('"', "&quot;")
         };
         let title = pw_i18n::fill(pw_i18n::SOURCE_TITLE(), &[("url", url)]);
+        // Coloured as HTML (its styles and scripts as CSS and JavaScript), CSS or JavaScript; a very large source
+        // stays plain (thousands of pieces each its own element would make the tab slow to draw).
+        let mut body = String::with_capacity(source.len() + source.len() / 4);
+        if source.len() <= SOURCE_COLOR_LIMIT {
+            let lang = pw_core::highlight::Lang::guess(url, source);
+            for (kind, piece) in pw_core::highlight::highlight(source, lang) {
+                match kind.class() {
+                    Some(class) => {
+                        body.push_str("<span class=");
+                        body.push_str(class);
+                        body.push('>');
+                        body.push_str(&escape(piece));
+                        body.push_str("</span>");
+                    }
+                    None => body.push_str(&escape(piece)),
+                }
+            }
+        } else {
+            body = escape(source);
+        }
         let html = format!(
             "<!doctype html><meta charset=utf-8><meta name=color-scheme content='light dark'><title>{}</title>\
-             <style>body{{margin:0}}pre{{margin:0;padding:12px 16px;font:12px/1.45 ui-monospace,Menlo,monospace;\
-             white-space:pre-wrap;word-break:break-all}}</style><pre>{}</pre>",
+             <style>{SOURCE_STYLE}</style><pre>{}</pre>",
             escape(&title),
-            escape(source)
+            body
         );
         let from = self.model.active();
         let id = self.model.open(Owner::Human, None, Placement::End, true);
@@ -4903,9 +4947,19 @@ impl BrowserWindow {
             if !self.is_agent_tab(*id)
                 && let Some(p) = &e.page
             {
-                p.set_inspectable(on || cfg!(debug_assertions));
+                p.set_inspectable(
+                    (on || cfg!(debug_assertions))
+                        && !p
+                            .url()
+                            .is_some_and(|u| crate::internal_pages::is_internal(&u)),
+                );
             }
         }
+    }
+
+    /// Whether `tab` shows one of the browser's own pages.
+    fn shows_own_page(&self, tab: TabId) -> bool {
+        crate::internal_pages::is_internal(&self.tab_url(tab))
     }
 
     /// ⌥⌘I: the Web Inspector for the shown page (turning inspection on first if needed). Not for an agent's tab.
@@ -4913,7 +4967,7 @@ impl BrowserWindow {
         let Some(tab) = self.model.active() else {
             return;
         };
-        if self.is_agent_tab(tab) {
+        if self.is_agent_tab(tab) || self.shows_own_page(tab) {
             return;
         }
         if !crate::app::web_inspector_allowed() {
@@ -4976,6 +5030,13 @@ impl BrowserWindow {
 
     /// ⌘P: the system's print panel for the shown page, as a sheet on the window.
     pub fn print_page(&self) {
+        if self
+            .active_page()
+            .and_then(|p| p.url())
+            .is_some_and(|u| crate::internal_pages::is_internal(&u))
+        {
+            return;
+        }
         if let Some(op) = self.print_operation(None) {
             unsafe {
                 op.runOperationModalForWindow_delegate_didRunSelector_contextInfo(
@@ -7904,6 +7965,18 @@ fn bar_icon(url: &str) -> Retained<objc2_app_kit::NSImage> {
     padded
 }
 
+/// View Source colours a source up to this size; a larger one shows plain.
+const SOURCE_COLOR_LIMIT: usize = 3 * 1024 * 1024;
+
+/// View Source's look: the source in the system's monospaced font, wrapped; tags, attributes, values, comments,
+/// keywords, strings, numbers, properties and selectors each in a colour of their own, in light and in dark.
+const SOURCE_STYLE: &str = "body{margin:0}pre{margin:0;padding:12px 16px;font:12px/1.5 ui-monospace,Menlo,monospace;\
+white-space:pre-wrap;word-break:break-all;tab-size:4}\
+.t{color:#a626a4}.a{color:#b76b01}.v{color:#2f57c4}.c{color:#6a737d;font-style:italic}.d{color:#8a8f98}\
+.e{color:#c2410c}.k{color:#a626a4}.s{color:#0f7b5f}.n{color:#b45309}.p{color:#2f57c4}.l{color:#a626a4}.r{color:#c2410c}\
+@media (prefers-color-scheme:dark){.t{color:#d58cf7}.a{color:#f0b46b}.v{color:#8cb4ff}.c{color:#8b949e}.d{color:#8b949e}\
+.e{color:#ff9e64}.k{color:#d58cf7}.s{color:#7ee0b8}.n{color:#f6c177}.p{color:#8cb4ff}.l{color:#d58cf7}.r{color:#ff9e64}}";
+
 /// The space between a bookmarks bar item's icon and its title (on top of the button's own ~3 pt).
 const BAR_ICON_GAP: f64 = 2.0;
 
@@ -8579,7 +8652,7 @@ fn show_fill_menu(me: &Weak<RefCell<BrowserWindow>>, tab: TabId, at: (f64, f64))
         mtm,
         pw_i18n::MENU_APP_PASSWORDS(),
         move || {
-            defer(move || crate::passwords_window::show(mtm));
+            defer(move || crate::app::show_internal_page(mtm, "purowser://passwords"));
         },
     ));
     let wv: &NSView = page.webview();

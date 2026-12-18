@@ -353,8 +353,8 @@ pub enum Command {
     /// / "later" (answer the offer), "fill:<username>" (choose it from the fill menu), "suggest" (its Use a Strong
     /// Password), "list" (what is saved: sites
     /// and usernames, never a password), "share:on|off" (Settings → Share saved passwords with agents), and the
-    /// passwords window: "window:open", "window:close", "window:state", "window:<action>"
-    /// (`passwords_window::hook_action`).
+    /// passwords page: "page:open", or "page:<action>" (`password_actions::hook`: how authentication answers, an
+    /// import without its panel, a delete as confirmed, "state").
     Passwords {
         action: String,
     },
