@@ -9715,16 +9715,30 @@ fn it322_view_source_and_web_inspector() {
         }
         std::thread::sleep(Duration::from_millis(100));
     }
-    let titles = titles.to_string();
-    assert!(titles.contains("Reload"), "the page's menu: {titles}");
-    for gone in [
-        "Inspect Element",
-        "View Page Source",
-        "Save Page As",
-        "Print",
-    ] {
-        assert!(!titles.contains(gone), "{gone} in {titles}");
-    }
+    assert!(
+        titles.is_null() || titles == serde_json::json!([]),
+        "no menu on the page: {titles}"
+    );
+    // In its search field: editing alone.
+    let at: Vec<f64> = serde_json::from_str(&app.eval(
+        "(() => { const r = document.getElementById('q').getBoundingClientRect(); return JSON.stringify([r.left + 20, r.top + r.height / 2]); })()",
+    ))
+    .unwrap();
+    app.call(Command::PageMenu {
+        x: at[0],
+        y: at[1],
+        title: "(none)".into(),
+    });
+    std::thread::sleep(Duration::from_millis(400));
+    let titles: Vec<String> =
+        serde_json::from_value(app.call(Command::PageMenuTitles)).unwrap_or_default();
+    assert!(
+        !titles.is_empty()
+            && titles
+                .iter()
+                .all(|t| ["Cut", "Copy", "Paste"].contains(&t.as_str())),
+        "the field's menu: {titles:?}"
+    );
     let profile = app.quit_keep_profile();
     let settings = std::fs::read_to_string(profile.path().join("settings.json")).unwrap();
     assert!(settings.contains("\"web_inspector\": true"), "{settings}");
@@ -22723,7 +22737,7 @@ fn it376_runaway_stopped_early() {
     app.quit();
 }
 
-/// IT-377: the workflows page, `purowser://workflows` (Window → Workflows). Every agent's saved workflows are listed;
+/// IT-377: the workflows page, `purowser://workflows` (Purowser → Workflows…). Every agent's saved workflows are listed;
 /// the user chooses one, fills its inputs and runs it: it runs as its agent, in that agent's tab, which is closed once
 /// the result shows. A run that asks is asked on the page, and goes on with the user's answer. A step that changes
 /// something outside the page goes on only after the browser's own confirmation; Cancel stops the run there.

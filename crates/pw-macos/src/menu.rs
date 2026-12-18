@@ -67,7 +67,7 @@ pub fn toolbar_menu(mtm: MainThreadMarker) -> Retained<NSMenu> {
             l::MENU_HISTORY_SHOW_ALL(),
             l::MENU_BOOKMARKS_EDIT_ALL(),
             l::MENU_APP_PASSWORDS(),
-            l::MENU_WINDOW_WORKFLOWS(),
+            l::MENU_APP_WORKFLOWS(),
         ],
         &[
             l::MENU_VIEW_ZOOM_IN(),
@@ -140,6 +140,7 @@ pub fn install(mtm: MainThreadMarker, app: &NSApplication) {
         None,
         Some((l::MENU_APP_SETTINGS(), sel!(showSettings:), ",", CMD)),
         Some((l::MENU_APP_PASSWORDS(), sel!(showPasswords:), "", CMD)),
+        Some((l::MENU_APP_WORKFLOWS(), sel!(showWorkflows:), "", CMD)),
         None,
         Some((l::MENU_APP_AGENT_CONTROL(), sel!(toggleAgentControl:), "", CMD)),
         Some((l::MENU_APP_AGENT_CLIPBOARD(), sel!(toggleAgentClipboard:), "", CMD)),
@@ -230,8 +231,6 @@ pub fn install(mtm: MainThreadMarker, app: &NSApplication) {
                 CMD,
             )),
             Some((l::MENU_WINDOW_ZOOM(), sel!(performZoom:), "", CMD)),
-            None,
-            Some((l::MENU_WINDOW_WORKFLOWS(), sel!(showWorkflows:), "", CMD)),
             None,
             Some((l::MENU_WINDOW_NEXT_TAB(), sel!(selectNextTab:), "}", CMD)),
             Some((

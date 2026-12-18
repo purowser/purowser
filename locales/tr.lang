@@ -7,6 +7,7 @@ menu.app.about = Purowser Hakkında
 menu.app.check_updates = Güncellemeleri Denetle…
 menu.app.settings = Ayarlar…
 menu.app.passwords = Parolalar…
+menu.app.workflows = İş Akışları…
 settings.title = Ayarlar
 settings.appearance = Görünüm
 settings.appearance.system = Sistem
@@ -128,7 +129,6 @@ about.report = Sorun Bildir
 menu.window = Pencere
 menu.window.minimize = Simge Durumuna Küçült
 menu.window.zoom = Büyüt/Küçült
-menu.window.workflows = İş Akışları
 menu.window.bring_all_to_front = Tümünü Öne Getir
 
 menu.help = Yardım

@@ -70,6 +70,8 @@ const OPEN_LINK_NEW_WINDOW: &str = "WKMenuItemIdentifierOpenLinkInNewWindow";
 const SEARCH_WEB: &str = "WKMenuItemIdentifierSearchWeb";
 const RELOAD: &str = "WKMenuItemIdentifierReload";
 const INSPECT: &str = "WKMenuItemIdentifierInspectElement";
+/// What marks the editing group a right click on one of the browser's own pages keeps (in a field being typed in).
+const OWN_PAGE_KEEPS: &[&str] = &["WKMenuItemIdentifierCopy", "WKMenuItemIdentifierPaste"];
 /// Items WebKit adds when the context menu is about text (a selection or an editable field).
 const TEXT_CONTEXT: &[&str] = &[
     "WKMenuItemIdentifierLookUp",
@@ -242,38 +244,38 @@ fn page_items(webview: &PwWebView, menu: &NSMenu) {
     }
 }
 
-/// On one of the browser's own pages, the menu has nothing that would show, save or inspect what the page holds
-/// (the user's history, passwords): no Inspect Element, View Source, Save Page As… or Print….
+/// On one of the browser's own pages a right click opens no menu, except in a field being typed in: there, Cut, Copy
+/// and Paste alone. Nothing that would show, save, search or inspect what the page holds (the user's history,
+/// passwords).
 fn own_page_items(webview: &PwWebView, menu: &NSMenu) {
     if !crate::internal_pages::shows_own(webview) {
         return;
     }
-    let gone = [
-        pw_i18n::PAGE_MENU_VIEW_SOURCE(),
-        pw_i18n::MENU_FILE_SAVE_PAGE(),
-        pw_i18n::MENU_FILE_PRINT(),
-    ];
-    for item in menu.itemArray().iter() {
-        if identifier(&item) == INSPECT || gone.contains(&item.title().to_string().as_str()) {
-            menu.removeItem(&item);
-        }
-    }
-    // No separator left at an end or next to another.
-    let mut last_was_separator = true;
-    for item in menu.itemArray().iter() {
-        if item.isSeparatorItem() {
-            if last_was_separator {
-                menu.removeItem(&item);
+    // The editing group (Cut, Copy, Paste: WebKit names Copy and Paste, not Cut) stays; the rest goes.
+    let items: Vec<Retained<NSMenuItem>> = menu.itemArray().iter().collect();
+    let editing = |item: &NSMenuItem| {
+        let id = identifier(item);
+        let action = item
+            .action()
+            .map(|a| a.name().to_string_lossy().into_owned())
+            .unwrap_or_default();
+        OWN_PAGE_KEEPS.contains(&id.as_str())
+            || ["cut:", "copy:", "paste:"].contains(&action.as_str())
+    };
+    let mut keep = vec![false; items.len()];
+    let mut start = 0;
+    for end in 0..=items.len() {
+        if end == items.len() || items[end].isSeparatorItem() {
+            if items[start..end].iter().any(|i| editing(i)) {
+                keep[start..end].fill(true);
             }
-            last_was_separator = true;
-        } else {
-            last_was_separator = false;
+            start = end + 1;
         }
     }
-    if let Some(last) = menu.itemArray().iter().last()
-        && last.isSeparatorItem()
-    {
-        menu.removeItem(&last);
+    for (item, keep) in items.iter().zip(keep) {
+        if !keep {
+            menu.removeItem(item);
+        }
     }
 }
 

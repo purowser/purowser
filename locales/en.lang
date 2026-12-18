@@ -11,6 +11,7 @@ menu.app.about = About Purowser
 menu.app.check_updates = Check for Updates…
 menu.app.settings = Settings…
 menu.app.passwords = Passwords…
+menu.app.workflows = Workflows…
 settings.title = Settings
 settings.appearance = Appearance
 settings.appearance.system = System
@@ -132,7 +133,6 @@ about.report = Report a Problem
 menu.window = Window
 menu.window.minimize = Minimize
 menu.window.zoom = Zoom
-menu.window.workflows = Workflows
 menu.window.bring_all_to_front = Bring All to Front
 
 menu.help = Help

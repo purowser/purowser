@@ -197,12 +197,13 @@ pub fn shows_own(webview: &WKWebView) -> bool {
         || is_internal(&webview_url(webview))
 }
 
-/// A web view closed: what was kept for it goes.
+/// A web view closed: what was kept for it goes. A page dropped as the process ends finds this thread's storage gone
+/// already (`try_with`: no panic in a destructor, which would abort the quit).
 pub fn forget(webview: &WKWebView) {
     let at = webview as *const WKWebView as usize;
-    SHOWN.with(|s| s.borrow_mut().remove(&at));
-    KEYS.with(|k| k.borrow_mut().remove(&at));
-    ALLOWED.with(|a| a.borrow_mut().remove(&at));
+    let _ = SHOWN.try_with(|s| s.borrow_mut().remove(&at));
+    let _ = KEYS.try_with(|k| k.borrow_mut().remove(&at));
+    let _ = ALLOWED.try_with(|a| a.borrow_mut().remove(&at));
 }
 
 fn new_key() -> String {

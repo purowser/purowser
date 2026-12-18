@@ -14,6 +14,11 @@ window.addEventListener('pageshow', (e) => {
   if (e.persisted) location.reload();
 });
 
+// No context menu on the page (the browser keeps only Cut, Copy and Paste for a field being typed in).
+document.addEventListener('contextmenu', (e) => {
+  if (!(e.target instanceof Element && e.target.closest('input, textarea, [contenteditable]'))) e.preventDefault();
+});
+
 async function api(path, body) {
   const r = await fetch(path, body === undefined ? {} : {
     method: 'POST',
