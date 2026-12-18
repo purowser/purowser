@@ -1559,7 +1559,15 @@ impl BrowserWindow {
                     with(&weak, move |w| w.navigate(&url))
                 });
                 // No bezel: a pill comes up behind the button under the pointer; the content keeps clear of its ends.
-                let button = ui::inset_button(self.mtm, &b.title, BAR_BUTTON_PAD);
+                // The cell keeps ~3 pt after a title of its own: the room after it is that much less.
+                let button = ui::inset_button(
+                    self.mtm,
+                    &b.title,
+                    BAR_BUTTON_PAD,
+                    BAR_BUTTON_PAD - BAR_TITLE_MARGIN,
+                );
+                // The title in the label colour, as the page's text (a borderless button's own is greyed).
+                button.setContentTintColor(Some(&NSColor::labelColor()));
                 unsafe {
                     button.setTarget(Some(&target));
                     button.setAction(Some(Target::selector()));
@@ -7896,12 +7904,14 @@ fn bar_icon(url: &str) -> Retained<objc2_app_kit::NSImage> {
     padded
 }
 
-/// The space between a bookmarks bar item's icon and its title (on top of the button's own ~2 pt).
-const BAR_ICON_GAP: f64 = 4.0;
+/// The space between a bookmarks bar item's icon and its title (on top of the button's own ~3 pt).
+const BAR_ICON_GAP: f64 = 2.0;
 
 /// A bookmarks bar button's height (its pill's ends are half of it) and the room it leaves at each end.
 const BAR_BUTTON_HEIGHT: f64 = 24.0;
-const BAR_BUTTON_PAD: f64 = 6.0;
+const BAR_BUTTON_PAD: f64 = 7.0;
+/// What a button cell keeps after its title of its own (measured in the bar's pictures).
+const BAR_TITLE_MARGIN: f64 = 3.0;
 
 /// A button on the bookmarks bar: its action, and the pill that shows behind it under the pointer.
 struct BarButton {

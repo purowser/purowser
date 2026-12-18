@@ -107,8 +107,9 @@ hover; a title too long ends in "…".
   turned by Core Animation (0.9 s a turn) and removed when the load ends. It stays still with Reduce Motion. Agent tabs
   never show it (they keep `cpu`), and neither do windows in background mode.
 - Bookmarks bar items show the site's icon at 16 pt before the title (`globe` until it is known), with no bezel:
-  each is as wide as its icon and title plus 6 pt at both ends (180 pt at most, the title cut inside that room),
-  24 pt high, 2 pt apart. Under the pointer a pill (`fill_active`, round ends) fades in behind it. An empty bar
+  each is as wide as its icon and title plus 7 pt at both ends, measured to the ink (180 pt at most, the title cut
+  inside that room), 24 pt high, 2 pt apart; the title in `labelColor`, 5 pt after the icon. Under the pointer a pill
+  (`fill_active`, round ends) fades in behind it. An empty bar
   takes no room: it shows (when turned on) once there is a bookmark.
 - Site icons are fetched for the user's tabs as soon as the page has a title, and saved in the profile
   (`favicons/<host>`), so the bar, the new tab page and restored tabs have them at once on the next launch. Agents'

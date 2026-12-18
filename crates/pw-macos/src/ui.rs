@@ -1399,14 +1399,17 @@ pub fn hover_plate(mtm: MainThreadMarker, button: &NSButton, round: bool) -> Ret
     plate
 }
 
+#[derive(Clone, Copy)]
 pub struct InsetCellIvars {
-    pad: f64,
+    /// Room before the content and after it, in points.
+    lead: f64,
+    trail: f64,
 }
 
 define_class!(
-    /// A button cell that draws its image and title `pad` in from both ends of its frame (and counts that room in
-    /// its size). A borderless button with a pill behind it keeps its content, a cut title's ellipsis too, clear of
-    /// the pill's round ends, while the whole frame still takes the click.
+    /// A button cell that draws its image and title `lead` in from its frame's start and `trail` from its end (and
+    /// counts that room in its size). A borderless button with a pill behind it keeps its content, a cut title's
+    /// ellipsis too, clear of the pill's round ends, while the whole frame still takes the click.
     #[unsafe(super(objc2_app_kit::NSButtonCell, objc2_app_kit::NSActionCell, objc2_app_kit::NSCell, NSObject))]
     #[thread_kind = MainThreadOnly]
     #[name = "PWInsetButtonCell"]
@@ -1416,10 +1419,10 @@ define_class!(
     impl InsetButtonCell {
         #[unsafe(method(drawWithFrame:inView:))]
         fn draw_with_frame(&self, frame: NSRect, view: &NSView) {
-            let pad = self.ivars().pad;
+            let InsetCellIvars { lead, trail } = *self.ivars();
             let inner = NSRect::new(
-                NSPoint::new(frame.origin.x + pad, frame.origin.y),
-                NSSize::new((frame.size.width - 2.0 * pad).max(0.0), frame.size.height),
+                NSPoint::new(frame.origin.x + lead, frame.origin.y),
+                NSSize::new((frame.size.width - lead - trail).max(0.0), frame.size.height),
             );
             unsafe { msg_send![super(self), drawWithFrame: inner, inView: view] }
         }
@@ -1427,14 +1430,20 @@ define_class!(
         #[unsafe(method(cellSize))]
         fn cell_size(&self) -> NSSize {
             let size: NSSize = unsafe { msg_send![super(self), cellSize] };
-            NSSize::new(size.width + 2.0 * self.ivars().pad, size.height)
+            NSSize::new(size.width + self.ivars().lead + self.ivars().trail, size.height)
         }
     }
 );
 
-/// A borderless button titled `title` whose content sits `pad` in from its ends (see `InsetButtonCell`).
-pub fn inset_button(mtm: MainThreadMarker, title: &str, pad: f64) -> Retained<NSButton> {
-    let cell = InsetButtonCell::alloc(mtm).set_ivars(InsetCellIvars { pad });
+/// A borderless button titled `title` whose content sits `lead` in from its start and `trail` from its end (see
+/// `InsetButtonCell`).
+pub fn inset_button(
+    mtm: MainThreadMarker,
+    title: &str,
+    lead: f64,
+    trail: f64,
+) -> Retained<NSButton> {
+    let cell = InsetButtonCell::alloc(mtm).set_ivars(InsetCellIvars { lead, trail });
     let cell: Retained<InsetButtonCell> =
         unsafe { msg_send![super(cell), initTextCell: &*NSString::from_str(title)] };
     let button = NSButton::new(mtm);
