@@ -1062,6 +1062,12 @@ impl PwView {
         let hit: Option<Retained<NSView>> = unsafe { msg_send![&*content, hitTest: local] };
         let mut view = hit;
         while let Some(v) = view {
+            if let Some(button) = v.downcast_ref::<HoldButton>() {
+                if button.isEnabled() {
+                    button.show_menu();
+                }
+                return true;
+            }
             if let Some(pw) = v.downcast_ref::<PwView>() {
                 // An empty menu: nothing here for this spot (e.g. between bookmarks); ask the view under it.
                 let menu = pw.ivars().context_menu.borrow().as_ref().map(|f| f());
@@ -1210,6 +1216,122 @@ impl Target {
     pub fn selector() -> Sel {
         sel!(fire:)
     }
+}
+
+pub struct HoldButtonIvars {
+    menu: Box<dyn Fn() -> Option<Retained<objc2_app_kit::NSMenu>>>,
+}
+
+define_class!(
+    /// A toolbar button with a menu behind it, as back and forward have: a click does the button's action; held a
+    /// moment, dragged down off it, or right-clicked, it opens its menu (made when it opens) under it instead.
+    #[unsafe(super(NSButton, objc2_app_kit::NSControl, NSView, objc2_app_kit::NSResponder, NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "PWHoldButton"]
+    #[ivars = HoldButtonIvars]
+    pub struct HoldButton;
+
+    impl HoldButton {
+        #[unsafe(method(mouseDown:))]
+        fn mouse_down(&self, _event: &NSEvent) {
+            if !self.isEnabled() {
+                return;
+            }
+            let app = objc2_app_kit::NSApplication::sharedApplication(self.mtm());
+            let deadline = objc2_foundation::NSDate::dateWithTimeIntervalSinceNow(HOLD_FOR_MENU);
+            self.highlight(true);
+            loop {
+                let next = unsafe {
+                    app.nextEventMatchingMask_untilDate_inMode_dequeue(
+                        objc2_app_kit::NSEventMask::LeftMouseUp | objc2_app_kit::NSEventMask::LeftMouseDragged,
+                        Some(&deadline),
+                        objc2_app_kit::NSEventTrackingRunLoopMode,
+                        true,
+                    )
+                };
+                let Some(event) = next else {
+                    // Held: the menu.
+                    self.highlight(false);
+                    self.show_menu();
+                    return;
+                };
+                let at = self.convertPoint_fromView(event.locationInWindow(), None);
+                let inside = self.mouse_inRect(at, self.bounds());
+                if event.r#type() == objc2_app_kit::NSEventType::LeftMouseUp {
+                    self.highlight(false);
+                    if inside {
+                        unsafe { self.sendAction_to(self.action(), self.target().as_deref()) };
+                    }
+                    return;
+                }
+                // Dragged off it: down opens the menu at once; elsewhere the button lets go (no click on release).
+                let bounds = self.bounds();
+                let below = if self.isFlipped() { at.y > bounds.size.height } else { at.y < 0.0 };
+                if !inside && below {
+                    self.highlight(false);
+                    self.show_menu();
+                    return;
+                }
+                self.highlight(inside);
+            }
+        }
+
+        #[unsafe(method(rightMouseDown:))]
+        fn right_mouse_down(&self, _event: &NSEvent) {
+            if self.isEnabled() {
+                self.show_menu();
+            }
+        }
+    }
+);
+
+/// How long a toolbar button is held before its menu opens (as other browsers do).
+const HOLD_FOR_MENU: f64 = 0.45;
+
+impl HoldButton {
+    /// Opens the button's menu under it; nothing when there's nothing to list.
+    pub fn show_menu(&self) {
+        let Some(menu) = (self.ivars().menu)() else {
+            return;
+        };
+        if menu.numberOfItems() == 0 {
+            return;
+        }
+        let b = self.bounds();
+        let y = if self.isFlipped() {
+            b.size.height + 4.0
+        } else {
+            -4.0
+        };
+        menu.popUpMenuPositioningItem_atLocation_inView(None, NSPoint::new(0.0, y), Some(self));
+    }
+}
+
+/// An icon button (as `icon_button`) with a menu behind it (`HoldButton`): `menu` makes it each time it opens.
+pub fn hold_icon_button(
+    mtm: MainThreadMarker,
+    symbol_name: &str,
+    label: &str,
+    action: impl Fn() + 'static,
+    menu: impl Fn() -> Option<Retained<objc2_app_kit::NSMenu>> + 'static,
+) -> (Retained<NSButton>, Retained<Target>) {
+    let target = Target::new(mtm, action);
+    let this = HoldButton::alloc(mtm).set_ivars(HoldButtonIvars {
+        menu: Box::new(menu),
+    });
+    let button: Retained<HoldButton> = unsafe { msg_send![super(this), init] };
+    let image = symbol(symbol_name, label).unwrap_or_default();
+    button.setImage(Some(&image));
+    button.setImagePosition(objc2_app_kit::NSCellImagePosition::ImageOnly);
+    unsafe {
+        button.setTarget(Some(&target));
+        button.setAction(Some(Target::selector()));
+    }
+    button.setBezelStyle(NSBezelStyle::AccessoryBarAction);
+    button.setShowsBorderOnlyWhileMouseInside(true);
+    button.setToolTip(Some(&NSString::from_str(label)));
+    button.setAccessibilityLabel(Some(&NSString::from_str(label)));
+    (Retained::into_super(button), target)
 }
 
 /// Icon button with an SF Symbol. Returns the target too; the caller must keep it (NSButton holds it weakly).

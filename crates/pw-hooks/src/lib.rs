@@ -189,6 +189,12 @@ pub enum Command {
     },
     /// The titles of the last menu `PageMenu` chose from (`null` until it opened).
     PageMenuTitles,
+    /// The menu behind the toolbar's back (`back`) or forward button, as held or right-clicked: its titles (`null`
+    /// when it has none to show); with `pick`, that item is chosen.
+    HistoryMenu {
+        back: bool,
+        pick: Option<usize>,
+    },
     /// Opens the active page's site panel (as a click on the security icon) and returns its texts; with `press`,
     /// presses that button in it afterwards.
     SitePanel {

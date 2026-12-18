@@ -675,6 +675,24 @@ fn handle(command: Command) -> Reply {
             Ok(json!(w.has_sheet()))
         }),
         Command::VisibleWindows => on_main(move |_| Ok(json!(visible_windows()))),
+        Command::HistoryMenu { back, pick } => on_main(move |mtm| {
+            let w = target_window(mtm)?;
+            let menu = w
+                .try_borrow()
+                .map_err(|_| "window busy".to_string())?
+                .history_menu(back);
+            let Some(menu) = menu else {
+                return Ok(Value::Null);
+            };
+            let titles: Vec<String> = (0..menu.numberOfItems())
+                .filter_map(|i| menu.itemAtIndex(i))
+                .map(|i| i.title().to_string())
+                .collect();
+            if let Some(i) = pick {
+                menu.performActionForItemAtIndex(i as isize);
+            }
+            Ok(json!(titles))
+        }),
         Command::PageMenuTitles => {
             on_main(move |_| Ok(json!(crate::webview::picked_menu_titles())))
         }

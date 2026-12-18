@@ -1669,6 +1669,34 @@ impl Page {
         unsafe { self.webview.goForward() };
     }
 
+    /// The pages before this one (`back`, nearest first) or after it, at most `max`.
+    pub fn history(
+        &self,
+        back: bool,
+        max: usize,
+    ) -> Vec<Retained<objc2_web_kit::WKBackForwardListItem>> {
+        let list = unsafe { self.webview.backForwardList() };
+        let items = unsafe {
+            if back {
+                list.backList()
+            } else {
+                list.forwardList()
+            }
+        };
+        let items: Vec<_> = items.iter().collect();
+        // WebKit lists both oldest first: back is read from its end.
+        if back {
+            items.into_iter().rev().take(max).collect()
+        } else {
+            items.into_iter().take(max).collect()
+        }
+    }
+
+    /// Goes to a page of this tab's history.
+    pub fn go_to(&self, item: &objc2_web_kit::WKBackForwardListItem) {
+        unsafe { self.webview.goToBackForwardListItem(item) };
+    }
+
     pub fn zoom_by(&self, factor: f64) {
         unsafe {
             let z = (self.webview.pageZoom() * factor).clamp(0.3, 3.0);

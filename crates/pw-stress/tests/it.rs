@@ -12509,6 +12509,77 @@ fn it285_refs_from_an_earlier_page_are_refused() {
     app.quit();
 }
 
+/// IT-468: the back button held (or right-clicked) lists the tab's earlier pages, nearest first; picking one goes
+/// there, and the forward menu then lists the pages after it. Nothing to list: no menu.
+#[test]
+#[ignore]
+fn it468_back_and_forward_menus_list_the_tabs_pages() {
+    let fx = Fixtures::start();
+    let mut app = launch_with_page(&fx, "One");
+    for title in ["Two", "Three", "Four"] {
+        let s = app.seq();
+        app.call(Command::Navigate {
+            text: fx.url(&format!("/page?title={title}")),
+        });
+        app.wait(None, "finished", s);
+        app.until(title, |s| s["windows"][0]["tabs"][0]["title"] == title);
+    }
+    let back = app.call(Command::HistoryMenu {
+        back: true,
+        pick: None,
+    });
+    assert_eq!(
+        back,
+        serde_json::json!(["Three", "Two", "One"]),
+        "back, nearest first"
+    );
+    assert_eq!(
+        app.call(Command::HistoryMenu {
+            back: false,
+            pick: None,
+        }),
+        Value::Null,
+        "nothing forward yet"
+    );
+
+    let s = app.seq();
+    app.call(Command::HistoryMenu {
+        back: true,
+        pick: Some(2),
+    });
+    app.wait(None, "finished", s);
+    app.until("back to One", |s| {
+        s["windows"][0]["tabs"][0]["title"] == "One"
+    });
+    assert_eq!(
+        app.call(Command::HistoryMenu {
+            back: false,
+            pick: None,
+        }),
+        serde_json::json!(["Two", "Three", "Four"]),
+        "forward, nearest first"
+    );
+    assert_eq!(
+        app.call(Command::HistoryMenu {
+            back: true,
+            pick: None,
+        }),
+        Value::Null,
+        "nothing before the first page"
+    );
+
+    let s = app.seq();
+    app.call(Command::HistoryMenu {
+        back: false,
+        pick: Some(1),
+    });
+    app.wait(None, "finished", s);
+    app.until("forward to Three", |s| {
+        s["windows"][0]["tabs"][0]["title"] == "Three"
+    });
+    app.quit();
+}
+
 /// IT-467: a link opened in a background tab from the page's menu (as a video's link is opened behind): the tab
 /// loads, but its player waits until the user goes to it, then plays. Silent media, unseen window (`PUROWSER_TEST_HOLD_MEDIA`); with
 /// `IT467_BASELINE=1`, without the hold, it prints what the page does then.

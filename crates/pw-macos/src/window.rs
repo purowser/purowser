@@ -444,6 +444,9 @@ pub struct BrowserWindow {
 }
 
 /// Borrows the window if it still exists and isn't already borrowed; otherwise retries on the next turn.
+/// How many pages the back and forward menus list.
+const HISTORY_MENU_ITEMS: usize = 15;
+
 fn with(weak: &Weak<RefCell<BrowserWindow>>, f: impl FnOnce(&mut BrowserWindow) + 'static) {
     let Some(rc) = weak.upgrade() else { return };
     match rc.try_borrow_mut() {
@@ -497,6 +500,35 @@ impl BrowserWindow {
             let mut targets = Vec::new();
             // Each toolbar button has no bezel of its own: a plate behind it comes up under the pointer.
             let mut plates: Vec<(Retained<NSButton>, Retained<PwView>)> = Vec::new();
+            // Back and forward: held, dragged down or right-clicked, a menu of the tab's pages that way.
+            let mut history_button = |symbol: &str, label: &str, back: bool| {
+                let weak = me.clone();
+                let menu_weak = me.clone();
+                let (button, target) = ui::hold_icon_button(
+                    mtm,
+                    symbol,
+                    label,
+                    move || {
+                        with(
+                            &weak,
+                            move |w| {
+                                if back { w.go_back() } else { w.go_forward() }
+                            },
+                        )
+                    },
+                    move || {
+                        let rc = menu_weak.upgrade()?;
+                        let w = rc.try_borrow().ok()?;
+                        w.history_menu(back)
+                    },
+                );
+                targets.push(target);
+                button.setBordered(false);
+                plates.push((button.clone(), ui::hover_plate(mtm, &button, false)));
+                button
+            };
+            let back = history_button("chevron.left", pw_i18n::TOOLBAR_BACK(), true);
+            let forward = history_button("chevron.right", pw_i18n::TOOLBAR_FORWARD(), false);
             let mut nav_button = |symbol: &str, label: &str, f: fn(&mut BrowserWindow)| {
                 let weak = me.clone();
                 let (button, target) = ui::icon_button(mtm, symbol, label, move || with(&weak, f));
@@ -505,10 +537,6 @@ impl BrowserWindow {
                 plates.push((button.clone(), ui::hover_plate(mtm, &button, false)));
                 button
             };
-            let back = nav_button("chevron.left", pw_i18n::TOOLBAR_BACK(), |w| w.go_back());
-            let forward = nav_button("chevron.right", pw_i18n::TOOLBAR_FORWARD(), |w| {
-                w.go_forward()
-            });
             let reload = nav_button("arrow.clockwise", pw_i18n::TOOLBAR_RELOAD(), |w| {
                 w.reload_or_stop()
             });
@@ -2083,6 +2111,54 @@ impl BrowserWindow {
         self.leave_address();
         if let Some(p) = self.active_page() {
             p.go_forward();
+        }
+    }
+
+    /// The menu behind the back (or forward) button: the active tab's pages that way, nearest first, each by its
+    /// title (its address when it has none); picking one goes there. None on an agent's page the user hasn't taken.
+    pub fn history_menu(&self, back: bool) -> Option<Retained<objc2_app_kit::NSMenu>> {
+        if self.active_locked() {
+            return None;
+        }
+        let page = self.active_page()?;
+        let items = page.history(back, HISTORY_MENU_ITEMS);
+        if items.is_empty() {
+            return None;
+        }
+        let menu = objc2_app_kit::NSMenu::new(self.mtm);
+        for item in items {
+            let title = unsafe { item.title() }
+                .map(|t| t.to_string())
+                .filter(|t| !t.trim().is_empty())
+                .unwrap_or_else(|| {
+                    unsafe { item.URL() }
+                        .absoluteString()
+                        .map_or_else(String::new, |u| u.to_string())
+                });
+            let title = ui::one_line(&title);
+            let title = if title.chars().count() > 72 {
+                title.chars().take(71).collect::<String>() + "…"
+            } else {
+                title
+            };
+            let weak = self.me.clone();
+            let entry = ui::menu_item(self.mtm, &title, move || {
+                let item = item.clone();
+                with(&weak, move |w| w.go_to_history(&item));
+            });
+            menu.addItem(&entry);
+        }
+        Some(menu)
+    }
+
+    /// A page picked from the back or forward menu.
+    fn go_to_history(&mut self, item: &objc2_web_kit::WKBackForwardListItem) {
+        if self.refuse_if_locked() {
+            return;
+        }
+        self.leave_address();
+        if let Some(p) = self.active_page() {
+            p.go_to(item);
         }
     }
 
