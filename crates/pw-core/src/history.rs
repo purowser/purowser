@@ -154,6 +154,12 @@ impl History {
         self.entries.clear();
     }
 
+    /// Forgets one page (its address as recorded): it no longer comes up in suggestions or top sites. Whether it was
+    /// there.
+    pub fn remove(&mut self, url: &str) -> bool {
+        self.entries.remove(url).is_some()
+    }
+
     /// Forgets the pages last visited at or after `since` (seconds since the Unix epoch): Clear Browsing Data for the
     /// last hour or today.
     pub fn remove_since(&mut self, since: u64) {
@@ -264,6 +270,31 @@ mod tests {
         assert_eq!(left, ["Apple pie"], "visited before 200 stays");
         h.clear();
         assert!(h.is_empty());
+    }
+    #[test]
+    fn one_page_is_forgotten_everywhere() {
+        let mut h = History::default();
+        for _ in 0..3 {
+            h.record("https://news.example/story", "Story", 1_000);
+        }
+        h.record("https://news.example/other", "Other", 1_000);
+        h.record("https://news.example/other", "Other", 1_000);
+        assert!(h.remove("https://news.example/story"));
+        assert!(!h.remove("https://news.example/story"), "only once");
+        assert!(h.recent("story", 10).is_empty());
+        assert!(
+            h.suggest("news.example/st", 10, 1_000).is_empty(),
+            "not suggested"
+        );
+        assert!(
+            h.top_sites(10, 1_000)
+                .iter()
+                .all(|e| e.url != "https://news.example/story"),
+            "not a top site"
+        );
+        let back = History::from_json(&h.to_json()).unwrap();
+        assert_eq!(back.len(), 1, "saved without it");
+        assert!(back.title_of("https://news.example/story").is_none());
     }
     #[test]
     fn top_sites_rank_hosts() {
