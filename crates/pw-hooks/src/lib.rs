@@ -335,6 +335,12 @@ pub enum Command {
     },
     /// History → Show All History: `purowser://history` in a tab.
     ShowHistory,
+    /// One of the browser's own pages (`about`, …) in a tab, as its menu item opens it.
+    ShowPage {
+        page: String,
+    },
+    /// The names of the browser's own pages.
+    InternalPages,
     /// The workflows window: "open", "close", "state", "search:<text>", "choose:<n>", "set:<param>=<value>", "run",
     /// "answer:<text or n>", "allow", "cancel".
     WorkflowsWindow {

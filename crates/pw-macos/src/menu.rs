@@ -136,7 +136,7 @@ pub fn install(mtm: MainThreadMarker, app: &NSApplication) {
 
     #[rustfmt::skip]
     let app_menu = submenu(mtm, l::APP_NAME(), &[
-        Some((l::MENU_APP_ABOUT(), sel!(orderFrontStandardAboutPanel:), "", CMD)),
+        Some((l::MENU_APP_ABOUT(), sel!(showAbout:), "", CMD)),
         None,
         Some((l::MENU_APP_SETTINGS(), sel!(showSettings:), ",", CMD)),
         Some((l::MENU_APP_PASSWORDS(), sel!(showPasswords:), "", CMD)),

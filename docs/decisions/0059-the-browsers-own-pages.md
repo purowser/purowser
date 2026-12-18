@@ -1,6 +1,6 @@
 # D-59: The browser's own pages
 
-- Status: Decided (built: `purowser://history`)
+- Status: Decided (built: `purowser://history`, `purowser://about`)
 
 ## Context
 History lived in a window of its own: it had no way to remove one page or a span of time, and it stayed on the
@@ -36,4 +36,7 @@ never from what a page says.**
   last 24 hours, the last 7 days or everything cleared. A range removes the pages last visited in it, older visits of those pages
   included (history keeps one entry per address).
 - A web page's link to `purowser://history` does nothing; typing it in the address field opens it.
-- Each new page of the browser's own adds its routes here, behind the same two guards.
+- The pages are one table (name, files, strings, what its document may ask): the handler and the guards read it, a
+  page's document can't ask another page's routes, and each new page comes behind the same guards. They share one
+  shell (style and helpers), so they look and behave as one thing.
+- About Purowser is a page too (the version, the engine, the system, the licences).

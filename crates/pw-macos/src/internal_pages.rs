@@ -11,7 +11,6 @@
 //!   is set as text, under a content policy that lets nothing in but the page's own files.
 
 use std::cell::RefCell;
-use std::collections::HashSet;
 
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject};
@@ -38,8 +37,45 @@ pub fn is_internal(url: &str) -> bool {
         .is_some_and(|s| s.eq_ignore_ascii_case("purowser:"))
 }
 
-/// The page `url` names, if the browser has it.
-fn page_of(url: &str) -> Option<&'static str> {
+/// One of the browser's pages: its files, its strings, and what its document may ask (POSTs, with its key).
+struct PageDef {
+    name: &'static str,
+    html: &'static str,
+    /// The page's own style and script, after the shell's (`/shell.css`, `/shell.js`).
+    css: &'static str,
+    js: &'static str,
+    strings: fn() -> serde_json::Value,
+    /// `path` under `/api/`, the request's body → the answer; `None`: no such route.
+    post: fn(&str, &serde_json::Value) -> Option<serde_json::Value>,
+}
+
+/// Every page the browser has. The handler, the navigation guard and the tests read this one table.
+static PAGES: &[PageDef] = &[
+    PageDef {
+        name: "history",
+        html: include_str!("internal/history.html"),
+        css: include_str!("internal/history.css"),
+        js: include_str!("internal/history.js"),
+        strings: history_strings,
+        post: history_post,
+    },
+    PageDef {
+        name: "about",
+        html: include_str!("internal/about.html"),
+        css: "",
+        js: include_str!("internal/about.js"),
+        strings: about_strings,
+        post: about_post,
+    },
+];
+
+/// The pages' names (test hooks: the guard test tries each).
+#[cfg_attr(not(feature = "test-hooks"), allow(dead_code))]
+pub fn names() -> Vec<&'static str> {
+    PAGES.iter().map(|p| p.name).collect()
+}
+
+fn def_of(url: &str) -> Option<&'static PageDef> {
     if !is_internal(url) {
         return None;
     }
@@ -50,10 +86,12 @@ fn page_of(url: &str) -> Option<&'static str> {
         .next()
         .unwrap_or_default()
         .to_ascii_lowercase();
-    match host.as_str() {
-        "history" => Some("history"),
-        _ => None,
-    }
+    PAGES.iter().find(|p| p.name == host)
+}
+
+/// The page `url` names, if the browser has it.
+fn page_of(url: &str) -> Option<&'static str> {
+    def_of(url).map(|p| p.name)
 }
 
 /// Which of the browser's pages `url` is (`history`), if any.
@@ -69,7 +107,8 @@ pub fn known(url: &str) -> bool {
 thread_local! {
     static HANDLER: RefCell<Option<Retained<Handler>>> = const { RefCell::new(None) };
     /// Web views the browser itself is sending to one of its pages, until that navigation is decided.
-    static ALLOWED: RefCell<HashSet<usize>> = RefCell::new(HashSet::new());
+    static ALLOWED: RefCell<std::collections::HashMap<usize, &'static str>> =
+        RefCell::new(std::collections::HashMap::new());
     /// The key each web view's page was last served with (`__PW_KEY__`): a request that reads or changes the history
     /// must carry it. A web page can't read the browser's page, so it can't know it.
     static KEYS: RefCell<std::collections::HashMap<usize, String>> = RefCell::new(std::collections::HashMap::new());
@@ -90,18 +129,38 @@ fn key_matches(webview: &WKWebView, body: &serde_json::Value) -> bool {
     })
 }
 
-/// The browser sends `webview` to one of its pages: its next main-frame navigation is let through there
-/// (`take_allowance`, which every main-frame navigation spends).
-pub fn allow_next(webview: &WKWebView) {
-    ALLOWED.with(|a| a.borrow_mut().insert(webview as *const WKWebView as usize));
+/// The browser sends `webview` to its page at `url`: the web view's next main-frame navigation is let through if it
+/// goes to that page (`take_allowance`, which every main-frame navigation spends). Nothing for an address that
+/// isn't one of the pages.
+pub fn allow_next(webview: &WKWebView, url: &str) {
+    if let Some(page) = page_of(url) {
+        ALLOWED.with(|a| {
+            a.borrow_mut()
+                .insert(webview as *const WKWebView as usize, page)
+        });
+    }
 }
 
-/// Whether the browser sent `webview` to its page (once).
-pub fn take_allowance(webview: &WKWebView) -> bool {
+/// The browser restores `webview` from saved state (a relaunch, a woken tab): wherever that state's page is, it was
+/// the browser's to show before.
+pub fn allow_restore(webview: &WKWebView) {
     ALLOWED.with(|a| {
         a.borrow_mut()
+            .insert(webview as *const WKWebView as usize, "*")
+    });
+}
+
+/// The page the browser sent `webview` to, if it did (once): `to` must be it.
+pub fn take_allowance(webview: &WKWebView, to: &str) -> bool {
+    let pass = ALLOWED.with(|a| {
+        a.borrow_mut()
             .remove(&(webview as *const WKWebView as usize))
-    })
+    });
+    match (pass, page_of(to)) {
+        (Some("*"), Some(_)) => true,
+        (Some(page), Some(to)) => page == to,
+        _ => false,
+    }
 }
 
 /// Puts the browser's pages on a tab's configuration (not a private window's: its tabs show none).
@@ -168,10 +227,10 @@ fn serve(wv: &WKWebView, task: &ProtocolObject<dyn WKURLSchemeTask>) {
     let Some(url) = request.URL() else {
         return fail(task);
     };
-    let Some(page) = page_of(&url_string(Some(url.clone()))) else {
+    let Some(def) = def_of(&url_string(Some(url.clone()))) else {
         return fail(task);
     };
-    if !may_answer(wv, task, page) {
+    if !may_answer(wv, task, def.name) {
         crate::log::log("internal page: a request from outside the page was refused");
         return fail(task);
     }
@@ -179,51 +238,101 @@ fn serve(wv: &WKWebView, task: &ProtocolObject<dyn WKURLSchemeTask>) {
     let post = request
         .HTTPMethod()
         .is_some_and(|m| m.to_string().eq_ignore_ascii_case("POST"));
-    let body = request
-        .HTTPBody()
-        .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b.to_vec()).ok())
-        .unwrap_or_default();
     let text = |kind: &str, s: &str| Some((kind.to_string(), s.as_bytes().to_vec()));
     let json =
         |v: serde_json::Value| Some(("application/json".to_string(), v.to_string().into_bytes()));
-    // What reads or changes the history: only with this document's key.
-    if post && !key_matches(wv, &body) {
-        crate::log::log("internal page: a request without the page's key was refused");
-        return fail(task);
-    }
-    let answer = match (page, path.as_str(), post) {
-        ("history", "" | "/", false) => {
-            let key = new_key();
-            KEYS.with(|k| {
-                k.borrow_mut()
-                    .insert(wv as *const WKWebView as usize, key.clone())
-            });
-            Some((
-                "text/html; charset=utf-8".to_string(),
-                include_str!("internal/history.html")
-                    .replace("__PW_KEY__", &key)
-                    .into_bytes(),
-            ))
+    let answer = if post {
+        let body = request
+            .HTTPBody()
+            .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b.to_vec()).ok())
+            .unwrap_or_default();
+        // What reads or changes the user's things: only with this document's key.
+        if !key_matches(wv, &body) {
+            crate::log::log("internal page: a request without the page's key was refused");
+            return fail(task);
         }
-        ("history", "/history.css", false) => text(
-            "text/css; charset=utf-8",
-            include_str!("internal/history.css"),
-        ),
-        ("history", "/history.js", false) => text(
-            "text/javascript; charset=utf-8",
-            include_str!("internal/history.js"),
-        ),
-        ("history", "/api/strings", false) => json(history_strings()),
-        ("history", "/api/list", true) => json(history_list(&body)),
-        ("history", "/api/remove", true) => json(history_remove(&body)),
-        ("history", "/api/icons", true) => json(history_icons(&body)),
-        ("history", "/api/clear", true) => json(history_clear(&body)),
-        _ => None,
+        path.strip_prefix("/api/")
+            .and_then(|route| (def.post)(route, &body))
+            .and_then(json)
+    } else {
+        match path.as_str() {
+            "" | "/" => {
+                let key = new_key();
+                KEYS.with(|k| {
+                    k.borrow_mut()
+                        .insert(wv as *const WKWebView as usize, key.clone())
+                });
+                text(
+                    "text/html; charset=utf-8",
+                    &def.html.replace("__PW_KEY__", &key),
+                )
+            }
+            "/shell.css" => text(
+                "text/css; charset=utf-8",
+                include_str!("internal/shell.css"),
+            ),
+            "/shell.js" => text(
+                "text/javascript; charset=utf-8",
+                include_str!("internal/shell.js"),
+            ),
+            p if p == format!("/{}.css", def.name) => text("text/css; charset=utf-8", def.css),
+            p if p == format!("/{}.js", def.name) => text("text/javascript; charset=utf-8", def.js),
+            "/api/strings" => json((def.strings)()),
+            _ => None,
+        }
     };
     match answer {
         Some((kind, bytes)) => respond(task, &url, &kind, &bytes),
         None => fail(task),
     }
+}
+
+fn history_post(route: &str, body: &serde_json::Value) -> Option<serde_json::Value> {
+    match route {
+        "list" => Some(history_list(body)),
+        "remove" => Some(history_remove(body)),
+        "icons" => Some(history_icons(body)),
+        "clear" => Some(history_clear(body)),
+        _ => None,
+    }
+}
+
+fn about_strings() -> serde_json::Value {
+    use pw_i18n as l;
+    serde_json::json!({
+        "lang": l::language(),
+        "title": l::ABOUT_TITLE(),
+        "lede": l::ABOUT_LEDE(),
+        "version": l::ABOUT_VERSION(),
+        "engine": l::ABOUT_ENGINE(),
+        "system": l::ABOUT_SYSTEM(),
+        "licence": l::ABOUT_LICENCE(),
+        "licence_text": l::ABOUT_LICENCE_TEXT(),
+        "notices": l::ABOUT_NOTICES(),
+    })
+}
+
+fn about_post(route: &str, _body: &serde_json::Value) -> Option<serde_json::Value> {
+    (route == "info").then(|| {
+        let bundle_version = |id: &str| {
+            objc2_foundation::NSBundle::bundleWithIdentifier(&NSString::from_str(id))
+                .and_then(|b| b.objectForInfoDictionaryKey(&NSString::from_str("CFBundleVersion")))
+                .map(|v| {
+                    let text: Retained<NSString> = unsafe { msg_send![&*v, description] };
+                    text.to_string()
+                })
+        };
+        let system = objc2_foundation::NSProcessInfo::processInfo()
+            .operatingSystemVersionString()
+            .to_string();
+        serde_json::json!({
+            "version": env!("CARGO_PKG_VERSION"),
+            "engine": format!("WebKit {}", bundle_version("com.apple.WebKit").unwrap_or_default()),
+            "system": format!("macOS {}", system.trim_start_matches("Version ")),
+            "licence": include_str!("../../../LICENSE"),
+            "notices": include_str!("assistant/pi.licenses.txt"),
+        })
+    })
 }
 
 fn history_strings() -> serde_json::Value {

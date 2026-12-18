@@ -12729,6 +12729,36 @@ fn it469_nothing_outside_reaches_the_history_page() {
                 .starts_with("purowser:")
         })
     };
+    let pages: Vec<String> = serde_json::from_value(app.call(Command::InternalPages)).unwrap();
+    assert!(
+        pages.contains(&"history".to_string()) && pages.len() >= 2,
+        "{pages:?}"
+    );
+    // Every page of the browser's own, each way a web page could try to show it or ask it something.
+    for page in pages.iter().filter(|p| *p != "history") {
+        for js in [
+            "const a = document.createElement('a'); a.href = 'purowser://PAGE'; document.body.append(a); a.click();",
+            "location.href = 'purowser://PAGE';",
+            "const f = document.createElement('iframe'); f.src = 'purowser://PAGE'; document.body.append(f);",
+            "window.got2 = 'waiting'; fetch('purowser://PAGE/api/strings').then((r) => r.text()).then((t) => { window.got2 = 'read'; }, () => { window.got2 = 'refused'; });",
+        ] {
+            app.eval(&format!(
+                "(() => {{ {} return 'ok'; }})()",
+                js.replace("PAGE", page)
+            ));
+            std::thread::sleep(Duration::from_millis(500));
+            assert!(
+                on_site(&mut app),
+                "{page}: reached by `{js}`: {:?}",
+                app.tabs()
+            );
+        }
+        assert_eq!(
+            app.eval("String(window.got2)"),
+            "refused",
+            "{page}: its strings were read"
+        );
+    }
     for (how, js) in [
         (
             "a link",
@@ -12844,6 +12874,41 @@ fn it469_nothing_outside_reaches_the_history_page() {
     assert!(
         left.to_string().contains("Keep"),
         "the race cleared the history: {left}"
+    );
+
+    // The history page itself, with a wrong key: refused. And the about page can't ask the history page's routes.
+    app.call(Command::ShowHistory);
+    std::thread::sleep(Duration::from_millis(800));
+    app.eval("(() => { window.w = 'waiting'; fetch('/api/list', { method: 'POST', body: JSON.stringify({ key: 'wrong', query: '' }) }).then((r) => r.text()).then(() => { window.w = 'read'; }, () => { window.w = 'refused'; }); return 'ok'; })()");
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(
+        app.eval("String(window.w)"),
+        "refused",
+        "a wrong key reads the history"
+    );
+    app.call(Command::ShowPage {
+        page: "about".into(),
+    });
+    app.until("about in a tab", |s| {
+        s["windows"][0]["tabs"].as_array().unwrap().iter().any(|t| {
+            t["active"] == true
+                && t["url"]
+                    .as_str()
+                    .is_some_and(|u| u.starts_with("purowser://about"))
+        })
+    });
+    std::thread::sleep(Duration::from_millis(600));
+    assert!(
+        app.eval("document.getElementById('facts').textContent")
+            .contains("WebKit"),
+        "about shows the engine"
+    );
+    app.eval("(() => { window.x = 'waiting'; fetch('purowser://history/api/list', { method: 'POST', body: JSON.stringify({ key: KEY, query: '' }) }).then((r) => r.text()).then(() => { window.x = 'read'; }, () => { window.x = 'refused'; }); return 'ok'; })()");
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(
+        app.eval("String(window.x)"),
+        "refused",
+        "about reads the history"
     );
 
     // A private window: the address opens in a normal window; the private tab stays where it was.
@@ -27080,6 +27145,21 @@ fn history_page_looks() {
                 .to_string(),
         });
         app.eval("(() => { document.getElementById('cancel').click(); return 'ok'; })()");
+    }
+    app.call(Command::ShowPage {
+        page: "about".into(),
+    });
+    std::thread::sleep(Duration::from_millis(1200));
+    for tone in ["light", "dark"] {
+        app.call(Command::Theme {
+            appearance: Some(tone.into()),
+            accent: None,
+            tint: None,
+        });
+        std::thread::sleep(Duration::from_millis(600));
+        app.call(Command::Screenshot {
+            path: dir.join(format!("about-{tone}.png")).display().to_string(),
+        });
     }
     app.quit();
 }

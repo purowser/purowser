@@ -103,6 +103,14 @@ history.range.all = Tüm geçmiş
 history.clear_note = O sürede ziyaret ettiğiniz sayfalar geçmişten ve adres alanının önerilerinden kaldırılır. Açık sekmeler, yer işaretleri ve girişler kalır.
 history.clear_go = Temizle
 history.cancel = Vazgeç
+about.title = Purowser Hakkında
+about.lede = Sizin ve ajanlarınızın tarayıcısı, Mac'in kendi motoruyla.
+about.version = Sürüm
+about.engine = Motor
+about.system = Sistem
+about.licence = Lisans
+about.licence_text = Lisans metni
+about.notices = Purowser'ın yapımında kullanılanlar
 
 menu.window = Pencere
 menu.window.minimize = Simge Durumuna Küçült

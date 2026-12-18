@@ -1020,6 +1020,11 @@ fn handle(command: Command) -> Reply {
                 .collect::<Vec<_>>();
             Ok(json!(titles))
         }),
+        Command::ShowPage { page } => on_main(move |mtm| {
+            crate::app::show_internal_page(mtm, &format!("purowser://{page}"));
+            Ok(Value::Null)
+        }),
+        Command::InternalPages => Ok(json!(crate::internal_pages::names())),
         Command::ShowHistory => on_main(move |mtm| {
             crate::app::show_internal_page(mtm, crate::internal_pages::HISTORY);
             Ok(Value::Null)

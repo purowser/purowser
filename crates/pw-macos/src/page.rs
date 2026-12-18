@@ -711,7 +711,15 @@ define_class!(
                 }
                 // The browser's pass to its own pages is for the next main-frame navigation only, whatever it is.
                 let sent_here = action.targetFrame().is_some_and(|f| f.isMainFrame())
-                    && crate::internal_pages::take_allowance(wv);
+                    && crate::internal_pages::take_allowance(
+                        wv,
+                        &action
+                            .request()
+                            .URL()
+                            .and_then(|u| u.absoluteString())
+                            .map(|u| u.to_string())
+                            .unwrap_or_default(),
+                    );
                 // The proxy is about to see this navigation's request: tell it which page makes it.
                 if action.targetFrame().is_some_and(|f| f.isMainFrame())
                     && let Some(url) = action.request().URL().and_then(|u| u.absoluteString())
@@ -1438,12 +1446,13 @@ impl Page {
     pub fn load_url(&self, url: &str) -> bool {
         // The browser sends a user's tab to one of its own pages (the address field, the History menu, a restored
         // tab): let through once. An agent's page never goes there.
-        if crate::internal_pages::is_internal(url) && !self.delegate.ivars().agent.get() {
-            crate::internal_pages::allow_next(&self.webview);
-        }
+        let text = url;
         let Some(url) = NSURL::URLWithString(&NSString::from_str(url)) else {
             return false;
         };
+        if crate::internal_pages::is_internal(text) && !self.delegate.ivars().agent.get() {
+            crate::internal_pages::allow_next(&self.webview, text);
+        }
         unsafe {
             self.webview
                 .loadRequest(&NSURLRequest::requestWithURL(&url))
@@ -2416,7 +2425,7 @@ impl Page {
     pub fn restore_state(&self, bytes: &[u8]) -> bool {
         // The browser restores its own tab (a page of its own included): its next navigation is the browser's.
         if !self.delegate.ivars().agent.get() {
-            crate::internal_pages::allow_next(&self.webview);
+            crate::internal_pages::allow_restore(&self.webview);
         }
         let data = NSData::with_bytes(bytes);
         unsafe { self.webview.setInteractionState(Some(&data)) };

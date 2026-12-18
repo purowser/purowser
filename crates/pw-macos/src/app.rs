@@ -486,6 +486,11 @@ define_class!(
             crate::passwords_window::show(self.mtm());
         }
 
+        #[unsafe(method(showAbout:))]
+        fn show_about(&self, _sender: Option<&AnyObject>) {
+            show_internal_page(self.mtm(), "purowser://about");
+        }
+
         #[unsafe(method(showAllHistory:))]
         fn show_all_history(&self, _sender: Option<&AnyObject>) {
             show_internal_page(self.mtm(), crate::internal_pages::HISTORY);

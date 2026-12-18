@@ -107,6 +107,14 @@ history.range.all = All history
 history.clear_note = The pages you visited in that time leave your history and the address field's suggestions. Open tabs, bookmarks and sign-ins stay.
 history.clear_go = Clear
 history.cancel = Cancel
+about.title = About Purowser
+about.lede = A browser for you and your agents, on the Mac's own engine.
+about.version = Version
+about.engine = Engine
+about.system = System
+about.licence = Licence
+about.licence_text = The licence
+about.notices = What Purowser is built with
 
 menu.window = Window
 menu.window.minimize = Minimize
