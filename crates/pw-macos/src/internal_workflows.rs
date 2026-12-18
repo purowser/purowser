@@ -7,7 +7,7 @@
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 
-use objc2::{MainThreadMarker, Message};
+use objc2::MainThreadMarker;
 use pw_protocol::workflow::{Step, Workflow};
 use serde_json::{Value, json};
 
@@ -403,39 +403,14 @@ fn confirm(
     no: impl Fn() + 'static,
     yes: impl Fn() + 'static,
 ) {
-    let (yes, no) = (std::rc::Rc::new(yes), std::rc::Rc::new(no));
-    let (on_sheet, no_sheet) = (yes.clone(), no.clone());
-    let alert = objc2_app_kit::NSAlert::new(mtm);
-    alert.setMessageText(&objc2_foundation::NSString::from_str(&pw_i18n::fill(
-        pw_i18n::WORKFLOWS_PAGE_CONFIRM(),
-        &[("workflow", workflow)],
-    )));
-    alert.setInformativeText(&objc2_foundation::NSString::from_str(question));
-    alert.addButtonWithTitle(&objc2_foundation::NSString::from_str(
+    crate::internal_pages::confirm(
+        mtm,
+        &pw_i18n::fill(pw_i18n::WORKFLOWS_PAGE_CONFIRM(), &[("workflow", workflow)]),
+        question,
         pw_i18n::WORKFLOWS_WINDOW_ALLOW(),
-    ));
-    alert.addButtonWithTitle(&objc2_foundation::NSString::from_str(
-        pw_i18n::HISTORY_CANCEL(),
-    ));
-    let block = block2::RcBlock::new(move |response: objc2_app_kit::NSModalResponse| {
-        if response == objc2_app_kit::NSAlertFirstButtonReturn {
-            on_sheet();
-        } else {
-            no_sheet();
-        }
-    });
-    let mut window = None;
-    crate::app::in_front_window(|w| window = Some(w.ns_window().retain()));
-    match window {
-        Some(w) => alert.beginSheetModalForWindow_completionHandler(&w, Some(&block)),
-        None => {
-            if alert.runModal() == objc2_app_kit::NSAlertFirstButtonReturn {
-                yes();
-            } else {
-                no();
-            }
-        }
-    }
+        no,
+        yes,
+    );
 }
 
 /// `{"id"}`: the user stops a paused run: nothing after it runs.

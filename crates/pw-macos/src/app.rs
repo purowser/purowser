@@ -503,7 +503,7 @@ define_class!(
 
         #[unsafe(method(showSettings:))]
         fn show_settings(&self, _sender: Option<&AnyObject>) {
-            crate::settings_window::show(self.mtm());
+            show_internal_page(self.mtm(), "purowser://settings");
         }
 
         #[unsafe(method(toggleSearchSuggestions:))]
@@ -911,7 +911,7 @@ pub fn set_theme(
     if let Some(settings) = settings {
         crate::theme::apply(mtm, &settings);
     }
-    crate::settings_window::refresh();
+    crate::internal_pages::changed("settings");
 }
 
 /// Whether windows' frames show what is behind them (Settings).
@@ -926,7 +926,7 @@ pub fn set_translucent(mtm: MainThreadMarker, on: bool) {
     if let Some(settings) = settings {
         crate::theme::apply(mtm, &settings);
     }
-    crate::settings_window::refresh();
+    crate::internal_pages::changed("settings");
 }
 
 /// Where the tabs are (the View menu), and whether a side column is collapsed to icons.
@@ -978,7 +978,7 @@ pub fn set_tab_layout(layout: TabLayout, rail: bool) {
     })
     .unwrap_or(false);
     tick_tab_layout(layout, rail);
-    crate::settings_window::refresh();
+    crate::internal_pages::changed("settings");
     if changed {
         let windows = with_state(|s| s.windows.clone()).unwrap_or_default();
         for w in windows {
@@ -1202,7 +1202,7 @@ pub fn set_pinch_zoom(on: bool) {
             w.apply_pinch_zoom(on);
         }
     }
-    crate::settings_window::refresh();
+    crate::internal_pages::changed("settings");
 }
 
 /// The interface's language: `PUROWSER_UI_LANG` when set (a test pins it), else the user's choice, else the first
@@ -1232,7 +1232,7 @@ pub fn set_language(choice: Option<String>) {
             s.settings_dirty = true;
         }
     });
-    crate::settings_window::refresh();
+    crate::internal_pages::changed("settings");
 }
 
 /// Allows (or stops) inspecting the user's pages, in every window, and remembers it.
@@ -1265,7 +1265,7 @@ pub fn set_loop_guard(on: bool) {
         }
     });
     crate::page::set_loop_guard(on);
-    crate::settings_window::refresh();
+    crate::internal_pages::changed("settings");
 }
 
 /// Settings → Share saved passwords with agents: remembered, and in force at once.
@@ -1278,7 +1278,7 @@ pub fn set_share_passwords(on: bool) {
     });
     let flag = std::env::args().any(|a| a == crate::passwords::SHARE_FLAG);
     crate::passwords::set_shared(on || flag);
-    crate::settings_window::refresh();
+    crate::internal_pages::changed("settings");
 }
 
 /// Settings → Passwords: saved passwords fill in private windows (pages opened after the change).
@@ -1289,7 +1289,7 @@ pub fn set_private_passwords(on: bool) {
             s.settings_dirty = true;
         }
     });
-    crate::settings_window::refresh();
+    crate::internal_pages::changed("settings");
 }
 
 /// Whether saved passwords fill in private windows.

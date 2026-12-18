@@ -198,18 +198,22 @@ pt in `secondaryLabelColor`. Then `memorychip` and "<n> MB memory", or `moon.zzz
   Another tab closes it and clears its highlights. WebKit draws the matches (all highlighted, the current one
   marked, the page dimmed around them). Built the first time it opens.
 
-## Theme and settings window
-- Purowser → Settings… (⌘,): Appearance (System / Light / Dark), Accent color, Window tint, and Tabs (the View menu's
-  layout and Collapse). A 506 pt window, labels at 28 pt, controls at 168 pt; swatches are 26 pt circles 48 pt
-  apart with their name under them, a 2.5 pt `labelColor` ring on the chosen one. Built on first opening and kept:
-  a closed window's ~4 MB stays with macOS either way, and a new window per opening grew the app.
+## Theme and settings
+- Purowser → Settings… (⌘,) opens `purowser://settings` in a tab (D-59): groups on cards (12 px corners, a hairline
+  between rows): Appearance (Light or dark as a segmented control, Accent color and Window tint as 22 px swatches
+  with the chosen one ringed and its name under the row, Translucent window frame), Tabs (where, Collapse),
+  Language, Passwords (Saved Passwords… opens the passwords window; Share with agents; private windows), When an
+  agent asks (a menu per approval, D-42), Experiments. Switches as the system's. A row's text on the left, its hint
+  under it, the control on the right.
+- What widens what agents may do (Share saved passwords with agents turned on, an approval set to Allow) asks first
+  in a sheet on the window, with the browser's words; the page shows the old value until the answer.
 - Swatches: Blue, Green, Orange, Pink, Graphite (`systemBlue`… `systemGray`). No purple or indigo (agents' color), no
   red (failures). The accent's "System" uses `controlAccentColor`; the tint's "None" adds no layer.
 - After the fixed swatches of each row, a swatch of the same size in the spectrum's colors, "Custom": it opens the
-  system's colors panel. The color picked there is the user's own (`{"custom":"#rrggbb"}` in the settings file),
+  system's color picker. The color picked there is the user's own (`{"custom":"#rrggbb"}` in the settings file),
   for the accent or for the tint, and may be any color, purple and red included: the fixed swatches keep clear
   of those, a user who picks one has chosen it. While such a color is in force no fixed swatch has the ring: the
-  spectrum swatch has it, with the color in its middle. The colors panel closes with the settings window.
+  spectrum swatch has it, with the color in its middle.
 - Under Experiments, "Zoom pages with a trackpad pinch", on by default: on, a pinch magnifies the user's pages
   (never an agent's), scaled by the browser rather than by the web view's own pinch (D-51); turned off again, or
   with Actual Size, a magnified page goes back to its size.

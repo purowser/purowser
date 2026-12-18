@@ -1595,7 +1595,7 @@ impl BrowserWindow {
 
     /// Tells the tabs here that show the browser's own page `name` that what it lists changed elsewhere: the page
     /// hears a `pw-changed` event on its document and reads its list again.
-    fn tell_own_pages(&self, name: &str) {
+    pub fn tell_own_pages(&self, name: &str) {
         for entry in self.tabs.values() {
             if let Some(page) = &entry.page
                 && page

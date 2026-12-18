@@ -1,6 +1,6 @@
 //! The user's answers to what agents ask (D-42, `pw_core::approvals`): ask, allow or refuse.
 //!
-//! - The profile's `agent-approvals.json`, written by the browser's Agent Approvals window and `pw approval`, read
+//! - The profile's `agent-approvals.json`, written by the browser's settings page and `pw approval`, read
 //!   again whenever it changed.
 //! - The host's `--approval <name>=<answer>` flags (a daemon's session), which win over the file.
 //!

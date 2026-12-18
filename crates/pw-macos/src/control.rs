@@ -11432,7 +11432,7 @@ fn send_question(
             ErrorKind::Forbidden,
             "held sends go only with the user's yes, and no one can answer here (the browser is headless or has no \
              dialogs). Don't retry: the user lets unattended sessions send with `purowserd --approval sends=allow`, \
-             `pw approval sends allow`, or Settings → Agent Approvals; tell them",
+             `pw approval sends allow`, or Settings → When an agent asks; tell them",
         ));
     }
     let site = match framed.filter(|s| !s.is_empty()) {

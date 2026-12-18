@@ -2248,7 +2248,7 @@ fn it346_ready_waits_for_requests_in_flight() {
 }
 
 /// IT-347: a run nobody is meant to watch (the harness's `PUROWSER_BACKGROUND=1`) shows nothing on the user's
-/// screen (the keyboard and sound: IT-351): the browser's window, a second one, the settings window, and an agent's tab being
+/// screen (the keyboard and sound: IT-351): the browser's window, a second one, and an agent's tab being
 /// watched are all on screen for WebKit and transparent for the user; pages in them still load.
 /// (`PUROWSER_BACKGROUND=shown` keeps the windows where a person can watch them: not launched here, it would show.)
 #[test]
@@ -2266,14 +2266,6 @@ fn it347_background_runs_show_no_windows() {
         on_screen.as_array().is_some_and(|w| !w.is_empty()),
         "{on_screen}"
     );
-    app.call(Command::SettingsWindow {
-        action: "open".into(),
-    });
-    std::thread::sleep(Duration::from_millis(300));
-    assert_eq!(seen(&mut app), 0, "the settings window");
-    app.call(Command::SettingsWindow {
-        action: "close".into(),
-    });
     // An agent's page loads in it, and a second window stays unseen too.
     let mut a = Agent::connect(app.profile());
     a.ok("hello", json!({"protocol": "0.1"}));
@@ -4990,18 +4982,16 @@ fn it363_pinch_does_not_magnify() {
     app.wait(None, "finished", 0);
     // On by default; this test is about a pinch with it turned off.
     let window = |app: &mut App, action: &str| {
-        app.call(Command::SettingsWindow {
+        app.call(Command::SettingsPage {
             action: action.into(),
         })
     };
-    window(&mut app, "open");
     assert_eq!(
         window(&mut app, "state")["pinch_zoom"],
         true,
         "on by default"
     );
-    window(&mut app, "pick:pinch_zoom:off");
-    window(&mut app, "close");
+    window(&mut app, "set:pinch_zoom=false");
     let magnification = |app: &mut App| {
         app.state()["windows"][0]["page_view"]["magnification"]
             .as_f64()
@@ -5072,29 +5062,27 @@ fn it363_pinch_does_not_magnify() {
     // Turned on again in Settings, it magnifies the user's page, and turned off again the page
     // goes back to its size and stays there. Kept in the settings file.
     let settings = |app: &mut App, action: &str| {
-        app.call(Command::SettingsWindow {
+        app.call(Command::SettingsPage {
             action: action.into(),
         })
     };
-    settings(&mut app, "open");
     assert_eq!(
         settings(&mut app, "state")["pinch_zoom"],
         false,
         "turned off at the start"
     );
-    settings(&mut app, "pick:pinch_zoom:on");
+    settings(&mut app, "set:pinch_zoom=true");
     assert_eq!(settings(&mut app, "state")["pinch_zoom"], true);
     let (_, highest) = pinch(&mut app, vec![0.0, 0.12, 0.12, 0.12, 0.12, 0.0]);
     assert!(highest > 1.2, "turned on, a pinch magnifies: {highest}");
-    settings(&mut app, "pick:pinch_zoom:off");
+    settings(&mut app, "set:pinch_zoom=false");
     assert_eq!(magnification(&mut app), 1.0, "turned off: back to its size");
     assert_eq!(
         pinch(&mut app, vec![0.0, 0.12, 0.12, 0.12, 0.12, 0.0]),
         (1.0, 1.0),
         "off again"
     );
-    settings(&mut app, "pick:pinch_zoom:on");
-    settings(&mut app, "close");
+    settings(&mut app, "set:pinch_zoom=true");
     let profile = app.quit_keep_profile();
     let text = std::fs::read_to_string(profile.path().join("settings.json")).unwrap();
     assert!(text.contains("\"pinch_zoom\": true"), "{text}");
@@ -5114,13 +5102,11 @@ fn it446_a_pinch_on_the_users_page_is_scaled_by_the_browser() {
     let human = tab_id(&app.active_tab());
     let mut seq = app.wait(Some(human), "finished", 0);
     let settings = |app: &mut App, action: &str| {
-        app.call(Command::SettingsWindow {
+        app.call(Command::SettingsPage {
             action: action.into(),
         })
     };
-    settings(&mut app, "open");
-    settings(&mut app, "pick:pinch_zoom:on");
-    settings(&mut app, "close");
+    settings(&mut app, "set:pinch_zoom=true");
     let magnification = |app: &mut App| {
         app.state()["windows"][0]["page_view"]["magnification"]
             .as_f64()
@@ -5326,9 +5312,7 @@ fn it446_a_pinch_on_the_users_page_is_scaled_by_the_browser() {
     app.wait(Some(human), "finished", seq);
     let (_, m) = pinch(&mut app, vec![0.0, 0.12, 0.12, 0.0]);
     assert!(m > 1.1, "on again before turning off: {m}");
-    settings(&mut app, "open");
-    settings(&mut app, "pick:pinch_zoom:off");
-    settings(&mut app, "close");
+    settings(&mut app, "set:pinch_zoom=false");
     assert_eq!(magnification(&mut app), 1.0, "turned off: back to its size");
     let (_, m) = pinch(&mut app, vec![0.0, 0.12, 0.12, 0.12, 0.0]);
     assert_eq!(m, 1.0, "turned off, a pinch does nothing");
@@ -7209,13 +7193,12 @@ fn it372_loop_guard() {
     let mut app = App::launch(&["--control", &fx.url("/")]);
     app.wait(None, "finished", 0);
     let settings = |app: &mut App, action: &str| {
-        app.call(Command::SettingsWindow {
+        app.call(Command::SettingsPage {
             action: action.into(),
         })
     };
-    settings(&mut app, "open");
     assert_eq!(settings(&mut app, "state")["loop_guard"], false);
-    settings(&mut app, "pick:loop_guard:on");
+    settings(&mut app, "set:loop_guard=true");
     assert_eq!(settings(&mut app, "state")["loop_guard"], true);
     let profile = app.quit_keep_profile();
     let saved = std::fs::read_to_string(profile.path().join("settings.json")).unwrap();
@@ -8863,122 +8846,221 @@ fn it315_theme() {
     app.quit();
 }
 
-/// IT-316: the settings window. Built when first opened, its swatches set the theme, its controls follow changes made
-/// elsewhere (the View menu's tab layout), and it opens again showing the settings as they are.
+/// IT-316: the settings page, `purowser://settings`. Its swatches, segments and switches set the browser's settings
+/// as the user clicks them, and it follows changes made elsewhere (the View menu, the theme). A change that widens
+/// what agents may do (sharing saved passwords, an approval set to Allow) waits for the browser's own sheet on the
+/// window: Cancel leaves it as it was, Allow makes it so; narrowing needs no sheet.
 #[test]
 #[ignore]
-fn it316_settings_window() {
+fn it316_settings_page() {
     let fx = Fixtures::start();
     let mut app = launch_with_page(&fx, "Start");
     let settings = |app: &mut App, action: &str| {
-        app.call(Command::SettingsWindow {
+        app.call(Command::SettingsPage {
             action: action.into(),
         })
     };
-    assert_eq!(
-        settings(&mut app, "state")["open"],
-        false,
-        "built only when opened"
-    );
     settings(&mut app, "open");
-    let st = settings(&mut app, "state");
-    assert_eq!((&st["open"], &st["appearance"]), (&true.into(), &0.into()));
-    assert_eq!(st["collapse_enabled"], false, "collapsing needs side tabs");
+    app.until("the settings page in front", |s| {
+        s["windows"][0]["tabs"].as_array().unwrap().iter().any(|t| {
+            t["active"] == true
+                && t["url"]
+                    .as_str()
+                    .is_some_and(|u| u.starts_with("purowser://settings"))
+        })
+    });
+    // What the page shows, by a query on it.
+    let shows = |app: &mut App, js: &str, want: &str, what: &str| {
+        let mut got = String::new();
+        for _ in 0..50 {
+            got = app.eval(js);
+            if got == want {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        panic!("{what}: the page shows {got:?}, not {want:?}");
+    };
+    let checked = |group: usize| {
+        format!(
+            "(() => {{ const g = document.querySelectorAll('.segmented')[{group}]; const c = g && g.querySelector('[aria-checked=true]'); return c ? c.dataset.value : 'none'; }})()"
+        )
+    };
+    shows(&mut app, &checked(0), "system", "the appearance");
+    shows(&mut app, &checked(1), "top", "the tabs");
 
-    settings(&mut app, "pick:accent:orange");
-    settings(&mut app, "pick:tint:graphite");
-    let theme = app.state()["theme"].clone();
-    assert_eq!(
-        (&theme["accent"], &theme["tint"]),
-        (&"orange".into(), &"graphite".into())
+    // A click on a swatch, as the user's.
+    let click = |app: &mut App, selector: &str| {
+        app.eval(&format!(
+            "(() => {{ document.querySelector({}).click(); return 'ok'; }})()",
+            serde_json::json!(selector)
+        ))
+    };
+    click(
+        &mut app,
+        ".swatches[aria-label='Accent color'] [aria-label='Orange']",
     );
+    click(
+        &mut app,
+        ".swatches[aria-label='Window tint'] [aria-label='Graphite']",
+    );
+    app.until("orange and graphite", |s| {
+        s["theme"]["accent"] == "orange" && s["theme"]["tint"] == "graphite"
+    });
     assert_eq!(app.state()["windows"][0]["tinted"], true);
-    settings(&mut app, "pick:tint:none");
-    assert!(app.state()["theme"]["tint"].is_null());
+    click(
+        &mut app,
+        ".swatches[aria-label='Window tint'] [aria-label='None']",
+    );
+    app.until("no tint", |s| s["theme"]["tint"].is_null());
 
-    // A color of the user's own, from the palette behind each row's well: in force at once, the well shows it,
-    // and a fixed swatch takes over again.
-    settings(&mut app, "pick:accent:#3366cc");
-    settings(&mut app, "pick:tint:#aa5500");
+    // A colour of the user's own (what the colour picker posts): in force at once, its swatch chosen.
+    settings(&mut app, "set:accent=#3366cc");
+    settings(&mut app, "set:tint=#aa5500");
     let st = app.state();
     assert_eq!(
         (&st["theme"]["accent"], &st["theme"]["tint"]),
         (&"#3366cc".into(), &"#aa5500".into())
     );
-    assert_eq!(st["windows"][0]["tinted"], true);
-    let st = settings(&mut app, "state");
-    assert_eq!(
-        (&st["accent_own"], &st["tint_own"]),
-        (&"#3366cc".into(), &"#aa5500".into())
+    shows(
+        &mut app,
+        "String(document.querySelectorAll('.swatch.own[aria-checked=true]').length)",
+        "2",
+        "both own swatches chosen",
     );
+    // Set elsewhere: the page follows.
     app.call(Command::Theme {
         appearance: None,
         accent: Some("#10a0b0".into()),
         tint: None,
     });
-    assert_eq!(
-        settings(&mut app, "state")["accent_own"],
+    shows(
+        &mut app,
+        "document.querySelector('.swatch.own').style.getPropertyValue('--c')",
         "#10a0b0",
-        "a color set elsewhere shows in the swatch"
+        "a colour set elsewhere",
     );
-    settings(&mut app, "pick:accent:orange");
-    settings(&mut app, "pick:tint:none");
-    let theme = app.state()["theme"].clone();
-    assert_eq!(theme["accent"], "orange");
-    assert!(theme["tint"].is_null());
-    let st = settings(&mut app, "state");
-    assert!(
-        st["accent_own"].is_null() && st["tint_own"].is_null(),
-        "{st}"
-    );
+    settings(&mut app, "set:accent=orange");
+    settings(&mut app, "set:tint=none");
 
-    // The frame takes no color from behind the window unless the user chose a translucent frame: its own
-    // color under the chrome by default, in every window, new ones too; kept in the settings.
-    assert_eq!(settings(&mut app, "state")["translucent"], false);
+    // The translucent frame: a switch.
+    let switch = |key: &str| format!("input.switch[data-key='{key}']");
+    let is_on = |key: &str| {
+        format!(
+            "(() => {{ const s = document.querySelector(\"input.switch[data-key='{key}']\"); return s ? String(s.checked) : 'none'; }})()"
+        )
+    };
     assert_eq!(app.state()["windows"][0]["solid"], true, "by default");
-    settings(&mut app, "pick:translucent:on");
-    assert_eq!(settings(&mut app, "state")["translucent"], true);
-    assert_eq!(app.state()["windows"][0]["solid"], false);
-    settings(&mut app, "pick:tint:pink");
-    assert_eq!(
-        app.state()["windows"][0]["tinted"],
-        true,
-        "a tint goes over either"
-    );
-    settings(&mut app, "pick:translucent:off");
-    let st = app.state();
-    assert_eq!(
-        (&st["windows"][0]["solid"], &st["windows"][0]["tinted"]),
-        (&true.into(), &true.into())
-    );
-    settings(&mut app, "pick:tint:none");
+    click(&mut app, &switch("translucent"));
+    app.until("translucent", |s| s["windows"][0]["solid"] == false);
+    shows(&mut app, &is_on("translucent"), "true", "the switch");
+    click(&mut app, &switch("translucent"));
+    app.until("solid again", |s| s["windows"][0]["solid"] == true);
 
-    // A change made elsewhere shows in the window.
+    // Changed elsewhere: the View menu's tabs, the theme.
     app.call(Command::TabLayout {
         layout: "left".into(),
         collapsed: None,
     });
-    let st = settings(&mut app, "state");
-    assert_eq!(
-        (&st["tabs"], &st["collapse_enabled"]),
-        (&1.into(), &true.into())
+    shows(&mut app, &checked(1), "left", "tabs on the left");
+    shows(
+        &mut app,
+        "String(document.querySelector(\"input.switch[data-key='collapsed']\").disabled)",
+        "false",
+        "collapsing with side tabs",
     );
     app.call(Command::Theme {
         appearance: Some("dark".into()),
         accent: None,
         tint: None,
     });
-    assert_eq!(settings(&mut app, "state")["appearance"], 2);
+    shows(&mut app, &checked(0), "dark", "dark");
+    app.call(Command::TabLayout {
+        layout: "top".into(),
+        collapsed: None,
+    });
 
-    settings(&mut app, "close");
-    assert_eq!(settings(&mut app, "state")["open"], false, "closed");
-    // Opened again: the same window, showing the settings as they are now.
-    settings(&mut app, "open");
-    let st = settings(&mut app, "state");
-    assert_eq!(
-        (&st["open"], &st["appearance"], &st["tabs"]),
-        (&true.into(), &2.into(), &1.into())
+    // Sharing saved passwords with agents: the page's click alone changes nothing; the browser asks.
+    let shared = |app: &mut App| settings(app, "state")["share_passwords"].clone();
+    assert_eq!(shared(&mut app), false);
+    click(&mut app, &switch("share_passwords"));
+    let mut asked = false;
+    for _ in 0..30 {
+        if app.call(Command::HasSheet) == true {
+            asked = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert!(asked, "no sheet");
+    assert_eq!(shared(&mut app), false, "not before the answer");
+    shows(
+        &mut app,
+        &is_on("share_passwords"),
+        "false",
+        "the switch waits",
     );
+    app.call(Command::AnswerSheet { button: 1 }); // Cancel
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(shared(&mut app), false, "Cancel leaves it off");
+    click(&mut app, &switch("share_passwords"));
+    for _ in 0..30 {
+        if app.call(Command::HasSheet) == true {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    app.call(Command::AnswerSheet { button: 0 }); // Share
+    for _ in 0..30 {
+        if shared(&mut app) == true {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert_eq!(shared(&mut app), true, "Share turns it on");
+    shows(
+        &mut app,
+        &is_on("share_passwords"),
+        "true",
+        "the switch follows",
+    );
+    // Off again: at once, no sheet.
+    click(&mut app, &switch("share_passwords"));
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(app.call(Command::HasSheet), false, "narrowing asks nothing");
+    assert_eq!(shared(&mut app), false);
+
+    // An approval set to Allow: the same.
+    let answer = |app: &mut App| {
+        settings(app, "state")["approvals"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|a| a["name"] == "export-data")
+            .unwrap()["answer"]
+            .clone()
+    };
+    assert_eq!(answer(&mut app), "ask");
+    let pick = |app: &mut App, value: &str| {
+        app.eval(&format!(
+            "(() => {{ const s = document.querySelector(\"select[data-key='approval:export-data']\"); s.value = '{value}'; s.dispatchEvent(new Event('change')); return 'ok'; }})()"
+        ))
+    };
+    pick(&mut app, "allow");
+    for _ in 0..30 {
+        if app.call(Command::HasSheet) == true {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert_eq!(answer(&mut app), "ask", "not before the answer");
+    app.call(Command::AnswerSheet { button: 0 }); // Allow
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(answer(&mut app), "allow");
+    pick(&mut app, "refuse");
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(app.call(Command::HasSheet), false, "narrowing asks nothing");
+    assert_eq!(answer(&mut app), "refuse");
     app.quit();
 }
 
@@ -22684,11 +22766,9 @@ fn it379_private_window_leaves_nothing() {
     });
     std::thread::sleep(Duration::from_millis(300));
     // With the setting on, saved passwords fill in the next private window's pages.
-    for action in ["open", "pick:private_passwords:on", "close"] {
-        app.call(Command::SettingsWindow {
-            action: action.into(),
-        });
-    }
+    app.call(Command::SettingsPage {
+        action: "set:private_passwords=true".into(),
+    });
     app.call(Command::MenuAction {
         selector: "newPrivateWindow:".into(),
     });
@@ -23469,7 +23549,7 @@ fn it339_a_locked_password_store_says_why() {
     app.quit();
 }
 
-/// IT-340: agent approvals are the user's settings (D-42): ask, allow or refuse, from the browser's Agent Approvals
+/// IT-340: agent approvals are the user's settings (D-42): ask, allow or refuse, from the browser's settings page
 /// window, `pw approval`, or a host's `--approval` flag (a daemon's sessions). Agents never change them.
 /// - By default an agent saves into its own vault without a question; made `ask`, it is asked.
 /// - `refuse` is `forbidden` at once, naming the setting; `allow` goes ahead without a question.
@@ -23518,7 +23598,6 @@ fn it340_agent_approvals_are_the_users_settings() {
     };
 
     // The defaults, as the window shows them; the flag's setting is fixed.
-    ap(&mut app, "open");
     let state = ap(&mut app, "state");
     assert_eq!(
         state["approvals"]["own-sign-ins"],
@@ -23596,7 +23675,6 @@ fn it340_agent_approvals_are_the_users_settings() {
     assert_eq!(all["export-data"], json!({"answer": "refuse", "set": true}));
     assert_eq!(all["decrypt"], json!({"answer": "ask", "set": false}));
     // The window follows the file.
-    ap(&mut app, "open");
     assert_eq!(
         ap(&mut app, "state")["approvals"]["export-data"]["answer"],
         "refuse"
@@ -23656,7 +23734,6 @@ fn it340_agent_approvals_are_the_users_settings() {
     let all: Value = serde_json::from_str(&pw_cli(&["--json", "approvals"])).expect("json");
     assert_eq!(all["sign-in"], json!({"answer": "ask", "set": false}));
     drop((a, b));
-    ap(&mut app, "close");
     app.quit();
 
     // Headless: `ask` keeps the old rule (site data needs no question); a flag refuses.
@@ -27647,6 +27724,47 @@ fn bookmarks_page_looks() {
     app.quit();
 }
 
+/// Pictures of `purowser://settings` (light and dark), its top and its end (what happens when an agent asks, the
+/// experiments).
+#[test]
+#[ignore]
+fn settings_page_looks() {
+    let Some(dir) = std::env::var_os("PW_SHOTS").map(std::path::PathBuf::from) else {
+        return;
+    };
+    let fx = Fixtures::start();
+    let mut app = launch_with_page(&fx, "Start");
+    app.call(Command::SettingsPage {
+        action: "open".into(),
+    });
+    std::thread::sleep(Duration::from_millis(1200));
+    for tone in ["light", "dark"] {
+        app.call(Command::Theme {
+            appearance: Some(tone.into()),
+            accent: None,
+            tint: None,
+        });
+        std::thread::sleep(Duration::from_millis(600));
+        app.eval("(() => { window.scrollTo(0, 0); return 'ok'; })()");
+        std::thread::sleep(Duration::from_millis(200));
+        app.call(Command::Screenshot {
+            path: dir
+                .join(format!("settings-{tone}.png"))
+                .display()
+                .to_string(),
+        });
+        app.eval("(() => { window.scrollTo(0, document.body.scrollHeight); return 'ok'; })()");
+        std::thread::sleep(Duration::from_millis(300));
+        app.call(Command::Screenshot {
+            path: dir
+                .join(format!("settings-end-{tone}.png"))
+                .display()
+                .to_string(),
+        });
+    }
+    app.quit();
+}
+
 #[test]
 #[ignore]
 fn memory_bar_looks() {
@@ -27912,26 +28030,28 @@ fn chrome_looks() {
         shot(&mut app, &format!("{tone}-new-tab-last-active"));
         app.call(Command::NewTabButton { hover: Some(false) });
         app.call(Command::SelectTab { tab: tabs[0] });
-        // The settings window, with a color of the user's own in force.
-        app.call(Command::SettingsWindow {
-            action: "open".into(),
-        });
-        for pick in ["pick:accent:#7a3cff", "pick:tint:#ff3b6b"] {
-            app.call(Command::SettingsWindow {
+        // Colours of the user's own in force; then the settings page showing them, in a tab of its own (closed
+        // after its picture).
+        for pick in ["set:accent=#7a3cff", "set:tint=#ff3b6b"] {
+            app.call(Command::SettingsPage {
                 action: pick.into(),
             });
         }
         std::thread::sleep(Duration::from_millis(300));
-        app.call(Command::SettingsWindow {
-            action: format!(
-                "shot:{}",
-                dir.join(format!("{tone}-settings.png")).display()
-            ),
-        });
         shot(&mut app, &format!("{tone}-own-colors"));
-        app.call(Command::SettingsWindow {
-            action: "close".into(),
+        app.call(Command::SettingsPage {
+            action: "open".into(),
         });
+        std::thread::sleep(Duration::from_millis(900));
+        shot(&mut app, &format!("{tone}-settings"));
+        let page = app
+            .tabs()
+            .iter()
+            .find(|t| t["active"] == true)
+            .and_then(|t| t["id"].as_u64())
+            .unwrap();
+        app.call(Command::CloseTab { tab: page });
+        app.call(Command::SelectTab { tab: tabs[0] });
         app.call(Command::Theme {
             appearance: None,
             accent: Some("none".into()),
@@ -29189,7 +29309,7 @@ fn it430_a_tabs_icon_is_level_with_its_title() {
 fn it431_the_interface_speaks_the_chosen_language() {
     let mac = |lang: &'static str| [("PUROWSER_UI_LANG", ""), ("PUROWSER_LANG", lang)];
     let settings = |app: &mut App| {
-        app.call(Command::SettingsWindow {
+        app.call(Command::SettingsPage {
             action: "state".into(),
         })
     };
@@ -29210,15 +29330,12 @@ fn it431_the_interface_speaks_the_chosen_language() {
         "{menus}"
     );
     // Turkish chosen: kept, and in force only from the next launch.
-    app.call(Command::SettingsWindow {
-        action: "open".into(),
-    });
-    assert_eq!(settings(&mut app)["language"], "System (English)");
-    app.call(Command::SettingsWindow {
-        action: "pick:language:tr".into(),
+    assert_eq!(settings(&mut app)["language_system"], "System (English)");
+    app.call(Command::SettingsPage {
+        action: "set:language=tr".into(),
     });
     let st = settings(&mut app);
-    assert_eq!(st["language_choice"], "tr", "{st}");
+    assert_eq!(st["language"], "tr", "{st}");
     assert_eq!(look(&mut app).0, "en", "not before Purowser opens again");
     std::thread::sleep(Duration::from_millis(1500));
     let profile = app.quit_keep_profile();
@@ -29232,23 +29349,17 @@ fn it431_the_interface_speaks_the_chosen_language() {
             "{title} in {menus}"
         );
     }
-    app.call(Command::SettingsWindow {
-        action: "open".into(),
-    });
-    assert_eq!(settings(&mut app)["language"], "Türkçe");
+    assert_eq!(settings(&mut app)["language"], "tr");
     // Back to the Mac's: a Mac in Turkish speaks Turkish, in English English.
-    app.call(Command::SettingsWindow {
-        action: "pick:language:system".into(),
+    app.call(Command::SettingsPage {
+        action: "set:language=system".into(),
     });
-    assert_eq!(settings(&mut app)["language_choice"], Value::Null);
+    assert_eq!(settings(&mut app)["language"], Value::Null);
     std::thread::sleep(Duration::from_millis(1500));
     let profile = app.quit_keep_profile();
     let mut app = App::launch_env_in(profile, &[], &mac("tr-TR"));
     assert_eq!(look(&mut app).0, "tr");
-    app.call(Command::SettingsWindow {
-        action: "open".into(),
-    });
-    assert_eq!(settings(&mut app)["language"], "Sistem (Türkçe)");
+    assert_eq!(settings(&mut app)["language_system"], "Sistem (Türkçe)");
     let profile = app.quit_keep_profile();
     let mut app = App::launch_env_in(profile, &[], &mac("de-DE"));
     assert_eq!(

@@ -22,7 +22,8 @@ Agents never change these settings: no protocol method writes them.
 | `sends` | to let a send go that the agent checked and confirmed: a post, a message, an order, a deletion (D-48); `ask` shows you in the bar what goes and where first ([below](#before-an-agent-sends-d-50)) | ask |
 
 ## Setting them
-- **In the browser:** Settings → Agents → **Agent Approvals…**: a popup per kind (Ask Me, Allow, Refuse).
+- **In the browser:** Settings (`purowser://settings`) → **When an agent asks**: a menu per kind (Ask Me, Allow,
+  Refuse). Setting one to Allow asks you first, in a sheet on the window.
 - **From the shell:**
   ```sh
   pw approvals                             # each kind, its answer, and whether you set it
@@ -78,7 +79,7 @@ With no one to answer, `ask` refuses, and the agent gets:
 ```
 forbidden: held sends go only with the user's yes, and no one can answer here (the browser is headless or has no
 dialogs). Don't retry: the user lets unattended sessions send with `purowserd --approval sends=allow`,
-`pw approval sends allow`, or Settings → Agent Approvals; tell them
+`pw approval sends allow`, or Settings → When an agent asks; tell them
 ```
 
 To let them send without a question, say so where the agents can't:
@@ -86,7 +87,8 @@ To let them send without a question, say so where the agents can't:
 - **A profile** (your own browser, which an MCP server or `pw` without `--profile` drives, or a profile you give):
   `pw approval sends allow`, or `pw --profile <dir> approval sends allow`. It writes the profile's file, so it works
   with the browser closed too, before an MCP server starts it.
-- **In the browser:** Settings → Agents → Agent Approvals… → *Sending, posting, buying or deleting* → Allow.
+- **In the browser:** Settings → When an agent asks → *Sending, posting, buying or deleting* → Allow (and Allow
+  again in the sheet that asks).
 
 `allow` keeps D-48's hold: the agent still confirms what goes with the hold's key. `refuse` refuses every send.
 

@@ -1,6 +1,7 @@
 # D-59: The browser's own pages
 
-- Status: Decided (built: `purowser://history`, `purowser://workflows`, `purowser://bookmarks`, `purowser://about`)
+- Status: Decided (built: `purowser://history`, `purowser://workflows`, `purowser://bookmarks`,
+  `purowser://settings`, `purowser://about`)
 
 ## Context
 History lived in a window of its own: it had no way to remove one page or a span of time, and it stayed on the
@@ -50,4 +51,8 @@ never from what a page says.**
   moved by dragging its grip or with ⌥↑ / ⌥↓, its name and address changed in place (words that aren't an address
   change nothing, and the page says so), removed with its trash (Undo puts it back where it was). A change made
   elsewhere (the star, the bar's menu) shows on the open page at once. The bar's own Edit… keeps its sheet.
+- Settings is a page: appearance, tabs, language, passwords, what happens when an agent asks (D-42), experiments.
+  A change applies at once, except one that widens what agents may do (sharing saved passwords with them, an
+  approval set to Allow): the page's request only asks, the browser puts its own sheet on the window, and the
+  setting changes only with the user's yes there. A setting the daemon fixed for the session can't change.
 - The address field suggests the browser's pages while `purowser:` is typed.

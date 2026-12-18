@@ -7,7 +7,6 @@ mod app;
 #[cfg(target_os = "macos")]
 mod approvals;
 #[cfg(target_os = "macos")]
-mod approvals_window;
 #[cfg(target_os = "macos")]
 mod assistant;
 #[cfg(target_os = "macos")]
@@ -40,6 +39,7 @@ mod full_screen;
 mod hooks;
 mod internal_bookmarks;
 mod internal_pages;
+mod internal_settings;
 mod internal_workflows;
 #[cfg(target_os = "macos")]
 mod journal;
@@ -99,7 +99,6 @@ mod search_suggest;
 #[cfg(target_os = "macos")]
 mod secret_key;
 #[cfg(target_os = "macos")]
-mod settings_window;
 #[cfg(target_os = "macos")]
 mod site_data;
 #[cfg(target_os = "macos")]

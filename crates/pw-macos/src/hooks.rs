@@ -1037,17 +1037,23 @@ fn handle(command: Command) -> Reply {
             }
         }),
         Command::Approvals { action } => on_main(move |mtm| match action.as_str() {
-            "open" => {
-                crate::approvals_window::show(mtm);
-                Ok(Value::Null)
+            "state" => {
+                let st = crate::internal_settings::state();
+                let mut all = serde_json::Map::new();
+                for a in st["approvals"].as_array().into_iter().flatten() {
+                    all.insert(
+                        a["name"].as_str().unwrap_or_default().to_string(),
+                        json!({ "answer": a["answer"], "enabled": a["fixed"] == false }),
+                    );
+                }
+                Ok(json!({ "approvals": all }))
             }
-            "close" => {
-                crate::approvals_window::close();
-                Ok(Value::Null)
-            }
-            "state" => Ok(crate::approvals_window::hook_state()),
-            other => match other.strip_prefix("pick:") {
-                Some(what) => crate::approvals_window::hook_pick(what).map(|()| Value::Null),
+            other => match other.strip_prefix("pick:").and_then(|p| p.split_once('=')) {
+                // As the page's menu would: the same route.
+                Some((name, answer)) => Ok(crate::internal_settings::set(
+                    mtm,
+                    &json!({ "setting": "approval", "name": name, "value": answer }),
+                )),
                 None => Err(format!("unknown approvals action: {other}")),
             },
         }),
@@ -1161,25 +1167,26 @@ fn handle(command: Command) -> Reply {
             }
             Ok(Value::Null)
         }),
-        Command::SettingsWindow { action } => on_main(move |mtm| match action.as_str() {
+        Command::SettingsPage { action } => on_main(move |mtm| match action.as_str() {
             "open" => {
-                crate::settings_window::show(mtm);
+                crate::app::show_internal_page(mtm, "purowser://settings");
                 Ok(Value::Null)
             }
-            "close" => {
-                crate::settings_window::close();
-                Ok(Value::Null)
-            }
-            "state" => Ok(crate::settings_window::hook_state()),
-            other if other.starts_with("shot:") => {
-                match crate::settings_window::hook_shot(&other["shot:".len()..]) {
-                    true => Ok(Value::Null),
-                    false => Err("settings window: no picture".into()),
+            "state" => Ok(crate::internal_settings::state()),
+            other => match other.strip_prefix("set:").and_then(|p| p.split_once('=')) {
+                // What the page posts: `true` / `false` for a switch, else the value's name.
+                Some((key, value)) => {
+                    let value = match value {
+                        "true" => json!(true),
+                        "false" => json!(false),
+                        v => json!(v),
+                    };
+                    Ok(crate::internal_settings::set(
+                        mtm,
+                        &json!({ "setting": key, "value": value }),
+                    ))
                 }
-            }
-            other => match other.strip_prefix("pick:") {
-                Some(what) if crate::settings_window::hook_pick(what) => Ok(Value::Null),
-                _ => Err(format!("unknown settings window action: {other}")),
+                None => Err(format!("unknown settings action: {other}")),
             },
         }),
         Command::Theme {

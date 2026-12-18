@@ -1,0 +1,216 @@
+// purowser://settings: the browser's settings in groups. Each control shows the browser's state and asks for the
+// value it wants; the page then draws what the browser says. A change that widens what agents may do (sharing
+// saved passwords, an approval set to Allow) is confirmed by the browser itself, on the window: until then the page
+// keeps showing the setting as it is.
+'use strict';
+// (After shell.js: $, S, api, el, loadStrings.)
+
+let state = null;
+
+async function load() {
+  try {
+    state = await api('/api/state', {});
+  } catch (e) {
+    return;
+  }
+  render();
+}
+
+async function set(setting, value, extra) {
+  // Drawn as it is until the browser says otherwise (a widening change waits for its sheet).
+  render();
+  try {
+    await api('/api/set', Object.assign({ setting, value }, extra || {}));
+  } catch (e) {
+    return;
+  }
+  load();
+}
+
+function section(title, rows) {
+  const s = el('section', 'group');
+  s.appendChild(el('h2', 'group-title', title));
+  const card = el('div', 'card');
+  for (const r of rows) if (r) card.appendChild(r);
+  s.appendChild(card);
+  return s;
+}
+
+// A row: what it is on the left (and a hint under it), the control on the right.
+function row(label, control, hint, cls) {
+  const r = el('div', 'set-row' + (cls ? ' ' + cls : ''));
+  const text = el('div', 'set-text');
+  const l = el('div', 'set-label', label);
+  text.appendChild(l);
+  if (hint) text.appendChild(el('div', 'set-hint', hint));
+  r.appendChild(text);
+  if (control) {
+    const c = el('div', 'set-control');
+    c.appendChild(control);
+    r.appendChild(c);
+  }
+  return r;
+}
+
+let ids = 0;
+function toggle(label, key, on, hint, disabled) {
+  const input = el('input', 'switch');
+  input.type = 'checkbox';
+  input.setAttribute('role', 'switch');
+  input.checked = !!on;
+  input.disabled = !!disabled;
+  input.id = 'sw' + (++ids);
+  input.dataset.key = key;
+  input.addEventListener('change', () => set(key, input.checked));
+  const r = row(label, input, hint);
+  const l = r.querySelector('.set-label');
+  const lab = el('label', '', label);
+  lab.htmlFor = input.id;
+  l.replaceChildren(lab);
+  return r;
+}
+
+function segmented(key, value, options) {
+  const g = el('div', 'segmented');
+  g.setAttribute('role', 'radiogroup');
+  for (const [v, label] of options) {
+    const b = el('button', 'seg', label);
+    b.type = 'button';
+    b.setAttribute('role', 'radio');
+    b.setAttribute('aria-checked', String(v === value));
+    b.dataset.value = v;
+    b.addEventListener('click', () => { if (v !== value) set(key, v); });
+    g.appendChild(b);
+  }
+  return g;
+}
+
+function select(options, value, onChange, label) {
+  const s = el('select', 'menu');
+  for (const [v, text] of options) {
+    const o = el('option', '', text);
+    o.value = v;
+    o.selected = v === value;
+    s.appendChild(o);
+  }
+  if (label) s.setAttribute('aria-label', label);
+  s.addEventListener('change', () => onChange(s.value));
+  return s;
+}
+
+// A row of colour swatches: the first is the system's (or none), then the browser's, then one of the user's own
+// (the system's colour picker; its middle shows the colour while it is in force).
+function swatches(key, current, firstValue, firstLabel, firstCss) {
+  const box = el('div', 'swatches');
+  box.setAttribute('role', 'radiogroup');
+  box.setAttribute('aria-label', key === 'accent' ? S.accent : S.tint);
+  const chosen = current || firstValue;
+  const add = (value, label, cssColor, extraCls) => {
+    const b = el('button', 'swatch' + (extraCls ? ' ' + extraCls : ''));
+    b.type = 'button';
+    b.title = label;
+    b.setAttribute('aria-label', label);
+    b.setAttribute('role', 'radio');
+    b.setAttribute('aria-checked', String(value === chosen));
+    if (cssColor) b.style.setProperty('--c', cssColor);
+    b.addEventListener('click', () => { if (value !== chosen) set(key, value); });
+    box.appendChild(b);
+  };
+  add(firstValue, firstLabel, firstCss, firstValue === 'none' ? 'none' : 'system');
+  for (const sw of state.swatches) add(sw.value, sw.label, sw.css);
+  // The user's own colour.
+  const own = current && current.startsWith('#') ? current : null;
+  const wrap = el('label', 'swatch own');
+  wrap.title = S.swatch_custom;
+  wrap.setAttribute('aria-checked', String(!!own));
+  if (own) wrap.style.setProperty('--c', own);
+  const picker = el('input');
+  picker.type = 'color';
+  picker.value = own || '#3478f6';
+  picker.setAttribute('aria-label', S.swatch_custom);
+  picker.addEventListener('change', () => set(key, picker.value));
+  wrap.appendChild(picker);
+  box.appendChild(wrap);
+  const name = el('div', 'swatch-name', own ? S.swatch_custom : (
+    chosen === firstValue ? firstLabel : (state.swatches.find((s) => s.value === chosen) || {}).label || ''));
+  const col = el('div', 'swatch-col');
+  col.appendChild(box);
+  col.appendChild(name);
+  return col;
+}
+
+function render() {
+  if (!state) return;
+  const st = state;
+  const main = $('sections');
+  // The keyboard stays on the control it was on.
+  const focused = document.activeElement;
+  const focusKey = focused && (focused.dataset.key || focused.dataset.value || focused.getAttribute('aria-label'));
+  main.replaceChildren();
+
+  main.appendChild(section(S.appearance, [
+    row(S.mode, segmented('appearance', st.appearance, [
+      ['system', S.appearance_system], ['light', S.appearance_light], ['dark', S.appearance_dark]])),
+    row(S.accent, swatches('accent', st.accent, 'system', S.swatch_system, st.system_accent), null, 'tall'),
+    row(S.tint, swatches('tint', st.tint, 'none', S.swatch_none, null), null, 'tall'),
+    toggle(S.translucent, 'translucent', st.translucent),
+  ]));
+
+  main.appendChild(section(S.tabs, [
+    row(S.tabs_where, segmented('tabs', st.tabs, [['top', S.tabs_top], ['left', S.tabs_left], ['right', S.tabs_right]])),
+    toggle(S.tabs_collapse, 'collapsed', st.collapsed, null, st.tabs === 'top'),
+  ]));
+
+  const langs = [['system', st.language_system]].concat(st.languages.map((x) => [x.code, x.name]));
+  main.appendChild(section(S.language, [
+    row(S.ui_language, select(langs, st.language || 'system', (v) => set('language', v), S.language), S.language_hint),
+  ]));
+
+  const open = el('button', 'plain', S.passwords_open);
+  open.type = 'button';
+  open.addEventListener('click', () => api('/api/passwords', {}).catch(() => {}));
+  main.appendChild(section(S.passwords, [
+    row(S.saved, open),
+    toggle(S.share_passwords, 'share_passwords', st.share_passwords, S.share_passwords_hint),
+    toggle(S.private_passwords, 'private_passwords', st.private_passwords),
+  ]));
+
+  const answers = [['ask', S.ask], ['allow', S.allow], ['refuse', S.refuse]];
+  const approvals = st.approvals.map((a) => {
+    const s = select(answers, a.answer, (v) => set('approval', v, { name: a.name }), a.label);
+    s.disabled = a.fixed;
+    s.dataset.key = 'approval:' + a.name;
+    return row(a.label, s, null, 'approval');
+  });
+  const agents = section(S.agents, approvals);
+  agents.insertBefore(el('p', 'group-intro', S.approvals_intro), agents.querySelector('.card'));
+  if (st.approvals.some((a) => a.fixed)) agents.appendChild(el('p', 'group-note', S.approvals_fixed));
+  main.appendChild(agents);
+
+  main.appendChild(section(S.experiments, [
+    toggle(S.loop_guard, 'loop_guard', st.loop_guard, S.loop_guard_hint),
+    toggle(S.pinch_zoom, 'pinch_zoom', st.pinch_zoom, S.pinch_zoom_hint),
+  ]));
+
+  if (focusKey) {
+    const again = Array.from(main.querySelectorAll('[data-key], [data-value], [aria-label]')).find((e) =>
+      (e.dataset.key || e.dataset.value || e.getAttribute('aria-label')) === focusKey);
+    if (again) again.focus();
+  }
+}
+
+async function start() {
+  await loadStrings();
+  window.addEventListener('scroll', () => {
+    document.querySelector('.top').classList.toggle('scrolled', window.scrollY > 4);
+  }, { passive: true });
+  // Changed elsewhere (the View menu, a sheet the user answered, another window): the browser says so.
+  document.addEventListener('pw-changed', () => load());
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') load();
+  });
+  window.addEventListener('pageshow', (e) => { if (e.persisted) load(); });
+  await load();
+}
+
+start();

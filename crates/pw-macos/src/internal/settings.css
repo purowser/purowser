@@ -1,0 +1,144 @@
+/* Settings: groups of rows on cards, what a row is on the left, its control on the right. */
+
+.wrap.narrow { max-width: 720px; }
+/* The sticky top a little wider than the cards, so their edges don't show beside it as they pass under. */
+.narrow .top { margin: 0 -6px; padding-left: 6px; padding-right: 6px; }
+
+.group { margin: 0 0 26px; }
+.group-title { margin: 0 0 8px 4px; color: var(--soft); font-size: 13px; font-weight: 600; }
+.group-intro { margin: -2px 4px 10px; color: var(--soft); font-size: 13px; line-height: 1.45; }
+.group-note { margin: 8px 4px 0; color: var(--faint); font-size: 12.5px; }
+
+.card {
+  border-radius: 12px;
+  background: color-mix(in srgb, CanvasText 3.5%, Canvas);
+  box-shadow: 0 0 0 0.5px var(--line);
+  overflow: hidden;
+}
+
+.set-row {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  min-height: 46px;
+  padding: 9px 16px;
+}
+.set-row + .set-row { box-shadow: 0 -0.5px 0 var(--line); }
+.set-row.tall { padding-top: 12px; padding-bottom: 8px; align-items: flex-start; }
+.set-row.tall .set-text { padding-top: 4px; }
+.set-text { flex: 1; min-width: 0; }
+.set-label { line-height: 1.35; }
+.set-label label { cursor: default; }
+.set-hint { margin-top: 2px; color: var(--soft); font-size: 12.5px; line-height: 1.4; }
+.set-control { flex: none; display: flex; align-items: center; }
+.set-row.approval .set-label { font-size: 13.5px; }
+
+/* A switch, as the system's. */
+.switch {
+  appearance: none;
+  -webkit-appearance: none;
+  position: relative;
+  width: 38px;
+  height: 22px;
+  margin: 0;
+  border-radius: 11px;
+  background: color-mix(in srgb, CanvasText 16%, transparent);
+  transition: background 140ms ease-out;
+}
+.switch::after {
+  content: '';
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: white;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.25), 0 0 0 0.5px rgba(0, 0, 0, 0.06);
+  transition: transform 140ms ease-out;
+}
+.switch:checked { background: var(--accent); }
+.switch:checked::after { transform: translateX(16px); }
+.switch:disabled { opacity: 0.45; }
+
+/* Segmented: one of a few. */
+.segmented {
+  display: inline-flex;
+  padding: 2px;
+  border-radius: 8px;
+  background: color-mix(in srgb, CanvasText 8%, transparent);
+}
+.seg {
+  min-width: 64px;
+  height: 26px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  font-size: 13px;
+}
+.seg[aria-checked="true"] {
+  background: Canvas;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.12), 0 0 0 0.5px rgba(0, 0, 0, 0.06);
+  font-weight: 500;
+}
+
+/* A menu. */
+.menu {
+  font: inherit;
+  font-size: 13px;
+  height: 28px;
+  padding: 0 8px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: Canvas;
+  color: var(--text);
+  max-width: 260px;
+}
+.menu:disabled { opacity: 0.5; }
+
+/* Swatches: circles, the chosen one ringed; its name under the row. */
+.swatch-col { display: flex; flex-direction: column; align-items: flex-end; gap: 5px; }
+.swatches { display: flex; gap: 10px; }
+.swatch {
+  position: relative;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: var(--c, var(--accent));
+  box-shadow: inset 0 0 0 0.5px rgba(0, 0, 0, 0.18);
+}
+.swatch[aria-checked="true"] { box-shadow: 0 0 0 2px Canvas, 0 0 0 4px color-mix(in srgb, CanvasText 35%, transparent); }
+.swatch.none { background: Canvas; box-shadow: inset 0 0 0 1px var(--line); overflow: hidden; }
+.swatch.none::after {
+  content: '';
+  position: absolute;
+  left: 50%;
+  top: 2px;
+  bottom: 2px;
+  width: 1.5px;
+  background: var(--red);
+  transform: rotate(45deg);
+}
+.swatch.none[aria-checked="true"] { box-shadow: inset 0 0 0 1px var(--line), 0 0 0 2px Canvas, 0 0 0 4px color-mix(in srgb, CanvasText 35%, transparent); }
+.swatch.own {
+  display: grid;
+  place-items: center;
+  background: conic-gradient(#f43, #fb0, #4c4, #2bd, #36f, #b4e, #f43);
+}
+.swatch.own::after {
+  content: '';
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--c, Canvas);
+  box-shadow: 0 0 0 1.5px Canvas;
+}
+.swatch.own input { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: default; }
+.swatch-name { color: var(--soft); font-size: 12px; }
+
+@media (prefers-reduced-motion: reduce) {
+  .switch, .switch::after { transition: none; }
+}

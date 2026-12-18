@@ -44,7 +44,7 @@ says whether it asks.**
 - **With no one to ask** (headless, or no dialogs), `ask` refuses: an unattended agent never sends by default. The
   user lets unattended sessions send in one of three places, which agents can't reach: `purowserd --approval
   sends=allow` for every session a daemon starts, `pw approval sends allow` for a profile (with or without the
-  browser running), or Settings → Agent Approvals… in the browser. Test runs and benchmarks set it explicitly.
+  browser running), or Settings → When an agent asks, in the browser. Test runs and benchmarks set it explicitly.
 - **Workflows.** A learned workflow's step that sends (D-38) asks the same way when it runs: the run's
   `allow_side_effects` stands in for the agent's confirm, not for the user's yes. A no stops the run there; the
   step counts as started, so the run isn't resumed past it (a new run asks again). A line break typed into a

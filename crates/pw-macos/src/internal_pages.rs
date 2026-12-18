@@ -76,6 +76,14 @@ static PAGES: &[PageDef] = &[
         post: crate::internal_bookmarks::post,
     },
     PageDef {
+        name: "settings",
+        html: include_str!("internal/settings.html"),
+        css: include_str!("internal/settings.css"),
+        js: include_str!("internal/settings.js"),
+        strings: crate::internal_settings::strings,
+        post: crate::internal_settings::post,
+    },
+    PageDef {
         name: "about",
         html: include_str!("internal/about.html"),
         css: include_str!("internal/about.css"),
@@ -539,6 +547,62 @@ fn history_clear(body: &serde_json::Value) -> serde_json::Value {
     serde_json::json!({ "cleared": true })
 }
 
+/// The browser's own confirmation for what a page asked that widens what agents may do (a workflow step that acts
+/// outside the page, sharing passwords, an approval set to Allow): a sheet on the front window (a modal alert when
+/// there is none) with `message`, `informative`, `allow` and Cancel. `yes` runs on `allow`, `no` otherwise. A page's
+/// request alone never widens anything: the words come from the browser, never from the request.
+pub fn confirm(
+    mtm: MainThreadMarker,
+    message: &str,
+    informative: &str,
+    allow: &str,
+    no: impl Fn() + 'static,
+    yes: impl Fn() + 'static,
+) {
+    let (yes, no) = (std::rc::Rc::new(yes), std::rc::Rc::new(no));
+    let (on_sheet, no_sheet) = (yes.clone(), no.clone());
+    let alert = objc2_app_kit::NSAlert::new(mtm);
+    alert.setMessageText(&NSString::from_str(message));
+    alert.setInformativeText(&NSString::from_str(informative));
+    alert.addButtonWithTitle(&NSString::from_str(allow));
+    alert.addButtonWithTitle(&NSString::from_str(pw_i18n::HISTORY_CANCEL()));
+    let block = block2::RcBlock::new(move |response: objc2_app_kit::NSModalResponse| {
+        if response == objc2_app_kit::NSAlertFirstButtonReturn {
+            on_sheet();
+        } else {
+            no_sheet();
+        }
+    });
+    let mut window = None;
+    crate::app::in_front_window(|w| window = Some(objc2::Message::retain(w.ns_window())));
+    match window {
+        Some(w) if w.attachedSheet().is_none() => {
+            alert.beginSheetModalForWindow_completionHandler(&w, Some(&block))
+        }
+        // A sheet already there (another question): this one waits for no answer, nothing changes.
+        Some(_) => no(),
+        None => {
+            if alert.runModal() == objc2_app_kit::NSAlertFirstButtonReturn {
+                yes();
+            } else {
+                no();
+            }
+        }
+    }
+}
+
+/// What the browser's page `name` shows changed elsewhere: its open tabs, in every window, read it again.
+pub fn changed(name: &'static str) {
+    crate::window::defer(move || {
+        let windows = crate::app::try_with_state(|s| s.windows.clone()).unwrap_or_default();
+        for w in windows {
+            if let Ok(w) = w.try_borrow() {
+                w.tell_own_pages(name);
+            }
+        }
+    });
+}
+
 fn respond(task: &ProtocolObject<dyn WKURLSchemeTask>, url: &NSURL, kind: &str, bytes: &[u8]) {
     let names = [
         "Content-Type",
@@ -590,7 +654,8 @@ mod tests {
         assert!(known("purowser://history"));
         assert!(known("PUROWSER://History/"));
         assert!(known("purowser://history/api/list"));
-        assert!(!known("purowser://settings"));
+        assert!(known("purowser://settings"));
+        assert!(!known("purowser://passwords"));
         assert!(!known("https://history"));
         assert!(!known("purowser-assistant://history"));
         assert!(is_internal("purowser:x"));

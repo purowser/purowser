@@ -358,7 +358,8 @@ pub enum Command {
     Passwords {
         action: String,
     },
-    /// Settings → Agent Approvals… (D-42): "open", "close", "state", "pick:<name>=<answer>" (as the popup would).
+    /// What Purowser does when an agent asks (D-42), as the settings page shows and sets it: "state" (each by name:
+    /// its answer, and whether it can change), "pick:<name>=<answer>" (as the page's menu would).
     Approvals {
         action: String,
     },
@@ -383,9 +384,10 @@ pub enum Command {
     Find {
         action: String,
     },
-    /// The settings window: "open", "close", "state", "shot:<path>" (its content drawn into a PNG), or "pick:accent:<swatch>" / "pick:tint:<swatch|none>" (as a
-    /// click on a swatch).
-    SettingsWindow {
+    /// The settings page: "open" (`purowser://settings` in front), "state" (what the page reads), or
+    /// "set:<key>=<value>" (what the page posts: `true` / `false` for a switch, else the value's name; a change that
+    /// widens what agents may do answers `pending` and puts the browser's sheet on the window).
+    SettingsPage {
         action: String,
     },
     /// The theme, as the settings window sets it: `appearance` "system" / "light" / "dark"; `accent` and `tint` a

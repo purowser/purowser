@@ -32,7 +32,8 @@ be a fixed default. An agent changing its own saved sign-ins shouldn't need the 
 - **`sign-in`:** `allow` lets every agent use the shared vault and the user's shared passwords on every site; `refuse`
   overrides earlier grants. An agent's own sign-ins never need it.
 - **Who sets them**, all writing or overriding the same settings:
-  - the browser: Settings → Agent Approvals…;
+  - the browser: Settings → When an agent asks (`purowser://settings`); Allow there only after the browser's own
+    sheet;
   - `pw approval <name> <ask|allow|refuse|default>` and `pw approvals`, which write and read the profile's
     `agent-approvals.json` directly, never through the agents' protocol (as `pw credential-grant`);
   - the daemon: `purowserd --approval <name>=<answer>`, repeatable. It is passed to each session's host, where it
