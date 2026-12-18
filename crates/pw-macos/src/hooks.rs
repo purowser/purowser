@@ -1029,18 +1029,16 @@ fn handle(command: Command) -> Reply {
             crate::app::show_internal_page(mtm, crate::internal_pages::HISTORY);
             Ok(Value::Null)
         }),
-        Command::WorkflowsWindow { action } => on_main(move |mtm| match action.as_str() {
-            "open" => {
-                crate::workflows_window::show(mtm);
-                Ok(Value::Null)
-            }
-            "close" => {
-                crate::workflows_window::close();
-                Ok(Value::Null)
-            }
-            "state" => Ok(crate::workflows_window::hook_state()),
-            other if crate::workflows_window::hook_action(mtm, other) => Ok(Value::Null),
-            other => Err(format!("unknown workflows window action: {other}")),
+        Command::AnswerSheet { button } => on_main(move |mtm| {
+            let w = target_window(mtm)?;
+            let w = w.try_borrow().map_err(|_| "window busy".to_string())?;
+            let window = w.ns_window();
+            let sheet = window.attachedSheet().ok_or("no sheet")?;
+            window.endSheet_returnCode(
+                &sheet,
+                objc2_app_kit::NSAlertFirstButtonReturn + button as isize,
+            );
+            Ok(Value::Null)
         }),
         Command::SignalPage { tab, stop } => {
             with_window(move |w| Ok(json!(w.signal_page(pw_core::tabs::TabId(tab), stop))))

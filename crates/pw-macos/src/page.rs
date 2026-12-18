@@ -221,7 +221,7 @@ pub fn user_agent() -> String {
 }
 
 /// The installed Safari's version as its user agent says it ("26.1", "18.3.1").
-fn installed_safari_version() -> Option<String> {
+pub fn installed_safari_version() -> Option<String> {
     let bundle = objc2_foundation::NSBundle::bundleWithPath(&NSString::from_str(
         "/Applications/Safari.app",
     ))?;

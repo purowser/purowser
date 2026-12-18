@@ -39,6 +39,7 @@ mod full_screen;
 #[cfg(all(target_os = "macos", feature = "test-hooks"))]
 mod hooks;
 mod internal_pages;
+mod internal_workflows;
 #[cfg(target_os = "macos")]
 mod journal;
 #[cfg(target_os = "macos")]
@@ -131,8 +132,6 @@ mod window;
 #[cfg(target_os = "macos")]
 mod workflows;
 #[cfg(target_os = "macos")]
-mod workflows_window;
-
 #[cfg(target_os = "macos")]
 fn main() -> std::process::ExitCode {
     app::run()

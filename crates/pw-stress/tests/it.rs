@@ -9216,14 +9216,13 @@ fn it320_history_page() {
     }
     // A title a page writes with markup in it: the history shows it as text.
     app.eval("document.title = '<b>Cherries</b>'; 'ok'");
-    // A page with its site's icon: the history page shows the one the browser keeps for the site. (Another host:
-    // a site's icon is taken from its first page of the run, and this one's first page had none.)
+    // A page with its site's icon: the history page shows the one the browser keeps for the site. (Another site, a
+    // second server: a site's icon is taken from its first page of the run, and this one's first page had none.)
+    let fx2 = Fixtures::start();
     std::thread::sleep(Duration::from_millis(1100));
     let s = app.seq();
     app.call(Command::Navigate {
-        text: fx
-            .url("/with-icon?title=Swatch")
-            .replace("127.0.0.1", "localhost"),
+        text: fx2.url("/with-icon?title=Swatch"),
     });
     app.wait(None, "finished", s);
     std::thread::sleep(Duration::from_millis(800)); // The title is recorded when the page reports it.
@@ -9285,6 +9284,27 @@ fn it320_history_page() {
         std::thread::sleep(Duration::from_millis(150));
     }
 
+    // The address field completes the browser's own pages.
+    app.call(Command::TypeAddress {
+        text: "purowser:".into(),
+    });
+    app.until("the pages suggested", |s| {
+        let list = s["windows"][0]["suggestions"].to_string();
+        list.contains("purowser://history") && list.contains("purowser://about")
+    });
+    app.call(Command::TypeAddress {
+        text: "purowser://ab".into(),
+    });
+    app.until("only about", |s| {
+        let list = s["windows"][0]["suggestions"].to_string();
+        list.contains("purowser://about") && !list.contains("purowser://history")
+    });
+    app.call(Command::Key {
+        key: "\u{1b}".into(),
+        modifiers: String::new(),
+        key_code: Some(53),
+    });
+
     // Show All History again: the same tab comes forward.
     app.call(Command::ShowHistory);
     std::thread::sleep(Duration::from_millis(300));
@@ -9313,11 +9333,10 @@ fn it320_history_page() {
                     .is_some_and(|u| u.ends_with("title=Bananas"))
         })
     });
-    let s = app.seq();
+    // Back: the page may come from WebKit's page cache (no load to finish), so the address is what's waited for.
     app.call(Command::Click {
         control: "back".into(),
     });
-    app.wait(None, "finished", s);
     app.until("back to the history", |s| {
         s["windows"][0]["tabs"].as_array().unwrap().iter().any(|t| {
             t["active"] == true
@@ -21953,12 +21972,13 @@ fn it376_runaway_stopped_early() {
     app.quit();
 }
 
-/// IT-377: the workflows window. Every agent's saved workflows are listed; the user chooses one, fills its
-/// parameters and runs it: it runs as its agent, in that agent's tab, which is closed once the result shows. A run
-/// that asks is asked in the window, and goes on with the user's answer.
+/// IT-377: the workflows page, `purowser://workflows` (Window → Workflows). Every agent's saved workflows are listed;
+/// the user chooses one, fills its inputs and runs it: it runs as its agent, in that agent's tab, which is closed once
+/// the result shows. A run that asks is asked on the page, and goes on with the user's answer. A step that changes
+/// something outside the page goes on only after the browser's own confirmation; Cancel stops the run there.
 #[test]
 #[ignore]
-fn it377_workflows_window() {
+fn it377_workflows_page() {
     use serde_json::json;
     let fx = Fixtures::start();
     let mut app = App::launch(&["--control", &fx.url("/page?title=Human")]);
@@ -21981,11 +22001,6 @@ fn it377_workflows_window() {
             {"kind": "input", "into": "color", "question": "Which color?"},
             {"kind": "result", "value": "{color}"}]}),
     );
-    let ww = |app: &mut App, action: &str| {
-        app.call(Command::WorkflowsWindow {
-            action: action.into(),
-        })
-    };
     let agent_tabs = |s: &Value| {
         s["windows"][0]["tabs"]
             .as_array()
@@ -21994,64 +22009,89 @@ fn it377_workflows_window() {
             .filter(|t| t["owner"] == "agent:maker")
             .count()
     };
-    ww(&mut app, "open");
-    let state = ww(&mut app, "state");
-    assert_eq!(
-        state["rows"],
-        json!([
-            {"name": "ask-color", "agent": "maker", "site": "127.0.0.1"},
-            {"name": "shout", "agent": "maker", "site": "127.0.0.1"}
-        ]),
-        "{state}"
-    );
-    ww(&mut app, "choose:1");
-    assert_eq!(ww(&mut app, "state")["fields"], json!(["word"]));
-    ww(&mut app, "set:word=hello");
-    ww(&mut app, "run");
-    let mut done = Value::Null;
-    for _ in 0..200 {
-        done = ww(&mut app, "state");
-        if done["run"]["status"] != "running" {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(50));
+    let js = |app: &mut App, body: &str| app.eval(&format!("(() => {{ {body} }})()"));
+    app.call(Command::MenuAction {
+        selector: "showWorkflows:".into(),
+    });
+    app.until("the workflows page", |s| {
+        s["windows"][0]["tabs"].as_array().unwrap().iter().any(|t| {
+            t["active"] == true
+                && t["url"]
+                    .as_str()
+                    .is_some_and(|u| u.starts_with("purowser://workflows"))
+        })
+    });
+    let names = |app: &mut App| -> String {
+        app.eval("JSON.stringify(Array.from(document.querySelectorAll('.wf-row .name')).map((e) => e.textContent))")
+    };
+    let start = Instant::now();
+    while names(&mut app) != r#"["ask-color","shout"]"# {
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "the list: {}",
+            names(&mut app)
+        );
+        std::thread::sleep(Duration::from_millis(100));
     }
+    // The run's card, once it settles: its kind and text.
+    let settled = |app: &mut App| -> (String, String) {
+        let start = Instant::now();
+        loop {
+            let got = app.eval(
+                "(() => { if (document.querySelector('.spinner') || (document.querySelector('.card.warn') && !document.querySelector('.card .danger'))) return 'running'; const c = document.querySelector('.card'); if (!c) return 'none'; const kind = c.classList.contains('warn') ? 'allow' : c.classList.contains('ask') ? 'ask' : c.querySelector('.stopped') ? 'stopped' : 'done'; return kind + '|' + (c.querySelector('.text') || c.querySelector('.label') || {}).textContent; })()",
+            );
+            if got != "running" && got != "none" {
+                let (k, t) = got.split_once('|').unwrap_or((&got, ""));
+                return (k.to_string(), t.to_string());
+            }
+            assert!(
+                start.elapsed() < Duration::from_secs(15),
+                "the run never settled"
+            );
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    };
+    let choose = |app: &mut App, name: &str| {
+        app.eval(&format!(
+            "(() => {{ Array.from(document.querySelectorAll('.wf-row')).find((b) => b.querySelector('.name').textContent === {}).click(); return 'ok'; }})()",
+            json!(name)
+        ));
+    };
+
+    choose(&mut app, "shout");
     assert_eq!(
-        done["run"],
-        json!({"status": "done", "result": "HELLO!"}),
-        "{done}"
+        app.eval("document.querySelector('.inputs input').name"),
+        "word"
+    );
+    js(
+        &mut app,
+        "const i = document.querySelector('.inputs input'); i.value = 'hello'; document.querySelector('.run-bar .go').click(); return 'ok';",
+    );
+    assert_eq!(
+        settled(&mut app),
+        ("done".to_string(), "HELLO!".to_string())
     );
     app.until("its tab closed", |s| agent_tabs(s) == 0);
 
     // One that asks: asked here, and on with the answer.
-    ww(&mut app, "choose:0");
-    ww(&mut app, "run");
-    let mut asked = Value::Null;
-    for _ in 0..200 {
-        asked = ww(&mut app, "state");
-        if asked["run"]["status"] != "running" {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    }
-    assert_eq!(asked["run"]["status"], "asking", "{asked}");
-    assert_eq!(asked["run"]["question"], "Which color?", "{asked}");
-    ww(&mut app, "answer:teal");
-    let mut answered = Value::Null;
-    for _ in 0..200 {
-        answered = ww(&mut app, "state");
-        if answered["run"]["status"] != "running" {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    }
-    assert_eq!(
-        answered["run"],
-        json!({"status": "done", "result": "teal"}),
-        "{answered}"
+    choose(&mut app, "ask-color");
+    js(
+        &mut app,
+        "document.querySelector('.run-bar .go').click(); return 'ok';",
     );
+    assert_eq!(
+        settled(&mut app),
+        ("ask".to_string(), "Which color?".to_string())
+    );
+    js(
+        &mut app,
+        "document.querySelector('.card input').value = 'teal'; document.querySelector('.card .go').click(); return 'ok';",
+    );
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(settled(&mut app), ("done".to_string(), "teal".to_string()));
 
-    // A step that changes something outside the page waits for Allow; Cancel stops the run there.
+    // A step that changes something outside the page waits for Allow, which the browser confirms itself; Cancel
+    // stops the run there.
     a.ok(
         "workflow.save",
         json!({"name": "verify", "scope": {"origin": "127.0.0.1"}, "steps": [
@@ -22060,41 +22100,70 @@ fn it377_workflows_window() {
             {"kind": "act", "action": "click", "target": "b", "side_effect": true},
             {"kind": "result", "value": "clicked"}]}),
     );
-    ww(&mut app, "search:verify");
-    ww(&mut app, "choose:0");
-    let until_settled = |app: &mut App| -> Value {
-        let mut s = Value::Null;
-        for _ in 0..200 {
-            s = app.call(Command::WorkflowsWindow {
-                action: "state".into(),
-            });
-            if s["run"]["status"] != "running" {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(50));
-        }
-        s
-    };
-    ww(&mut app, "run");
-    let held = until_settled(&mut app);
-    assert_eq!(held["run"]["side_effect"], true, "{held}");
-    assert!(
-        held["run"]["question"]
-            .as_str()
-            .unwrap_or_default()
-            .contains("changes something outside the page"),
-        "{held}"
+    js(
+        &mut app,
+        "const q = document.getElementById('q'); q.value = 'verify'; q.dispatchEvent(new Event('input')); return 'ok';",
     );
-    ww(&mut app, "cancel");
-    assert_eq!(ww(&mut app, "state")["run"]["status"], "stopped");
-    ww(&mut app, "run");
-    until_settled(&mut app);
-    ww(&mut app, "allow");
-    let allowed = until_settled(&mut app);
+    let start = Instant::now();
+    while names(&mut app) != r#"["verify"]"# {
+        assert!(
+            start.elapsed() < Duration::from_secs(5),
+            "search: {}",
+            names(&mut app)
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    choose(&mut app, "verify");
+    assert!(
+        app.eval("document.querySelector('.steps .outside') ? 'yes' : 'no'") == "yes",
+        "the step that changes something is marked"
+    );
+    js(
+        &mut app,
+        "document.querySelector('.run-bar .go').click(); return 'ok';",
+    );
+    let (kind, question) = settled(&mut app);
+    assert_eq!(kind, "allow");
+    assert!(
+        question.contains("changes something outside the page"),
+        "{question}"
+    );
+    js(
+        &mut app,
+        "document.querySelector('.card .plain').click(); return 'ok';",
+    );
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(settled(&mut app).0, "stopped");
+    js(
+        &mut app,
+        "document.querySelector('.run-bar .go').click(); return 'ok';",
+    );
+    assert_eq!(settled(&mut app).0, "allow");
+    // Allow on the page alone lets nothing go: the browser's sheet asks.
+    js(
+        &mut app,
+        "document.querySelector('.card .danger').click(); return 'ok';",
+    );
+    app.until("the browser's confirmation", |_| true);
+    let start = Instant::now();
+    while app.call(Command::HasSheet) != json!(true) {
+        assert!(
+            start.elapsed() < Duration::from_secs(5),
+            "no confirmation sheet"
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    std::thread::sleep(Duration::from_millis(500));
     assert_eq!(
-        allowed["run"],
-        json!({"status": "done", "result": "clicked"}),
-        "{allowed}"
+        app.eval("document.querySelector('.card .danger') ? 'button' : 'waiting'"),
+        "waiting",
+        "the page waits for the browser's yes"
+    );
+    app.call(Command::AnswerSheet { button: 0 });
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(
+        settled(&mut app),
+        ("done".to_string(), "clicked".to_string())
     );
     app.quit();
 }
@@ -27085,6 +27154,61 @@ fn it418_a_pick_answers_with_the_page_it_led_to() {
 
 /// The memory offer bar over a white page, then the tabs it put to sleep, in light and dark, with `PW_SHOTS=<dir>` (pictures of the window from its
 /// own views); its text and buttons must read over any page. Without the variable it does nothing.
+/// Pictures of the workflows page in light and dark (with `PW_SHOTS=<dir>`): a few workflows, one chosen, its run
+/// asking for a step that changes something outside the page.
+#[test]
+#[ignore]
+fn workflows_page_looks() {
+    use serde_json::json;
+    let Some(dir) = std::env::var_os("PW_SHOTS").map(std::path::PathBuf::from) else {
+        return;
+    };
+    let fx = Fixtures::start();
+    let mut app = App::launch(&["--control", &fx.url("/page?title=Human")]);
+    app.wait(None, "finished", 0);
+    let mut a = Agent::connect(app.profile());
+    a.ok("hello", json!({"protocol": "0.1", "token": "shop-helper"}));
+    a.ok(
+        "workflow.save",
+        json!({"name": "reorder-coffee", "description": "Orders the same coffee as last time and ships it to the saved address.",
+            "scope": {"origin": "127.0.0.1"}, "params": ["size"], "steps": [
+                {"kind": "open", "url": fx.url("/challenge/code")},
+                {"kind": "wait", "text": "Continue"},
+                {"kind": "transform", "inputs": {"s": "{size}"}, "code": "return inputs.s;", "into": "chosen"},
+                {"kind": "find", "into": "b", "role": "button", "name": "Continue", "exact": true},
+                {"kind": "act", "action": "click", "target": "b", "side_effect": true},
+                {"kind": "result", "value": "ordered"}]}),
+    );
+    for name in ["weekly-report", "track-parcel", "price-watch"] {
+        a.ok(
+            "workflow.save",
+            json!({"name": name, "description": "Reads a page and gives back what it says.", "scope": {"origin": "example.com"},
+                "steps": [{"kind": "open", "url": "https://example.com/"}, {"kind": "read", "into": "t"}, {"kind": "result", "value": "{t}"}]}),
+        );
+    }
+    app.call(Command::MenuAction {
+        selector: "showWorkflows:".into(),
+    });
+    std::thread::sleep(Duration::from_millis(1500));
+    app.eval("(() => { document.querySelector('.inputs input').value = '1 kg'; document.querySelector('.run-bar .go').click(); return 'ok'; })()");
+    std::thread::sleep(Duration::from_millis(2500));
+    for tone in ["light", "dark"] {
+        app.call(Command::Theme {
+            appearance: Some(tone.into()),
+            accent: None,
+            tint: None,
+        });
+        std::thread::sleep(Duration::from_millis(600));
+        app.call(Command::Screenshot {
+            path: dir
+                .join(format!("workflows-{tone}.png"))
+                .display()
+                .to_string(),
+        });
+    }
+    app.quit();
+}
+
 /// Pictures of the history page in light and dark (with `PW_SHOTS=<dir>`): a few days of pages, one row under the
 /// pointer, and Clear History… open.
 #[test]
@@ -27114,9 +27238,7 @@ fn history_page_looks() {
     }
     let s = app.seq();
     app.call(Command::Navigate {
-        text: fx
-            .url("/with-icon?title=Orange%20swatch")
-            .replace("127.0.0.1", "localhost"),
+        text: Fixtures::start().url("/with-icon?title=Orange%20swatch"),
     });
     app.wait(None, "finished", s);
     std::thread::sleep(Duration::from_millis(800));

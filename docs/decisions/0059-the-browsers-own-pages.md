@@ -1,6 +1,6 @@
 # D-59: The browser's own pages
 
-- Status: Decided (built: `purowser://history`, `purowser://about`)
+- Status: Decided (built: `purowser://history`, `purowser://workflows`, `purowser://about`)
 
 ## Context
 History lived in a window of its own: it had no way to remove one page or a span of time, and it stayed on the
@@ -39,4 +39,10 @@ never from what a page says.**
 - The pages are one table (name, files, strings, what its document may ask): the handler and the guards read it, a
   page's document can't ask another page's routes, and each new page comes behind the same guards. They share one
   shell (style and helpers), so they look and behave as one thing.
-- About Purowser is a page too (the version, the engine, the system, the licences).
+- About Purowser is a page too: the version and the commit it was built from, the engine, Safari, the system, the
+  chip, whether the build updates itself (Check now), the profile's folder (Show in Finder), the licences.
+- Workflows is a page: those for the site of the tab the user came from first; inputs, Run, and what the run says
+  (a result, a question, a stop). The browser keeps each run, so a reload finds it again; the page asks for its
+  state until it settles. A step that changes something outside the page goes on only after the browser's own
+  confirmation (a sheet on the window): the page's Allow alone lets nothing go.
+- The address field suggests the browser's pages while `purowser:` is typed.

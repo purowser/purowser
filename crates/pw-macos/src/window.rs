@@ -874,6 +874,12 @@ impl BrowserWindow {
     /// else a new tab opens it.
     pub fn show_internal(&mut self, url: &str) {
         let page = crate::internal_pages::page_name(url);
+        // Where the user came from: the workflows page lists that site's first.
+        if let Some((from, _)) = self.active_url_title()
+            && !crate::internal_pages::is_internal(&from)
+        {
+            crate::internal_workflows::came_from(&from);
+        }
         let showing = self.model.tabs().iter().find_map(|t| {
             let shown = self.page_of(t.id)?.url()?;
             (!t.owner.is_agent()
@@ -2094,6 +2100,12 @@ impl BrowserWindow {
         if self.refuse_if_locked() {
             self.address.revert();
             return;
+        }
+        if crate::internal_pages::is_internal(resolved.url())
+            && let Some((from, _)) = self.active_url_title()
+            && !crate::internal_pages::is_internal(&from)
+        {
+            crate::internal_workflows::came_from(&from);
         }
         // A private window keeps nothing of the browser's own to show (D-43): its pages open in a normal window.
         if self.is_private() && crate::internal_pages::is_internal(resolved.url()) {

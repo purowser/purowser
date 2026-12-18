@@ -63,6 +63,24 @@ pub fn start(mtm: MainThreadMarker) {
     CONTROLLER.with(|c| *c.borrow_mut() = Some(controller));
 }
 
+/// Whether this build updates itself (a distributed build, its updater running).
+pub fn active() -> bool {
+    CONTROLLER.with(|c| c.borrow().is_some())
+}
+
+/// A check at once, as "Check for Updates…" makes. False when this build has no updater.
+pub fn check_now() -> bool {
+    CONTROLLER.with(|c| {
+        let c = c.borrow();
+        let Some(controller) = c.as_ref() else {
+            return false;
+        };
+        let none: *const AnyObject = std::ptr::null();
+        let _: () = unsafe { msg_send![&**controller, checkForUpdates: none] };
+        true
+    })
+}
+
 /// "Check for Updates…" after "About Purowser", sent to the updater.
 fn add_menu_item(mtm: MainThreadMarker, controller: &AnyObject) {
     let app = NSApplication::sharedApplication(mtm);

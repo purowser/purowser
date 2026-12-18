@@ -341,10 +341,9 @@ pub enum Command {
     },
     /// The names of the browser's own pages.
     InternalPages,
-    /// The workflows window: "open", "close", "state", "search:<text>", "choose:<n>", "set:<param>=<value>", "run",
-    /// "answer:<text or n>", "allow", "cancel".
-    WorkflowsWindow {
-        action: String,
+    /// Answers the sheet on the window (an alert's `button`, 0 for its first) as a click on it would.
+    AnswerSheet {
+        button: usize,
     },
     /// Stops (`stop: true`, SIGSTOP) or resumes (SIGCONT) a tab's web process, as macOS pausing the app does.
     SignalPage {

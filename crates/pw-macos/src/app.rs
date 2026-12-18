@@ -498,7 +498,7 @@ define_class!(
 
         #[unsafe(method(showWorkflows:))]
         fn show_workflows(&self, _sender: Option<&AnyObject>) {
-            crate::workflows_window::show(self.mtm());
+            show_internal_page(self.mtm(), "purowser://workflows");
         }
 
         #[unsafe(method(showSettings:))]

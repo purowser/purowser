@@ -8,16 +8,23 @@
 <meta name="pw-key" content="__PW_KEY__">
 <title></title>
 <link rel="stylesheet" href="/shell.css">
+<link rel="stylesheet" href="/about.css">
 </head>
 <body>
-<div class="wrap">
-  <header class="top">
-    <h1 id="title"></h1>
-  </header>
+<main class="about">
+  <img id="icon" class="mark" alt="">
+  <h1 id="name">Purowser</h1>
   <p id="lede" class="lede"></p>
+  <p id="version" class="version"></p>
   <dl id="facts" class="facts"></dl>
-  <div id="legal"></div>
-</div>
+  <div class="actions">
+    <button id="copy" class="plain" type="button"></button>
+    <a id="source" class="plain link" target="_blank" rel="noopener"></a>
+    <a id="report" class="plain link" target="_blank" rel="noopener"></a>
+  </div>
+  <div id="legal" class="legal-list"></div>
+  <textarea id="details" class="offscreen" readonly tabindex="-1" aria-hidden="true"></textarea>
+</main>
 <script src="/shell.js"></script>
 <script src="/about.js"></script>
 </body>

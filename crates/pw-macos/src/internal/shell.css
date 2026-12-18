@@ -7,10 +7,10 @@
   --accent: -apple-system-control-accent;
   --fill: color-mix(in srgb, CanvasText 5%, transparent);
   --fill-strong: color-mix(in srgb, CanvasText 9%, transparent);
-  --red: #d93025;
+  --red: #d7261e;
 }
 @media (prefers-color-scheme: dark) {
-  :root { --red: #ff6961; }
+  :root { --red: #e0352c; }
 }
 
 * { box-sizing: border-box; }

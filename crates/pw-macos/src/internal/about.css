@@ -1,0 +1,53 @@
+/* About: one centred column, symmetric about its middle. */
+
+.about {
+  max-width: 640px;
+  margin: 0 auto;
+  padding: 64px 40px 72px;
+  text-align: center;
+}
+
+.mark { width: 96px; height: 96px; display: block; margin: 0 auto 18px; filter: drop-shadow(0 2px 6px rgba(0, 0, 0, 0.16)); }
+
+.about h1 { font-size: 30px; font-weight: 700; letter-spacing: -0.015em; margin: 0; }
+
+.about .lede { margin: 8px 0 0; color: var(--soft); font-size: 15px; }
+
+.version { margin: 6px 0 0; color: var(--faint); font-size: 13px; font-variant-numeric: tabular-nums; }
+
+/* Facts: names right-aligned, values left-aligned, meeting at the column's middle. */
+.about .facts {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 7px 14px;
+  margin: 34px 0 0;
+  text-align: left;
+}
+.about .facts dt { text-align: right; color: var(--soft); }
+.about .facts dd { margin: 0; overflow-wrap: anywhere; user-select: text; -webkit-user-select: text; }
+.about .facts dd button {
+  margin-left: 8px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--accent);
+  font: inherit;
+  font-size: 13px;
+}
+.about .facts dd button:hover { text-decoration: underline; }
+
+.about .actions { display: flex; justify-content: center; gap: 8px; margin: 30px 0 0; flex-wrap: wrap; }
+.link { display: inline-flex; align-items: center; color: inherit; text-decoration: none; }
+
+.legal-list { margin: 34px 0 0; text-align: left; }
+.legal-list details { margin: 0; padding: 10px 0; border-top: 1px solid var(--line); }
+.legal-list details:last-child { border-bottom: 1px solid var(--line); }
+.legal-list summary { list-style-position: inside; }
+
+.offscreen { position: absolute; left: -9999px; top: 0; width: 1px; height: 1px; opacity: 0; }
+
+@media (max-width: 560px) {
+  .about { padding: 40px 18px 48px; }
+  .about .facts { grid-template-columns: 1fr; text-align: center; }
+  .about .facts dt { text-align: center; margin-top: 8px; }
+}

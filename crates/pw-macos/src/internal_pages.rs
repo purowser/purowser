@@ -60,9 +60,17 @@ static PAGES: &[PageDef] = &[
         post: history_post,
     },
     PageDef {
+        name: "workflows",
+        html: include_str!("internal/workflows.html"),
+        css: include_str!("internal/workflows.css"),
+        js: include_str!("internal/workflows.js"),
+        strings: crate::internal_workflows::strings,
+        post: crate::internal_workflows::post,
+    },
+    PageDef {
         name: "about",
         html: include_str!("internal/about.html"),
-        css: "",
+        css: include_str!("internal/about.css"),
         js: include_str!("internal/about.js"),
         strings: about_strings,
         post: about_post,
@@ -97,6 +105,30 @@ fn page_of(url: &str) -> Option<&'static str> {
 /// Which of the browser's pages `url` is (`history`), if any.
 pub fn page_name(url: &str) -> Option<&'static str> {
     page_of(url)
+}
+
+/// The browser's own pages for what is typed in the address field: every page while `purowser` is being typed (four
+/// letters at least), then those whose name starts with what follows `purowser:`. Each by its page's title.
+pub fn suggestions(typed: &str) -> Vec<pw_core::history::Entry> {
+    let typed = typed.trim().to_ascii_lowercase();
+    let name = match typed.strip_prefix("purowser:") {
+        Some(rest) => rest.trim_start_matches('/').to_string(),
+        None if typed.len() >= 4 && "purowser".starts_with(&typed) => String::new(),
+        None => return Vec::new(),
+    };
+    PAGES
+        .iter()
+        .filter(|p| p.name.starts_with(name.as_str()))
+        .map(|p| pw_core::history::Entry {
+            url: format!("purowser://{}", p.name),
+            title: (p.strings)()["title"]
+                .as_str()
+                .unwrap_or(p.name)
+                .to_string(),
+            visits: 0,
+            last_visit: 0,
+        })
+        .collect()
 }
 
 /// Whether `url` is a page of the browser's own that a tab can show.
@@ -304,35 +336,94 @@ fn about_strings() -> serde_json::Value {
         "title": l::ABOUT_TITLE(),
         "lede": l::ABOUT_LEDE(),
         "version": l::ABOUT_VERSION(),
+        "build": l::ABOUT_BUILD(),
         "engine": l::ABOUT_ENGINE(),
+        "safari": l::ABOUT_SAFARI(),
         "system": l::ABOUT_SYSTEM(),
+        "chip": l::ABOUT_CHIP(),
+        "updates": l::ABOUT_UPDATES(),
+        "updates_on": l::ABOUT_UPDATES_ON(),
+        "updates_off": l::ABOUT_UPDATES_OFF(),
+        "check_now": l::ABOUT_CHECK_NOW(),
+        "profile": l::ABOUT_PROFILE(),
+        "show_in_finder": l::ABOUT_SHOW_IN_FINDER(),
         "licence": l::ABOUT_LICENCE(),
         "licence_text": l::ABOUT_LICENCE_TEXT(),
         "notices": l::ABOUT_NOTICES(),
+        "copy": l::ABOUT_COPY(),
+        "copied": l::ABOUT_COPIED(),
+        "source": l::ABOUT_SOURCE(),
+        "report": l::ABOUT_REPORT(),
     })
 }
 
+/// The profile's folder, `~` for the home folder.
+fn profile_folder() -> Option<std::path::PathBuf> {
+    crate::app::with_state(|s| s.profile.dir().to_path_buf())
+}
+
 fn about_post(route: &str, _body: &serde_json::Value) -> Option<serde_json::Value> {
-    (route == "info").then(|| {
-        let bundle_version = |id: &str| {
-            objc2_foundation::NSBundle::bundleWithIdentifier(&NSString::from_str(id))
-                .and_then(|b| b.objectForInfoDictionaryKey(&NSString::from_str("CFBundleVersion")))
-                .map(|v| {
-                    let text: Retained<NSString> = unsafe { msg_send![&*v, description] };
-                    text.to_string()
+    match route {
+        "info" => {
+            let bundle_version = |id: &str| {
+                objc2_foundation::NSBundle::bundleWithIdentifier(&NSString::from_str(id))
+                    .and_then(|b| {
+                        b.objectForInfoDictionaryKey(&NSString::from_str("CFBundleVersion"))
+                    })
+                    .map(|v| {
+                        let text: Retained<NSString> = unsafe { msg_send![&*v, description] };
+                        text.to_string()
+                    })
+            };
+            let system = objc2_foundation::NSProcessInfo::processInfo()
+                .operatingSystemVersionString()
+                .to_string();
+            let home = std::env::var("HOME").unwrap_or_default();
+            let profile = profile_folder()
+                .map(|p| p.display().to_string())
+                .map(|p| match p.strip_prefix(&home) {
+                    Some(rest) if !home.is_empty() => format!("~{rest}"),
+                    _ => p,
                 })
-        };
-        let system = objc2_foundation::NSProcessInfo::processInfo()
-            .operatingSystemVersionString()
-            .to_string();
-        serde_json::json!({
-            "version": env!("CARGO_PKG_VERSION"),
-            "engine": format!("WebKit {}", bundle_version("com.apple.WebKit").unwrap_or_default()),
-            "system": format!("macOS {}", system.trim_start_matches("Version ")),
-            "licence": include_str!("../../../LICENSE"),
-            "notices": include_str!("assistant/pi.licenses.txt"),
-        })
-    })
+                .unwrap_or_default();
+            use base64::Engine as _;
+            let icon = format!(
+                "data:image/svg+xml;base64,{}",
+                base64::engine::general_purpose::STANDARD
+                    .encode(include_str!("../resources/icon.svg"))
+            );
+            Some(serde_json::json!({
+                "version": env!("CARGO_PKG_VERSION"),
+                "commit": env!("PUROWSER_COMMIT"),
+                "date": env!("PUROWSER_COMMIT_DATE"),
+                "engine": format!("WebKit {}", bundle_version("com.apple.WebKit").unwrap_or_default()),
+                "safari": crate::page::installed_safari_version().unwrap_or_default(),
+                "system": format!("macOS {}", system.trim_start_matches("Version ")),
+                "chip": if cfg!(target_arch = "aarch64") { "apple" } else { "intel" },
+                "updates": crate::updater::active(),
+                "profile": profile,
+                "icon": icon,
+                "licence": include_str!("../../../LICENSE"),
+                "notices": include_str!("assistant/pi.licenses.txt"),
+                "source": "https://github.com/purowser/purowser",
+                "report": "https://github.com/purowser/purowser/issues/new",
+            }))
+        }
+        "check_updates" => Some(serde_json::json!({ "checking": crate::updater::check_now() })),
+        "show_profile" => {
+            let shown = profile_folder().is_some_and(|dir| {
+                let url = objc2_foundation::NSURL::fileURLWithPath(&NSString::from_str(
+                    &dir.to_string_lossy(),
+                ));
+                let urls = objc2_foundation::NSArray::from_retained_slice(&[url]);
+                objc2_app_kit::NSWorkspace::sharedWorkspace()
+                    .activateFileViewerSelectingURLs(&urls);
+                true
+            });
+            Some(serde_json::json!({ "shown": shown }))
+        }
+        _ => None,
+    }
 }
 
 fn history_strings() -> serde_json::Value {

@@ -1,0 +1,109 @@
+/* Workflows: the list on the left, the chosen one on the right. */
+
+.wrap.wide { max-width: 1080px; }
+
+.split {
+  display: grid;
+  grid-template-columns: 320px minmax(0, 1fr);
+  gap: 36px;
+  align-items: start;
+}
+
+.wf-list { position: sticky; top: 92px; max-height: calc(100vh - 110px); overflow: auto; padding-bottom: 12px; }
+.wf-list .day { padding-top: 6px; }
+
+.wf-row {
+  display: grid;
+  grid-template-columns: 28px minmax(0, 1fr);
+  gap: 10px;
+  align-items: center;
+  width: 100%;
+  padding: 8px 10px;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  text-align: left;
+}
+.wf-row:hover { background: var(--fill); }
+.wf-row[aria-current="true"] { background: color-mix(in srgb, var(--accent) 16%, transparent); }
+.wf-row .tile { width: 28px; height: 28px; border-radius: 7px; font-size: 13px; }
+.wf-row .name { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-weight: 600; }
+.wf-row .meta { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--soft); font-size: 12.5px; }
+.wf-row .running { color: var(--accent); }
+
+.wf-detail { min-height: 300px; padding-top: 6px; }
+.wf-detail .none { color: var(--soft); margin: 12px 0; }
+.wf-detail h2 { margin: 0; font-size: 22px; font-weight: 700; letter-spacing: -0.01em; overflow-wrap: anywhere; }
+.wf-detail .by { margin: 4px 0 0; color: var(--soft); }
+.wf-detail .about { margin: 14px 0 0; max-width: 60ch; line-height: 1.5; overflow-wrap: anywhere; }
+
+.wf-detail h3 { margin: 26px 0 8px; font-size: 13px; font-weight: 600; color: var(--soft); }
+
+/* The steps run in order: numbered. */
+.steps { margin: 0; padding: 0; list-style: none; counter-reset: step; }
+.steps li {
+  counter-increment: step;
+  display: grid;
+  grid-template-columns: 26px minmax(0, 1fr);
+  gap: 8px;
+  padding: 5px 0;
+  overflow-wrap: anywhere;
+}
+.steps li::before { content: counter(step); color: var(--faint); font-variant-numeric: tabular-nums; text-align: right; }
+.steps .outside { color: var(--red); font-size: 12.5px; display: block; }
+.steps code { font: 12.5px ui-monospace, Menlo, monospace; color: var(--soft); }
+
+.inputs { display: grid; grid-template-columns: max-content minmax(0, 360px); gap: 10px 14px; align-items: center; }
+.inputs label { color: var(--soft); }
+.inputs input, .ask input, .ask select {
+  font: inherit;
+  padding: 7px 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: Canvas;
+  color: var(--text);
+}
+.inputs input:focus, .ask input:focus, .ask select:focus { outline: 3px solid color-mix(in srgb, var(--accent) 40%, transparent); outline-offset: 0; }
+
+.run-bar { display: flex; align-items: center; gap: 12px; margin: 22px 0 0; }
+.go {
+  height: 32px;
+  padding: 0 18px;
+  border: 0;
+  border-radius: 8px;
+  background: var(--accent);
+  color: white;
+  font-weight: 600;
+}
+.go:disabled { opacity: 0.5; }
+.status { color: var(--soft); }
+.spinner {
+  width: 14px; height: 14px; border-radius: 50%;
+  border: 2px solid color-mix(in srgb, var(--soft) 35%, transparent); border-top-color: var(--accent);
+  animation: spin 0.8s linear infinite;
+}
+@keyframes spin { to { transform: rotate(360deg); } }
+
+/* What the run says: a result, a question, or why it stopped. */
+.card {
+  margin: 20px 0 0;
+  padding: 14px 16px;
+  border-radius: 12px;
+  background: var(--fill);
+}
+.card.warn { background: color-mix(in srgb, var(--red) 10%, transparent); }
+.card .label { margin: 0 0 8px; font-weight: 600; }
+.card .text { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; -webkit-user-select: text; }
+.card .stopped { color: var(--red); }
+.ask { display: grid; gap: 10px; }
+.ask .row-actions, .card .row-actions { display: flex; gap: 8px; justify-content: flex-start; margin-top: 10px; }
+
+.offscreen { position: absolute; left: -9999px; top: 0; width: 1px; height: 1px; opacity: 0; }
+
+@media (max-width: 900px) {
+  .split { grid-template-columns: 1fr; }
+  .wf-list { position: static; max-height: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .spinner { animation: none; }
+}
