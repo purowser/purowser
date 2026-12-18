@@ -488,7 +488,7 @@ define_class!(
 
         #[unsafe(method(showAllHistory:))]
         fn show_all_history(&self, _sender: Option<&AnyObject>) {
-            crate::history_window::show(self.mtm());
+            show_internal_page(self.mtm(), crate::internal_pages::HISTORY);
         }
 
         #[unsafe(method(showWorkflows:))]
@@ -564,6 +564,31 @@ pub fn open_window(mtm: MainThreadMarker, url: Option<&str>) {
 thread_local! {
     /// Links another app sent before the first window existed.
     static PENDING_URLS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+}
+
+/// One of the browser's own pages in the front normal window (a private window keeps nothing to show there): its
+/// tab if one shows it, else a new one; a new window when there is none.
+pub fn show_internal_page(mtm: MainThreadMarker, url: &str) {
+    let window = key_window(mtm)
+        .filter(|w| w.try_borrow().is_ok_and(|w| !w.is_private()))
+        .or_else(|| {
+            with_state(|s| {
+                s.windows
+                    .iter()
+                    .find(|w| w.try_borrow().is_ok_and(|w| !w.is_private()))
+                    .cloned()
+            })
+            .flatten()
+        });
+    match window {
+        Some(w) => {
+            if let Ok(mut w) = w.try_borrow_mut() {
+                w.show_internal(url);
+                w.ns_window().makeKeyAndOrderFront(None);
+            }
+        }
+        None => open_window(mtm, Some(url)),
+    }
 }
 
 /// A link from another app: a new tab, shown, in the front normal window (never a private one); a new window when
@@ -1266,15 +1291,6 @@ pub fn set_private_passwords(on: bool) {
 /// Whether saved passwords fill in private windows.
 pub fn private_passwords() -> bool {
     try_with_state(|s| s.settings.private_passwords).unwrap_or(false)
-}
-
-/// Clear History: forgets every visit (saved off the main thread with the next store write).
-pub fn clear_history() {
-    with_state(|s| {
-        s.history.clear();
-        s.history_dirty = true;
-    });
-    crate::control::forget_site_waits();
 }
 
 /// A find result for the page whose web view is at `key` (whichever window shows it).

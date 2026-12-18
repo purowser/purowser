@@ -62,3 +62,4 @@ One record per decision. Change a decision in its record and in this table; a ne
 | [D-56](0056-media-of-a-tab-opened-behind.md) | The media of a tab opened behind | Decided |
 | [D-57](0057-paw-reads-one-detail.md) | Paw reads one detail of a page | Decided |
 | [D-58](0058-updates.md) | Updates | Decided |
+| [D-59](0059-the-browsers-own-pages.md) | The browser's own pages | Decided |

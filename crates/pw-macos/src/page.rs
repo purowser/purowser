@@ -173,6 +173,8 @@ impl PageConfig {
             prefs.setJavaScriptCanOpenWindowsAutomatically(false);
             safari_features(&prefs);
             page_extension_controller(&config);
+            // The browser's own pages (`purowser://history`): every tab can show them only if it knows them now.
+            crate::internal_pages::register(mtm, &config);
             // WebKit's developer extras: "Inspect Element" in the page's context menu, and the Web Inspector opening
             // at all (View → Developer → Show Web Inspector, F12). `isInspectable` alone only allows attaching from
             // another app's developer tools.
@@ -720,6 +722,30 @@ define_class!(
                 }
                 if let Some(url) = action.request().URL() {
                     let scheme = url.scheme().map(|s| s.to_string().to_ascii_lowercase()).unwrap_or_default();
+                    // The browser's own pages: only a user's tab, in its main frame, sent there by the browser (or
+                    // going back, forward or reloading); never a web page's link, redirect, frame or popup.
+                    if scheme == crate::internal_pages::SCHEME {
+                        let address = url.absoluteString().map(|u| u.to_string()).unwrap_or_default();
+                        let main = action.targetFrame().is_some_and(|f| f.isMainFrame());
+                        let sent = crate::internal_pages::take_allowance(wv);
+                        let again = matches!(
+                            action.navigationType(),
+                            WKNavigationType::BackForward | WKNavigationType::Reload
+                        );
+                        let ok = !self.ivars().agent.get()
+                            && main
+                            && crate::internal_pages::known(&address)
+                            && (sent || again);
+                        if !ok {
+                            crate::log::log("internal page: a navigation the browser didn't send was stopped");
+                        }
+                        handler.call((if ok {
+                            WKNavigationActionPolicy::Allow
+                        } else {
+                            WKNavigationActionPolicy::Cancel
+                        },));
+                        return;
+                    }
                     if !scheme.is_empty() && !WEB_SCHEMES.contains(&scheme.as_str()) {
                         if let Some(u) = url.absoluteString() {
                             (self.ivars().sink)(PageEvent::ExternalUrl { url: u.to_string() });
@@ -1399,6 +1425,11 @@ impl Page {
     }
 
     pub fn load_url(&self, url: &str) -> bool {
+        // The browser sends a user's tab to one of its own pages (the address field, the History menu, a restored
+        // tab): let through once. An agent's page never goes there.
+        if crate::internal_pages::is_internal(url) && !self.delegate.ivars().agent.get() {
+            crate::internal_pages::allow_next(&self.webview);
+        }
         let Some(url) = NSURL::URLWithString(&NSString::from_str(url)) else {
             return false;
         };
@@ -2658,6 +2689,19 @@ fn make_world(mtm: MainThreadMarker) -> Retained<objc2_web_kit::WKContentWorld> 
     })();
     configured
         .unwrap_or_else(|| unsafe { objc2_web_kit::WKContentWorld::worldWithName(&name, mtm) })
+}
+
+/// Whether `webview` is an agent's page (or not one of the browser's tabs at all): its navigation delegate says.
+pub fn is_agent_view(webview: &WKWebView) -> bool {
+    let delegate = unsafe { webview.navigationDelegate() };
+    let Some(delegate) = delegate else {
+        return true;
+    };
+    let any: &AnyObject = delegate.as_ref();
+    match any.downcast_ref::<PageDelegate>() {
+        Some(d) => d.ivars().agent.get(),
+        None => true,
+    }
 }
 
 #[cfg(test)]

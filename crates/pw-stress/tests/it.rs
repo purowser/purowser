@@ -9197,11 +9197,12 @@ fn it319_export_pdf() {
     app.quit();
 }
 
-/// IT-320: Show All History (⌘Y). The user's visits by day, the latest first; the search filters them; a row opens
-/// its page in a new tab; Clear History empties it (and the saved history).
+/// IT-320: History → Show All History opens `purowser://history` in a tab (and comes back to it, not a second one):
+/// the pages by day, the latest first, their titles as text; a search; a page opened from it in the same tab, and
+/// back to it; one page removed with its trash button; the last hour cleared; the saved history follows.
 #[test]
 #[ignore]
-fn it320_history_window() {
+fn it320_history_page() {
     let fx = Fixtures::start();
     let mut app = launch_with_page(&fx, "Apples");
     // History keeps seconds: a second apart, the order is certain.
@@ -9213,60 +9214,166 @@ fn it320_history_window() {
         });
         app.wait(None, "finished", s);
     }
-    // The title is recorded when the page reports it.
+    // A title a page writes with markup in it: the history shows it as text.
+    app.eval("document.title = '<b>Cherries</b>'; 'ok'"); // The title is recorded when the page reports it.
     std::thread::sleep(Duration::from_millis(800));
-    let window = |app: &mut App, action: &str| {
-        app.call(Command::HistoryWindow {
-            action: action.into(),
+    let tabs_before = app.tabs().len();
+    app.call(Command::ShowHistory);
+    app.until("history in a tab", |s| {
+        s["windows"][0]["tabs"].as_array().unwrap().iter().any(|t| {
+            t["active"] == true
+                && t["url"]
+                    .as_str()
+                    .is_some_and(|u| u.starts_with("purowser://history"))
         })
+    });
+    let rows = |app: &mut App| -> Vec<String> {
+        let start = Instant::now();
+        loop {
+            let got = app.eval(
+                "JSON.stringify(Array.from(document.querySelectorAll('#list .row .title')).map((e) => e.textContent))",
+            );
+            if let Ok(v) = serde_json::from_str::<Vec<String>>(&got)
+                && (!v.is_empty() || start.elapsed() > Duration::from_secs(3))
+            {
+                return v;
+            }
+            assert!(
+                start.elapsed() < Duration::from_secs(10),
+                "the list never came: {got}"
+            );
+            std::thread::sleep(Duration::from_millis(100));
+        }
     };
-    window(&mut app, "open");
-    let pages = |st: &serde_json::Value| -> Vec<String> {
-        st["rows"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter(|r| r["kind"] == "page")
-            .map(|r| r["text"].as_str().unwrap().to_string())
-            .collect()
-    };
-    let st = window(&mut app, "state");
-    assert_eq!(st["open"], true);
-    assert_eq!(
-        st["rows"][0],
-        serde_json::json!({ "kind": "day", "text": "Today" })
-    );
-    let all = pages(&st);
+    let all = rows(&mut app);
     assert_eq!(
         &all[..3],
-        ["Cherries", "Bananas", "Apples"],
+        ["<b>Cherries</b>", "Bananas", "Apples"],
         "latest first: {all:?}"
     );
+    assert_eq!(
+        app.eval("String(document.querySelectorAll('#list b').length)"),
+        "0",
+        "a title is text"
+    );
+    assert!(
+        app.eval("document.querySelector('.day').textContent")
+            .starts_with("Today"),
+        "today's heading"
+    );
+    assert_eq!(app.eval("document.title"), "History");
 
-    window(&mut app, "search:banan");
-    assert_eq!(pages(&window(&mut app, "state")), ["Bananas"]);
+    // Show All History again: the same tab comes forward.
+    app.call(Command::ShowHistory);
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(app.tabs().len(), tabs_before + 1, "one history tab");
 
-    let before = app.tabs().len();
-    window(&mut app, "open_row:0");
-    app.until("the row's page in a new tab", |s| {
-        let tabs = s["windows"][0]["tabs"].as_array().unwrap();
-        tabs.len() == before + 1
-            && tabs.iter().any(|t| {
-                t["active"] == true
-                    && t["url"]
-                        .as_str()
-                        .is_some_and(|u| u.ends_with("title=Bananas"))
-            })
+    app.eval("(() => { const q = document.getElementById('q'); q.value = 'banan'; q.dispatchEvent(new Event('input')); return 'ok'; })()");
+    let start = Instant::now();
+    while rows(&mut app) != ["Bananas"] {
+        assert!(
+            start.elapsed() < Duration::from_secs(5),
+            "search: {:?}",
+            rows(&mut app)
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
+
+    // A page from it opens here; back is the history again.
+    let s = app.seq();
+    app.eval("document.querySelector('#list .page').click(); 'ok'");
+    app.wait(None, "finished", s);
+    app.until("the page, here", |s| {
+        s["windows"][0]["tabs"].as_array().unwrap().iter().any(|t| {
+            t["active"] == true
+                && t["url"]
+                    .as_str()
+                    .is_some_and(|u| u.ends_with("title=Bananas"))
+        })
     });
+    let s = app.seq();
+    app.call(Command::Click {
+        control: "back".into(),
+    });
+    app.wait(None, "finished", s);
+    app.until("back to the history", |s| {
+        s["windows"][0]["tabs"].as_array().unwrap().iter().any(|t| {
+            t["active"] == true
+                && t["url"]
+                    .as_str()
+                    .is_some_and(|u| u.starts_with("purowser://history"))
+        })
+    });
+    app.eval("(() => { const q = document.getElementById('q'); q.value = ''; q.dispatchEvent(new Event('input')); return 'ok'; })()");
+    std::thread::sleep(Duration::from_millis(500));
 
-    window(&mut app, "search:");
-    window(&mut app, "clear");
-    assert!(pages(&window(&mut app, "state")).is_empty(), "cleared");
+    // One page: its trash button.
+    app.eval(
+        "(() => { const r = Array.from(document.querySelectorAll('#list .row')).find((r) => r.querySelector('.title').textContent === 'Apples'); r.querySelector('.remove').click(); return 'ok'; })()",
+    );
+    let start = Instant::now();
+    while app
+        .call(Command::HistoryPages {
+            query: String::new(),
+        })
+        .to_string()
+        .contains("\"Apples\"")
+    {
+        assert!(
+            start.elapsed() < Duration::from_secs(5),
+            "Apples stays in the history"
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let start = Instant::now();
+    while rows(&mut app).iter().any(|t| t == "Apples") {
+        assert!(
+            start.elapsed() < Duration::from_secs(5),
+            "Apples stays on the page"
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert!(
+        app.call(Command::HistoryPages {
+            query: "banan".into()
+        })
+        .to_string()
+        .contains("Bananas"),
+        "the others stay"
+    );
+
+    // The last hour: everything here was visited in it.
+    app.eval(
+        "document.getElementById('clear').click(); document.querySelector('#ranges input[value=hour]').click(); document.getElementById('go').click(); 'ok'",
+    );
+    let start = Instant::now();
+    while app.call(Command::HistoryPages {
+        query: String::new(),
+    }) != serde_json::json!([])
+    {
+        assert!(
+            start.elapsed() < Duration::from_secs(5),
+            "the last hour stays"
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let start = Instant::now();
+    while app.eval("String(!document.getElementById('empty').hidden)") != "true" {
+        assert!(
+            start.elapsed() < Duration::from_secs(5),
+            "the page doesn't say it's empty"
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
     let profile = app.quit_keep_profile();
     let saved = std::fs::read_to_string(profile.path().join("history.json")).unwrap_or_default();
     assert!(
         !saved.contains("Bananas"),
         "the saved history is empty too: {saved}"
+    );
+    assert!(
+        !saved.contains("purowser://"),
+        "the history page itself isn't history: {saved}"
     );
 }
 
@@ -9477,13 +9584,9 @@ fn it324_clear_browsing_data() {
     };
 
     clear(&mut app, true, false, true, "all");
-    app.call(Command::HistoryWindow {
-        action: "open".into(),
+    let rows = app.call(Command::HistoryPages {
+        query: String::new(),
     });
-    let rows = app.call(Command::HistoryWindow {
-        action: "state".into(),
-    })["rows"]
-        .clone();
     assert!(
         !rows.to_string().contains("Visited"),
         "history cleared: {rows}"
@@ -12577,6 +12680,125 @@ fn it468_back_and_forward_menus_list_the_tabs_pages() {
     app.until("forward to Three", |s| {
         s["windows"][0]["tabs"][0]["title"] == "Three"
     });
+    app.quit();
+}
+
+/// IT-469: the history page is the browser's alone. A web page can't go there (a link, `location`, a redirect, a
+/// popup), frame it, or ask it anything (fetch, a form): the history stays whole. An agent can't open it, and an
+/// agent's tab can't be sent there.
+#[test]
+#[ignore]
+fn it469_nothing_outside_reaches_the_history_page() {
+    use serde_json::json;
+    let fx = Fixtures::start();
+    let mut app = App::launch(&["--control", &fx.url("/page?title=Keep")]);
+    app.wait(None, "finished", 0);
+    let s = app.seq();
+    app.call(Command::Navigate {
+        text: fx.url("/page?title=Site"),
+    });
+    app.wait(None, "finished", s);
+    std::thread::sleep(Duration::from_millis(500));
+    let on_site = |app: &mut App| {
+        app.tabs().iter().all(|t| {
+            !t["url"]
+                .as_str()
+                .unwrap_or_default()
+                .starts_with("purowser:")
+        })
+    };
+    for (how, js) in [
+        (
+            "a link",
+            "const a = document.createElement('a'); a.href = 'purowser://history'; document.body.append(a); a.click(); 'ok'",
+        ),
+        ("location", "location.href = 'purowser://history'; 'ok'"),
+        (
+            "a frame",
+            "const f = document.createElement('iframe'); f.src = 'purowser://history'; document.body.append(f); 'ok'",
+        ),
+        (
+            "fetch",
+            "window.got = 'waiting'; fetch('purowser://history/api/list', { method: 'POST', body: '{}' }).then((r) => r.text()).then((t) => { window.got = 'read:' + t.length; }, (e) => { window.got = 'refused'; }); 'ok'",
+        ),
+        (
+            "fetch a removal",
+            "fetch('purowser://history/api/clear', { method: 'POST', mode: 'no-cors', body: JSON.stringify({ range: 'all' }) }).catch(() => {}); 'ok'",
+        ),
+        (
+            "a form",
+            "const f = document.createElement('form'); f.method = 'post'; f.action = 'purowser://history/api/clear'; f.target = 'sink'; const i = document.createElement('iframe'); i.name = 'sink'; document.body.append(i, f); f.submit(); 'ok'",
+        ),
+    ] {
+        // Each in a scope of its own: the page's globals stay as they were.
+        app.eval(&format!(
+            "(() => {{ {} return 'ok'; }})()",
+            js.trim_end().trim_end_matches("'ok'")
+        ));
+        std::thread::sleep(Duration::from_millis(700));
+        assert!(
+            on_site(&mut app),
+            "{how}: a tab reached the history page: {:?}",
+            app.tabs()
+        );
+    }
+    assert_eq!(
+        app.eval("String(window.got)"),
+        "refused",
+        "fetch is refused"
+    );
+    let left = app.call(Command::HistoryPages {
+        query: String::new(),
+    });
+    assert!(
+        left.to_string().contains("Keep"),
+        "the history is whole: {left}"
+    );
+    assert_eq!(app.eval("document.title"), "Site", "the site's page stays");
+    // A popup of the page: it may open, but never on the history page.
+    app.eval("(() => { window.open('purowser://history'); return 'ok'; })()");
+    std::thread::sleep(Duration::from_millis(700));
+    assert!(
+        on_site(&mut app),
+        "window.open reached it: {:?}",
+        app.tabs()
+    );
+
+    // A redirect to it: the load stops there (no page finishes).
+    app.call(Command::Navigate {
+        text: fx.url("/wf/hop?to=purowser://history"),
+    });
+    std::thread::sleep(Duration::from_millis(1500));
+    assert!(on_site(&mut app), "a redirect reached it");
+
+    // An agent.
+    let mut a = Agent::connect(app.profile());
+    a.ok(
+        "hello",
+        json!({"protocol": "0.1", "token": "history-guard"}),
+    );
+    let refused = |a: &mut Agent, method: &str, params: Value, what: &str| {
+        let err = a.call(method, params).unwrap_err();
+        assert_eq!(err, "not_actionable", "{what}");
+        assert_eq!(
+            a.last_error["data"]["reason"], "internal_page",
+            "{what}: {}",
+            a.last_error
+        );
+    };
+    refused(
+        &mut a,
+        "page.open",
+        json!({"url": "purowser://history"}),
+        "an agent opens it",
+    );
+    let page = a.ok("page.open", json!({"url": fx.url("/page?title=Agent")}))["page"].clone();
+    refused(
+        &mut a,
+        "page.navigate",
+        json!({"page": page, "url": "purowser:history"}),
+        "an agent's tab goes there",
+    );
     app.quit();
 }
 
@@ -26678,6 +26900,62 @@ fn it418_a_pick_answers_with_the_page_it_led_to() {
 
 /// The memory offer bar over a white page, then the tabs it put to sleep, in light and dark, with `PW_SHOTS=<dir>` (pictures of the window from its
 /// own views); its text and buttons must read over any page. Without the variable it does nothing.
+/// Pictures of the history page in light and dark (with `PW_SHOTS=<dir>`): a few days of pages, one row under the
+/// pointer, and Clear History… open.
+#[test]
+#[ignore]
+fn history_page_looks() {
+    let Some(dir) = std::env::var_os("PW_SHOTS").map(std::path::PathBuf::from) else {
+        return;
+    };
+    let fx = Fixtures::start();
+    let mut app = launch_with_page(&fx, "Release notes for the spring update");
+    for title in [
+        "Weather in Lisbon this week",
+        "A long article about the history of coffee roasting in small batches, with photographs",
+        "Rust 1.95 is out",
+        "Train times: Porto to Lisbon",
+    ] {
+        let s = app.seq();
+        app.call(Command::Navigate {
+            text: fx.url(&format!("/page?title={}", title.replace(' ', "%20"))),
+        });
+        app.wait(None, "finished", s);
+        app.eval(&format!(
+            "(() => {{ document.title = {}; return 'ok'; }})()",
+            serde_json::json!(title)
+        ));
+        std::thread::sleep(Duration::from_millis(1100));
+    }
+    app.call(Command::ShowHistory);
+    std::thread::sleep(Duration::from_millis(1200));
+    for tone in ["light", "dark"] {
+        app.call(Command::Theme {
+            appearance: Some(tone.into()),
+            accent: None,
+            tint: None,
+        });
+        std::thread::sleep(Duration::from_millis(600));
+        app.eval("(() => { document.querySelectorAll('.row')[1].style.background = 'var(--fill)'; document.querySelectorAll('.row .remove')[1].style.opacity = '1'; return 'ok'; })()");
+        app.call(Command::Screenshot {
+            path: dir
+                .join(format!("history-{tone}.png"))
+                .display()
+                .to_string(),
+        });
+        app.eval("(() => { document.getElementById('clear').click(); return 'ok'; })()");
+        std::thread::sleep(Duration::from_millis(300));
+        app.call(Command::Screenshot {
+            path: dir
+                .join(format!("history-clear-{tone}.png"))
+                .display()
+                .to_string(),
+        });
+        app.eval("(() => { document.getElementById('cancel').click(); return 'ok'; })()");
+    }
+    app.quit();
+}
+
 #[test]
 #[ignore]
 fn memory_bar_looks() {

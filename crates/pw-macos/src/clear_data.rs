@@ -13,15 +13,16 @@ use objc2_foundation::{NSDate, NSSet, NSString};
 pub enum Range {
     Hour,
     Today,
+    Week,
     All,
 }
 
 impl Range {
-    #[cfg_attr(not(feature = "test-hooks"), allow(dead_code))] // used by test hooks
     pub fn parse(s: &str) -> Option<Self> {
         match s {
             "hour" => Some(Self::Hour),
             "today" => Some(Self::Today),
+            "week" => Some(Self::Week),
             "all" => Some(Self::All),
             _ => None,
         }
@@ -35,6 +36,7 @@ impl Range {
             Range::Today => objc2_foundation::NSCalendar::currentCalendar()
                 .startOfDayForDate(&now)
                 .timeIntervalSince1970(),
+            Range::Week => now.timeIntervalSince1970() - 7.0 * 86_400.0,
             Range::All => 0.0,
         }
     }
@@ -48,20 +50,26 @@ pub struct What {
     pub cache: bool,
 }
 
+/// Removes the history of `range`: the pages last visited in it (a page visited before it too goes whole).
+pub fn clear_history(range: Range) {
+    let since = range.since();
+    crate::app::with_state(|s| {
+        if range == Range::All {
+            s.history.clear();
+        } else {
+            s.history.remove_since(since as u64);
+        }
+        s.history_dirty = true;
+    });
+    // The sites an agent pressed on, by when they reacted: kept per site, not by time, so all of them go.
+    crate::control::forget_site_waits();
+}
+
 /// Removes `what` from `range` in this profile. `done` runs once the data store has finished.
 pub fn clear(mtm: MainThreadMarker, what: What, range: Range, done: impl FnOnce() + 'static) {
     let since = range.since();
     if what.history {
-        crate::app::with_state(|s| {
-            if range == Range::All {
-                s.history.clear();
-            } else {
-                s.history.remove_since(since as u64);
-            }
-            s.history_dirty = true;
-        });
-        // The sites an agent pressed on, by when they reacted: kept per site, not by time, so all of them go.
-        crate::control::forget_site_waits();
+        clear_history(range);
     }
     let Some(store) = crate::app::with_state(|s| crate::page::PageConfig::for_profile(&s.profile))
         .map(|c| c.data_store(mtm))

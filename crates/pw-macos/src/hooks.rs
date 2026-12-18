@@ -752,7 +752,6 @@ fn handle(command: Command) -> Reply {
                 Some("bookmarks") => {
                     crate::bookmarks_window::ns_window().ok_or("no bookmarks window")?
                 }
-                Some("history") => crate::history_window::ns_window().ok_or("no history window")?,
                 Some(other) => return Err(format!("unknown window {other}")),
                 None => {
                     let w = target_window(mtm)?;
@@ -1013,18 +1012,17 @@ fn handle(command: Command) -> Reply {
                 other => Err(format!("unknown address menu action: {other}")),
             }
         }),
-        Command::HistoryWindow { action } => on_main(move |mtm| match action.as_str() {
-            "open" => {
-                crate::history_window::show(mtm);
-                Ok(Value::Null)
-            }
-            "close" => {
-                crate::history_window::close();
-                Ok(Value::Null)
-            }
-            "state" => Ok(crate::history_window::hook_state()),
-            other if crate::history_window::hook_action(mtm, other) => Ok(Value::Null),
-            other => Err(format!("unknown history window action: {other}")),
+        Command::HistoryPages { query } => on_main(move |_| {
+            let titles = crate::app::with_state(|s| s.history.recent(&query, 5000))
+                .unwrap_or_default()
+                .into_iter()
+                .map(|e| e.title)
+                .collect::<Vec<_>>();
+            Ok(json!(titles))
+        }),
+        Command::ShowHistory => on_main(move |mtm| {
+            crate::app::show_internal_page(mtm, crate::internal_pages::HISTORY);
+            Ok(Value::Null)
         }),
         Command::WorkflowsWindow { action } => on_main(move |mtm| match action.as_str() {
             "open" => {

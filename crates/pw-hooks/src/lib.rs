@@ -329,10 +329,12 @@ pub enum Command {
         action: String,
         clipboard: Option<String>,
     },
-    /// The history window: "open", "close", "state", "search:<text>", "open_row:<n>", "clear" (as confirmed).
-    HistoryWindow {
-        action: String,
+    /// The titles of the history's pages matching `query`, the latest visit first (the store, not a page).
+    HistoryPages {
+        query: String,
     },
+    /// History → Show All History: `purowser://history` in a tab.
+    ShowHistory,
     /// The workflows window: "open", "close", "state", "search:<text>", "choose:<n>", "set:<param>=<value>", "run",
     /// "answer:<text or n>", "allow", "cancel".
     WorkflowsWindow {

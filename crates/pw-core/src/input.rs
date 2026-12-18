@@ -47,6 +47,14 @@ pub fn resolve(input: &str, search_template: &str) -> Option<Resolved> {
     }
     if let Some((scheme, rest)) = text.split_once(':') {
         let lower = scheme.to_ascii_lowercase();
+        // The browser's own pages, as one address however typed (`purowser:history`, `PUROWSER://history/`).
+        if lower == "purowser" {
+            let page = rest.trim_matches('/').to_ascii_lowercase();
+            if !page.is_empty() && page.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
+                return Some(Resolved::Url(format!("purowser://{page}")));
+            }
+            return Some(search(text, search_template));
+        }
         if SCHEMES.contains(&lower.as_str()) {
             // Bare "http:" or half-typed input like "https:/" falls back to search
             let needs_host = matches!(lower.as_str(), "http" | "https" | "ftp");
@@ -143,6 +151,26 @@ pub fn percent_encode(s: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_browsers_own_pages_resolve_to_one_address() {
+        for typed in [
+            "purowser://history",
+            "purowser:history",
+            "PUROWSER://History/",
+        ] {
+            assert_eq!(
+                super::resolve(typed, "https://s.example/?q={q}").map(|r| r.url().to_string()),
+                Some("purowser://history".to_string()),
+                "{typed}"
+            );
+        }
+        assert!(
+            super::resolve("purowser://history?x=<b>", "https://s.example/?q={q}")
+                .is_some_and(|r| r.url().starts_with("https://s.example/")),
+            "anything else is a search"
+        );
+    }
+
     use super::*;
     use proptest::prelude::*;
 

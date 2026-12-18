@@ -36,9 +36,9 @@ mod favicon;
 mod find_bar;
 #[cfg(target_os = "macos")]
 mod full_screen;
-mod history_window;
 #[cfg(all(target_os = "macos", feature = "test-hooks"))]
 mod hooks;
+mod internal_pages;
 #[cfg(target_os = "macos")]
 mod journal;
 #[cfg(target_os = "macos")]

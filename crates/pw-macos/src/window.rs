@@ -870,6 +870,25 @@ impl BrowserWindow {
     // ── Tabs ────────────────────────────────────────────────────────────────────────────────────────────────────
 
     /// Opens a tab. `url = None` shows the new tab page.
+    /// One of the browser's own pages (`purowser://history`): the user's tab already showing it comes forward,
+    /// else a new tab opens it.
+    pub fn show_internal(&mut self, url: &str) {
+        let page = crate::internal_pages::page_name(url);
+        let showing = self.model.tabs().iter().find_map(|t| {
+            let shown = self.page_of(t.id)?.url()?;
+            (!t.owner.is_agent()
+                && page.is_some()
+                && crate::internal_pages::page_name(&shown) == page)
+                .then_some(t.id)
+        });
+        match showing {
+            Some(id) => self.select_tab(id),
+            None => {
+                self.open_tab(Owner::Human, Some(url), true);
+            }
+        }
+    }
+
     pub fn open_tab(&mut self, owner: Owner, url: Option<&str>, activate: bool) -> TabId {
         self.open_tab_as(owner, url, activate, false)
     }

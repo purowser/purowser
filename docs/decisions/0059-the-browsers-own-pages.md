@@ -1,0 +1,35 @@
+# D-59: The browser's own pages
+
+- Status: Decided (built: `purowser://history`)
+
+## Context
+History lived in a window of its own: it had no way to remove one page or a span of time, and it stayed on the
+screen after the last browser window closed. A page in a tab is where people look for their history, and the same
+shape suits the other lists the browser keeps (workflows next). But a page that shows the user's whole history and
+can remove it is the most private thing a tab can hold: a web page in the next tab, a site's redirect, a popup or an
+agent must never reach it.
+
+## Decision
+**The browser's own pages are served at `purowser://` in the user's tabs, and guarded from the browser's own state,
+never from what a page says.**
+
+- Every tab's configuration knows the scheme (a tab can only show what it knew from the start), but a tab goes to one
+  of these pages only when the browser sends it there (the address field, History → Show All History, a restored
+  tab) or by going back, forward or reloading. A link, `location`, a redirect, a frame or a popup of a web page is
+  stopped before it starts.
+- The page's requests (its files, the list, a removal) are answered only to a user's tab whose main frame shows that
+  page, for that document's own requests; a change only as a POST. A web page's fetch, form or image gets nothing.
+- Agents never open, read or act on them: opening one is refused, and a user's tab an agent was let work in is closed
+  to the agent while it shows one. The assistant doesn't read them either (for now).
+- Titles and addresses on the page come from web pages: they are set as text only, under a content policy that lets
+  in nothing but the page's own files (no remote icons: an icon request would tell a site the user opened their
+  history). The page's own visits aren't history.
+- History opens in the front normal window (a private window keeps no history to show), in the tab that already shows
+  it if there is one.
+
+## Consequences
+- History: search, the latest first by day, a page removed with its trash button (or Delete), or the last hour, today,
+  the last 7 days or everything cleared. A range removes the pages last visited in it, older visits of those pages
+  included (history keeps one entry per address).
+- A web page's link to `purowser://history` does nothing; typing it in the address field opens it.
+- Each new page of the browser's own adds its routes here, behind the same two guards.

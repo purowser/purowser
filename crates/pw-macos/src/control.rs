@@ -709,6 +709,13 @@ pub fn page_for_assistant(
             "the user's policy for {site} is block: agents, the assistant included, don't read it"
         )));
     }
+    // The browser's own pages (the user's history) aren't read for anyone, the assistant included.
+    if page
+        .url()
+        .is_some_and(|u| crate::internal_pages::is_internal(&u))
+    {
+        return done(Err(INTERNAL_PAGE.to_string()));
+    }
     let read = match want {
         Want::Page => "{ text: globalThis.__pw.markdown({ absolute: true }).text }".to_string(),
         Want::Links(query) => format!(
@@ -3819,8 +3826,19 @@ fn owned(agent: &AgentId, page: &PageId) -> Rpc<crate::pages::PageRef> {
 
 fn live_page(agent: &AgentId, page: &PageId) -> Rpc<Page2> {
     let page = owned(agent, page)?.page().map_err(|_| busy())?;
-    page.map(Page2)
-        .ok_or_else(|| RpcError::new(ErrorKind::EngineCrashed, "the page has no live engine view"))
+    let page = page.ok_or_else(|| {
+        RpcError::new(ErrorKind::EngineCrashed, "the page has no live engine view")
+    })?;
+    // A user's tab an agent was let work in that now shows the browser's own page: nothing of it is for the agent.
+    if page
+        .url()
+        .is_some_and(|u| crate::internal_pages::is_internal(&u))
+    {
+        return Err(
+            RpcError::new(ErrorKind::NotActionable, INTERNAL_PAGE).with("reason", "internal_page")
+        );
+    }
+    Ok(Page2(page))
 }
 
 /// A page handle used only on the main thread.
@@ -4396,7 +4414,15 @@ fn page_close(agent: &AgentId, p: m::PageRef) -> Rpc<m::Empty> {
 
 /// An agent's address as the browser loads it. A `javascript:` one would run code in the page: refused, where it
 /// became a web search for its text (an agent took the search page for its answer).
+/// What an agent (or the assistant) is told about the browser's own pages.
+const INTERNAL_PAGE: &str = "this is one of the browser's own pages (the user's history): agents don't open, read or use them";
+
 fn agent_url(u: &str) -> Rpc<String> {
+    if crate::internal_pages::is_internal(u.trim_start()) {
+        return Err(
+            RpcError::new(ErrorKind::NotActionable, INTERNAL_PAGE).with("reason", "internal_page")
+        );
+    }
     if u.trim_start()
         .to_ascii_lowercase()
         .starts_with("javascript:")
