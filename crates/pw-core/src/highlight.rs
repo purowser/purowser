@@ -515,3 +515,17 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod timing {
+    /// Not a check: how long 3 MB of minified script takes (`--ignored --nocapture`, release).
+    #[test]
+    #[ignore]
+    fn three_megabytes_of_script() {
+        let unit = "function a(b,c){return b&&c?{x:b[0]+c.y,s:'q\\'s',n:1.5e3}:null}var d=[1,2,3].map(a);/*c*/";
+        let src = unit.repeat(3 * 1024 * 1024 / unit.len());
+        let t = std::time::Instant::now();
+        let pieces = super::highlight(&src, super::Lang::Js).len();
+        println!("{} bytes, {pieces} pieces, {:?}", src.len(), t.elapsed());
+    }
+}

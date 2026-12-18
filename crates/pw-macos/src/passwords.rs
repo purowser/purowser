@@ -424,7 +424,7 @@ pub fn for_page(page_site: &str) -> Vec<(String, String)> {
     .unwrap_or_default()
 }
 
-/// What is saved (site, username, dates), for the passwords window and test hooks.
+/// What is saved (site, username, dates), for the passwords page and test hooks.
 pub fn list(query: &str) -> Vec<Saved> {
     with_index(|i| i.search(query).into_iter().cloned().collect()).unwrap_or_default()
 }

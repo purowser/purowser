@@ -232,7 +232,7 @@ pub fn for_site(url: &str) -> Vec<(String, Workflow)> {
     .unwrap_or_default()
 }
 
-/// Every agent's workflows, the newest version of each: `(agent, it)` (the workflows window).
+/// Every agent's workflows, the newest version of each: `(agent, it)` (the workflows page).
 pub fn all() -> Vec<(String, Workflow)> {
     with(|s| {
         let mut out: Vec<(String, Workflow)> = vec![];

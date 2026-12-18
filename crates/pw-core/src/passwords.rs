@@ -135,7 +135,7 @@ impl Index {
         }
     }
 
-    /// Search for the passwords window: every word in the site or the username.
+    /// Search for the passwords page: every word in the site or the username.
     pub fn search(&self, query: &str) -> Vec<&Saved> {
         let words: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
         let mut list: Vec<&Saved> = self

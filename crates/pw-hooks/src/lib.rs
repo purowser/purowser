@@ -390,7 +390,7 @@ pub enum Command {
     SettingsPage {
         action: String,
     },
-    /// The theme, as the settings window sets it: `appearance` "system" / "light" / "dark"; `accent` and `tint` a
+    /// The theme, as the settings page sets it: `appearance` "system" / "light" / "dark"; `accent` and `tint` a
     /// swatch ("blue", "green", "orange", "pink", "graphite"), a color of the user's own ("#rrggbb") or "none" (the system's accent; no tint). Absent:
     /// unchanged.
     Theme {

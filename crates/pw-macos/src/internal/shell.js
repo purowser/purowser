@@ -7,6 +7,13 @@ let S = {};
 // The key this document was served with: every request that reads or changes the history carries it.
 const KEY = (document.querySelector('meta[name="pw-key"]') || {}).content || '';
 
+// Back or forward to a page the web view kept as it was: its key is no longer the one the browser holds for this
+// tab (another of these pages was served since), and whatever it showed went when it was left. Loaded again: a
+// new key, and the passwords page locked again.
+window.addEventListener('pageshow', (e) => {
+  if (e.persisted) location.reload();
+});
+
 async function api(path, body) {
   const r = await fetch(path, body === undefined ? {} : {
     method: 'POST',

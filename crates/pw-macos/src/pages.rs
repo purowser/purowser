@@ -324,11 +324,8 @@ pub fn ask_fork(
 /// copy or access hands out).
 pub fn front_shows_own_page(mtm: objc2::MainThreadMarker) -> bool {
     front_window(mtm).is_some_and(|w| {
-        w.try_borrow().is_ok_and(|w| {
-            w.active_page()
-                .and_then(|p| p.url())
-                .is_some_and(|u| crate::internal_pages::is_internal(&u))
-        })
+        w.try_borrow()
+            .is_ok_and(|w| w.active_page().is_some_and(|p| p.shows_own_page()))
     })
 }
 

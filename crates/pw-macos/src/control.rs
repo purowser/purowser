@@ -710,10 +710,7 @@ pub fn page_for_assistant(
         )));
     }
     // The browser's own pages aren't read for anyone, the assistant included.
-    if page
-        .url()
-        .is_some_and(|u| crate::internal_pages::is_internal(&u))
-    {
+    if page.shows_own_page() {
         return done(Err(INTERNAL_PAGE.to_string()));
     }
     let read = match want {
@@ -3829,11 +3826,9 @@ fn live_page(agent: &AgentId, page: &PageId) -> Rpc<Page2> {
     let page = page.ok_or_else(|| {
         RpcError::new(ErrorKind::EngineCrashed, "the page has no live engine view")
     })?;
-    // A user's tab an agent was let work in that now shows the browser's own page: nothing of it is for the agent.
-    if page
-        .url()
-        .is_some_and(|u| crate::internal_pages::is_internal(&u))
-    {
+    // A user's tab an agent was let work in that now shows the browser's own page (or still does, while another
+    // load starts): nothing of it is for the agent.
+    if page.shows_own_page() {
         return Err(
             RpcError::new(ErrorKind::NotActionable, INTERNAL_PAGE).with("reason", "internal_page")
         );
@@ -8400,7 +8395,7 @@ fn download(
     })
 }
 
-/// The workflows window's run: `workflow.run` with `params` as the workflow's agent (its tabs are the agent's), off
+/// The workflows page's run: `workflow.run` with `params` as the workflow's agent (its tabs are the agent's), off
 /// the main thread, in this process (agent control may be off); `done` gets the outcome on the main thread.
 pub fn run_workflow_for_user(
     agent: String,
@@ -13168,7 +13163,7 @@ fn act_press(agent: &AgentId, p: m::ActPressParams) -> Rpc<m::ActionResult> {
     } else {
         None
     };
-    // ⌘V pastes the Mac clipboard: what the user copied (a password, from the passwords window too). Only with the
+    // ⌘V pastes the Mac clipboard: what the user copied (a password, from the passwords page too). Only with the
     // user's leave, and never what was copied as concealed.
     if key.code == 9
         && key

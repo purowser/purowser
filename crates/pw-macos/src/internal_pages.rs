@@ -168,6 +168,41 @@ thread_local! {
     /// The key each web view's page was last served with (`__PW_KEY__`): a request that reads or changes the history
     /// must carry it. A web page can't read the browser's page, so it can't know it.
     static KEYS: RefCell<std::collections::HashMap<usize, String>> = RefCell::new(std::collections::HashMap::new());
+    /// Web views whose document (the one last committed) is one of the browser's pages. A web view's address moves
+    /// on as soon as another load starts; its document, and what it shows, stays until the next one commits.
+    static SHOWN: RefCell<std::collections::HashSet<usize>> = RefCell::new(std::collections::HashSet::new());
+}
+
+fn webview_url(webview: &WKWebView) -> String {
+    url_string(unsafe { webview.URL() })
+}
+
+/// A document committed in `webview` (its address is the committed one now): whether it is one of the pages.
+pub fn committed(webview: &WKWebView) {
+    let own = is_internal(&webview_url(webview));
+    let at = webview as *const WKWebView as usize;
+    SHOWN.with(|s| {
+        if own {
+            s.borrow_mut().insert(at);
+        } else {
+            s.borrow_mut().remove(&at);
+        }
+    });
+}
+
+/// Whether `webview` shows one of the browser's pages: its address says so, or its document still is one while
+/// another load starts. Every guard of these pages asks this, never the address alone.
+pub fn shows_own(webview: &WKWebView) -> bool {
+    SHOWN.with(|s| s.borrow().contains(&(webview as *const WKWebView as usize)))
+        || is_internal(&webview_url(webview))
+}
+
+/// A web view closed: what was kept for it goes.
+pub fn forget(webview: &WKWebView) {
+    let at = webview as *const WKWebView as usize;
+    SHOWN.with(|s| s.borrow_mut().remove(&at));
+    KEYS.with(|k| k.borrow_mut().remove(&at));
+    ALLOWED.with(|a| a.borrow_mut().remove(&at));
 }
 
 fn new_key() -> String {

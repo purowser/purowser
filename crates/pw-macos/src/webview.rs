@@ -245,11 +245,7 @@ fn page_items(webview: &PwWebView, menu: &NSMenu) {
 /// On one of the browser's own pages, the menu has nothing that would show, save or inspect what the page holds
 /// (the user's history, passwords): no Inspect Element, View Source, Save Page As… or Print….
 fn own_page_items(webview: &PwWebView, menu: &NSMenu) {
-    let url = unsafe { webview.URL() }
-        .and_then(|u| u.absoluteString())
-        .map(|s| s.to_string())
-        .unwrap_or_default();
-    if !crate::internal_pages::is_internal(&url) {
+    if !crate::internal_pages::shows_own(webview) {
         return;
     }
     let gone = [

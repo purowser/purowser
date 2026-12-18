@@ -13498,6 +13498,128 @@ fn it471_the_users_tab_hands_no_one_the_browsers_own_pages() {
     app.quit();
 }
 
+/// IT-473: the browser's page is the tab's until another document takes its place. A tab leaving the history page
+/// for a slow site already says the site's address while the history is still what it shows: an agent let into
+/// the tab reads nothing of it then, and View Source and the Web Inspector do nothing. Once the site is there, the
+/// agent reads it.
+#[test]
+#[ignore]
+fn it473_a_page_leaving_is_still_the_browsers_until_the_next_one_is_there() {
+    use serde_json::json;
+    let fx = Fixtures::start();
+    let mut app = App::launch(&["--control", &fx.url("/page?title=Site")]);
+    app.wait(None, "finished", 0);
+    let tab = tab_id(&app.active_tab());
+    let profile = app.profile().to_path_buf();
+    // The agent is let into the user's tab (on the site).
+    let asking = {
+        let path = profile.clone();
+        std::thread::spawn(move || {
+            let mut helper = Agent::connect(&path);
+            helper.ok(
+                "hello",
+                json!({"protocol": pw_protocol::PROTOCOL_VERSION, "token": "helper"}),
+            );
+            helper
+                .call(
+                    "page.access_request",
+                    json!({"minutes": 5, "timeout_ms": 30_000}),
+                )
+                .map_err(|_| helper.last_error.clone())
+        })
+    };
+    app.until("request bar", |s| {
+        s["windows"][0]["agent_bar"]
+            .as_str()
+            .is_some_and(|bar| bar.starts_with("helper asks"))
+    });
+    app.call(Command::Click {
+        control: "agent_bar".into(),
+    });
+    let page = asking.join().unwrap().expect("access")["page"].clone();
+    // The user takes the tab to the history page, then to a site that takes 4 s to answer.
+    app.call(Command::Navigate {
+        text: "purowser://history".into(),
+    });
+    app.until("history", |s| {
+        s["windows"][0]["tabs"].as_array().unwrap().iter().any(|t| {
+            t["active"] == true
+                && t["url"]
+                    .as_str()
+                    .is_some_and(|u| u.starts_with("purowser://history"))
+        })
+    });
+    std::thread::sleep(Duration::from_millis(500));
+    let slow = fx.url("/slow?ms=4000");
+    app.call(Command::Navigate { text: slow.clone() });
+    app.until("the site's address while it loads", |s| {
+        s["windows"][0]["tabs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["url"].as_str() == Some(slow.as_str()))
+    });
+    let shown = app.call(Command::Eval {
+        tab: Some(tab),
+        js: "String(!!document.getElementById('q'))".into(),
+    });
+    assert_eq!(shown, "true", "the history is still the document");
+    // Meanwhile: no source, no inspector.
+    let dev = |app: &mut App, action: &str| {
+        app.call(Command::Developer {
+            action: action.into(),
+        })
+    };
+    let tabs = app.tabs().len();
+    dev(&mut app, "view_source");
+    dev(&mut app, "show");
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(app.tabs().len(), tabs, "no source tab");
+    assert_eq!(
+        dev(&mut app, "state")["inspector"]["shown"],
+        false,
+        "no inspector"
+    );
+    // The user goes on in another tab; the agent asks for the tab's text while the history is still there.
+    app.call(Command::OpenTab {
+        url: Some(fx.url("/page?title=Elsewhere")),
+        owner: None,
+        background: Some(false),
+    });
+    let mut helper = Agent::connect(&profile);
+    helper.ok(
+        "hello",
+        json!({"protocol": pw_protocol::PROTOCOL_VERSION, "token": "helper"}),
+    );
+    let read = helper.call("tree.read", json!({"page": page}));
+    let still = app.call(Command::Eval {
+        tab: Some(tab),
+        js: "String(!!document.getElementById('q'))".into(),
+    });
+    assert_eq!(
+        still, "true",
+        "the read came while the history was still there"
+    );
+    assert!(read.is_err(), "the agent read the history page: {read:?}");
+    assert_eq!(
+        helper.last_error["data"]["reason"], "internal_page",
+        "{}",
+        helper.last_error
+    );
+    // The site is there: the agent reads it.
+    app.wait(Some(tab), "finished", 0);
+    let mut text = String::new();
+    for _ in 0..50 {
+        if let Ok(r) = helper.call("tree.read", json!({"page": page})) {
+            text = r["text"].as_str().unwrap_or_default().to_string();
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert!(text.contains("slow"), "the site, read: {text}");
+    app.quit();
+}
+
 /// IT-472: a saved password goes only to the passwords page that asked for it, after the user proved it is them.
 /// From another tab's web page, from the history page (another of the browser's pages, with its own key) and from
 /// the page itself with a wrong key, Show and collecting get nothing. Unlocked, the page shows again without a
@@ -13608,6 +13730,17 @@ fn it472_a_password_goes_only_to_the_page_that_asked() {
     std::thread::sleep(Duration::from_millis(700));
     let rows = password_rows(&mut app);
     assert_eq!(rows[0][2], Value::Null, "a reloaded page is locked: {rows}");
+    // To another of the browser's pages in this tab and back: the page kept as it was is loaded again (its key
+    // was replaced meanwhile), and lists its passwords.
+    app.call(Command::Navigate {
+        text: "purowser://history".into(),
+    });
+    std::thread::sleep(Duration::from_millis(800));
+    app.call(Command::Back);
+    std::thread::sleep(Duration::from_millis(400));
+    until_rows(&mut app, "listed again after Back", |r| {
+        r.as_array().is_some_and(|a| a.len() == 1)
+    });
     app.quit();
 }
 
@@ -28003,6 +28136,80 @@ fn settings_page_looks() {
                 .display()
                 .to_string(),
         });
+    }
+    app.quit();
+}
+
+/// Pictures of `purowser://passwords` (light and dark): the list, a password shown, a row just copied; and of View
+/// Source's colours (light and dark) on a page with a style and a script.
+#[test]
+#[ignore]
+fn passwords_and_source_looks() {
+    let Some(dir) = std::env::var_os("PW_SHOTS").map(std::path::PathBuf::from) else {
+        return;
+    };
+    let fx = Fixtures::start();
+    let mut app = launch_with_page(&fx, "Start");
+    let pw = |app: &mut App, action: &str| {
+        app.call(Command::Passwords {
+            action: format!("page:{action}"),
+        })
+    };
+    let files = tempfile::tempdir().unwrap();
+    let csv = files.path().join("export.csv");
+    std::fs::write(
+        &csv,
+        "name,url,username,password\r\n\
+         Mail,https://mail.example.com/,ann@example.com,correct-horse-battery\r\n\
+         Bank,https://bank.example/,ann.lee,Tr0ub4dor&3\r\n\
+         Shop,https://shop.example/,,pin-0000\r\n\
+         News,https://news.example.org/,reader42,s3cret-news\r\n",
+    )
+    .unwrap();
+    pw(&mut app, &format!("import:{}", csv.display()));
+    std::thread::sleep(Duration::from_millis(1500));
+    open_passwords_page(&mut app);
+    pw(&mut app, "auth:yes");
+    press_password(&mut app, 1, "show");
+    until_rows(&mut app, "shown", |r| !r[1][2].is_null());
+    let shot = |app: &mut App, name: &str| {
+        std::thread::sleep(Duration::from_millis(250));
+        app.call(Command::Screenshot {
+            path: dir.join(format!("{name}.png")).display().to_string(),
+        });
+    };
+    for tone in ["light", "dark"] {
+        app.call(Command::Theme {
+            appearance: Some(tone.into()),
+            accent: None,
+            tint: None,
+        });
+        std::thread::sleep(Duration::from_millis(500));
+        shot(&mut app, &format!("passwords-{tone}"));
+    }
+    press_password(&mut app, 2, "copy");
+    std::thread::sleep(Duration::from_millis(300));
+    shot(&mut app, "passwords-copied-dark");
+
+    // View Source.
+    app.call(Command::OpenTab {
+        url: Some(fx.url("/hover-gap")),
+        owner: None,
+        background: Some(false),
+    });
+    app.wait(None, "finished", 0);
+    app.call(Command::Developer {
+        action: "view_source".into(),
+    });
+    std::thread::sleep(Duration::from_millis(1200));
+    for tone in ["light", "dark"] {
+        app.call(Command::Theme {
+            appearance: Some(tone.into()),
+            accent: None,
+            tint: None,
+        });
+        std::thread::sleep(Duration::from_millis(500));
+        shot(&mut app, &format!("source-{tone}"));
     }
     app.quit();
 }

@@ -874,7 +874,8 @@ define_class!(
         }
 
         #[unsafe(method(webView:didCommitNavigation:))]
-        fn did_commit(&self, _wv: &WKWebView, _nav: Option<&WKNavigation>) {
+        fn did_commit(&self, wv: &WKWebView, _nav: Option<&WKNavigation>) {
+            crate::internal_pages::committed(wv);
             self.ivars().parsed.set(false);
             self.ivars().failed.replace(None);
             // The link the pointer was over went with the old document.
@@ -1489,6 +1490,11 @@ impl Page {
         unsafe { self.webview.URL() }
             .and_then(|u| u.absoluteString())
             .map(|s| s.to_string())
+    }
+
+    /// Whether this page shows one of the browser's own pages, by its document (`internal_pages::shows_own`).
+    pub fn shows_own_page(&self) -> bool {
+        crate::internal_pages::shows_own(&self.webview)
     }
 
     /// The page's title, with the HTML character references a site left in `document.title` decoded.
@@ -2442,6 +2448,7 @@ impl Drop for Page {
         });
         crate::pointer::forget(&self.webview);
         crate::pinch::forget(&self.webview);
+        crate::internal_pages::forget(&self.webview);
         // The content controller keeps the message handler (the delegate) alive otherwise.
         *self.scripts.borrow_mut() = Scripts::default();
         self.install_scripts();

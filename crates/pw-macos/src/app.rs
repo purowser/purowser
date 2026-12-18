@@ -1307,7 +1307,7 @@ pub fn find_result(key: usize, found: crate::find_bar::Found) {
     }
 }
 
-/// Runs `f` on the frontmost browser window by window order (the settings window may be key), bringing it front.
+/// Runs `f` on the frontmost browser window by window order (another app's window may be key), bringing it front.
 pub fn in_front_window(f: impl FnOnce(&mut BrowserWindow)) {
     let Some(mtm) = MainThreadMarker::new() else {
         return;

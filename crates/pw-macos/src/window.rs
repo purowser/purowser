@@ -2897,9 +2897,7 @@ impl BrowserWindow {
             if !self.is_agent_tab(tab)
                 && let Some(p) = self.tabs.get(&tab).and_then(|e| e.page.clone())
             {
-                let own = p
-                    .url()
-                    .is_some_and(|u| crate::internal_pages::is_internal(&u));
+                let own = p.shows_own_page();
                 if own {
                     p.close_inspector();
                 }
@@ -4747,10 +4745,7 @@ impl BrowserWindow {
         let Some(page) = self.active_page() else {
             return;
         };
-        if page
-            .url()
-            .is_some_and(|u| crate::internal_pages::is_internal(&u))
-        {
+        if page.shows_own_page() {
             return;
         }
         let name = file_name_from_title(&page.title(), "webarchive");
@@ -4843,7 +4838,7 @@ impl BrowserWindow {
         };
         let url = page.url().unwrap_or_default();
         // The browser's own pages have no source to show and nothing to inspect (what they show is the user's).
-        if crate::internal_pages::is_internal(&url) {
+        if page.shows_own_page() {
             return;
         }
         let me = self.me.clone();
@@ -4890,6 +4885,18 @@ impl BrowserWindow {
         // Coloured as HTML (its styles and scripts as CSS and JavaScript), CSS or JavaScript; a very large source
         // stays plain (thousands of pieces each its own element would make the tab slow to draw).
         let mut body = String::with_capacity(source.len() + source.len() / 4);
+        // Escaped straight into the page (one pass, no copy per piece: a minified script is mostly punctuation).
+        let escape_into = |out: &mut String, s: &str| {
+            for c in s.chars() {
+                match c {
+                    '&' => out.push_str("&amp;"),
+                    '<' => out.push_str("&lt;"),
+                    '>' => out.push_str("&gt;"),
+                    '"' => out.push_str("&quot;"),
+                    c => out.push(c),
+                }
+            }
+        };
         if source.len() <= SOURCE_COLOR_LIMIT {
             let lang = pw_core::highlight::Lang::guess(url, source);
             for (kind, piece) in pw_core::highlight::highlight(source, lang) {
@@ -4898,14 +4905,14 @@ impl BrowserWindow {
                         body.push_str("<span class=");
                         body.push_str(class);
                         body.push('>');
-                        body.push_str(&escape(piece));
+                        escape_into(&mut body, piece);
                         body.push_str("</span>");
                     }
-                    None => body.push_str(&escape(piece)),
+                    None => escape_into(&mut body, piece),
                 }
             }
         } else {
-            body = escape(source);
+            escape_into(&mut body, source);
         }
         let html = format!(
             "<!doctype html><meta charset=utf-8><meta name=color-scheme content='light dark'><title>{}</title>\
@@ -4947,19 +4954,15 @@ impl BrowserWindow {
             if !self.is_agent_tab(*id)
                 && let Some(p) = &e.page
             {
-                p.set_inspectable(
-                    (on || cfg!(debug_assertions))
-                        && !p
-                            .url()
-                            .is_some_and(|u| crate::internal_pages::is_internal(&u)),
-                );
+                p.set_inspectable((on || cfg!(debug_assertions)) && !p.shows_own_page());
             }
         }
     }
 
-    /// Whether `tab` shows one of the browser's own pages.
+    /// Whether `tab` shows one of the browser's own pages (by its document, `Page::shows_own_page`).
     fn shows_own_page(&self, tab: TabId) -> bool {
-        crate::internal_pages::is_internal(&self.tab_url(tab))
+        self.page_of(tab).is_some_and(|p| p.shows_own_page())
+            || crate::internal_pages::is_internal(&self.tab_url(tab))
     }
 
     /// ⌥⌘I: the Web Inspector for the shown page (turning inspection on first if needed). Not for an agent's tab.
@@ -5030,11 +5033,7 @@ impl BrowserWindow {
 
     /// ⌘P: the system's print panel for the shown page, as a sheet on the window.
     pub fn print_page(&self) {
-        if self
-            .active_page()
-            .and_then(|p| p.url())
-            .is_some_and(|u| crate::internal_pages::is_internal(&u))
-        {
+        if self.active_page().is_some_and(|p| p.shows_own_page()) {
             return;
         }
         if let Some(op) = self.print_operation(None) {
@@ -5189,7 +5188,7 @@ impl BrowserWindow {
             .model
             .active()
             .filter(|id| !self.is_agent_tab(*id))
-            .filter(|id| !crate::internal_pages::is_internal(&self.tab_url(*id)));
+            .filter(|id| !self.shows_own_page(*id));
         let given = match (share, source, req.kind) {
             (true, Some(src), RequestKind::Copy) => {
                 self.fork_tab(src, Owner::Agent(req.agent.clone()))
@@ -7965,8 +7964,9 @@ fn bar_icon(url: &str) -> Retained<objc2_app_kit::NSImage> {
     padded
 }
 
-/// View Source colours a source up to this size; a larger one shows plain.
-const SOURCE_COLOR_LIMIT: usize = 3 * 1024 * 1024;
+/// View Source colours a source up to this size; a larger one shows plain. Colouring is quick (3 MB of minified
+/// script in ~60 ms, release), drawing isn't: a megabyte of script is already a few hundred thousand coloured pieces.
+const SOURCE_COLOR_LIMIT: usize = 1024 * 1024;
 
 /// View Source's look: the source in the system's monospaced font, wrapped; tags, attributes, values, comments,
 /// keywords, strings, numbers, properties and selectors each in a colour of their own, in light and in dark.

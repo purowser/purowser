@@ -203,7 +203,7 @@ pt in `secondaryLabelColor`. Then `memorychip` and "<n> MB memory", or `moon.zzz
 - Purowser → Settings… (⌘,) opens `purowser://settings` in a tab (D-59): groups on cards (12 px corners, a hairline
   between rows): Appearance (Light or dark as a segmented control, Accent color and Window tint as 22 px swatches
   with the chosen one ringed and its name under the row, Translucent window frame), Tabs (where, Collapse),
-  Language, Passwords (Saved Passwords… opens the passwords window; Share with agents; private windows), When an
+  Language, Passwords (Open… opens the passwords page; Share with agents; private windows), When an
   agent asks (a menu per approval, D-42), Experiments. Switches as the system's. A row's text on the left, its hint
   under it, the control on the right.
 - What widens what agents may do (Share saved passwords with agents turned on, an approval set to Allow) asks first

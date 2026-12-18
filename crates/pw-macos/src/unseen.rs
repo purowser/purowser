@@ -230,7 +230,7 @@ mod playing {
         }
     }
 
-    /// A window the app makes key takes the part over (a new window, the settings window).
+    /// A window the app makes key takes the part over (a new window, a sheet's parent).
     extern "C-unwind" fn window_make_key(this: &NSWindow, _cmd: Sel) {
         if let Some(mtm) = MainThreadMarker::new()
             && this.canBecomeKeyWindow()
