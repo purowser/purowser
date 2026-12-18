@@ -829,6 +829,18 @@ fn serve(
                 ),
             )
         }
+        // A page with its site's icon in its head (the orange swatch).
+        "/with-icon" => {
+            let title = param("title").unwrap_or_else(|| "Iconic".into());
+            (
+                200,
+                format!(
+                    "<!doctype html><html><head><meta charset=utf-8><title>{}</title><link rel=icon href=\"/swatch.png\"></head><body><h1>{}</h1></body></html>",
+                    html_escape(&title),
+                    html_escape(&title)
+                ),
+            )
+        }
         // Fields and buttons that open the browser's own UI: menus, pickers, suggestions, the color panel.
         // A page that copies to the clipboard on a click: three ways, and text to select for a ⌘C.
         // A long page with a form only at its end (past any view's budget), and a footer form a view never offers.

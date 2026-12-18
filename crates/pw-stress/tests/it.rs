@@ -9215,7 +9215,18 @@ fn it320_history_page() {
         app.wait(None, "finished", s);
     }
     // A title a page writes with markup in it: the history shows it as text.
-    app.eval("document.title = '<b>Cherries</b>'; 'ok'"); // The title is recorded when the page reports it.
+    app.eval("document.title = '<b>Cherries</b>'; 'ok'");
+    // A page with its site's icon: the history page shows the one the browser keeps for the site. (Another host:
+    // a site's icon is taken from its first page of the run, and this one's first page had none.)
+    std::thread::sleep(Duration::from_millis(1100));
+    let s = app.seq();
+    app.call(Command::Navigate {
+        text: fx
+            .url("/with-icon?title=Swatch")
+            .replace("127.0.0.1", "localhost"),
+    });
+    app.wait(None, "finished", s);
+    std::thread::sleep(Duration::from_millis(800)); // The title is recorded when the page reports it.
     std::thread::sleep(Duration::from_millis(800));
     let tabs_before = app.tabs().len();
     app.call(Command::ShowHistory);
@@ -9247,8 +9258,8 @@ fn it320_history_page() {
     };
     let all = rows(&mut app);
     assert_eq!(
-        &all[..3],
-        ["<b>Cherries</b>", "Bananas", "Apples"],
+        &all[..4],
+        ["Swatch", "<b>Cherries</b>", "Bananas", "Apples"],
         "latest first: {all:?}"
     );
     assert_eq!(
@@ -9262,6 +9273,17 @@ fn it320_history_page() {
         "today's heading"
     );
     assert_eq!(app.eval("document.title"), "History");
+    let start = Instant::now();
+    while !app
+        .eval("String((document.querySelector('#list img.tile') || {}).src || '')")
+        .starts_with("data:image/png;base64,")
+    {
+        assert!(
+            start.elapsed() < Duration::from_secs(5),
+            "the site's icon isn't on the page"
+        );
+        std::thread::sleep(Duration::from_millis(150));
+    }
 
     // Show All History again: the same tab comes forward.
     app.call(Command::ShowHistory);
@@ -27025,6 +27047,14 @@ fn history_page_looks() {
         ));
         std::thread::sleep(Duration::from_millis(1100));
     }
+    let s = app.seq();
+    app.call(Command::Navigate {
+        text: fx
+            .url("/with-icon?title=Orange%20swatch")
+            .replace("127.0.0.1", "localhost"),
+    });
+    app.wait(None, "finished", s);
+    std::thread::sleep(Duration::from_millis(800));
     app.call(Command::ShowHistory);
     std::thread::sleep(Duration::from_millis(1200));
     for tone in ["light", "dark"] {

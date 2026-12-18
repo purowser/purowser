@@ -216,6 +216,7 @@ fn serve(wv: &WKWebView, task: &ProtocolObject<dyn WKURLSchemeTask>) {
         ("history", "/api/strings", false) => json(history_strings()),
         ("history", "/api/list", true) => json(history_list(&body)),
         ("history", "/api/remove", true) => json(history_remove(&body)),
+        ("history", "/api/icons", true) => json(history_icons(&body)),
         ("history", "/api/clear", true) => json(history_clear(&body)),
         _ => None,
     };
@@ -265,10 +266,43 @@ fn history_list(body: &serde_json::Value) -> serde_json::Value {
                 "title": e.title,
                 "visits": e.visits,
                 "last": e.last_visit,
+                "site": crate::favicon::key(&e.url),
             })
         })
         .collect();
-    serde_json::json!({ "pages": pages, "more": more })
+    let sites: Vec<String> = pages
+        .iter()
+        .filter_map(|p| p["site"].as_str().map(str::to_string))
+        .collect();
+    serde_json::json!({ "pages": pages, "more": more, "icons": icons(sites) })
+}
+
+/// `{"sites": [...]}` → `{"icons": {site: data address}}`: the icons the browser keeps for those sites, from the
+/// profile, never fetched from the network (a request for a site's icon would tell it the user opened their history).
+fn history_icons(body: &serde_json::Value) -> serde_json::Value {
+    let sites = body["sites"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .filter_map(|s| s.as_str().map(str::to_string))
+                .take(500)
+                .collect()
+        })
+        .unwrap_or_default();
+    serde_json::json!({ "icons": icons(sites) })
+}
+
+fn icons(sites: Vec<String>) -> serde_json::Map<String, serde_json::Value> {
+    let mut out = serde_json::Map::new();
+    for site in sites {
+        if out.contains_key(&site) {
+            continue;
+        }
+        if let Some(url) = crate::favicon::png_data_url(&site) {
+            out.insert(site, serde_json::Value::String(url));
+        }
+    }
+    out
 }
 
 /// `{"url"}` → `{"removed": bool}`.

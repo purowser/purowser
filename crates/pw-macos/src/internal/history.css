@@ -178,6 +178,8 @@ h1 {
   text-transform: uppercase;
 }
 
+img.tile { object-fit: contain; background: transparent; border-radius: 4px; }
+
 .title { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .host { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--soft); font-size: 13px; }
 

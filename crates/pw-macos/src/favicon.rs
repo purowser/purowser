@@ -75,6 +75,29 @@ pub fn get(key: &str) -> Option<Retained<NSImage>> {
     None
 }
 
+/// The host's icon as a `data:` PNG address, if it is in memory (else its saved copy is read in the background, as
+/// `get` does): for the browser's own pages, which load nothing from the network. None for one too big to inline.
+pub fn png_data_url(key: &str) -> Option<String> {
+    use base64::Engine as _;
+    let image = get(key)?;
+    let png = image
+        .TIFFRepresentation()
+        .and_then(|tiff| objc2_app_kit::NSBitmapImageRep::imageRepWithData(&tiff))
+        .and_then(|rep| unsafe {
+            rep.representationUsingType_properties(
+                objc2_app_kit::NSBitmapImageFileType::PNG,
+                &objc2_foundation::NSDictionary::new(),
+            )
+        })?;
+    let bytes = png.to_vec();
+    (bytes.len() <= 96 * 1024).then(|| {
+        format!(
+            "data:image/png;base64,{}",
+            base64::engine::general_purpose::STANDARD.encode(bytes)
+        )
+    })
+}
+
 /// Moves each time an icon arrives.
 pub fn generation() -> u64 {
     GENERATION.with(|g| g.get())
