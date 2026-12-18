@@ -1208,12 +1208,18 @@ impl PageDelegate {
             (self.ivars().sink)(PageEvent::Cancelled);
             None
         } else {
-            let url = err
-                .userInfo()
+            // The address that failed: its text, or (macOS 26 gives only this) the URL itself.
+            let info = err.userInfo();
+            let url = info
                 .objectForKey(&NSString::from_str("NSErrorFailingURLStringKey"))
                 .map(|v| {
                     let s: Retained<NSString> = unsafe { msg_send![&*v, description] };
                     s.to_string()
+                })
+                .or_else(|| {
+                    let v = info.objectForKey(&NSString::from_str("NSErrorFailingURLKey"))?;
+                    let url = v.downcast::<NSURL>().ok()?;
+                    Some(url.absoluteString()?.to_string())
                 });
             let message = err.localizedDescription().to_string();
             (self.ivars().sink)(PageEvent::Failed {
