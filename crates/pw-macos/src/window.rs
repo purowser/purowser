@@ -2065,6 +2065,10 @@ impl BrowserWindow {
     }
 
     fn open_in_new_tab(&mut self, opener: TabId, url: &str, background: bool) {
+        // A web page's link never opens the browser's own pages, even in a new tab.
+        if crate::internal_pages::is_internal(url) {
+            return;
+        }
         let owner = self
             .model
             .get(opener)
@@ -2089,6 +2093,13 @@ impl BrowserWindow {
         };
         if self.refuse_if_locked() {
             self.address.revert();
+            return;
+        }
+        // A private window keeps nothing of the browser's own to show (D-43): its pages open in a normal window.
+        if self.is_private() && crate::internal_pages::is_internal(resolved.url()) {
+            self.address.revert();
+            let (mtm, url) = (self.mtm, resolved.url().to_string());
+            defer(move || crate::app::show_internal_page(mtm, &url));
             return;
         }
         let Some(active) = self.model.active() else {

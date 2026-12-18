@@ -4720,6 +4720,21 @@ fn history_nav(agent: &AgentId, page: &PageId, step: &'static str) -> Rpc<m::Nav
                 format!("no page to go {step} to"),
             ));
         }
+        // A user's tab an agent works in never takes it back or forward to one of the browser's own pages.
+        if matches!(step, "back" | "forward")
+            && page
+                .0
+                .history(step == "back", 1)
+                .first()
+                .is_some_and(|item| {
+                    unsafe { item.URL() }
+                        .absoluteString()
+                        .is_some_and(|u| crate::internal_pages::is_internal(&u.to_string()))
+                })
+        {
+            return Err(RpcError::new(ErrorKind::NotActionable, INTERNAL_PAGE)
+                .with("reason", "internal_page"));
+        }
         match step {
             "back" => page.0.go_back(),
             "forward" => page.0.go_forward(),

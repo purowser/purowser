@@ -13,23 +13,27 @@ agent must never reach it.
 **The browser's own pages are served at `purowser://` in the user's tabs, and guarded from the browser's own state,
 never from what a page says.**
 
-- Every tab's configuration knows the scheme (a tab can only show what it knew from the start), but a tab goes to one
-  of these pages only when the browser sends it there (the address field, History → Show All History, a restored
-  tab) or by going back, forward or reloading. A link, `location`, a redirect, a frame or a popup of a web page is
-  stopped before it starts.
+- Every normal tab's configuration knows the scheme (a tab can only show what it knew from the start), but a tab goes
+  to one of these pages only when the browser sends it there (the address field, History → Show All History, a tab
+  restored, reopened, woken or duplicated) or by going back, forward or reloading; the pass is for the tab's very next
+  navigation. A link (in the tab or a new one), `location`, a redirect, a frame or a popup of a web page is stopped
+  before it starts.
 - The page's requests (its files, the list, a removal) are answered only to a user's tab whose main frame shows that
-  page, for that document's own requests; a change only as a POST. A web page's fetch, form or image gets nothing.
-- Agents never open, read or act on them: opening one is refused, and a user's tab an agent was let work in is closed
-  to the agent while it shows one. The assistant doesn't read them either (for now).
+  page, for that document's own requests; reading the list or changing it only as a POST carrying a key the page was
+  served with (a web page can't read the page, so it can't know it). A web page's fetch, form or image gets nothing,
+  even in the moment its tab is already on its way back to the page.
+- Agents never open, read or act on them: opening one, or going back or forward to one, is refused, and a user's tab
+  an agent was let work in is closed to the agent while it shows one. The assistant doesn't read them either (for
+  now).
 - Titles and addresses on the page come from web pages: they are set as text only, under a content policy that lets
   in nothing but the page's own files (no remote icons: an icon request would tell a site the user opened their
   history). The page's own visits aren't history.
-- History opens in the front normal window (a private window keeps no history to show), in the tab that already shows
-  it if there is one.
+- A private window's tabs never show them (it keeps nothing, D-43): History, or the address typed there, opens in the
+  front normal window, in the tab that already shows it if there is one.
 
 ## Consequences
-- History: search, the latest first by day, a page removed with its trash button (or Delete), or the last hour, today,
-  the last 7 days or everything cleared. A range removes the pages last visited in it, older visits of those pages
+- History: search, the latest first by day, a page removed with its trash button (or Delete), or the last hour, the
+  last 24 hours, the last 7 days or everything cleared. A range removes the pages last visited in it, older visits of those pages
   included (history keeps one entry per address).
 - A web page's link to `purowser://history` does nothing; typing it in the address field opens it.
 - Each new page of the browser's own adds its routes here, behind the same two guards.

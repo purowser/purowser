@@ -12799,6 +12799,104 @@ fn it469_nothing_outside_reaches_the_history_page() {
         json!({"page": page, "url": "purowser:history"}),
         "an agent's tab goes there",
     );
+
+    // The race: the user's history tab goes to a page that sends it back and asks for a clear as it goes.
+    app.call(Command::ShowHistory);
+    app.until("history in a tab", |s| {
+        s["windows"][0]["tabs"].as_array().unwrap().iter().any(|t| {
+            t["active"] == true
+                && t["url"]
+                    .as_str()
+                    .is_some_and(|u| u.starts_with("purowser://history"))
+        })
+    });
+    let s = app.seq();
+    app.call(Command::Navigate {
+        text: fx.url("/history-race"),
+    });
+    app.wait(None, "finished", s);
+    std::thread::sleep(Duration::from_millis(2000));
+    let left = app.call(Command::HistoryPages {
+        query: String::new(),
+    });
+    assert!(
+        left.to_string().contains("Keep"),
+        "the race cleared the history: {left}"
+    );
+
+    // A private window: the address opens in a normal window; the private tab stays where it was.
+    app.call(Command::MenuAction {
+        selector: "newPrivateWindow:".into(),
+    });
+    app.until("a private window", |s| {
+        s["windows"].as_array().is_some_and(|w| w.len() == 2)
+    });
+    app.call(Command::PrivateWindow {
+        action: "navigate:purowser://history".into(),
+    });
+    std::thread::sleep(Duration::from_millis(800));
+    let st = app.state();
+    for w in st["windows"].as_array().unwrap() {
+        let shows = w["tabs"].as_array().unwrap().iter().any(|t| {
+            t["url"]
+                .as_str()
+                .is_some_and(|u| u.starts_with("purowser:"))
+        });
+        assert_eq!(
+            shows,
+            w["private"] != true,
+            "history only in the normal window: {st}"
+        );
+    }
+    app.call(Command::PrivateWindow {
+        action: "close".into(),
+    });
+
+    // Quit with the history tab open: it comes back as the history page.
+    let profile = app.quit_keep_profile();
+    let mut app = App::launch_in(profile, &[]);
+    app.wait(None, "finished", 0);
+    let start = Instant::now();
+    loop {
+        let st = app.state();
+        let restored = st["windows"][0]["tabs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| {
+                t["url"]
+                    .as_str()
+                    .is_some_and(|u| u.starts_with("purowser://history"))
+            });
+        if restored {
+            break;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "the history tab didn't come back: {st}"
+        );
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    let tab = app.state()["windows"][0]["tabs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| {
+            t["url"]
+                .as_str()
+                .is_some_and(|u| u.starts_with("purowser://history"))
+        })
+        .and_then(|t| t["id"].as_u64())
+        .unwrap();
+    app.call(Command::SelectTab { tab });
+    let start = Instant::now();
+    while app.eval("String(document.querySelectorAll('#list .row').length > 0)") != "true" {
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "the restored history tab shows no list"
+        );
+        std::thread::sleep(Duration::from_millis(200));
+    }
     app.quit();
 }
 
@@ -26909,7 +27007,7 @@ fn history_page_looks() {
         return;
     };
     let fx = Fixtures::start();
-    let mut app = launch_with_page(&fx, "Release notes for the spring update");
+    let mut app = launch_with_page(&fx, "Release%20notes%20for%20the%20spring%20update");
     for title in [
         "Weather in Lisbon this week",
         "A long article about the history of coffee roasting in small batches, with photographs",

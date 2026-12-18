@@ -10,11 +10,14 @@ let query = '';
 let limit = STEP;
 let searchTimer = 0;
 
+// The key this document was served with: every request that reads or changes the history carries it.
+const KEY = (document.querySelector('meta[name="pw-key"]') || {}).content || '';
+
 async function api(path, body) {
   const r = await fetch(path, body === undefined ? {} : {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(body),
+    body: JSON.stringify(Object.assign({ key: KEY }, body)),
   });
   if (!r.ok) throw new Error(path + ': ' + r.status);
   return r.json();
@@ -167,7 +170,7 @@ function openSheet(open) {
 }
 
 function buildSheet() {
-  const ranges = [['hour', S.range_hour], ['today', S.range_today], ['week', S.range_week], ['all', S.range_all]];
+  const ranges = [['hour', S.range_hour], ['day', S.range_day], ['week', S.range_week], ['all', S.range_all]];
   for (const [value, label] of ranges) {
     const l = el('label');
     const input = el('input');

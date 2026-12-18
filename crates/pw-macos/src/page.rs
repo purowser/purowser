@@ -173,8 +173,11 @@ impl PageConfig {
             prefs.setJavaScriptCanOpenWindowsAutomatically(false);
             safari_features(&prefs);
             page_extension_controller(&config);
-            // The browser's own pages (`purowser://history`): every tab can show them only if it knows them now.
-            crate::internal_pages::register(mtm, &config);
+            // The browser's own pages (`purowser://history`): every tab can show them only if it knows them now. A
+            // private window's tabs never show them (D-43: they keep nothing; History opens in a normal window).
+            if !self.private {
+                crate::internal_pages::register(mtm, &config);
+            }
             // WebKit's developer extras: "Inspect Element" in the page's context menu, and the Web Inspector opening
             // at all (View → Developer → Show Web Inspector, F12). `isInspectable` alone only allows attaching from
             // another app's developer tools.
@@ -706,6 +709,9 @@ define_class!(
                     handler.call((WKNavigationActionPolicy::Cancel,));
                     return;
                 }
+                // The browser's pass to its own pages is for the next main-frame navigation only, whatever it is.
+                let sent_here = action.targetFrame().is_some_and(|f| f.isMainFrame())
+                    && crate::internal_pages::take_allowance(wv);
                 // The proxy is about to see this navigation's request: tell it which page makes it.
                 if action.targetFrame().is_some_and(|f| f.isMainFrame())
                     && let Some(url) = action.request().URL().and_then(|u| u.absoluteString())
@@ -727,12 +733,17 @@ define_class!(
                     if scheme == crate::internal_pages::SCHEME {
                         let address = url.absoluteString().map(|u| u.to_string()).unwrap_or_default();
                         let main = action.targetFrame().is_some_and(|f| f.isMainFrame());
-                        let sent = crate::internal_pages::take_allowance(wv);
+                        let sent = sent_here;
+                        let known_here = wv
+                            .configuration()
+                            .urlSchemeHandlerForURLScheme(&NSString::from_str(crate::internal_pages::SCHEME))
+                            .is_some();
                         let again = matches!(
                             action.navigationType(),
                             WKNavigationType::BackForward | WKNavigationType::Reload
                         );
                         let ok = !self.ivars().agent.get()
+                            && known_here
                             && main
                             && crate::internal_pages::known(&address)
                             && (sent || again);
@@ -2403,6 +2414,10 @@ impl Page {
 
     /// Restores saved state. Returns false if it was invalid (WebKit silently ignores it).
     pub fn restore_state(&self, bytes: &[u8]) -> bool {
+        // The browser restores its own tab (a page of its own included): its next navigation is the browser's.
+        if !self.delegate.ivars().agent.get() {
+            crate::internal_pages::allow_next(&self.webview);
+        }
         let data = NSData::with_bytes(bytes);
         unsafe { self.webview.setInteractionState(Some(&data)) };
         self.url().is_some()

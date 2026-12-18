@@ -2356,6 +2356,26 @@ audio.play().then(() => document.title = 'Sound playing', e => document.title = 
                    <div hidden>hidden-secret-words</div>"#,
             ),
         ),
+        // IT-469: a page that sends its tab back to the history page and, in the same moment, asks it to clear
+        // everything (no-cors fetch and a form): while the tab is on its way back, its address is already the
+        // history page's, but the document asking is still this one.
+        "/history-race" => (
+            200,
+            page(
+                "Race",
+                r#"<iframe name="sink" hidden></iframe>
+                   <form id="f" method="post" action="purowser://history/api/clear" target="sink">
+                     <input name="range" value="all"><input name="key" value="guess"></form>
+                   <script>
+                     addEventListener('load', () => setTimeout(() => {
+                       history.back();
+                       fetch('purowser://history/api/clear', { method: 'POST', mode: 'no-cors',
+                         body: JSON.stringify({ range: 'all', key: 'guess' }) }).catch(() => {});
+                       document.getElementById('f').submit();
+                     }, 300));
+                   </script>"#,
+            ),
+        ),
         // A link to the page whose media starts by itself (`/autoplay`), to open from the page's menu.
         "/to-autoplay" => (
             200,

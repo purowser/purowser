@@ -70,9 +70,28 @@ thread_local! {
     static HANDLER: RefCell<Option<Retained<Handler>>> = const { RefCell::new(None) };
     /// Web views the browser itself is sending to one of its pages, until that navigation is decided.
     static ALLOWED: RefCell<HashSet<usize>> = RefCell::new(HashSet::new());
+    /// The key each web view's page was last served with (`__PW_KEY__`): a request that reads or changes the history
+    /// must carry it. A web page can't read the browser's page, so it can't know it.
+    static KEYS: RefCell<std::collections::HashMap<usize, String>> = RefCell::new(std::collections::HashMap::new());
 }
 
-/// The browser sends `webview` to one of its pages: its next navigation there is let through (`take_allowance`).
+fn new_key() -> String {
+    let mut bytes = [0u8; 16];
+    let _ = ring::rand::SecureRandom::fill(&ring::rand::SystemRandom::new(), &mut bytes);
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn key_matches(webview: &WKWebView, body: &serde_json::Value) -> bool {
+    let given = body["key"].as_str().unwrap_or_default();
+    KEYS.with(|k| {
+        k.borrow()
+            .get(&(webview as *const WKWebView as usize))
+            .is_some_and(|key| !given.is_empty() && key.as_str() == given)
+    })
+}
+
+/// The browser sends `webview` to one of its pages: its next main-frame navigation is let through there
+/// (`take_allowance`, which every main-frame navigation spends).
 pub fn allow_next(webview: &WKWebView) {
     ALLOWED.with(|a| a.borrow_mut().insert(webview as *const WKWebView as usize));
 }
@@ -85,7 +104,7 @@ pub fn take_allowance(webview: &WKWebView) -> bool {
     })
 }
 
-/// Puts the browser's pages on a tab's configuration.
+/// Puts the browser's pages on a tab's configuration (not a private window's: its tabs show none).
 pub fn register(mtm: MainThreadMarker, config: &WKWebViewConfiguration) {
     let handler = HANDLER.with(|h| {
         h.borrow_mut()
@@ -167,11 +186,25 @@ fn serve(wv: &WKWebView, task: &ProtocolObject<dyn WKURLSchemeTask>) {
     let text = |kind: &str, s: &str| Some((kind.to_string(), s.as_bytes().to_vec()));
     let json =
         |v: serde_json::Value| Some(("application/json".to_string(), v.to_string().into_bytes()));
+    // What reads or changes the history: only with this document's key.
+    if post && !key_matches(wv, &body) {
+        crate::log::log("internal page: a request without the page's key was refused");
+        return fail(task);
+    }
     let answer = match (page, path.as_str(), post) {
-        ("history", "" | "/", false) => text(
-            "text/html; charset=utf-8",
-            include_str!("internal/history.html"),
-        ),
+        ("history", "" | "/", false) => {
+            let key = new_key();
+            KEYS.with(|k| {
+                k.borrow_mut()
+                    .insert(wv as *const WKWebView as usize, key.clone())
+            });
+            Some((
+                "text/html; charset=utf-8".to_string(),
+                include_str!("internal/history.html")
+                    .replace("__PW_KEY__", &key)
+                    .into_bytes(),
+            ))
+        }
         ("history", "/history.css", false) => text(
             "text/css; charset=utf-8",
             include_str!("internal/history.css"),
@@ -206,7 +239,7 @@ fn history_strings() -> serde_json::Value {
         "remove": l::HISTORY_REMOVE(),
         "more": l::HISTORY_MORE(),
         "range_hour": l::HISTORY_RANGE_HOUR(),
-        "range_today": l::HISTORY_RANGE_TODAY(),
+        "range_day": l::HISTORY_RANGE_DAY(),
         "range_week": l::HISTORY_RANGE_WEEK(),
         "range_all": l::HISTORY_RANGE_ALL(),
         "clear_note": l::HISTORY_CLEAR_NOTE(),
@@ -270,8 +303,9 @@ fn respond(task: &ProtocolObject<dyn WKURLSchemeTask>, url: &NSURL, kind: &str, 
         "Cache-Control",
         "Content-Security-Policy",
         "X-Content-Type-Options",
+        "Referrer-Policy",
     ];
-    let values = [kind, "no-store", CONTENT_POLICY, "nosniff"];
+    let values = [kind, "no-store", CONTENT_POLICY, "nosniff", "no-referrer"];
     let names: Vec<Retained<NSString>> = names.iter().map(|n| NSString::from_str(n)).collect();
     let values: Vec<Retained<NSString>> = values.iter().map(|v| NSString::from_str(v)).collect();
     let headers = NSDictionary::from_slices(

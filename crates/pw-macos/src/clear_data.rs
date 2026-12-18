@@ -13,6 +13,7 @@ use objc2_foundation::{NSDate, NSSet, NSString};
 pub enum Range {
     Hour,
     Today,
+    Day,
     Week,
     All,
 }
@@ -22,6 +23,7 @@ impl Range {
         match s {
             "hour" => Some(Self::Hour),
             "today" => Some(Self::Today),
+            "day" => Some(Self::Day),
             "week" => Some(Self::Week),
             "all" => Some(Self::All),
             _ => None,
@@ -36,6 +38,7 @@ impl Range {
             Range::Today => objc2_foundation::NSCalendar::currentCalendar()
                 .startOfDayForDate(&now)
                 .timeIntervalSince1970(),
+            Range::Day => now.timeIntervalSince1970() - 86_400.0,
             Range::Week => now.timeIntervalSince1970() - 7.0 * 86_400.0,
             Range::All => 0.0,
         }
