@@ -1715,7 +1715,7 @@ fn state(mtm: MainThreadMarker) -> Value {
                     .map(|t| {
                         json!({
                             "id": t.id, "active": t.active, "owner": t.owner, "url": t.url, "title": t.title,
-                            "loading": t.loading, "overlay": t.overlay, "can_go_back": t.can_go_back,
+                            "loading": t.loading, "overlay": t.overlay, "offers_game": t.offers_game, "can_go_back": t.can_go_back,
                             "can_go_forward": t.can_go_forward, "live": t.live, "suspended": t.suspended, "pending": t.pending, "muted": t.muted, "pinned": t.pinned, "icon": w.tab_icon(pw_core::tabs::TabId(t.id)), "icon_href": w.tab_icon_href(pw_core::tabs::TabId(t.id)), "sound": w.sound_icon(t.id).map(|(kind, frame)| json!({ "kind": kind, "frame": frame })), "sleep_icon": w.sleep_icon(t.id), "media_held": w.tab_media_held(pw_core::tabs::TabId(t.id)), "needs_you": w.tab_needs_you(pw_core::tabs::TabId(t.id)),
                             "events": t.events.iter().map(|e| json!([e.seq, e.kind])).collect::<Vec<_>>(),
                         })

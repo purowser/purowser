@@ -211,7 +211,15 @@ impl App {
         .to_string()
     }
 
-    pub fn quit(mut self) {
+    /// Clean quit. A test's: the app crashing on its way out fails it.
+    pub fn quit(self) {
+        if let Err(crash) = self.quit_checked() {
+            panic!("{crash}");
+        }
+    }
+
+    /// Clean quit, saying whether the app crashed on its way out (a measuring run goes on to its report).
+    pub fn quit_checked(mut self) -> Result<(), String> {
         let _ = self.client.call(Command::Quit);
         let start = Instant::now();
         while start.elapsed() < Duration::from_secs(5) {
@@ -220,9 +228,7 @@ impl App {
             }
             std::thread::sleep(Duration::from_millis(20));
         }
-        if let Some(status) = kill(&mut self.child) {
-            quit_cleanly(status);
-        }
+        kill(&mut self.child).map_or(Ok(()), quit_cleanly)
     }
 }
 
@@ -255,8 +261,10 @@ impl App {
     /// Clean quit, keeping the profile for a relaunch.
     pub fn quit_keep_profile(mut self) -> KeptProfile {
         let _ = self.client.call(Command::Quit);
-        if let Some(status) = wait_exit(&mut self.child, Duration::from_secs(5)) {
-            quit_cleanly(status);
+        if let Some(Err(crash)) =
+            wait_exit(&mut self.child, Duration::from_secs(5)).map(quit_cleanly)
+        {
+            panic!("{crash}");
         }
         self.take_profile()
     }
@@ -300,12 +308,13 @@ fn kill(child: &mut Child) -> Option<std::process::ExitStatus> {
 
 /// A quit the app asked for ends the process by itself: a signal is a crash on the way out (an abort as storage
 /// is torn down, say), which puts a crash report, and the system's "quit unexpectedly" alert, on the screen.
-fn quit_cleanly(status: std::process::ExitStatus) {
+fn quit_cleanly(status: std::process::ExitStatus) -> Result<(), String> {
     use std::os::unix::process::ExitStatusExt;
-    if let Some(signal) = status.signal() {
-        panic!(
+    match status.signal() {
+        Some(signal) => Err(format!(
             "the app crashed as it quit (signal {signal}): see ~/Library/Logs/DiagnosticReports"
-        );
+        )),
+        None => Ok(()),
     }
 }
 

@@ -73,6 +73,7 @@ mod notes;
 mod notes_panel;
 #[cfg(target_os = "macos")]
 mod notifications;
+mod online;
 #[cfg(target_os = "macos")]
 mod own_client;
 mod page;

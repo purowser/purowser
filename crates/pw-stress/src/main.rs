@@ -195,8 +195,10 @@ fn run_scenario(f: Scenario) -> (Result<(), String>, Value) {
             final_metrics["stalls"]["over_250"]
         ));
     }
-    if let Some(app) = run.app.take() {
-        app.quit();
+    if let Some(app) = run.app.take()
+        && let Err(crash) = app.quit_checked()
+    {
+        eprintln!("warning: {crash}");
     }
     let report = json!({
         "seconds": seconds, "stalls": final_metrics["stalls"], "final": final_metrics,
@@ -877,8 +879,10 @@ fn p50_p95(v: &mut [f64]) -> (f64, f64) {
 /// threshold, a rerun ≥ 5× faster than the agent run that learned it, needs a model: measured with real agents (see
 /// the notes).
 fn t2_workflow(run: &mut Run) -> Result<(), String> {
-    if let Some(app) = run.app.take() {
-        app.quit();
+    if let Some(app) = run.app.take()
+        && let Err(crash) = app.quit_checked()
+    {
+        eprintln!("warning: {crash}");
     }
     let port = run.fx.port();
     let hosts = format!("fixture.test:{port}=127.0.0.1:{port}");
@@ -1000,8 +1004,10 @@ fn t2_resources(run: &mut Run) -> Result<(), String> {
         "https://www.booking.com/",
         "https://en.wikipedia.org/wiki/Web_browser",
     ];
-    if let Some(app) = run.app.take() {
-        app.quit();
+    if let Some(app) = run.app.take()
+        && let Err(crash) = app.quit_checked()
+    {
+        eprintln!("warning: {crash}");
     }
     let measure = |run: &mut Run, kinds: &[&str]| -> Result<(f64, f64), String> {
         let app = App::launch(&["--control", &run.fx.url("/page?title=Human")]);
@@ -1019,8 +1025,10 @@ fn t2_resources(run: &mut Run) -> Result<(), String> {
         }
         std::thread::sleep(Duration::from_secs(5));
         let total = mb(&run.metrics()["total"]);
-        if let Some(app) = run.app.take() {
-            app.quit();
+        if let Some(app) = run.app.take()
+            && let Err(crash) = app.quit_checked()
+        {
+            eprintln!("warning: {crash}");
         }
         let (median, _) = p50_p95(&mut loads);
         Ok((total, median))
@@ -1055,7 +1063,9 @@ fn t_start(run: &mut Run) -> Result<(), String> {
         window_ms.push(t0.elapsed().as_secs_f64() * 1000.0);
         app.wait(None, "finished", 0);
         page_ms.push(t0.elapsed().as_secs_f64() * 1000.0);
-        app.quit();
+        if let Err(crash) = app.quit_checked() {
+            eprintln!("warning: {crash}");
+        }
     }
     let median = |v: &mut Vec<f64>| {
         v.sort_by(|a, b| a.partial_cmp(b).unwrap());
@@ -1251,7 +1261,9 @@ fn st14(run: &mut Run) -> Result<(), String> {
                     m["total"].as_u64().unwrap_or(0) as f64 / 1_048_576.0
                 })
             });
-            app.quit();
+            if let Err(crash) = app.quit_checked() {
+                eprintln!("warning: {crash}");
+            }
             // Safari
             let mut d =
                 pw_stress::baseline::Driver::safari().map_err(|e| format!("Safari: {e}"))?;

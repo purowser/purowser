@@ -32,8 +32,9 @@ never from what a page says.**
   history). The page's own visits aren't history.
 - The game (`purowser://play`) is a page like the others: drawn by its own script, with no picture file and no
   request but its own; the profile keeps only its best score and its look. A user's tab that could not reach a page
-  for want of a connection (the system says so; not a site that refused, and never an agent's tab or a private
-  window's) offers it beside Try Again; the tab goes there only when the user asks, and the game keeps the address
+  for want of a connection (the engine says so, or the load failed while the Mac is on no network at all: its
+  interfaces are asked, nothing is sent; not a site that refused, and never an agent's tab or a private window's)
+  offers it beside Try Again; the tab goes there only when the user asks, and the game keeps the address
   the tab was going to (a web address, nothing else) to offer it again once the connection is back.
 - A private window's tabs never show them (it keeps nothing, D-43): History, or the address typed there, opens in the
   front normal window, in the tab that already shows it if there is one.

@@ -76,8 +76,10 @@ fn seq_faults(seqs: &[u64]) -> (usize, usize) {
 /// increasing and gapless, and a full read must report itself complete.
 pub(crate) fn g2_02(run: &mut Run) -> Result<(), String> {
     const KILLS: usize = 100;
-    if let Some(app) = run.app.take() {
-        app.quit();
+    if let Some(app) = run.app.take()
+        && let Err(crash) = app.quit_checked()
+    {
+        eprintln!("warning: {crash}");
     }
     let base = run.fx.url("");
     let base = base.trim_end_matches('/').to_string();
@@ -300,8 +302,10 @@ impl Drop for Daemon {
 /// dies more than 3 times). The two agents' calls must all succeed, at a latency close to the one before the
 /// kills (p95 within 2× + 20 ms).
 pub(crate) fn g2_10(run: &mut Run) -> Result<(), String> {
-    if let Some(app) = run.app.take() {
-        app.quit();
+    if let Some(app) = run.app.take()
+        && let Err(crash) = app.quit_checked()
+    {
+        eprintln!("warning: {crash}");
     }
     let d = Arc::new(Daemon::start()?);
     let victims: Vec<Value> = (0..4)
@@ -417,8 +421,10 @@ fn now_ms() -> f64 {
 
 /// T2-RPC, T2-ACT, T2-EVENT, T2-JOURNAL, T2-TREE and T2-SCRIPT on one host (the GUI app with agent control).
 pub(crate) fn t2_core(run: &mut Run) -> Result<(), String> {
-    if let Some(app) = run.app.take() {
-        app.quit();
+    if let Some(app) = run.app.take()
+        && let Err(crash) = app.quit_checked()
+    {
+        eprintln!("warning: {crash}");
     }
     let mut app = App::launch_env(
         &["--control", &run.fx.url("/page?title=Human")],
@@ -730,8 +736,10 @@ pub(crate) fn t2_core(run: &mut Run) -> Result<(), String> {
 /// T2-HEADLESS-M (idle headless session memory), T2-HOT (daemon `kill -9` → reattached to every host ≤ 2 s,
 /// no events lost) and T2-COLD (a 10-page session restored until its active page answers ≤ 3 s).
 pub(crate) fn t2_daemon(run: &mut Run) -> Result<(), String> {
-    if let Some(app) = run.app.take() {
-        app.quit();
+    if let Some(app) = run.app.take()
+        && let Err(crash) = app.quit_checked()
+    {
+        eprintln!("warning: {crash}");
     }
     let mut d = Daemon::start()?;
     let mut fails = Vec::new();

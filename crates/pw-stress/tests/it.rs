@@ -13686,11 +13686,13 @@ fn it474_the_game_runs_and_keeps_its_best_and_its_look() {
 }
 
 /// IT-475: a page that could not be reached for want of a connection offers the game beside Try Again; any other
-/// failure does not. The game opens in that tab and keeps where the tab was going. (Test builds take every failure
+/// failure does not, nor an agent's tab or a private window's. The game opens in that tab and keeps where the tab
+/// was going. (Test builds take every failure
 /// for a missing connection when told to: the Mac's network is not a test's to cut.)
 #[test]
 #[ignore]
 fn it475_no_connection_offers_the_game() {
+    use serde_json::json;
     let fx = Fixtures::start();
     // A port that was just free: connection refused.
     let closed = std::net::TcpListener::bind("127.0.0.1:0")
@@ -13721,11 +13723,54 @@ fn it475_no_connection_offers_the_game() {
     app.quit();
 
     let mut app = App::launch_env(
-        &[&fx.url("/page?title=Before")],
+        &["--control", &fx.url("/page?title=Before")],
         &[("PUROWSER_TEST_NO_CONNECTION", "1")],
     );
     app.wait(None, "finished", 0);
+    let offered = |app: &mut App| -> Vec<String> {
+        app.state()["windows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|w| w["tabs"].as_array().unwrap().clone())
+            .filter(|t| t["offers_game"] == true)
+            .map(|t| t["owner"].to_string())
+            .collect()
+    };
+    // An agent's page that fails is no place for it (the agent is told the load failed, as ever).
+    let mut a = Agent::connect(app.profile());
+    a.ok("hello", json!({"protocol": "0.1", "token": "it475"}));
+    let page = a.ok("page.open", json!({"url": fx.url("/page?title=Agent")}))["page"].clone();
+    let r = a.call_raw("page.navigate", json!({"page": page, "url": refused}));
+    assert_eq!(r.err().as_deref(), Some("nav_failed"), "{}", a.last_error);
+    assert!(offered(&mut app).is_empty(), "no game on an agent's tab");
+    // Nor a private window's tab (the browser's pages don't open there).
+    app.call(Command::MenuAction {
+        selector: "newPrivateWindow:".into(),
+    });
+    app.until("a private window", |s| {
+        s["windows"].as_array().is_some_and(|w| w.len() == 2) && s["windows"][1]["private"] == true
+    });
+    app.call(Command::PrivateWindow {
+        action: format!("navigate:{refused}"),
+    });
+    app.until("the private tab's error", |s| {
+        s["windows"][1]["tabs"][0]["overlay"] == "error"
+    });
+    assert!(offered(&mut app).is_empty(), "no game in a private window");
+    app.call(Command::PrivateWindow {
+        action: "close".into(),
+    });
+    app.until("the private window gone", |s| {
+        s["windows"].as_array().is_some_and(|w| w.len() == 1)
+    });
+
     fail(&mut app);
+    assert_eq!(
+        offered(&mut app),
+        ["\"human\""],
+        "the user's own tab is offered it"
+    );
     let tabs = app.tabs().len();
     app.call(play());
     app.until("the game in that tab", |s| {

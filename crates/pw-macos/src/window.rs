@@ -135,6 +135,8 @@ pub struct TabSnapshot {
     pub title: String,
     pub loading: bool,
     pub overlay: &'static str,
+    /// The error screen offers the game (no connection).
+    pub offers_game: bool,
     pub can_go_back: bool,
     pub can_go_forward: bool,
     pub live: bool,
@@ -4090,6 +4092,10 @@ impl BrowserWindow {
                         Some(Overlay::MemoryLimit) => "memory_limit",
                         _ => "none",
                     },
+                    offers_game: matches!(
+                        entry.map(|e| &e.overlay),
+                        Some(Overlay::Error { play: Some(_), .. })
+                    ),
                     can_go_back: page.as_ref().is_some_and(|p| p.can_go_back()),
                     can_go_forward: page.as_ref().is_some_and(|p| p.can_go_forward()),
                     live: page.is_some(),
@@ -9137,17 +9143,22 @@ fn build_overlay(
 /// Between the error screen's two buttons (points).
 const OVERLAY_BUTTON_GAP: f64 = 10.0;
 
-/// Whether a load failed for want of a connection (not for anything about the site): the system says so itself.
-/// (Test builds: any failure counts when `PUROWSER_TEST_NO_CONNECTION` is set, a Mac's network not being a test's
-/// to cut.)
+/// Whether a load failed for want of a connection (not for anything about the site). The engine says so itself
+/// only for what it loads directly; a tab's pages come through the browser's own proxy, and every failure there
+/// reaches the engine as one of a few (a connection lost, a host not found), so then the Mac is asked: with no
+/// network to be on, that is why. (Test builds: any failure counts when `PUROWSER_TEST_NO_CONNECTION` is set, a
+/// Mac's network not being a test's to cut.)
 fn no_connection(code: isize) -> bool {
     const NOT_CONNECTED: isize = -1009;
     const DATA_NOT_ALLOWED: isize = -1020;
+    // Timed out, no such host, couldn't connect, the connection lost.
+    const MAYBE: [isize; 4] = [-1001, -1003, -1004, -1005];
     #[cfg(feature = "test-hooks")]
     if std::env::var_os("PUROWSER_TEST_NO_CONNECTION").is_some() {
         return true;
     }
     matches!(code, NOT_CONNECTED | DATA_NOT_ALLOWED)
+        || (MAYBE.contains(&code) && !crate::online::on_a_network())
 }
 
 /// An address of the web (the game keeps only such a one to go back to).
