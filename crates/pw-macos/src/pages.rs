@@ -320,6 +320,18 @@ pub fn ask_fork(
     Ok(Some(Question { window: w.id(), id }))
 }
 
+/// Whether the tab in front of the window agents' requests go to shows one of the browser's own pages (which no
+/// copy or access hands out).
+pub fn front_shows_own_page(mtm: objc2::MainThreadMarker) -> bool {
+    front_window(mtm).is_some_and(|w| {
+        w.try_borrow().is_ok_and(|w| {
+            w.active_page()
+                .and_then(|p| p.url())
+                .is_some_and(|u| crate::internal_pages::is_internal(&u))
+        })
+    })
+}
+
 /// The page id for a tab a fork answer gave, in the question's window.
 pub fn forked_page(q: &Question, tab: TabId) -> PageId {
     page_id(q.window, tab)

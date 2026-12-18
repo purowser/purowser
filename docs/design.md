@@ -106,7 +106,9 @@ hover; a title too long ends in "…".
 - A human tab that loads shows a three-quarter arc in `controlAccentColor` (1.75 pt, round caps) in place of its icon,
   turned by Core Animation (0.9 s a turn) and removed when the load ends. It stays still with Reduce Motion. Agent tabs
   never show it (they keep `cpu`), and neither do windows in background mode.
-- Bookmarks bar items show the site's icon at 16 pt before the title (`globe` until it is known). An empty bar
+- Bookmarks bar items show the site's icon at 16 pt before the title (`globe` until it is known), with no bezel:
+  each is as wide as its icon and title plus 6 pt at both ends (180 pt at most, the title cut inside that room),
+  24 pt high, 2 pt apart. Under the pointer a pill (`fill_active`, round ends) fades in behind it. An empty bar
   takes no room: it shows (when turned on) once there is a bookmark.
 - Site icons are fetched for the user's tabs as soon as the page has a title, and saved in the profile
   (`favicons/<host>`), so the bar, the new tab page and restored tabs have them at once on the next launch. Agents'
@@ -139,13 +141,22 @@ pt in `secondaryLabelColor`. Then `memorychip` and "<n> MB memory", or `moon.zzz
   and Decline, and "· N more waiting" when there are others. On the agent's tab it says to Take Over, do it and give
   the tab back; taken over, it waits for Give Back.
 
-## History window
-- History → Show All History (⌘Y): a 620 × 560 pt resizable window (420 × 320 at least), built when first opened and
-  kept. A search field (every word must appear in the title or address) and Clear History… (an alert first) on top,
-  a hairline, then the list: day headings ("Today", "Yesterday", then the weekday and date) in 12 pt semibold
-  `secondaryLabelColor`, and 40 pt rows with the site's icon, the title in 13 pt, the host in 11 pt secondary and the
-  time on the right. A row fills with `fill_hover` under the pointer; a click opens its page in a new tab of the
-  frontmost browser window. At most 200 pages are listed for a search.
+## The browser's own pages
+- History (⌘Y), Workflows, Edit Bookmarks (⌥⌘B) and About open as pages in a tab (`purowser://history`, …; D-59):
+  one shell for all, in system colours and fonts. An 880 px column with 40 px sides; a sticky top with the page's
+  name (28 px bold), the search (300 px) and at most one action; a hairline under it once the list scrolls. 38 px rows
+  with 9 px corners that fill under the pointer or the keyboard; their buttons show on hover or focus, the one that
+  removes turning red under the pointer. Group headings in 13 px semibold secondary. One sentence where an empty
+  list would be.
+- History: days, the time, the site's icon, the title and the host; the trash or Delete removes a page; Clear
+  History… opens a small sheet under it (the last hour, 24 hours, 7 days, everything) with a red Clear.
+- Bookmarks: the bar's order. A grip at a row's start (shown under the pointer) drags it: it lifts with a shadow and
+  follows the pointer while the others slide to make room. ⌥↑ / ⌥↓ move the focused row. The pencil turns the row
+  into Name and Address fields with Cancel and Save (Enter saves, Esc puts the row back; an address that isn't one
+  is said under it). The trash (or Delete) folds the row away, and a line at the bottom says which one went, with
+  Undo, for 6 s.
+- A right click on a bookmark in the bookmarks bar: Open in New Tab (in the background), Edit… (an alert sheet with
+  Name and Address, labels right-aligned, Save / Cancel), Delete, then Edit Bookmarks….
 
 ## Notifications
 - A site's question is the tab's permission dialog, as for the camera: "<site> wants to show notifications." with
@@ -168,18 +179,6 @@ pt in `secondaryLabelColor`. Then `memorychip` and "<n> MB memory", or `moon.zzz
   the username line in 12 pt monospaced. A copied one is marked concealed and leaves the clipboard after 90 s unless
   something else was copied. Delete asks first.
 - Settings → Passwords: a Passwords… button, and "Share saved passwords with agents" with an 11 pt secondary hint.
-
-## Bookmarks editor
-- Bookmarks → Edit Bookmarks (⌥⌘B): a 560 × 520 pt resizable window (380 × 280 at least), built when first opened
-  and kept. 44 pt rows in the bookmarks bar's order: a `line.3.horizontal` grip in `tertiaryLabelColor`, the site's
-  icon, the name in 13 pt and the address in 11 pt secondary. Under the pointer a row fills with `fill_hover` and
-  shows pencil (Edit…) and trash (Delete) circle buttons on the right.
-- A press that moves 4 pt drags the row: it follows the pointer above the others, which slide to make room; the new
-  order is saved on release. A double-click opens the bookmark in a new tab.
-- Edit Bookmark is an alert sheet with Name and Address fields (labels right-aligned, 64 pt) and Save / Cancel; the
-  name is focused. An address is resolved as in the address field; words keep the old address.
-- A right click on a bookmark in the bookmarks bar: Open in New Tab (in the background), Edit…, Delete, then Edit
-  Bookmarks…. The same Edit… and Delete are in a row's menu in the editor.
 
 ## Dragging tabs
 - A press on a tab selects it; moving it 4 pt makes it a drag. The tab follows the pointer along the row (or the

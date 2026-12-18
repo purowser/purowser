@@ -709,7 +709,7 @@ pub fn page_for_assistant(
             "the user's policy for {site} is block: agents, the assistant included, don't read it"
         )));
     }
-    // The browser's own pages (the user's history) aren't read for anyone, the assistant included.
+    // The browser's own pages aren't read for anyone, the assistant included.
     if page
         .url()
         .is_some_and(|u| crate::internal_pages::is_internal(&u))
@@ -4412,11 +4412,12 @@ fn page_close(agent: &AgentId, p: m::PageRef) -> Rpc<m::Empty> {
     })
 }
 
+/// What an agent (or the assistant) is told about the browser's own pages.
+const INTERNAL_PAGE: &str =
+    "this is one of the browser's own pages (purowser:): agents don't open, read or use them";
+
 /// An agent's address as the browser loads it. A `javascript:` one would run code in the page: refused, where it
 /// became a web search for its text (an agent took the search page for its answer).
-/// What an agent (or the assistant) is told about the browser's own pages.
-const INTERNAL_PAGE: &str = "this is one of the browser's own pages (the user's history): agents don't open, read or use them";
-
 fn agent_url(u: &str) -> Rpc<String> {
     if crate::internal_pages::is_internal(u.trim_start()) {
         return Err(
@@ -4618,7 +4619,22 @@ fn user_request(
     kind: crate::pages::RequestKind,
     timeout_ms: Option<u64>,
 ) -> Rpc<m::PageInfo> {
-    let page = ask_user(agent, kind, timeout_ms)?;
+    let about_tab = matches!(
+        kind,
+        crate::pages::RequestKind::Copy | crate::pages::RequestKind::Access(_)
+    );
+    let page = match ask_user(agent, kind, timeout_ms) {
+        // Allowed with one of the browser's own pages in front: nothing was given, and the agent is told why.
+        Err(e)
+            if about_tab
+                && e.kind() == ErrorKind::Forbidden
+                && on_main(|mtm| Ok(crate::pages::front_shows_own_page(mtm))).unwrap_or(false) =>
+        {
+            return Err(RpcError::new(ErrorKind::NotActionable, INTERNAL_PAGE)
+                .with("reason", "internal_page"));
+        }
+        other => other?,
+    };
     wait_loaded(agent, &page, NAV_TIMEOUT)?;
     page_info(agent, &page)
 }

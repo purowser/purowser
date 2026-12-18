@@ -217,7 +217,7 @@ pub fn install(mtm: MainThreadMarker, app: &NSApplication) {
     let bookmarks_menu = submenu(mtm, l::MENU_BOOKMARKS(), &[
         Some((l::MENU_BOOKMARKS_TOGGLE(), sel!(toggleBookmark:), "d", CMD)),
         Some((l::MENU_BOOKMARKS_SHOW_BAR(), sel!(toggleBookmarksBar:), "B", CMD)),
-        Some((l::MENU_BOOKMARKS_EDIT_ALL(), sel!(showBookmarksWindow:), "b", opt_cmd)),
+        Some((l::MENU_BOOKMARKS_EDIT_ALL(), sel!(showBookmarks:), "b", opt_cmd)),
     ]);
     let window_menu = submenu(
         mtm,

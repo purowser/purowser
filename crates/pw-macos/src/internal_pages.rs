@@ -68,6 +68,14 @@ static PAGES: &[PageDef] = &[
         post: crate::internal_workflows::post,
     },
     PageDef {
+        name: "bookmarks",
+        html: include_str!("internal/bookmarks.html"),
+        css: include_str!("internal/bookmarks.css"),
+        js: include_str!("internal/bookmarks.js"),
+        strings: crate::internal_bookmarks::strings,
+        post: crate::internal_bookmarks::post,
+    },
+    PageDef {
         name: "about",
         html: include_str!("internal/about.html"),
         css: include_str!("internal/about.css"),
@@ -323,7 +331,7 @@ fn history_post(route: &str, body: &serde_json::Value) -> Option<serde_json::Val
     match route {
         "list" => Some(history_list(body)),
         "remove" => Some(history_remove(body)),
-        "icons" => Some(history_icons(body)),
+        "icons" => Some(icons_answer(body)),
         "clear" => Some(history_clear(body)),
         _ => None,
     }
@@ -479,7 +487,7 @@ fn history_list(body: &serde_json::Value) -> serde_json::Value {
 
 /// `{"sites": [...]}` → `{"icons": {site: data address}}`: the icons the browser keeps for those sites, from the
 /// profile, never fetched from the network (a request for a site's icon would tell it the user opened their history).
-fn history_icons(body: &serde_json::Value) -> serde_json::Value {
+pub fn icons_answer(body: &serde_json::Value) -> serde_json::Value {
     let sites = body["sites"]
         .as_array()
         .map(|a| {
@@ -492,7 +500,7 @@ fn history_icons(body: &serde_json::Value) -> serde_json::Value {
     serde_json::json!({ "icons": icons(sites) })
 }
 
-fn icons(sites: Vec<String>) -> serde_json::Map<String, serde_json::Value> {
+pub fn icons(sites: Vec<String>) -> serde_json::Map<String, serde_json::Value> {
     let mut out = serde_json::Map::new();
     for site in sites {
         if out.contains_key(&site) {

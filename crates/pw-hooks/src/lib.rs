@@ -270,8 +270,6 @@ pub enum Command {
         drag_to: Option<f64>,
         /// Drag to this y as well (with `drag_to`, or the same x), through a few points on the way.
         drag_to_y: Option<f64>,
-        /// The window clicked: "bookmarks" or "history" (their windows), else the browser window.
-        window: Option<String>,
         /// Hold the button this long before the drag and release, as a hand does (a click that's tracked takes
         /// ~100 ms); without it the release is already queued.
         hold_ms: Option<u64>,
@@ -288,10 +286,6 @@ pub enum Command {
         x: f64,
         y: f64,
         dy: f64,
-    },
-    /// The bookmarks editor: "open", "close", "state", or an action of `bookmarks_window::hook_action`.
-    BookmarksWindow {
-        action: String,
     },
     /// The bookmarks bar's right-click menu on bookmark `index`: its titles, choosing `title` when given.
     BookmarkBarMenu {
@@ -401,6 +395,12 @@ pub enum Command {
         appearance: Option<String>,
         accent: Option<String>,
         tint: Option<String>,
+    },
+    /// The pointer onto the bookmarks bar's `index`-th button (`Some`) or off them all (`None`), as its pill hears
+    /// it; answers each button: its frame in the bar, its pill's frame and corner radius, whether the pill is lit,
+    /// and whether the button draws a bezel.
+    BookmarkBarHover {
+        index: Option<usize>,
     },
     /// The pointer onto a tab (`Some`) or off it (`None`), as for the hover card.
     TabHover {

@@ -380,8 +380,8 @@ pub struct BrowserWindow {
     /// The toolbar buttons with the plate behind each.
     plates: Vec<(Retained<NSButton>, Retained<PwView>)>,
     bookmarks_bar: Retained<PwView>,
-    /// Bookmark buttons in the bar and on the new tab page, rebuilt when the list changes.
-    bar_buttons: Vec<(Retained<NSButton>, Retained<Target>)>,
+    /// The bookmarks bar's buttons, rebuilt when the list changes.
+    bar_buttons: Vec<BarButton>,
     shown_bookmarks: Option<Vec<pw_core::bookmarks::Bookmark>>,
     /// `favicon::generation()` when the bookmark views were built: they rebuild when icons arrive.
     shown_icons: u64,
@@ -582,7 +582,7 @@ impl BrowserWindow {
                         .upgrade()
                         .and_then(|w| w.try_borrow().ok().and_then(|w| w.bookmark_under_pointer()));
                     match url {
-                        Some(u) => crate::bookmarks_window::bookmark_menu(mtm, &u, true),
+                        Some(u) => crate::bookmark_menu::bookmark_menu(mtm, &u),
                         None => objc2_app_kit::NSMenu::new(mtm),
                     }
                 });
@@ -1353,17 +1353,55 @@ impl BrowserWindow {
         self.bar_buttons
             .iter()
             .zip(list)
-            .find(|((button, _), _)| {
-                let p = button.convertPoint_fromView(point, None);
-                !button.isHidden() && objc2_foundation::NSPointInRect(p, button.bounds())
+            .find(|(item, _)| {
+                let p = item.button.convertPoint_fromView(point, None);
+                !item.button.isHidden() && objc2_foundation::NSPointInRect(p, item.button.bounds())
             })
             .map(|(_, b)| b.url.clone())
+    }
+
+    /// Test hooks: the pointer onto the bar's `index`-th button (`None`: off them all), as its pill hears it; answers
+    /// each button's frame, its pill's frame, radius and light, and whether it draws a bezel.
+    #[cfg(feature = "test-hooks")]
+    pub fn hover_bookmark(&self, index: Option<usize>) -> serde_json::Value {
+        for (i, item) in self.bar_buttons.iter().enumerate() {
+            let on = index == Some(i);
+            if item.plate.pointer_in() != on {
+                item.plate.pretend_mouse(if on {
+                    ui::Mouse::Entered
+                } else {
+                    ui::Mouse::Exited
+                });
+            }
+        }
+        let frame =
+            |f: objc2_foundation::NSRect| [f.origin.x, f.origin.y, f.size.width, f.size.height];
+        let items: Vec<serde_json::Value> = self
+            .bar_buttons
+            .iter()
+            .map(|item| {
+                let radius: f64 = {
+                    let layer: Option<Retained<objc2::runtime::AnyObject>> =
+                        unsafe { msg_send![&*item.plate, layer] };
+                    layer.map_or(-1.0, |l| unsafe { msg_send![&*l, cornerRadius] })
+                };
+                serde_json::json!({
+                    "frame": frame(item.button.frame()),
+                    "plate_frame": frame(item.plate.frame()),
+                    "plate_radius": radius,
+                    "lit": item.plate.pointer_in(),
+                    "bordered": item.button.isBordered(),
+                    "hidden": item.button.isHidden(),
+                })
+            })
+            .collect();
+        serde_json::json!(items)
     }
 
     /// Test hooks: which bookmark a right click at the middle of the bar's `index`-th button finds.
     #[cfg_attr(not(feature = "test-hooks"), allow(dead_code))]
     pub fn bookmark_hit(&self, index: usize) -> Option<String> {
-        let (button, _) = self.bar_buttons.get(index)?;
+        let button = &self.bar_buttons.get(index)?.button;
         let b = button.bounds();
         let mid = objc2_foundation::NSPoint::new(
             b.origin.x + b.size.width / 2.0,
@@ -1398,18 +1436,23 @@ impl BrowserWindow {
         }
         let icons = crate::favicon::generation();
         if self.shown_bookmarks.as_ref() != Some(&list) {
-            for (b, _) in self.bar_buttons.drain(..) {
-                b.removeFromSuperview();
+            for item in self.bar_buttons.drain(..) {
+                item.button.removeFromSuperview();
+                item.plate.removeFromSuperview();
             }
             self.bar_buttons = self.bookmark_buttons(&list, &self.bookmarks_bar, usize::MAX);
+            // A change, not the first drawing: the bookmarks page in a tab here reads the list again.
+            if self.shown_bookmarks.is_some() {
+                self.tell_own_pages("bookmarks");
+            }
             self.shown_bookmarks = Some(list);
             self.shown_icons = icons;
             self.layout();
         } else if self.shown_icons != icons {
             // Icons arrived: the same buttons, new images.
             self.shown_icons = icons;
-            for ((button, _), b) in self.bar_buttons.iter().zip(&list) {
-                button.setImage(Some(&bar_icon(&b.url)));
+            for (item, b) in self.bar_buttons.iter().zip(&list) {
+                item.button.setImage(Some(&bar_icon(&b.url)));
             }
         }
         // The new tab page's tiles follow arriving icons; its sites are read only when it shows.
@@ -1505,7 +1548,7 @@ impl BrowserWindow {
         list: &[pw_core::bookmarks::Bookmark],
         parent: &NSView,
         max: usize,
-    ) -> Vec<(Retained<NSButton>, Retained<Target>)> {
+    ) -> Vec<BarButton> {
         list.iter()
             .take(max)
             .map(|b| {
@@ -1515,16 +1558,12 @@ impl BrowserWindow {
                     let url = url.clone();
                     with(&weak, move |w| w.navigate(&url))
                 });
-                let button = unsafe {
-                    NSButton::buttonWithTitle_target_action(
-                        &NSString::from_str(&b.title),
-                        Some(&target),
-                        Some(Target::selector()),
-                        self.mtm,
-                    )
-                };
-                button.setBezelStyle(objc2_app_kit::NSBezelStyle::AccessoryBarAction);
-                button.setShowsBorderOnlyWhileMouseInside(true);
+                // No bezel: a pill comes up behind the button under the pointer; the content keeps clear of its ends.
+                let button = ui::inset_button(self.mtm, &b.title, BAR_BUTTON_PAD);
+                unsafe {
+                    button.setTarget(Some(&target));
+                    button.setAction(Some(Target::selector()));
+                }
                 button.setToolTip(Some(&NSString::from_str(&b.url)));
                 button.setFont(Some(&NSFont::systemFontOfSize(12.0)));
                 // The site's icon before the title (a globe until it is known), at 16 pt.
@@ -1534,10 +1573,55 @@ impl BrowserWindow {
                 if let Some(cell) = button.cell() {
                     cell.setLineBreakMode(objc2_app_kit::NSLineBreakMode::ByTruncatingTail);
                 }
+                let plate = ui::hover_plate(self.mtm, &button, true);
+                parent.addSubview(&plate);
                 parent.addSubview(&button);
-                (button, target)
+                BarButton {
+                    button,
+                    _target: target,
+                    plate,
+                }
             })
             .collect()
+    }
+
+    /// Tells the tabs here that show the browser's own page `name` that what it lists changed elsewhere: the page
+    /// hears a `pw-changed` event on its document and reads its list again.
+    fn tell_own_pages(&self, name: &str) {
+        for entry in self.tabs.values() {
+            if let Some(page) = &entry.page
+                && page
+                    .url()
+                    .is_some_and(|u| crate::internal_pages::page_name(&u) == Some(name))
+            {
+                page.call_isolated(
+                    "document.dispatchEvent(new CustomEvent('pw-changed')); return 1;",
+                    |_| {},
+                );
+            }
+        }
+    }
+
+    /// Lays the bookmarks bar's buttons out from its leading edge: each as wide as its icon and title with a little
+    /// room at both ends (its cell keeps that room, a long title is cut inside it), its pill behind it; a button that
+    /// doesn't fit is hidden.
+    fn place_bar_buttons(&self, bar_w: f64, bar_h: f64) {
+        let h = BAR_BUTTON_HEIGHT;
+        let mut x = 2.0;
+        for item in &self.bar_buttons {
+            let w = item
+                .button
+                .cell()
+                .map_or(h, |c| c.cellSize().width)
+                .clamp(h, 180.0);
+            let frame = ui::rect(x, (bar_h - h) / 2.0, w, h);
+            let hidden = x + w > bar_w;
+            item.button.setFrame(frame);
+            item.button.setHidden(hidden);
+            item.plate.setFrame(frame);
+            item.plate.setHidden(hidden);
+            x += w + 2.0;
+        }
     }
 
     /// Shows the active tab's first pending JS dialog in the content area, or hides the panel.
@@ -5031,7 +5115,12 @@ impl BrowserWindow {
 
     /// Answers an agent's request: yes (`share`) gives what it asked for, about the tab the user is looking at.
     fn give(&mut self, req: ForkRequest, share: bool) {
-        let source = self.model.active().filter(|id| !self.is_agent_tab(*id));
+        // Never one of the browser's own pages: a copy or access would hand the agent the user's history.
+        let source = self
+            .model
+            .active()
+            .filter(|id| !self.is_agent_tab(*id))
+            .filter(|id| !crate::internal_pages::is_internal(&self.tab_url(*id)));
         let given = match (share, source, req.kind) {
             (true, Some(src), RequestKind::Copy) => {
                 self.fork_tab(src, Owner::Agent(req.agent.clone()))
@@ -7114,13 +7203,7 @@ impl BrowserWindow {
             let bar_w = w - 2.0 * metrics::CONTENT_INSET;
             self.bookmarks_bar
                 .setFrame(ui::rect(metrics::CONTENT_INSET, cy, bar_w, bar_h));
-            let mut bx = 4.0;
-            for (b, _) in &self.bar_buttons {
-                let bw = b.fittingSize().width.clamp(60.0, 180.0);
-                b.setFrame(ui::rect(bx, (bar_h - 24.0) / 2.0, bw, 24.0));
-                b.setHidden(bx + bw > bar_w);
-                bx += bw + 4.0;
-            }
+            self.place_bar_buttons(bar_w, bar_h);
             cy += bar_h;
         }
         let area_w = w - 2.0 * metrics::CONTENT_INSET;
@@ -7375,13 +7458,7 @@ impl BrowserWindow {
                 bar_w,
                 bar_h,
             ));
-            let mut bx = 4.0;
-            for (b, _) in &self.bar_buttons {
-                let bw = b.fittingSize().width.clamp(60.0, 180.0);
-                b.setFrame(ui::rect(bx, (bar_h - 24.0) / 2.0, bw, 24.0));
-                b.setHidden(bx + bw > bar_w);
-                bx += bw + 4.0;
-            }
+            self.place_bar_buttons(bar_w, bar_h);
             cy += bar_h;
         }
         let content_x = match side {
@@ -7821,6 +7898,17 @@ fn bar_icon(url: &str) -> Retained<objc2_app_kit::NSImage> {
 
 /// The space between a bookmarks bar item's icon and its title (on top of the button's own ~2 pt).
 const BAR_ICON_GAP: f64 = 4.0;
+
+/// A bookmarks bar button's height (its pill's ends are half of it) and the room it leaves at each end.
+const BAR_BUTTON_HEIGHT: f64 = 24.0;
+const BAR_BUTTON_PAD: f64 = 6.0;
+
+/// A button on the bookmarks bar: its action, and the pill that shows behind it under the pointer.
+struct BarButton {
+    button: Retained<NSButton>,
+    _target: Retained<Target>,
+    plate: Retained<PwView>,
+}
 
 /// Fetches the page's icon (its `<link rel=icon>`, else `/favicon.ico`) unless this run already has or asked for it.
 /// Never in an engine host: its windows are never looked at.

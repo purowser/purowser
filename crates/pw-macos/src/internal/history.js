@@ -1,15 +1,13 @@
 // purowser://history: the user's history by day, the latest visit first. Search it, remove a page (its trash button,
 // or Delete on it), or clear a time range. Titles and addresses come from web pages: they are only ever set as text.
 'use strict';
-// (After shell.js: $, S, api, el, svg, hostOf, hueOf, loadStrings.)
+// (After shell.js: $, S, api, el, svg, hostOf, siteIcon, keepIcons, fillIcons, loadStrings.)
 
 const STEP = 300;
 const list = $('list');
 let query = '';
 let limit = STEP;
 let searchTimer = 0;
-// Each site's icon as the browser keeps it (a data address), by site.
-const icons = new Map();
 
 function dayKey(d) {
   return d.getFullYear() + '-' + d.getMonth() + '-' + d.getDate();
@@ -33,7 +31,7 @@ function row(page) {
   const a = el('a', 'page');
   a.href = page.url;
   const host = hostOf(page.url);
-  a.appendChild(icon(page.site, host));
+  a.appendChild(siteIcon(page.site, host));
   a.appendChild(el('span', 'title', page.title || page.url));
   a.appendChild(el('span', 'host', host));
   a.title = page.url;
@@ -54,37 +52,6 @@ function row(page) {
   return r;
 }
 
-// The site's icon, or its first letter on a colour of its own until the browser has one.
-function icon(site, host) {
-  const src = site && icons.get(site);
-  if (src) {
-    const img = el('img', 'tile icon');
-    img.src = src;
-    img.alt = '';
-    return img;
-  }
-  const tile = el('span', 'tile', (host.match(/[\p{L}\p{N}]/u) || ['·'])[0]);
-  tile.style.setProperty('--hue', String(hueOf(host)));
-  tile.setAttribute('aria-hidden', 'true');
-  if (site) tile.dataset.site = site;
-  return tile;
-}
-
-// Icons the browser was still reading from the profile when the list came: asked for once more.
-async function fillIcons() {
-  const waiting = Array.from(new Set(Array.from(list.querySelectorAll('.tile[data-site]')).map((t) => t.dataset.site)));
-  if (!waiting.length) return;
-  let answer;
-  try {
-    answer = await api('/api/icons', { sites: waiting });
-  } catch (e) {
-    return;
-  }
-  for (const [site, src] of Object.entries(answer.icons)) icons.set(site, src);
-  for (const tile of list.querySelectorAll('.tile[data-site]')) {
-    if (icons.has(tile.dataset.site)) tile.replaceWith(icon(tile.dataset.site, ''));
-  }
-}
 
 async function remove(r, url) {
   const next = r.nextElementSibling && r.nextElementSibling.classList.contains('row')
@@ -122,7 +89,7 @@ async function load() {
   } catch (e) {
     return;
   }
-  for (const [site, src] of Object.entries(answer.icons || {})) icons.set(site, src);
+  keepIcons(answer.icons);
   list.replaceChildren();
   $('empty').hidden = true;
   let section = null;
@@ -139,7 +106,7 @@ async function load() {
   }
   if (!answer.pages.length) showEmpty();
   $('more').hidden = !answer.more;
-  setTimeout(fillIcons, 700);
+  setTimeout(() => fillIcons(list), 700);
 }
 
 // Clear History…: from when.

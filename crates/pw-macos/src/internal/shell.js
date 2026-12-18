@@ -53,6 +53,45 @@ function hueOf(host) {
   return h;
 }
 
+// Each site's icon as the browser keeps it (a data address), by site.
+const ICONS = new Map();
+
+function keepIcons(icons) {
+  for (const [site, src] of Object.entries(icons || {})) ICONS.set(site, src);
+}
+
+// The site's icon, or its first letter on a colour of its own until the browser has one.
+function siteIcon(site, host) {
+  const src = site && ICONS.get(site);
+  if (src) {
+    const img = el('img', 'tile icon');
+    img.src = src;
+    img.alt = '';
+    return img;
+  }
+  const tile = el('span', 'tile', (host.match(/[\p{L}\p{N}]/u) || ['·'])[0]);
+  tile.style.setProperty('--hue', String(hueOf(host)));
+  tile.setAttribute('aria-hidden', 'true');
+  if (site) tile.dataset.site = site;
+  return tile;
+}
+
+// Icons the browser was still reading from the profile when the list came (under `root`): asked for once more.
+async function fillIcons(root) {
+  const waiting = Array.from(new Set(Array.from(root.querySelectorAll('.tile[data-site]')).map((t) => t.dataset.site)));
+  if (!waiting.length) return;
+  let answer;
+  try {
+    answer = await api('/api/icons', { sites: waiting });
+  } catch (e) {
+    return;
+  }
+  keepIcons(answer.icons);
+  for (const tile of root.querySelectorAll('.tile[data-site]')) {
+    if (ICONS.has(tile.dataset.site)) tile.replaceWith(siteIcon(tile.dataset.site, ''));
+  }
+}
+
 // The page's strings (the UI language's), then its title.
 async function loadStrings() {
   S = await api('/api/strings');

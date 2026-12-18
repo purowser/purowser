@@ -744,20 +744,13 @@ fn handle(command: Command) -> Reply {
             clicks,
             drag_to,
             drag_to_y,
-            window,
             hold_ms,
         } => on_main(move |mtm| {
             use objc2_app_kit::{NSEvent, NSEventModifierFlags, NSEventType};
-            let window = match window.as_deref() {
-                Some("bookmarks") => {
-                    crate::bookmarks_window::ns_window().ok_or("no bookmarks window")?
-                }
-                Some(other) => return Err(format!("unknown window {other}")),
-                None => {
-                    let w = target_window(mtm)?;
-                    let w = w.try_borrow().map_err(|_| "window busy".to_string())?;
-                    w.ns_window().retain()
-                }
+            let window = {
+                let w = target_window(mtm)?;
+                let w = w.try_borrow().map_err(|_| "window busy".to_string())?;
+                w.ns_window().retain()
             };
             let h = window
                 .contentView()
@@ -873,18 +866,6 @@ fn handle(command: Command) -> Reply {
                 "type": event.r#type().0,
             }))
         }),
-        Command::BookmarksWindow { action } => on_main(move |mtm| match action.as_str() {
-            "open" => {
-                crate::bookmarks_window::show(mtm);
-                Ok(Value::Null)
-            }
-            "close" => {
-                crate::bookmarks_window::close();
-                Ok(Value::Null)
-            }
-            "state" => Ok(crate::bookmarks_window::hook_state()),
-            other => crate::bookmarks_window::hook_action(mtm, other),
-        }),
         Command::BookmarkBarMenu { index, title } => on_main(move |mtm| {
             // The bookmark a right click on that button finds (the real lookup by position).
             let url = {
@@ -893,7 +874,7 @@ fn handle(command: Command) -> Reply {
                 w.bookmark_hit(index)
                     .ok_or("no bookmark under that button")?
             };
-            let menu = crate::bookmarks_window::bookmark_menu(mtm, &url, true);
+            let menu = crate::bookmark_menu::bookmark_menu(mtm, &url);
             let titles: Vec<String> = menu
                 .itemArray()
                 .iter()
@@ -1237,6 +1218,7 @@ fn handle(command: Command) -> Reply {
             }
             Ok(w.tab_strip().new_tab_state())
         }),
+        Command::BookmarkBarHover { index } => with_window(move |w| Ok(w.hover_bookmark(index))),
         Command::TabHover { tab } => with_window(move |w| {
             w.hover_tab(tab.map(TabId));
             Ok(Value::Null)

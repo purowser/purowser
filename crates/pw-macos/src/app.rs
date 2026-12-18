@@ -476,9 +476,9 @@ define_class!(
             set_web_inspector(!web_inspector_allowed());
         }
 
-        #[unsafe(method(showBookmarksWindow:))]
-        fn show_bookmarks_window(&self, _sender: Option<&AnyObject>) {
-            crate::bookmarks_window::show(self.mtm());
+        #[unsafe(method(showBookmarks:))]
+        fn show_bookmarks(&self, _sender: Option<&AnyObject>) {
+            show_internal_page(self.mtm(), "purowser://bookmarks");
         }
 
         #[unsafe(method(showPasswords:))]
@@ -847,7 +847,7 @@ pub fn toggle_bookmark(url: &str, title: &str) {
 }
 
 /// Changes the bookmark list; when `edit` says it changed, saves it (off the main thread) and updates every window
-/// and the bookmarks window. Returns what `edit` said.
+/// (the bar, the star, an open bookmarks page). Returns what `edit` said.
 pub fn edit_bookmarks(edit: impl FnOnce(&mut pw_core::bookmarks::Bookmarks) -> bool) -> bool {
     let saved = with_state(|s| {
         edit(&mut s.bookmarks).then(|| (s.bookmarks.clone(), s.profile.dir().to_path_buf()))
@@ -862,7 +862,6 @@ pub fn edit_bookmarks(edit: impl FnOnce(&mut pw_core::bookmarks::Bookmarks) -> b
         }
     });
     refresh_windows_later();
-    crate::window::defer(crate::bookmarks_window::refresh_if_open);
     true
 }
 

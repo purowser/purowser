@@ -1360,7 +1360,8 @@ pub fn icon_button(
 
 /// The plate that comes up behind a borderless toolbar button under the pointer, and goes as it leaves, fading
 /// both ways (Core Animation runs it). It takes no clicks: the button in front of it does. Give it the button's frame.
-/// `round`: a circle (a lone symbol, as the new tab button), else a rounded square.
+/// `round`: fully round ends (a circle behind a lone symbol, as the new tab button; a pill behind a wider button, as
+/// a bookmark), else a rounded square.
 pub fn hover_plate(mtm: MainThreadMarker, button: &NSButton, round: bool) -> Retained<PwView> {
     let plate = PwView::new(mtm);
     plate.set_passthrough(true);
@@ -1396,6 +1397,51 @@ pub fn hover_plate(mtm: MainThreadMarker, button: &NSButton, round: bool) -> Ret
         v.setNeedsDisplay(true);
     });
     plate
+}
+
+pub struct InsetCellIvars {
+    pad: f64,
+}
+
+define_class!(
+    /// A button cell that draws its image and title `pad` in from both ends of its frame (and counts that room in
+    /// its size). A borderless button with a pill behind it keeps its content, a cut title's ellipsis too, clear of
+    /// the pill's round ends, while the whole frame still takes the click.
+    #[unsafe(super(objc2_app_kit::NSButtonCell, objc2_app_kit::NSActionCell, objc2_app_kit::NSCell, NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "PWInsetButtonCell"]
+    #[ivars = InsetCellIvars]
+    struct InsetButtonCell;
+
+    impl InsetButtonCell {
+        #[unsafe(method(drawWithFrame:inView:))]
+        fn draw_with_frame(&self, frame: NSRect, view: &NSView) {
+            let pad = self.ivars().pad;
+            let inner = NSRect::new(
+                NSPoint::new(frame.origin.x + pad, frame.origin.y),
+                NSSize::new((frame.size.width - 2.0 * pad).max(0.0), frame.size.height),
+            );
+            unsafe { msg_send![super(self), drawWithFrame: inner, inView: view] }
+        }
+
+        #[unsafe(method(cellSize))]
+        fn cell_size(&self) -> NSSize {
+            let size: NSSize = unsafe { msg_send![super(self), cellSize] };
+            NSSize::new(size.width + 2.0 * self.ivars().pad, size.height)
+        }
+    }
+);
+
+/// A borderless button titled `title` whose content sits `pad` in from its ends (see `InsetButtonCell`).
+pub fn inset_button(mtm: MainThreadMarker, title: &str, pad: f64) -> Retained<NSButton> {
+    let cell = InsetButtonCell::alloc(mtm).set_ivars(InsetCellIvars { pad });
+    let cell: Retained<InsetButtonCell> =
+        unsafe { msg_send![super(cell), initTextCell: &*NSString::from_str(title)] };
+    let button = NSButton::new(mtm);
+    button.setCell(Some(&cell));
+    button.setTitle(&NSString::from_str(title));
+    button.setBordered(false);
+    button
 }
 
 pub fn set_button_symbol(button: &NSButton, symbol_name: &str, label: &str) {

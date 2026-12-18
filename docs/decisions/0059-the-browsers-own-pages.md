@@ -1,6 +1,6 @@
 # D-59: The browser's own pages
 
-- Status: Decided (built: `purowser://history`, `purowser://workflows`, `purowser://about`)
+- Status: Decided (built: `purowser://history`, `purowser://workflows`, `purowser://bookmarks`, `purowser://about`)
 
 ## Context
 History lived in a window of its own: it had no way to remove one page or a span of time, and it stayed on the
@@ -23,8 +23,9 @@ never from what a page says.**
   served with (a web page can't read the page, so it can't know it). A web page's fetch, form or image gets nothing,
   even in the moment its tab is already on its way back to the page.
 - Agents never open, read or act on them: opening one, or going back or forward to one, is refused, and a user's tab
-  an agent was let work in is closed to the agent while it shows one. The assistant doesn't read them either (for
-  now).
+  an agent was let work in is closed to the agent while it shows one. A request for a copy of the user's tab, or for
+  access to it, gives nothing while one of them is in front, even when the user allows it (the agent is told why).
+  The assistant doesn't read them either (for now).
 - Titles and addresses on the page come from web pages: they are set as text only, under a content policy that lets
   in nothing but the page's own files (no remote icons: an icon request would tell a site the user opened their
   history). The page's own visits aren't history.
@@ -45,4 +46,8 @@ never from what a page says.**
   (a result, a question, a stop). The browser keeps each run, so a reload finds it again; the page asks for its
   state until it settles. A step that changes something outside the page goes on only after the browser's own
   confirmation (a sheet on the window): the page's Allow alone lets nothing go.
+- Bookmarks is a page (Bookmarks → Edit Bookmarks…, and the bookmarks bar's menu): the bar's order; a bookmark
+  moved by dragging its grip or with ⌥↑ / ⌥↓, its name and address changed in place (words that aren't an address
+  change nothing, and the page says so), removed with its trash (Undo puts it back where it was). A change made
+  elsewhere (the star, the bar's menu) shows on the open page at once. The bar's own Edit… keeps its sheet.
 - The address field suggests the browser's pages while `purowser:` is typed.

@@ -11,7 +11,7 @@ mod approvals_window;
 #[cfg(target_os = "macos")]
 mod assistant;
 #[cfg(target_os = "macos")]
-mod bookmarks_window;
+mod bookmark_menu;
 #[cfg(target_os = "macos")]
 mod clear_data;
 #[cfg(target_os = "macos")]
@@ -38,6 +38,7 @@ mod find_bar;
 mod full_screen;
 #[cfg(all(target_os = "macos", feature = "test-hooks"))]
 mod hooks;
+mod internal_bookmarks;
 mod internal_pages;
 mod internal_workflows;
 #[cfg(target_os = "macos")]

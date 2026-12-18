@@ -2248,7 +2248,7 @@ fn it346_ready_waits_for_requests_in_flight() {
 }
 
 /// IT-347: a run nobody is meant to watch (the harness's `PUROWSER_BACKGROUND=1`) shows nothing on the user's
-/// screen (the keyboard and sound: IT-351): the browser's window, a second one, the settings and bookmarks windows, and an agent's tab being
+/// screen (the keyboard and sound: IT-351): the browser's window, a second one, the settings window, and an agent's tab being
 /// watched are all on screen for WebKit and transparent for the user; pages in them still load.
 /// (`PUROWSER_BACKGROUND=shown` keeps the windows where a person can watch them: not launched here, it would show.)
 #[test]
@@ -2266,31 +2266,14 @@ fn it347_background_runs_show_no_windows() {
         on_screen.as_array().is_some_and(|w| !w.is_empty()),
         "{on_screen}"
     );
-    for (what, open, close) in [
-        (
-            "settings",
-            Command::SettingsWindow {
-                action: "open".into(),
-            },
-            Command::SettingsWindow {
-                action: "close".into(),
-            },
-        ),
-        (
-            "bookmarks",
-            Command::BookmarksWindow {
-                action: "open".into(),
-            },
-            Command::BookmarksWindow {
-                action: "close".into(),
-            },
-        ),
-    ] {
-        app.call(open);
-        std::thread::sleep(Duration::from_millis(300));
-        assert_eq!(seen(&mut app), 0, "the {what} window");
-        app.call(close);
-    }
+    app.call(Command::SettingsWindow {
+        action: "open".into(),
+    });
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(seen(&mut app), 0, "the settings window");
+    app.call(Command::SettingsWindow {
+        action: "close".into(),
+    });
     // An agent's page loads in it, and a second window stays unseen too.
     let mut a = Agent::connect(app.profile());
     a.ok("hello", json!({"protocol": "0.1"}));
@@ -9738,12 +9721,104 @@ fn it325_move_tab_and_drop_links() {
     app.quit();
 }
 
-/// IT-326: the bookmarks editor and the bookmarks bar's right-click menu. Rows in the bar's order; a drag moves one,
-/// Edit renames and readdresses one (words aren't an address), Delete removes one; the bar menu opens a bookmark in
-/// a background tab; all of it is saved.
+/// IT-470: the bookmarks bar's buttons have no bezel; under the pointer a pill comes up behind one (round ends: its
+/// corner radius is half its height), as wide as the button. Each button is as wide as its icon and title with a
+/// little room at the ends: a one-letter bookmark is narrow, not padded out to a fixed width.
 #[test]
 #[ignore]
-fn it326_bookmarks_editor() {
+fn it470_bookmarks_bar_buttons_light_up_as_pills() {
+    let fx = Fixtures::start();
+    let mut app = launch_with_page(&fx, "A");
+    for title in ["A", "Beta", "A rather long name for a bookmark"] {
+        let s = app.seq();
+        app.call(Command::Navigate {
+            text: fx.url(&format!("/page?title={}", title.replace(' ', "%20"))),
+        });
+        app.wait(None, "finished", s);
+        // The fixture's title is the address's text as it is: the page names itself.
+        app.eval(&format!(
+            "(() => {{ document.title = {}; return 'ok'; }})()",
+            serde_json::json!(title)
+        ));
+        app.until("title", |s| s["windows"][0]["tabs"][0]["title"] == title);
+        app.call(Command::Click {
+            control: "bookmark_star".into(),
+        });
+    }
+    app.until("three bookmarks", |s| {
+        s["bookmarks"].as_array().is_some_and(|b| b.len() == 3)
+    });
+    let items = app.call(Command::BookmarkBarHover { index: Some(1) });
+    let items = items.as_array().unwrap();
+    assert_eq!(items.len(), 3, "{items:?}");
+    let num = |v: &Value| v.as_f64().unwrap();
+    for (i, item) in items.iter().enumerate() {
+        assert_eq!(item["bordered"], false, "no bezel: {item}");
+        assert_eq!(item["hidden"], false, "{item}");
+        assert_eq!(
+            item["plate_frame"], item["frame"],
+            "the pill is the button's size: {item}"
+        );
+        let h = num(&item["frame"][3]);
+        assert!(
+            (num(&item["plate_radius"]) - h / 2.0).abs() < 0.01,
+            "round ends: {item}"
+        );
+        assert_eq!(
+            item["lit"],
+            i == 1,
+            "only the button under the pointer: {item}"
+        );
+    }
+    let width = |i: usize| num(&items[i]["frame"][2]);
+    // A 16 pt icon, its gap, one letter and the room at both ends.
+    assert!(
+        width(0) < 52.0,
+        "a one-letter bookmark stays narrow: {}",
+        width(0)
+    );
+    assert!(width(0) < width(1) && width(1) < width(2), "{items:?}");
+    let end = |i: usize| num(&items[i]["frame"][0]) + width(i);
+    assert!(
+        num(&items[1]["frame"][0]) - end(0) <= 4.0,
+        "buttons sit close: {items:?}"
+    );
+    // Pictures: each button lit in turn (the cut title's end against its pill), light and dark.
+    if let Some(dir) = std::env::var_os("PW_SHOTS").map(std::path::PathBuf::from) {
+        for tone in ["light", "dark"] {
+            app.call(Command::Theme {
+                appearance: Some(tone.into()),
+                accent: None,
+                tint: None,
+            });
+            for i in 0..3 {
+                app.call(Command::BookmarkBarHover { index: Some(i) });
+                std::thread::sleep(Duration::from_millis(400));
+                app.call(Command::Screenshot {
+                    path: dir
+                        .join(format!("bookmarks-bar-{tone}-{i}.png"))
+                        .display()
+                        .to_string(),
+                });
+            }
+        }
+    }
+    let items = app.call(Command::BookmarkBarHover { index: None });
+    assert!(
+        items.as_array().unwrap().iter().all(|i| i["lit"] == false),
+        "off them all: {items}"
+    );
+    app.quit();
+}
+
+/// IT-326: the bookmarks page, `purowser://bookmarks`, and the bookmarks bar's right-click menu. The page lists the
+/// bookmarks in the bar's order; ⌥↓ and a drag by a row's grip move one; the pencil renames and readdresses one (words
+/// aren't an address: the page says so and nothing changes); the trash removes one and Undo puts it back in its
+/// place; a change made elsewhere (the bar's menu) shows on the open page. The bar's menu opens a bookmark in a
+/// background tab, and its Edit Bookmarks… brings the page's tab to the front. All of it is saved.
+#[test]
+#[ignore]
+fn it326_bookmarks_page() {
     let fx = Fixtures::start();
     let mut app = launch_with_page(&fx, "Alpha");
     for title in ["Alpha", "Beta", "Gamma"] {
@@ -9760,54 +9835,98 @@ fn it326_bookmarks_editor() {
     app.until("three bookmarks", |s| {
         s["bookmarks"].as_array().is_some_and(|b| b.len() == 3)
     });
-    let editor = |app: &mut App, action: &str| {
-        app.call(Command::BookmarksWindow {
-            action: action.into(),
+    let on_page = |s: &Value| {
+        s["windows"][0]["tabs"].as_array().unwrap().iter().any(|t| {
+            t["active"] == true
+                && t["url"]
+                    .as_str()
+                    .is_some_and(|u| u.starts_with("purowser://bookmarks"))
         })
     };
-    let titles = |st: &serde_json::Value| -> Vec<String> {
-        st["rows"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|r| r["title"].as_str().unwrap().to_string())
-            .collect()
+    app.call(Command::ShowPage {
+        page: "bookmarks".into(),
+    });
+    app.until("the bookmarks page in front", on_page);
+    let page_tab = app
+        .tabs()
+        .iter()
+        .find(|t| t["active"] == true)
+        .and_then(|t| t["id"].as_u64())
+        .unwrap();
+    let titles = |app: &mut App| -> Vec<String> {
+        let got = app.eval(
+            "JSON.stringify(Array.from(document.querySelectorAll('#list .row .title')).map((e) => e.textContent))",
+        );
+        serde_json::from_str(&got).unwrap_or_default()
     };
-    editor(&mut app, "open");
-    let st = editor(&mut app, "state");
-    assert_eq!((&st["open"], &st["listed"]), (&true.into(), &3.into()));
-    assert_eq!(titles(&st), ["Alpha", "Beta", "Gamma"]);
+    let wait_titles = |app: &mut App, want: &[&str], what: &str| {
+        let mut got = Vec::new();
+        for _ in 0..60 {
+            got = titles(app);
+            if got == want {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        panic!("{what}: {got:?}, not {want:?}");
+    };
+    wait_titles(&mut app, &["Alpha", "Beta", "Gamma"], "the bar's order");
 
-    // A drag of the last row to the top.
-    assert_eq!(editor(&mut app, "move:2:0"), true);
-    assert_eq!(
-        titles(&editor(&mut app, "state")),
-        ["Gamma", "Alpha", "Beta"]
-    );
-    assert_eq!(
-        editor(&mut app, "menu:0"),
-        serde_json::json!(["Open in New Tab", "Edit…", "Delete"])
-    );
+    // ⌥↓ on the first: one place down.
+    app.eval("(() => { const a = document.querySelector('#list .page'); a.focus(); a.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', altKey: true, bubbles: true })); return 'ok'; })()");
+    wait_titles(&mut app, &["Beta", "Alpha", "Gamma"], "moved down a place");
 
-    // Edit: a new name and address; then words, which keep the address.
+    // The last row's grip dragged to the top.
+    app.eval("(() => { const rows = document.querySelectorAll('#list .row'); const g = rows[2].querySelector('.grip'); const r = g.getBoundingClientRect(); const y = r.top + r.height / 2; const at = (type, dy) => g.dispatchEvent(new PointerEvent(type, { pointerId: 7, button: 0, clientX: r.left + 4, clientY: y + dy, bubbles: true })); at('pointerdown', 0); for (let dy = -6; dy >= -84; dy -= 6) at('pointermove', dy); at('pointerup', -84); return 'ok'; })()");
+    wait_titles(&mut app, &["Gamma", "Beta", "Alpha"], "dragged to the top");
+
+    // The pencil: a new name and address.
     let renamed = fx.url("/page?title=Renamed");
-    editor(&mut app, &format!("edit:1:My Alpha\t{renamed}"));
-    let st = editor(&mut app, "state");
-    assert_eq!(
-        st["rows"][1],
-        serde_json::json!({ "title": "My Alpha", "url": renamed })
-    );
-    editor(&mut app, "edit:1:Still Alpha\tnot an address");
-    let st = editor(&mut app, "state");
-    assert_eq!(
-        st["rows"][1],
-        serde_json::json!({ "title": "Still Alpha", "url": renamed })
-    );
+    let edit = |app: &mut App, row: usize, name: &str, address: &str| {
+        app.eval(&format!(
+            "(() => {{ document.querySelectorAll('#list .row')[{row}].querySelector('.edit').click(); const f = document.querySelector('.edit-form'); f.elements['bookmark-name'].value = {name}; f.elements['bookmark-address'].value = {address}; f.requestSubmit(); return 'ok'; }})()",
+            name = serde_json::json!(name),
+            address = serde_json::json!(address),
+        ))
+    };
+    edit(&mut app, 1, "My Beta", &renamed);
+    wait_titles(&mut app, &["Gamma", "My Beta", "Alpha"], "renamed");
+    app.until("readdressed", |s| s["bookmarks"][1] == renamed.as_str());
 
-    editor(&mut app, "delete:2");
-    let st = editor(&mut app, "state");
-    assert_eq!(titles(&st), ["Gamma", "Still Alpha"]);
-    assert_eq!(st["listed"], 2, "the window lists the change");
+    // Words aren't an address: the page says so, nothing changes; Esc puts the row back.
+    edit(&mut app, 1, "Still Beta", "not an address");
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(
+        app.eval("(() => { const e = document.querySelector('.edit-form .error'); return e && !e.hidden ? e.textContent : 'none'; })()"),
+        "That isn't a web address."
+    );
+    assert_eq!(
+        app.state()["bookmarks"][1],
+        renamed.as_str(),
+        "nothing changed"
+    );
+    app.eval("(() => { document.querySelector('.edit-form').dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); return 'ok'; })()");
+    wait_titles(&mut app, &["Gamma", "My Beta", "Alpha"], "the row back");
+
+    // The trash, then Undo: back in its place.
+    app.eval("(() => { document.querySelectorAll('#list .row')[1].querySelector('.remove').click(); return 'ok'; })()");
+    wait_titles(&mut app, &["Gamma", "Alpha"], "removed");
+    app.until("removed from the bookmarks", |s| {
+        s["bookmarks"].as_array().is_some_and(|b| b.len() == 2)
+    });
+    app.eval("(() => { document.querySelector('#undo .quiet').click(); return 'ok'; })()");
+    wait_titles(&mut app, &["Gamma", "My Beta", "Alpha"], "undone");
+    let st = app.until("back in the bookmarks", |s| {
+        s["bookmarks"].as_array().is_some_and(|b| b.len() == 3)
+    });
+    assert_eq!(st["bookmarks"][1], renamed.as_str(), "the same address");
+
+    // A change made elsewhere: the bar's menu deletes one, and the open page shows it.
+    app.call(Command::BookmarkBarMenu {
+        index: 0,
+        title: Some("Delete".into()),
+    });
+    wait_titles(&mut app, &["My Beta", "Alpha"], "deleted from the bar");
 
     // The bar's menu: a background tab for the first bookmark.
     let tabs = app.tabs().len();
@@ -9828,8 +9947,27 @@ fn it326_bookmarks_editor() {
         .last()
         .unwrap()
         .clone();
-    assert!(added["url"].as_str().unwrap().ends_with("title=Gamma"));
+    assert!(added["url"].as_str().unwrap().ends_with("title=Renamed"));
     assert_eq!(added["active"], false);
+
+    // Edit Bookmarks… from another tab: the page's own tab comes to the front, no second one.
+    let first = app.tabs()[0]["id"].as_u64().unwrap();
+    app.call(Command::SelectTab { tab: first });
+    let tabs = app.tabs().len();
+    app.call(Command::BookmarkBarMenu {
+        index: 0,
+        title: Some("Edit Bookmarks…".into()),
+    });
+    let st = app.until("the page in front", on_page);
+    assert_eq!(st["windows"][0]["tabs"].as_array().unwrap().len(), tabs);
+    assert!(
+        st["windows"][0]["tabs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["id"] == page_tab && t["active"] == true),
+        "{st}"
+    );
 
     std::thread::sleep(Duration::from_millis(300));
     let profile = app.quit_keep_profile();
@@ -9841,7 +9979,7 @@ fn it326_bookmarks_editor() {
         .iter()
         .map(|i| i["title"].as_str().unwrap())
         .collect();
-    assert_eq!(saved, ["Gamma", "Still Alpha"]);
+    assert_eq!(saved, ["My Beta", "Alpha"]);
 }
 
 /// IT-327: watch mode. An agent's tab the user looks at is read-only until Take Over: the user's
@@ -10613,7 +10751,6 @@ fn it311_address_field_clicks() {
             y,
             clicks: None,
             drag_to_y: None,
-            window: None,
             drag_to: None,
             hold_ms: Some(90),
         });
@@ -13003,6 +13140,154 @@ fn it469_nothing_outside_reaches_the_history_page() {
         );
         std::thread::sleep(Duration::from_millis(200));
     }
+    app.quit();
+}
+
+/// IT-471: what reaches the browser's own pages through the user's tab: nothing. With the history page in front, an
+/// agent's request for a copy of the tab or for access to it gets nothing even when the user allows it. Let into a
+/// tab of the user's that came from the history page, the agent can't take it back there. The assistant asked to
+/// read the history page finds no page to read.
+#[test]
+#[ignore]
+fn it471_the_users_tab_hands_no_one_the_browsers_own_pages() {
+    use serde_json::json;
+    let fx = Fixtures::start();
+    let mut app = App::launch_env(
+        &["--control", &fx.url("/page?title=Secret+Site")],
+        &[("PUROWSER_ASSISTANT", "1")],
+    );
+    app.wait(None, "finished", 0);
+    let on_history = |s: &Value| {
+        s["windows"][0]["tabs"].as_array().unwrap().iter().any(|t| {
+            t["active"] == true
+                && t["url"]
+                    .as_str()
+                    .is_some_and(|u| u.starts_with("purowser://history"))
+        })
+    };
+    app.call(Command::ShowHistory);
+    app.until("history in front", on_history);
+    let profile = app.profile().to_path_buf();
+    // An agent's request, answered Allow by the user: what the agent gets back.
+    let ask = |app: &mut App, method: &'static str, params: Value| -> Result<Value, Value> {
+        let path = profile.clone();
+        let asking = std::thread::spawn(move || {
+            let mut helper = Agent::connect(&path);
+            helper.ok(
+                "hello",
+                json!({"protocol": pw_protocol::PROTOCOL_VERSION, "token": "helper"}),
+            );
+            helper
+                .call(method, params)
+                .map_err(|_| helper.last_error.clone())
+        });
+        app.until("request bar", |s| {
+            s["windows"][0]["agent_bar"]
+                .as_str()
+                .is_some_and(|bar| bar.starts_with("helper asks"))
+        });
+        app.call(Command::Click {
+            control: "agent_bar".into(),
+        }); // Allow
+        asking.join().unwrap()
+    };
+    let helper_pages = |profile: &std::path::Path| -> Value {
+        let mut helper = Agent::connect(profile);
+        helper.ok(
+            "hello",
+            json!({"protocol": pw_protocol::PROTOCOL_VERSION, "token": "helper"}),
+        );
+        helper.ok("page.list", json!({}))["pages"].clone()
+    };
+    for (method, params) in [
+        ("page.fork_request", json!({"timeout_ms": 30_000})),
+        (
+            "page.access_request",
+            json!({"minutes": 5, "timeout_ms": 30_000}),
+        ),
+    ] {
+        let err = ask(&mut app, method, params).expect_err("nothing given on the history page");
+        assert_eq!(err["data"]["reason"], "internal_page", "{method}: {err}");
+        let st = app.state();
+        assert!(on_history(&st), "{method}: the user's tab stays");
+        let agent_tabs = st["windows"][0]["tabs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|t| t["owner"] != "human")
+            .count();
+        assert_eq!(agent_tabs, 0, "{method}: no copy: {st}");
+    }
+
+    // The user goes on from the history page to a site: the agent was given nothing there either.
+    let s = app.seq();
+    app.call(Command::Navigate {
+        text: fx.url("/page?title=After"),
+    });
+    app.wait(None, "finished", s);
+    let pages = helper_pages(&profile);
+    assert_eq!(pages, json!([]), "the refused access left a grant: {pages}");
+    // Let in there: back is refused.
+    let page = ask(
+        &mut app,
+        "page.access_request",
+        json!({"minutes": 5, "timeout_ms": 30_000}),
+    )
+    .expect("access to a site's page")["page"]
+        .clone();
+    let granted = app
+        .tabs()
+        .iter()
+        .find(|t| t["active"] == true)
+        .and_then(|t| t["id"].as_u64())
+        .unwrap();
+    // The user goes on in another tab (an agent works in the user's tab only while the user is elsewhere).
+    app.call(Command::OpenTab {
+        url: Some(fx.url("/page?title=Elsewhere")),
+        owner: None,
+        background: Some(false),
+    });
+    app.wait(None, "finished", 0);
+    let mut helper = Agent::connect(&profile);
+    helper.ok(
+        "hello",
+        json!({"protocol": pw_protocol::PROTOCOL_VERSION, "token": "helper"}),
+    );
+    let err = helper.call("page.back", json!({"page": page})).unwrap_err();
+    assert_eq!(err, "not_actionable");
+    assert_eq!(
+        helper.last_error["data"]["reason"], "internal_page",
+        "{}",
+        helper.last_error
+    );
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(
+        app.tabs().iter().any(|t| t["id"] == granted
+            && t["url"]
+                .as_str()
+                .is_some_and(|u| u.ends_with("title=After"))),
+        "the tab stayed on the site: {:?}",
+        app.tabs()
+    );
+
+    // The assistant, with the history page in front.
+    app.call(Command::ShowHistory);
+    app.until("history in front again", on_history);
+    app.call(Command::Click {
+        control: "assistant".into(),
+    });
+    app.until("the panel's page is ready", |s| {
+        s["windows"][0]["assistant"]["ready"] == true
+    });
+    let read = app.call(Command::AssistantCall {
+        js: "const r = await Promise.race([fetch('tool/read_page', { method: 'POST' }).then(async (r) => [r.status, await r.text()]), new Promise((ok) => setTimeout(() => ok(['waiting', '']), 3000))]); return JSON.stringify(r);".into(),
+    });
+    let read: Value = serde_json::from_str(read.as_str().unwrap()).unwrap();
+    assert_eq!(read[0], 404, "no page to read: {read}");
+    assert!(
+        !read[1].as_str().unwrap().contains("Secret Site"),
+        "the history reached the assistant: {read}"
+    );
     app.quit();
 }
 
@@ -22212,7 +22497,6 @@ fn it378_address_follows_the_page() {
             y,
             clicks: None,
             drag_to_y: None,
-            window: None,
             drag_to: None,
             hold_ms: Some(90),
         });
@@ -27286,6 +27570,83 @@ fn history_page_looks() {
     app.quit();
 }
 
+/// Pictures of `purowser://bookmarks` (light and dark): the list with a row under the pointer, a row being edited,
+/// a row lifted mid-drag, and the Undo line after a removal.
+#[test]
+#[ignore]
+fn bookmarks_page_looks() {
+    let Some(dir) = std::env::var_os("PW_SHOTS").map(std::path::PathBuf::from) else {
+        return;
+    };
+    let fx = Fixtures::start();
+    let icons = Fixtures::start();
+    let mut app = launch_with_page(&fx, "Start");
+    for (server, path, title) in [
+        (&fx, "/page", "Weather in Lisbon this week"),
+        (&icons, "/with-icon", "Orange swatch"),
+        (
+            &fx,
+            "/page",
+            "A long article about the history of coffee roasting in small batches, with photographs",
+        ),
+        (&fx, "/page", "Train times: Porto to Lisbon"),
+        (&fx, "/page", "Rust 1.95 is out"),
+    ] {
+        let s = app.seq();
+        app.call(Command::Navigate {
+            text: server.url(&format!("{path}?title={}", title.replace(' ', "%20"))),
+        });
+        app.wait(None, "finished", s);
+        app.eval(&format!(
+            "(() => {{ document.title = {}; return 'ok'; }})()",
+            serde_json::json!(title)
+        ));
+        std::thread::sleep(Duration::from_millis(800));
+        app.call(Command::Click {
+            control: "bookmark_star".into(),
+        });
+    }
+    app.call(Command::ShowPage {
+        page: "bookmarks".into(),
+    });
+    std::thread::sleep(Duration::from_millis(1500));
+    let shot = |app: &mut App, name: &str| {
+        std::thread::sleep(Duration::from_millis(250));
+        app.call(Command::Screenshot {
+            path: dir.join(format!("{name}.png")).display().to_string(),
+        });
+    };
+    for tone in ["light", "dark"] {
+        app.call(Command::Theme {
+            appearance: Some(tone.into()),
+            accent: None,
+            tint: None,
+        });
+        std::thread::sleep(Duration::from_millis(600));
+        // A row as under the pointer: its grip and buttons show.
+        app.eval("(() => { const r = document.querySelectorAll('#list .row')[1]; r.style.background = 'color-mix(in srgb, CanvasText 5%, Canvas)'; for (const e of r.querySelectorAll('.grip, .act')) e.style.opacity = '1'; return 'ok'; })()");
+        shot(&mut app, &format!("bookmarks-{tone}"));
+        app.eval("(() => { const r = document.querySelectorAll('#list .row')[1]; r.style.background = ''; for (const e of r.querySelectorAll('.grip, .act')) e.style.opacity = ''; document.querySelectorAll('#list .row')[2].querySelector('.edit').click(); return 'ok'; })()");
+        shot(&mut app, &format!("bookmarks-edit-{tone}"));
+        app.eval("(() => { document.querySelector('.edit-form').dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); return 'ok'; })()");
+        std::thread::sleep(Duration::from_millis(400));
+        // Mid-drag: the third row lifted and half a row up, held there.
+        app.eval("(() => { const g = document.querySelectorAll('#list .row')[3].querySelector('.grip'); const r = g.getBoundingClientRect(); const y = r.top + r.height / 2; const at = (type, dy) => g.dispatchEvent(new PointerEvent(type, { pointerId: 9, button: 0, clientX: r.left + 4, clientY: y + dy, bubbles: true })); at('pointerdown', 0); for (let dy = -6; dy >= -50; dy -= 6) at('pointermove', dy); window.endDrag = () => at('pointercancel', -50); return 'ok'; })()");
+        shot(&mut app, &format!("bookmarks-drag-{tone}"));
+        app.eval("(() => { window.endDrag(); return 'ok'; })()");
+        std::thread::sleep(Duration::from_millis(300));
+    }
+    // Removed: the Undo line (light).
+    app.call(Command::Theme {
+        appearance: Some("light".into()),
+        accent: None,
+        tint: None,
+    });
+    app.eval("(() => { document.querySelectorAll('#list .row')[0].querySelector('.remove').click(); return 'ok'; })()");
+    shot(&mut app, "bookmarks-undo-light");
+    app.quit();
+}
+
 #[test]
 #[ignore]
 fn memory_bar_looks() {
@@ -28425,7 +28786,6 @@ fn it425_closing_the_inspector_gives_the_page_its_room_back() {
         y: num(1) + num(3) / 2.0,
         clicks: None,
         drag_to_y: None,
-        window: None,
         drag_to: None,
         hold_ms: Some(90),
     });

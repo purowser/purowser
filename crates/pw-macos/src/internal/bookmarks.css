@@ -1,0 +1,114 @@
+/* Bookmarks: the shell's rows with a grip to drag by, the name and address, then edit and remove. */
+
+.lede-line { margin: 0 12px 10px; color: var(--soft); font-size: 13px; min-height: 18px; }
+
+.row.bm {
+  grid-template-columns: 22px minmax(0, 1fr) 30px 30px;
+  padding: 0 4px 0 2px;
+  position: relative;
+  background: Canvas;
+  transition: height 160ms ease-out, opacity 160ms ease-out, transform 160ms ease-out;
+}
+.row.bm:hover, .row.bm:focus-within { background: color-mix(in srgb, CanvasText 5%, Canvas); }
+
+.grip {
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 28px;
+  border-radius: 6px;
+  color: var(--faint);
+  opacity: 0;
+  cursor: grab;
+  touch-action: none;
+}
+.grip svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 2.4; stroke-linecap: round; }
+.row.bm:hover .grip { opacity: 1; }
+.filtered .grip { visibility: hidden; }
+
+.page .host { font-size: 12.5px; }
+
+.act {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--soft);
+  opacity: 0;
+}
+.row:hover .act, .row:focus-within .act { opacity: 1; }
+.act:hover { background: var(--fill-strong); color: var(--text); }
+.act.remove:hover { color: var(--red); background: color-mix(in srgb, var(--red) 12%, transparent); }
+.act svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
+
+/* Dragging: the row lifts and follows the pointer, the others make room. */
+.dragging, .dragging * { cursor: grabbing !important; }
+.dragging .row.bm:not(.lifted) { background: Canvas; }
+.row.bm.lifted {
+  z-index: 3;
+  transition: none;
+  background: Canvas;
+  box-shadow: 0 0 0 0.5px var(--line), 0 8px 22px color-mix(in srgb, black 16%, transparent);
+}
+.row.bm.lifted .grip, .row.bm.lifted .act { opacity: 1; }
+
+/* Editing a row in place: its name and address, then Cancel and Save. */
+.row.bm.editing {
+  display: block;
+  height: auto;
+  padding: 14px 14px 12px;
+  background: var(--fill);
+}
+.edit-form { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 8px 12px; align-items: center; }
+.edit-form .field { display: contents; }
+.edit-form .field span { color: var(--soft); text-align: right; }
+.edit-form input {
+  font: inherit;
+  padding: 6px 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: Canvas;
+  color: var(--text);
+  min-width: 0;
+}
+.edit-form input:focus { outline: 3px solid color-mix(in srgb, var(--accent) 40%, transparent); outline-offset: 0; }
+.edit-form .error { grid-column: 2; margin: 0; color: var(--red); font-size: 12.5px; }
+.edit-form .actions { grid-column: 2; margin-top: 4px; }
+.primary {
+  height: 30px;
+  padding: 0 16px;
+  border: 0;
+  border-radius: 8px;
+  background: var(--accent);
+  color: white;
+  font-weight: 600;
+}
+.primary:hover { filter: brightness(1.06); }
+
+/* Removed: what went, and Undo. */
+.undo {
+  position: fixed;
+  left: 50%;
+  bottom: 24px;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  max-width: min(560px, calc(100vw - 32px));
+  padding: 6px 6px 6px 16px;
+  border-radius: 12px;
+  background: Canvas;
+  box-shadow: 0 0 0 0.5px var(--line), 0 10px 28px color-mix(in srgb, black 18%, transparent);
+  animation: sheet-in 140ms ease-out;
+}
+.undo[hidden] { display: none; }
+.undo .what { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+
+.visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+
+@media (prefers-reduced-motion: reduce) {
+  .row.bm, .undo { transition: none; animation: none; }
+}
