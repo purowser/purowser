@@ -34,6 +34,17 @@ function button(cls, label, paths) {
   return b;
 }
 
+// An address as people read it: without the scheme, `www.` and a last slash, escapes (`%20`) shown as characters.
+function readable(url) {
+  let text = url.replace(/^https?:\/\/(www\.)?/, '').replace(/\/$/, '');
+  try {
+    text = decodeURI(text);
+  } catch (e) {
+    // Not a valid escape: the address as it is.
+  }
+  return text;
+}
+
 function row(b, index) {
   const r = el('div', 'row bm');
   r.setAttribute('role', 'listitem');
@@ -49,7 +60,7 @@ function row(b, index) {
   const host = hostOf(b.url);
   a.appendChild(siteIcon(b.site, host));
   a.appendChild(el('span', 'title', b.title || b.url));
-  a.appendChild(el('span', 'host', b.url.replace(/^https?:\/\/(www\.)?/, '').replace(/\/$/, '')));
+  a.appendChild(el('span', 'host', readable(b.url)));
   a.title = b.url;
   a.addEventListener('keydown', (e) => {
     if (e.key === 'Delete' || e.key === 'Backspace') {
