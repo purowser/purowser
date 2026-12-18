@@ -1,38 +1,63 @@
-/* Play: the game's screen in the middle of the page, what to press under it. */
+/* Play: the game's screen fills the page; what to press, the look and the way back lie over it. */
 
-.play {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  padding: 56px 24px 48px;
-}
-
-.connection { margin: 0 0 18px; color: var(--soft); font-size: 14px; }
-.connection a { color: var(--accent); text-decoration: none; font-weight: 500; }
-.connection a:hover { text-decoration: underline; }
+html, body.play { margin: 0; height: 100%; overflow: hidden; }
+body.play { padding: 0; background: transparent; color: #e8ecff; }
 
 /* The screen: the game's own pixels, grown by whole numbers (play.js sets the size), never smoothed. */
 .screen {
+  position: fixed;
+  top: 0;
+  left: 0;
   display: block;
   image-rendering: pixelated;
-  border-radius: 10px;
-  box-shadow: 0 0 0 1px var(--line);
   cursor: pointer;
   touch-action: none;
 }
 
-.hint { margin: 16px 0 0; font-size: 15px; font-weight: 500; min-height: 20px; }
+/* Over the screen: only its buttons and link take the pointer; a click anywhere else jumps. */
+.hud { position: fixed; inset: 0; pointer-events: none; user-select: none; -webkit-user-select: none; }
+.hud button, .hud a { pointer-events: auto; }
 
-.under {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: center;
-  gap: 10px 18px;
-  margin-top: 18px;
-  color: var(--soft);
-  font-size: 13px;
+.look { position: absolute; top: 16px; left: 16px; background: rgba(255, 255, 255, 0.1); }
+.look .seg { color: rgba(232, 236, 255, 0.75); min-width: 0; }
+.look .seg[aria-checked="true"] { background: rgba(255, 255, 255, 0.2); box-shadow: none; color: #fff; }
+
+.connection {
+  position: absolute;
+  top: 20px;
+  left: 50%;
+  transform: translateX(-50%);
+  margin: 0;
+  font-size: 14px;
+  color: rgba(232, 236, 255, 0.85);
+  white-space: nowrap;
 }
-.keys { margin: 0; flex-basis: 100%; text-align: center; }
-.best { font-variant-numeric: tabular-nums; }
-.best:empty { display: none; }
+.connection a { color: #9db8ff; text-decoration: none; font-weight: 600; }
+.connection a:hover { text-decoration: underline; }
+/* Black and white has no colour anywhere: the link is white and underlined. */
+html[data-look="mono"] .connection a { color: #fff; text-decoration: underline; }
+
+.hint {
+  position: absolute;
+  top: 38%;
+  left: 50%;
+  transform: translateX(-50%);
+  margin: 0;
+  font-size: 18px;
+  font-weight: 600;
+  color: #fff;
+  white-space: nowrap;
+}
+
+.keys {
+  position: absolute;
+  bottom: 14px;
+  left: 0;
+  right: 0;
+  margin: 0;
+  text-align: center;
+  font-size: 12px;
+  color: rgba(232, 236, 255, 0.55);
+}
+
+.offscreen { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }

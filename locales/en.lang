@@ -739,14 +739,14 @@ passwords.suggest = Use a Strong Password
 
 # The small game of the browser's own pages (purowser://play).
 play_page.title = Play
-play_page.picture = A cat running through a room, jumping over things and picking up packets
+play_page.picture = A cat running through space, jumping over things on the ground and catching meteors
 play_page.start = Press Space to start
 play_page.again = Bumped. Press Space to run again
 play_page.paused = Paused. Press Space to go on
-play_page.keys = Space or ↑ jumps: hold it to go higher, press again in the air to pounce. P pauses.
+play_page.keys = Space or ↑ jumps: hold it to go higher, press again in the air to pounce. P pauses, C changes the look.
 play_page.best = Best: {score}
 play_page.color = Color
 play_page.mono = Black and white
-play_page.offline = No connection. The cat is picking up the packets that got lost.
+play_page.offline = No connection. The cat went out to catch meteors until it's back.
 play_page.online = The connection is back.
 play_page.open = Open {host}

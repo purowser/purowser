@@ -1,18 +1,25 @@
-// purowser://play: a small game for when the connection is gone (or any time). The connection dropped its
-// packets all over the room, and the cat runs to pick them up. Space, Up or a click jumps (held, higher), and
-// once more in the air it pounces. Yarn, a mug, the router and a pile of books are in the way. Everything is
-// drawn here, pixel by pixel, in colour or in black and white: no picture file, no network.
+// purowser://play: a small game for when the connection is gone (or any time). Out in space, the cat runs across
+// the ground catching meteors as they drift down. Space, Up or a click jumps (held, higher), and once more in the
+// air it pounces. Yarn, a mug, the router and a pile of books are in the way. Everything is drawn here, pixel by
+// pixel, in colour or in black and white: no picture file, no network. The screen fills the page: whole pixels,
+// as many as the width takes (at least 288 across), the sky growing to the page's height.
 'use strict';
 // (After shell.js: $, S, api, el, hostOf, loadStrings.)
 
-const W = 288;
-const H = 96;
-const FLOOR = 80;
+/// The fewest of the game's pixels across: a narrower page shows them smaller, never fewer.
+const ACROSS = 288;
+/// Ground under the floor line (pixels).
+const GROUND = 22;
 const CAT_X = 28;
 const canvas = $('game');
 const ctx = canvas.getContext('2d');
 const still = matchMedia('(prefers-reduced-motion: reduce)');
-const dark = matchMedia('(prefers-color-scheme: dark)');
+
+// The screen's size in the game's pixels, and how big each is on the page (`fit`).
+let W = ACROSS;
+let H = 120;
+let FLOOR = H - GROUND;
+let scale = 1;
 
 // Where the tab was going when the connection went (the no-connection page passes it): web addresses only.
 const wanted = new URLSearchParams(location.search).get('back') || '';
@@ -158,52 +165,48 @@ const THINGS = {
     'VVVVVVVVVVVp.',
     'VVVVVVVVVVVp.',
   ]],
-  packet: [[
-    'PPPPP',
-    'P...P',
-    'P.P.P',
-    'P...P',
-    'PPPPP',
-  ]],
 };
+
+// The best score's mark, beside it under the count.
+const TROPHY = [
+  'BBBBB',
+  'BBBBB',
+  '.BBB.',
+  '..B..',
+  '.BBB.',
+];
 
 // The score's digits, 3 × 5.
 const DIGITS = ['111101101101111', '010110010010111', '111001111100111', '111001111001111', '101101111001001',
   '111100111001111', '111100111101111', '111001001001001', '111101111101111', '111101111001111'];
 const PLUS = '000010111010000';
 
-// Four looks: colour or black and white, each for a light and a dark browser.
+// Two looks. The sprites' letters, and the sky's, the ground's and a meteor's colours by name.
 const LOOKS = {
-  color: { sky: '#ffffff', far: '#eceef2', floor: '#8a8f98', dust: '#dfe2e7', ink: '#5d636c',
-    F: '#e8893a', S: '#b8622a', B: '#f7dcc0', E: '#2a2a2e', N: '#e8798b',
-    Y: '#5b8def', y: '#3a66c4', M: '#f4f1ea', o: '#8d877e', C: '#7a4e33',
-    R: '#6f7680', r: '#4a4f57', L: '#e5484d',
-    T: '#2a9d8f', t: '#bfe6e0', K: '#d9534f', k: '#f3c4c2', V: '#7566d6', v: '#d2ccf5', p: '#e8e2d5',
-    P: '#17a673' },
-  colorDark: { sky: '#1b1d22', far: '#2a2d34', floor: '#6b6f78', dust: '#33363d', ink: '#a9aeb8',
+  color: { sky: '#0b1026',
+    ring: '#c9a26b', planet: '#e39b62', planetLit: '#f5c08a', planetDark: '#a8603a',
+    earth: '#3d7bd9', earthLand: '#4fb36b', earthDark: '#244b8f',
+    dust: '#262c48', floor: '#6b7290', ink: '#e8ecff', dim: '#8a93b8', gold: '#ffd166',
+    core: '#fff6d6', glow: '#ffc35c', trail1: '#ff9a3c', trail2: '#d8572a', trail3: '#7a3326',
     F: '#f0a050', S: '#c47434', B: '#f6d6b0', E: '#16181c', N: '#f08a9a',
-    Y: '#7aa7ff', y: '#4d7be0', M: '#d9d4cc', o: '#8f8a82', C: '#8a5a3c',
+    Y: '#7aa7ff', y: '#4d7be0', M: '#e8e3da', o: '#9a948b', C: '#8a5a3c',
     R: '#aab0ba', r: '#6d727b', L: '#ff5f57',
-    T: '#3fb8a6', t: '#bfeee6', K: '#e0605a', k: '#f6c9c6', V: '#8b7be8', v: '#d6d0fa', p: '#efe9dc',
-    P: '#6fe3b0' },
-  mono: { sky: '#ffffff', far: '#eeeeee', floor: '#555555', dust: '#dddddd', ink: '#555555',
-    F: '#555555', S: '#2b2b2b', B: '#9a9a9a', E: '#ffffff', N: '#2b2b2b',
-    Y: '#8a8a8a', y: '#2b2b2b', M: '#ffffff', o: '#555555', C: '#2b2b2b',
-    R: '#555555', r: '#2b2b2b', L: '#ffffff',
-    T: '#555555', t: '#e4e4e4', K: '#2b2b2b', k: '#e4e4e4', V: '#555555', v: '#e4e4e4', p: '#e4e4e4',
-    P: '#2b2b2b' },
-  monoDark: { sky: '#161616', far: '#262626', floor: '#b4b4b4', dust: '#333333', ink: '#b4b4b4',
+    T: '#3fb8a6', t: '#bfeee6', K: '#e0605a', k: '#f6c9c6', V: '#8b7be8', v: '#d6d0fa', p: '#efe9dc' },
+  mono: { sky: '#000000',
+    ring: '#7a7a7a', planet: '#8a8a8a', planetLit: '#c4c4c4', planetDark: '#4a4a4a',
+    earth: '#9a9a9a', earthLand: '#d0d0d0', earthDark: '#555555',
+    dust: '#333333', floor: '#b4b4b4', ink: '#ffffff', dim: '#8a8a8a', gold: '#ffffff',
+    core: '#ffffff', glow: '#d6d6d6', trail1: '#b4b4b4', trail2: '#7a7a7a', trail3: '#4a4a4a',
     F: '#b4b4b4', S: '#7a7a7a', B: '#e6e6e6', E: '#161616', N: '#4a4a4a',
     Y: '#8a8a8a', y: '#e6e6e6', M: '#161616', o: '#b4b4b4', C: '#e6e6e6',
     R: '#b4b4b4', r: '#e6e6e6', L: '#161616',
-    T: '#b4b4b4', t: '#4a4a4a', K: '#e6e6e6', k: '#4a4a4a', V: '#b4b4b4', v: '#4a4a4a', p: '#4a4a4a',
-    P: '#e6e6e6' },
+    T: '#b4b4b4', t: '#4a4a4a', K: '#e6e6e6', k: '#4a4a4a', V: '#b4b4b4', v: '#4a4a4a', p: '#4a4a4a' },
 };
 
 let mono = false;
 
 function palette() {
-  return LOOKS[(mono ? 'mono' : 'color') + (dark.matches ? 'Dark' : '')];
+  return LOOKS[mono ? 'mono' : 'color'];
 }
 
 let state = 'ready'; // ready | running | paused | over
@@ -211,7 +214,7 @@ let best = 0;
 let frame = 0;
 let speed = 0;
 let distance = 0;
-let packets = 0;
+let meteors = 0;
 let things = [];
 let pops = [];
 let next = 0;
@@ -234,7 +237,7 @@ function picture(rows, x, y, c) {
       const ch = row[i];
       let n = 1;
       while (i + n < row.length && row[i + n] === ch) n += 1;
-      if (ch !== '.') px(x + i, y + j, n, 1, c[ch]);
+      if (ch !== '.') px(x + i, y + j, n, 1, c[ch] || c.gold);
       i += n;
     }
   }
@@ -257,46 +260,107 @@ function number(n, x, y, c, plus, left) {
   }
 }
 
+// A meteor, 5 × 5 with its glow, its top left at (x, y); its tail behind it, up and to the right.
+const METEOR = 5;
+function meteor(x, y, c) {
+  x = Math.round(x);
+  y = Math.round(y);
+  const tail = [c.trail1, c.trail1, c.trail2, c.trail2, c.trail3, c.trail3];
+  tail.forEach((colour, i) => px(x + 4 + i, y + 1 - Math.floor((i + 1) / 2), 1, 1, colour));
+  px(x + 2, y, 1, 1, c.glow);
+  px(x, y + 2, 1, 1, c.glow);
+  px(x + 4, y + 2, 1, 1, c.glow);
+  px(x + 2, y + 4, 1, 1, c.glow);
+  px(x + 1, y + 1, 3, 3, c.glow);
+  px(x + 2, y + 1, 1, 3, c.core);
+  px(x + 1, y + 2, 3, 1, c.core);
+}
+
 function size(kind) {
+  if (kind === 'meteor') return [METEOR, METEOR];
   const rows = THINGS[kind][0];
   return [rows[0].length, rows.length];
 }
 
+// A meteor's top: it keeps its height above the floor (`alt`), which a resize moves.
+function meteorTop(t) {
+  return FLOOR - t.alt - METEOR;
+}
+
 function drawThing(t, c) {
-  const frames = THINGS[t.kind];
-  const [, h] = size(t.kind);
-  if (t.kind === 'packet') {
-    const bob = still.matches ? 0 : Math.round(Math.sin((frame + t.x) / 10));
-    picture(frames[0], Math.round(t.x), Math.round(t.y) + bob, c);
+  if (t.kind === 'meteor') {
+    const bob = still.matches ? 0 : Math.round(Math.sin((frame + t.x) / 9));
+    meteor(t.x, meteorTop(t) + bob, c);
     return;
   }
+  const frames = THINGS[t.kind];
+  const [, h] = size(t.kind);
   // Yarn rolls with the floor; the router's light blinks.
   const which = t.kind === 'yarn' ? Math.floor(distance / 8) % 2
     : t.kind === 'router' ? Math.floor(frame / 24) % 2 : 0;
   picture(frames[still.matches ? 0 : which % frames.length], Math.round(t.x), FLOOR - h, c);
   if (t.kind === 'mug' && !still.matches) {
     const up = Math.floor(frame / 12) % 3;
-    px(Math.round(t.x) + 3, FLOOR - h - 2 - up, 1, 2, c.dust);
-    px(Math.round(t.x) + 5, FLOOR - h - 3 - ((up + 1) % 3), 1, 2, c.dust);
+    px(Math.round(t.x) + 3, FLOOR - h - 2 - up, 1, 2, c.dim);
+    px(Math.round(t.x) + 5, FLOOR - h - 3 - ((up + 1) % 3), 1, 2, c.dim);
   }
 }
 
-// The room behind, a quarter as fast: a window, two frames on the wall, a socket.
-function drawRoom(c) {
-  const shift = still.matches ? 0 : distance * 0.25;
-  const outline = (x, y, w, h) => {
-    px(x, y, w, 1, c.far); px(x, y + h - 1, w, 1, c.far);
-    px(x, y, 1, h, c.far); px(x + w - 1, y, 1, h, c.far);
+// A disc, lit from the upper left: each row's run, split where the light ends and the shade begins.
+function disc(cx, cy, r, base, lit, dark) {
+  for (let dy = -r; dy <= r; dy++) {
+    const half = Math.floor(Math.sqrt(r * r - dy * dy));
+    for (let dx = -half; dx <= half; dx++) {
+      const light = dx + dy;
+      px(cx + dx, cy + dy, 1, 1, light < -r * 0.5 ? lit : light > r * 0.6 ? dark : base);
+    }
+  }
+}
+
+// The sky: plain, with a ringed planet and a small blue one, both slower than the ground.
+function drawSky(c) {
+  px(0, 0, W, H, c.sky);
+  const moving = !still.matches;
+  // Where something far off is now: drifting left, slower than the ground, and round again past the edge.
+  const span = W + 80;
+  const across = (x, speedOf) => {
+    const at = x + 40 - (moving ? distance * speedOf : 0);
+    return Math.round((((at % span) + span) % span) - 40);
   };
-  const period = 300;
-  for (let k = -1; k <= 1; k++) {
-    const x0 = Math.round(k * period - (shift % period));
-    outline(x0 + 30, 18, 26, 30); // the window
-    px(x0 + 42, 18, 2, 30, c.far);
-    px(x0 + 30, 32, 26, 2, c.far);
-    outline(x0 + 110, 26, 16, 12);
-    outline(x0 + 190, 20, 12, 16);
-    px(x0 + 250, 62, 5, 7, c.far); // the socket
+  // The ringed planet: the ring's far half behind it, the near half in front (a tilted ellipse).
+  const pxr = across(W * 0.74, 0.03);
+  const py = Math.round(Math.min(FLOOR * 0.36, 44));
+  const ring = (front) => {
+    const seen = new Set();
+    for (let k = 0; k < 160; k++) {
+      const a = (k / 160) * Math.PI * 2;
+      if (Math.sin(a) > 0 !== front) continue;
+      const ex = 19 * Math.cos(a);
+      const ey = 4 * Math.sin(a);
+      const x = Math.round(ex * 0.96 + ey * 0.28);
+      const y = Math.round(ey * 0.96 - ex * 0.28);
+      if (seen.has(x * 100 + y)) continue;
+      seen.add(x * 100 + y);
+      px(pxr + x, py + y, 1, 1, c.ring);
+    }
+  };
+  ring(false);
+  disc(pxr, py, 10, c.planet, c.planetLit, c.planetDark);
+  ring(true);
+  // The blue one, far off.
+  const ex = across(W * 0.2, 0.015);
+  const ey = Math.round(Math.min(FLOOR * 0.22, 26));
+  disc(ex, ey, 5, c.earth, c.earthLand, c.earthDark);
+  px(ex - 2, ey - 1, 2, 1, c.earthLand);
+  px(ex + 1, ey + 2, 2, 1, c.earthLand);
+}
+
+// The ground: a line and its grain, as fast as the run, on the sky's own colour.
+function drawGround(c) {
+  px(0, FLOOR, W, 1, c.floor);
+  for (let i = 0; i < Math.ceil(W / 16); i++) {
+    const x = (((i * 41 - distance) % W) + W) % W;
+    px(x, FLOOR + 4 + (i % 3) * 4, 2 + (i % 2) * 2, 1, c.dust);
   }
 }
 
@@ -305,13 +369,13 @@ function spawn() {
   const kinds = speed < 2.8 ? ['yarn', 'mug'] : speed < 3.6 ? ['yarn', 'mug', 'router'] : ['yarn', 'mug', 'router', 'books'];
   const kind = kinds[Math.floor(Math.random() * kinds.length)];
   const [w] = size(kind);
-  things.push({ kind, x: W + 4, y: 0 });
-  // A packet now and then: over the thing (a well-timed jump takes it) or in the gap after it.
+  things.push({ kind, x: W + 4 });
+  // A meteor now and then: over the thing (a well-timed jump takes it) or in the gap after it.
   const roll = Math.random();
   if (roll < 0.35) {
-    things.push({ kind: 'packet', x: W + 4 + w / 2 - 2, y: FLOOR - 34 - Math.random() * 12 });
+    things.push({ kind: 'meteor', x: W + 4 + w / 2 - 2, alt: 30 + Math.random() * 12 });
   } else if (roll < 0.7) {
-    things.push({ kind: 'packet', x: W + 50 + Math.random() * 30, y: FLOOR - 22 - Math.random() * 30 });
+    things.push({ kind: 'meteor', x: W + 50 + Math.random() * 30, alt: 16 + Math.random() * 30 });
   }
   // The next one no nearer than a jump carries, and a moment to see it.
   next = speed * 36 + 44 + Math.random() * 90;
@@ -323,12 +387,12 @@ function reset() {
   pops = [];
   speed = 2.2;
   distance = 0;
-  packets = 0;
+  meteors = 0;
   next = 70;
 }
 
 function score() {
-  return Math.floor(distance / 10) + packets * 5;
+  return Math.floor(distance / 10) + meteors * 5;
 }
 
 function jump() {
@@ -368,7 +432,11 @@ function step() {
     cat.vy = 0;
     cat.jumps = 0;
   }
-  for (const t of things) t.x -= speed;
+  for (const t of things) {
+    t.x -= speed;
+    // Meteors sink as they come, never to the ground.
+    if (t.kind === 'meteor') t.alt = Math.max(8, t.alt - 0.04);
+  }
   for (const p of pops) p.age += 1;
   pops = pops.filter((p) => p.age < 36);
   things = things.filter((t) => t.x > -24 && !t.taken);
@@ -379,15 +447,15 @@ function step() {
   const cb = cat.y;
   for (const t of things) {
     const [w, h] = size(t.kind);
-    const packet = t.kind === 'packet';
-    const top = packet ? t.y : FLOOR - h;
-    const inset = packet ? -2 : 1; // packets are generous, things forgiving
+    const caught = t.kind === 'meteor';
+    const top = caught ? meteorTop(t) : FLOOR - h;
+    const inset = caught ? -2 : 1; // meteors are generous, things forgiving
     const hit = cl < t.x + w - inset && cr > t.x + inset && ct < top + h - inset && cb > top + inset;
     if (!hit) continue;
-    if (packet) {
+    if (caught) {
       t.taken = true;
-      packets += 1;
-      pops.push({ x: t.x, y: t.y, age: 0 });
+      meteors += 1;
+      pops.push({ x: t.x, alt: t.alt, age: 0 });
     } else {
       over();
       return;
@@ -408,26 +476,26 @@ function over() {
 
 function draw() {
   const c = palette();
-  px(0, 0, W, H, c.sky);
-  drawRoom(c);
-  px(0, FLOOR, W, 1, c.floor);
-  // The floor's grain, as fast as the floor.
-  for (let i = 0; i < 18; i++) {
-    const x = (((i * 41 - distance) % W) + W) % W;
-    px(x, FLOOR + 4 + (i % 3) * 4, 2 + (i % 2) * 2, 1, c.dust);
-  }
+  drawSky(c);
+  drawGround(c);
   for (const t of things) drawThing(t, c);
-  for (const p of pops) number(5, p.x + 8, p.y - 4 - Math.floor(p.age / 4), c.P, true);
+  for (const p of pops) number(5, p.x + 8, FLOOR - p.alt - 9 - Math.floor(p.age / 4), c.gold, true);
   const pose = state === 'over' ? 'oops'
     : state !== 'running' ? 'sit'
     : cat.y < FLOOR ? 'up'
     : Math.floor(distance / 9) % 2 ? 'run1' : 'run0';
   picture(CAT[pose], CAT_X, Math.round(cat.y) - 14, c);
-  // The score, top right: packets taken, then the count.
+  // Top right: the meteors caught and the count; under them, the best score.
   number(score(), W - 6, 6, c.ink, false);
-  if (packets) {
-    picture(THINGS.packet[0], W - 58, 6, c);
-    number(packets, W - 51, 6, c.P, false, true);
+  if (meteors) {
+    meteor(W - 66, 6, c);
+    number(meteors, W - 53, 6, c.gold, false, true);
+  }
+  if (best) {
+    const right = W - 6;
+    const digits = String(best).length * 4 - 1;
+    picture(TROPHY, right - digits - 7, 14, { B: c.dim });
+    number(best, right, 14, c.dim, false);
   }
 }
 
@@ -444,17 +512,21 @@ function loop(now) {
 }
 
 function showHint(text) {
-  $('hint').textContent = text || ' ';
+  $('hint').textContent = text;
+  $('hint').hidden = !text;
 }
 
+// The best score, for those who don't see the screen (the screen shows it as a trophy and digits).
 function showBest() {
   $('best').textContent = best ? S.best.replace('{score}', String(best)) : '';
 }
 
-// The two looks' switch: the one in use is the pressed one.
+// The two looks' switch: the one in use is the pressed one; the page around the screen takes the sky's colour.
 function showLook() {
   $('look-color').setAttribute('aria-checked', String(!mono));
   $('look-mono').setAttribute('aria-checked', String(mono));
+  document.documentElement.style.background = palette().sky;
+  document.documentElement.dataset.look = mono ? 'mono' : 'color';
 }
 
 function setLook(value) {
@@ -464,15 +536,25 @@ function setLook(value) {
   api('/api/look', { mono }).catch(() => {});
 }
 
-// The canvas grown by whole pixels to the room the page has.
+// The screen fills the page: whole pixels, as big as `ACROSS` of them across allows; the sky takes the height.
 function fit() {
-  const room = document.documentElement.clientWidth - 48;
-  const scale = Math.max(1, Math.min(4, Math.floor(room / W)));
+  const across = document.documentElement.clientWidth;
+  const down = document.documentElement.clientHeight;
+  scale = Math.max(1, Math.floor(across / ACROSS));
+  W = Math.ceil(across / scale);
+  H = Math.max(GROUND + 60, Math.ceil(down / scale));
+  const was = FLOOR;
+  FLOOR = H - GROUND;
+  cat.y += FLOOR - was;
+  canvas.width = W;
+  canvas.height = H;
+  ctx.imageSmoothingEnabled = false;
   canvas.style.width = W * scale + 'px';
   canvas.style.height = H * scale + 'px';
+  draw();
 }
 
-// Under the game, when the tab came here from a page it could not reach: is the connection back?
+// When the tab came here from a page it could not reach: is the connection back?
 function connection() {
   const line = $('connection');
   line.replaceChildren();
@@ -496,9 +578,6 @@ function pause() {
 
 async function start() {
   await loadStrings();
-  canvas.width = W;
-  canvas.height = H;
-  ctx.imageSmoothingEnabled = false;
   canvas.setAttribute('aria-label', S.picture);
   try {
     const kept = await api('/api/best', {});
@@ -507,19 +586,23 @@ async function start() {
   } catch (e) {
     best = 0;
   }
+  fit();
+  addEventListener('resize', fit);
   showHint(S.start);
   showBest();
   $('keys').textContent = S.keys;
   $('look-color').textContent = S.color;
   $('look-mono').textContent = S.mono;
-  $('look-color').addEventListener('click', () => setLook(false));
-  $('look-mono').addEventListener('click', () => setLook(true));
+  for (const [id, value] of [['look-color', false], ['look-mono', true]]) {
+    const button = $(id);
+    // A click keeps the keyboard where it was: Space goes on jumping, not pressing the button again.
+    button.addEventListener('pointerdown', (e) => e.preventDefault());
+    button.addEventListener('click', () => setLook(value));
+  }
   showLook();
   connection();
   addEventListener('online', connection);
   addEventListener('offline', connection);
-  fit();
-  addEventListener('resize', fit);
   const jumps = (e) => e.key === ' ' || e.key === 'ArrowUp';
   document.addEventListener('keydown', (e) => {
     if (e.metaKey || e.ctrlKey || e.altKey) return;

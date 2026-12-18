@@ -9729,9 +9729,14 @@ fn it322_view_source_and_web_inspector() {
         y: at[1],
         title: "(none)".into(),
     });
-    std::thread::sleep(Duration::from_millis(400));
-    let titles: Vec<String> =
-        serde_json::from_value(app.call(Command::PageMenuTitles)).unwrap_or_default();
+    let mut titles: Vec<String> = Vec::new();
+    for _ in 0..30 {
+        titles = serde_json::from_value(app.call(Command::PageMenuTitles)).unwrap_or_default();
+        if !titles.is_empty() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
     assert!(
         !titles.is_empty()
             && titles
@@ -13546,7 +13551,8 @@ fn game_colored_pixels(app: &mut App) -> u64 {
 }
 
 /// IT-474: `purowser://play`, the browser's small game, drawn by its own page. Space starts a run; the count rises
-/// as the cat runs; a jump leaves the floor and lands; running into a thing ends the run, and the best score is
+/// as the cat runs; the screen fills the page in whole pixels; a jump leaves the floor and lands; a meteor in the
+/// way is caught; running into a thing ends the run, and the best score is
 /// kept in the profile (a lower one after it changes nothing). Black and white is a look of the same game: no
 /// pixel has a colour then, and the look is remembered like the score. P pauses.
 #[test]
@@ -13560,9 +13566,15 @@ fn it474_the_game_runs_and_keeps_its_best_and_its_look() {
         app.eval("document.getElementById('hint').textContent"),
         "Press Space to start"
     );
+    // The screen fills the page, in whole pixels, at least 288 of them across.
     assert_eq!(
-        app.eval("String(canvas.width) + 'x' + String(canvas.height)"),
-        "288x96"
+        app.eval(
+            "(() => { const r = canvas.getBoundingClientRect(); const w = innerWidth, h = innerHeight; \
+             return String(r.left === 0 && r.top === 0 && r.width >= w && r.width < w + scale \
+             && r.height >= h && r.height < h + scale && canvas.width * scale === r.width \
+             && Number.isInteger(scale) && (canvas.width >= 288 || scale === 1)); })()"
+        ),
+        "true"
     );
     assert_eq!(
         app.eval("String(document.getElementById('connection').hidden)"),
@@ -13594,12 +13606,12 @@ fn it474_the_game_runs_and_keeps_its_best_and_its_look() {
         "running",
         "and lands"
     );
-    // A packet in the cat's way is taken, and counts.
-    app.eval("(() => { things.push({ kind: 'packet', x: CAT_X + 10, y: FLOOR - 8 }); step(); return 'ok'; })()");
-    assert_eq!(app.eval("String(packets)"), "1");
+    // A meteor in the cat's way is caught, and counts.
+    app.eval("(() => { things.push({ kind: 'meteor', x: CAT_X + 10, alt: 3 }); step(); return 'ok'; })()");
+    assert_eq!(app.eval("String(meteors)"), "1");
 
     // Into a pile of books: the run is over, its score the best so far, kept in the profile.
-    app.eval("(() => { packets = 0; distance = 500; things.push({ kind: 'books', x: CAT_X + 8, y: 0 }); step(); return 'ok'; })()");
+    app.eval("(() => { meteors = 0; distance = 500; things.push({ kind: 'books', x: CAT_X + 8 }); step(); return 'ok'; })()");
     assert_eq!(app.eval("state"), "over");
     assert_eq!(
         app.eval("document.getElementById('hint').textContent"),
@@ -13628,7 +13640,7 @@ fn it474_the_game_runs_and_keeps_its_best_and_its_look() {
     // A shorter run after it changes nothing.
     game_key(&mut app, " ");
     app.until_eval(None, "state === 'running'", "another run");
-    app.eval("(() => { things = [{ kind: 'mug', x: CAT_X + 8, y: 0 }]; next = 1e9; distance = 100; step(); return 'ok'; })()");
+    app.eval("(() => { things = [{ kind: 'mug', x: CAT_X + 8 }]; next = 1e9; distance = 100; step(); return 'ok'; })()");
     assert_eq!(app.eval("state"), "over");
     assert_eq!(
         app.eval("document.getElementById('best').textContent"),
@@ -28399,8 +28411,8 @@ fn bookmarks_page_looks() {
 }
 
 /// Pictures of `purowser://settings` (light and dark), its top and its end (what happens when an agent asks, the
-/// Pictures of `purowser://play`: a run with every thing in it, in colour and in black and white, light and dark;
-/// and the no-connection screen with the game offered.
+/// Pictures of `purowser://play`: a run with every thing in it, in colour and in black and white (the browser
+/// light and dark around it); and the no-connection screen with the game offered.
 #[test]
 #[ignore]
 fn play_page_looks() {
@@ -28446,9 +28458,9 @@ fn play_page_looks() {
         for look in ["color", "mono"] {
             app.eval(&format!(
                 "(() => {{ document.getElementById('look-{look}').click(); reset(); state = 'running'; showHint(''); \
-                 distance = 1240; packets = 3; frame = 3; \
-                 things = [{{kind:'yarn',x:80,y:0}},{{kind:'mug',x:125,y:0}},{{kind:'router',x:170,y:0}},{{kind:'books',x:225,y:0}},\
-                 {{kind:'packet',x:104,y:44}},{{kind:'packet',x:262,y:38}}]; draw(); state = 'paused'; return 'ok'; }})()"
+                 distance = 1240; meteors = 3; frame = 3; \
+                 things = [{{kind:'yarn',x:80}},{{kind:'mug',x:130}},{{kind:'router',x:180}},{{kind:'books',x:240}},\
+                 {{kind:'meteor',x:104,alt:36}},{{kind:'meteor',x:200,alt:22}}]; draw(); state = 'paused'; return 'ok'; }})()"
             ));
             std::thread::sleep(Duration::from_millis(300));
             app.call(Command::Screenshot {

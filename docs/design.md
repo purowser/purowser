@@ -158,17 +158,20 @@ pt in `secondaryLabelColor`. Then `memorychip` and "<n> MB memory", or `moon.zzz
   Undo, for 6 s.
 - A right click on a bookmark in the bookmarks bar: Open in New Tab (in the background), Edit… (an alert sheet with
   Name and Address, labels right-aligned, Save / Cancel), Delete, then Edit Bookmarks….
-- Play (`purowser://play`): a small game, for when the connection is gone or any time. A lost connection dropped
-  its packets around a room and a tabby cat runs to pick them up, past a ball of yarn, a mug, the router (its light
-  blinking) and a pile of books; harder things come as the run speeds up. Drawn pixel by pixel on a 288 × 96 screen
-  grown by whole numbers (never smoothed), with rounded corners and a hairline, centred on the page. Space, ↑ or a
-  click jumps (held, higher), once more in the air pounces, P pauses; a tab out of sight pauses itself. The count
-  (the way run, 5 a packet) is in the screen's top right in 3 × 5 digits, the packets taken before it. Under the
-  screen: one line saying what to press, the best score, and Color / Black and white (C switches; four looks in
-  all, each for a light and a dark browser). Nothing moves in the room behind for those who asked for less motion.
+- Play (`purowser://play`): a small game, for when the connection is gone or any time. Out in space, a tabby cat
+  runs along the ground catching meteors as they drift down, past a ball of yarn, a mug, the router (its light
+  blinking) and a pile of books; harder things come as the run speeds up. The screen fills the page: whole pixels,
+  as many as the width takes (at least 288 across, never smoothed), the sky growing to the page's height and the
+  page around it in the sky's colour. The sky is plain: a ringed planet and a small blue one drift slower than
+  the ground (not at all for those who asked for less motion); the ground is a line and its grain, on the sky's
+  colour. Space, ↑ or a click jumps (held,
+  higher), once more in the air pounces, P pauses; a tab out of sight pauses itself. Drawn on the screen, top
+  right in 3 × 5 digits: the count (the way run, 5 a meteor), the meteors caught before it, and the best score
+  under it after a trophy. Over the screen: Color / Black and white in the top left (C switches), what to press
+  centred while waiting, the keys along the bottom. Space is dark in both looks, whatever the browser's.
 - The screen for a page that can't be opened has Try Again; for want of a connection, Play While You Wait beside it
-  (10 pt apart, the pair centred). The game then says, above its screen, that there is no connection, and once it
-  is back, offers the page the tab was going to.
+  (10 pt apart, the pair centred). The game then says, at the top of its screen, that there is no connection, and
+  once it is back, offers the page the tab was going to.
 
 ## Notifications
 - A site's question is the tab's permission dialog, as for the camera: "<site> wants to show notifications." with
