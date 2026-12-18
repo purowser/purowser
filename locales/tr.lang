@@ -182,6 +182,7 @@ newtab.bookmarks = Yer işaretleri
 
 page.error.title = Bu sayfa açılamıyor
 page.error.retry = Yeniden Dene
+page.error.play = Beklerken Oyna
 page.crashed.title = Bu sayfa çalışmayı durdurdu
 page.crashed.message = Sayfanın işlemi beklenmedik biçimde sona erdi. Yeniden yüklemek genellikle düzeltir.
 page.crashed.reload = Sayfayı Yeniden Yükle
@@ -730,3 +731,17 @@ passwords.import_none = Dosyada web siteleri için parola yok.
 passwords.import_unreadable = Dosya parola dışa aktarımı olarak okunamıyor: {reason}.
 passwords.import_failed = Parolalar kaydedilemedi: {reason}
 passwords.suggest = Güçlü Parola Kullan
+
+# The small game of the browser's own pages (purowser://play).
+play_page.title = Oyun
+play_page.picture = Odada koşan, eşyaların üstünden atlayıp paketleri toplayan bir kedi
+play_page.start = Başlamak için Boşluk'a bas
+play_page.again = Çarptın. Yeniden koşmak için Boşluk'a bas
+play_page.paused = Duraklatıldı. Devam etmek için Boşluk'a bas
+play_page.keys = Boşluk veya ↑ zıplatır: basılı tutarsan daha yükseğe, havadayken bir daha basarsan ileri atılır. P duraklatır.
+play_page.best = En iyi: {score}
+play_page.color = Renkli
+play_page.mono = Siyah beyaz
+play_page.offline = Bağlantı yok. Kedi kaybolan paketleri topluyor.
+play_page.online = Bağlantı geri geldi.
+play_page.open = {host} sayfasını aç

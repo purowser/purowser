@@ -1,0 +1,30 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<meta name="referrer" content="no-referrer">
+<meta name="pw-key" content="__PW_KEY__">
+<title></title>
+<link rel="stylesheet" href="/shell.css">
+<link rel="stylesheet" href="/play.css">
+</head>
+<body>
+<main class="play">
+  <p id="connection" class="connection" hidden></p>
+  <canvas id="game" class="screen" role="img"></canvas>
+  <p id="hint" class="hint" aria-live="polite"></p>
+  <div class="under">
+    <p id="keys" class="keys"></p>
+    <span id="best" class="best"></span>
+    <div class="segmented" role="radiogroup">
+      <button id="look-color" class="seg" type="button" role="radio"></button>
+      <button id="look-mono" class="seg" type="button" role="radio"></button>
+    </div>
+  </div>
+</main>
+<script src="/shell.js"></script>
+<script src="/play.js"></script>
+</body>
+</html>

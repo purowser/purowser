@@ -99,6 +99,15 @@ static PAGES: &[PageDef] = &[
         strings: about_strings,
         post: about_post,
     },
+    // Last: where the address field has room for only some of the pages, the game is the one left out.
+    PageDef {
+        name: "play",
+        html: include_str!("internal/play.html"),
+        css: include_str!("internal/play.css"),
+        js: include_str!("internal/play.js"),
+        strings: crate::internal_play::strings,
+        post: crate::internal_play::post,
+    },
 ];
 
 /// The pages' names (test hooks: the guard test tries each).

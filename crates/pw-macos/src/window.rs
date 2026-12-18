@@ -161,6 +161,9 @@ enum Overlay {
     NewTab,
     Error {
         message: String,
+        /// The address that could not be reached for want of a connection, where the game is offered while waiting
+        /// (a user's tab, not a private window's): `None`, no offer.
+        play: Option<String>,
     },
     Crashed,
     /// The memory guard stopped the page.
@@ -348,6 +351,8 @@ pub struct BrowserWindow {
     /// The private window's mark on its new tab.
     private_art: Retained<PwView>,
     overlay_button: Retained<NSButton>,
+    /// "Play While You Wait", beside Try Again when a page could not be reached for want of a connection.
+    overlay_play: Retained<NSButton>,
     star: Retained<NSButton>,
     notes_button: Retained<NSButton>,
     notes_panel: Option<crate::notes_panel::NotesPanel>,
@@ -596,12 +601,20 @@ impl BrowserWindow {
                 message: overlay_message,
                 button: overlay_button,
                 target: overlay_target,
+                play: overlay_play,
+                play_target: overlay_play_target,
                 art: private_art,
             } = {
-                let weak = me.clone();
-                build_overlay(mtm, &overlay, move || with(&weak, |w| w.overlay_action()))
+                let (weak, weak_play) = (me.clone(), me.clone());
+                build_overlay(
+                    mtm,
+                    &overlay,
+                    move || with(&weak, |w| w.overlay_action()),
+                    move || with(&weak_play, |w| w.overlay_play()),
+                )
             };
             targets.push(overlay_target);
+            targets.push(overlay_play_target);
             // Clicking the page background (outside the search field) drops keyboard focus.
             {
                 let weak = me.clone();
@@ -751,6 +764,7 @@ impl BrowserWindow {
                 overlay_message,
                 private_art,
                 overlay_button,
+                overlay_play,
                 star,
                 notes_button,
                 notes_panel: None,
@@ -2189,6 +2203,11 @@ impl BrowserWindow {
         let Some(resolved) = input::resolve(text, input::DEFAULT_SEARCH) else {
             return;
         };
+        self.go_to(resolved);
+    }
+
+    /// The shown tab to an address (what was typed, resolved; or one of the browser's own).
+    fn go_to(&mut self, resolved: input::Resolved) {
         if self.refuse_if_locked() {
             self.address.revert();
             return;
@@ -2808,6 +2827,26 @@ impl BrowserWindow {
         self.reload();
     }
 
+    /// "Play While You Wait": this tab goes to the game, which keeps where the tab was going (and offers it again
+    /// once the connection is back).
+    fn overlay_play(&mut self) {
+        let wanted = self
+            .model
+            .active()
+            .and_then(|id| self.tabs.get(&id))
+            .and_then(|t| match &t.overlay {
+                Overlay::Error { play, .. } => play.clone(),
+                _ => None,
+            });
+        if let Some(url) = wanted {
+            // Not as typed text: an address of the browser's own with more after its name is a search there.
+            self.go_to(input::Resolved::Url(format!(
+                "purowser://play?back={}",
+                pw_core::input::percent_encode(&url)
+            )));
+        }
+    }
+
     fn on_page_event(&mut self, tab: TabId, event: PageEvent) {
         if cfg!(debug_assertions) && !matches!(event, PageEvent::StateChanged) {
             eprintln!("[page {}] {event:?}", tab.0);
@@ -3018,6 +3057,10 @@ impl BrowserWindow {
             }
             PageEvent::Failed { code, message, url } => {
                 entry.loading = false;
+                let human = self.model.get(tab).is_some_and(|t| t.owner == Owner::Human);
+                let play = url.clone().filter(|u| {
+                    no_connection(code) && human && !self.config.private && web_address(u)
+                });
                 let message = match url {
                     Some(url) => format!("{message}\n{url}"),
                     None => message,
@@ -3025,7 +3068,7 @@ impl BrowserWindow {
                 if cfg!(debug_assertions) {
                     eprintln!("[page {}] load failed ({code})", tab.0);
                 }
-                entry.overlay = Overlay::Error { message };
+                entry.overlay = Overlay::Error { message, play };
             }
             PageEvent::ContentProcessTerminated => {
                 crate::log::log(format!("tab {}: web content process terminated", tab.0));
@@ -3905,6 +3948,7 @@ impl BrowserWindow {
             .active()
             .and_then(|id| self.tabs.get(&id))
             .map(|t| t.overlay.clone());
+        let play = matches!(&overlay, Some(Overlay::Error { play: Some(_), .. }));
         let (visible, title, message, button) = match overlay.clone().unwrap_or(Overlay::None) {
             Overlay::None => (false, String::new(), String::new(), None),
             // A private window's new tab says what it keeps and what it doesn't.
@@ -3915,7 +3959,7 @@ impl BrowserWindow {
                 None,
             ),
             Overlay::NewTab => (true, greeting().to_string(), String::new(), None),
-            Overlay::Error { message } => (
+            Overlay::Error { message, .. } => (
                 true,
                 pw_i18n::PAGE_ERROR_TITLE().to_string(),
                 message,
@@ -3965,6 +4009,7 @@ impl BrowserWindow {
             }
             None => self.overlay_button.setHidden(true),
         }
+        self.overlay_play.setHidden(!play);
         self.overlay_view.relayout();
     }
 
@@ -7008,6 +7053,7 @@ impl BrowserWindow {
             "reload" => Some(self.reload.clone()),
             "new_tab" => Some(self.strip.new_tab_button()),
             "bookmark_star" => Some(self.star.clone()),
+            "overlay_play" => (!self.overlay_play.isHidden()).then(|| self.overlay_play.clone()),
             "downloads" => Some(self.downloads.clone()),
             "dialog_ok" => Some(self.dialog.ok.clone()),
             "dialog_cancel" => Some(self.dialog.cancel.clone()),
@@ -7199,7 +7245,10 @@ impl BrowserWindow {
             }
             None => done(encode_png(&rep)),
         };
-        let page = self.active_page().filter(|_| self.shown_page.is_some());
+        // A screen over the page (an error, a crash) is what the window shows then: the page under it stays out.
+        let page = self
+            .active_page()
+            .filter(|_| self.shown_page.is_some() && self.overlay_view.isHidden());
         let Some(page) = page else {
             return finish(rep);
         };
@@ -8993,6 +9042,9 @@ struct OverlayParts {
     message: Retained<NSTextField>,
     button: Retained<NSButton>,
     target: Retained<Target>,
+    /// The second button, beside the first when shown (the game, when there is no connection).
+    play: Retained<NSButton>,
+    play_target: Retained<Target>,
     art: Retained<PwView>,
 }
 
@@ -9000,6 +9052,7 @@ fn build_overlay(
     mtm: MainThreadMarker,
     overlay: &Retained<PwView>,
     action: impl Fn() + 'static,
+    play_action: impl Fn() + 'static,
 ) -> OverlayParts {
     let title = ui::label(mtm, "", 28.0);
     title.setFont(Some(&NSFont::systemFontOfSize_weight(28.0, 0.3)));
@@ -9018,6 +9071,16 @@ fn build_overlay(
             mtm,
         )
     };
+    let play_target = Target::new(mtm, play_action);
+    let play = unsafe {
+        NSButton::buttonWithTitle_target_action(
+            &NSString::from_str(pw_i18n::PAGE_ERROR_PLAY()),
+            Some(&play_target),
+            Some(Target::selector()),
+            mtm,
+        )
+    };
+    play.setHidden(true);
     // A private window's mark, above the title of its new tab.
     let art = crate::private_mark::view(mtm, PRIVATE_MARK);
     art.setHidden(true);
@@ -9025,7 +9088,9 @@ fn build_overlay(
     overlay.addSubview(&title);
     overlay.addSubview(&message);
     overlay.addSubview(&button);
+    overlay.addSubview(&play);
     let (t, m, b, a) = (title.clone(), message.clone(), button.clone(), art.clone());
+    let second = play.clone();
     overlay.on_layout(move |v| {
         let bounds = v.bounds();
         let cx = bounds.size.width / 2.0;
@@ -9041,7 +9106,21 @@ fn build_overlay(
         m.setFrame(ui::rect(cx - w / 2.0, cy + 26.0, w, 54.0));
         b.sizeToFit();
         let bw = b.frame().size.width.max(120.0);
-        b.setFrame(ui::rect(cx - bw / 2.0, cy + 90.0, bw, 32.0));
+        if second.isHidden() {
+            b.setFrame(ui::rect(cx - bw / 2.0, cy + 90.0, bw, 32.0));
+        } else {
+            // Two buttons: side by side, the pair centred.
+            second.sizeToFit();
+            let sw = second.frame().size.width.max(120.0);
+            let left = cx - (bw + OVERLAY_BUTTON_GAP + sw) / 2.0;
+            b.setFrame(ui::rect(left, cy + 90.0, bw, 32.0));
+            second.setFrame(ui::rect(
+                left + bw + OVERLAY_BUTTON_GAP,
+                cy + 90.0,
+                sw,
+                32.0,
+            ));
+        }
     });
     OverlayParts {
         view: overlay.clone(),
@@ -9049,8 +9128,32 @@ fn build_overlay(
         message,
         button,
         target,
+        play,
+        play_target,
         art,
     }
+}
+
+/// Between the error screen's two buttons (points).
+const OVERLAY_BUTTON_GAP: f64 = 10.0;
+
+/// Whether a load failed for want of a connection (not for anything about the site): the system says so itself.
+/// (Test builds: any failure counts when `PUROWSER_TEST_NO_CONNECTION` is set, a Mac's network not being a test's
+/// to cut.)
+fn no_connection(code: isize) -> bool {
+    const NOT_CONNECTED: isize = -1009;
+    const DATA_NOT_ALLOWED: isize = -1020;
+    #[cfg(feature = "test-hooks")]
+    if std::env::var_os("PUROWSER_TEST_NO_CONNECTION").is_some() {
+        return true;
+    }
+    matches!(code, NOT_CONNECTED | DATA_NOT_ALLOWED)
+}
+
+/// An address of the web (the game keeps only such a one to go back to).
+fn web_address(url: &str) -> bool {
+    let lower = url.to_ascii_lowercase();
+    lower.starts_with("http://") || lower.starts_with("https://")
 }
 
 /// The private window's mark on its new tab (points).

@@ -1,7 +1,7 @@
 # D-59: The browser's own pages
 
 - Status: Decided (built: `purowser://history`, `purowser://workflows`, `purowser://bookmarks`,
-  `purowser://settings`, `purowser://passwords`, `purowser://about`)
+  `purowser://settings`, `purowser://passwords`, `purowser://about`, `purowser://play`)
 
 ## Context
 History lived in a window of its own: it had no way to remove one page or a span of time, and it stayed on the
@@ -30,6 +30,11 @@ never from what a page says.**
 - Titles and addresses on the page come from web pages: they are set as text only, under a content policy that lets
   in nothing but the page's own files (no remote icons: an icon request would tell a site the user opened their
   history). The page's own visits aren't history.
+- The game (`purowser://play`) is a page like the others: drawn by its own script, with no picture file and no
+  request but its own; the profile keeps only its best score and its look. A user's tab that could not reach a page
+  for want of a connection (the system says so; not a site that refused, and never an agent's tab or a private
+  window's) offers it beside Try Again; the tab goes there only when the user asks, and the game keeps the address
+  the tab was going to (a web address, nothing else) to offer it again once the connection is back.
 - A private window's tabs never show them (it keeps nothing, D-43): History, or the address typed there, opens in the
   front normal window, in the tab that already shows it if there is one.
 

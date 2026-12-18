@@ -61,28 +61,6 @@
 .switch:checked::after { transform: translateX(16px); }
 .switch:disabled { opacity: 0.45; }
 
-/* Segmented: one of a few. */
-.segmented {
-  display: inline-flex;
-  padding: 2px;
-  border-radius: 8px;
-  background: color-mix(in srgb, CanvasText 8%, transparent);
-}
-.seg {
-  min-width: 64px;
-  height: 26px;
-  padding: 0 12px;
-  border: 0;
-  border-radius: 6px;
-  background: transparent;
-  font-size: 13px;
-}
-.seg[aria-checked="true"] {
-  background: Canvas;
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.12), 0 0 0 0.5px rgba(0, 0, 0, 0.06);
-  font-weight: 500;
-}
-
 /* A menu. */
 .menu {
   font: inherit;

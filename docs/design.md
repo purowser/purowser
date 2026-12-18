@@ -158,6 +158,17 @@ pt in `secondaryLabelColor`. Then `memorychip` and "<n> MB memory", or `moon.zzz
   Undo, for 6 s.
 - A right click on a bookmark in the bookmarks bar: Open in New Tab (in the background), Edit… (an alert sheet with
   Name and Address, labels right-aligned, Save / Cancel), Delete, then Edit Bookmarks….
+- Play (`purowser://play`): a small game, for when the connection is gone or any time. A lost connection dropped
+  its packets around a room and a tabby cat runs to pick them up, past a ball of yarn, a mug, the router (its light
+  blinking) and a pile of books; harder things come as the run speeds up. Drawn pixel by pixel on a 288 × 96 screen
+  grown by whole numbers (never smoothed), with rounded corners and a hairline, centred on the page. Space, ↑ or a
+  click jumps (held, higher), once more in the air pounces, P pauses; a tab out of sight pauses itself. The count
+  (the way run, 5 a packet) is in the screen's top right in 3 × 5 digits, the packets taken before it. Under the
+  screen: one line saying what to press, the best score, and Color / Black and white (C switches; four looks in
+  all, each for a light and a dark browser). Nothing moves in the room behind for those who asked for less motion.
+- The screen for a page that can't be opened has Try Again; for want of a connection, Play While You Wait beside it
+  (10 pt apart, the pair centred). The game then says, above its screen, that there is no connection, and once it
+  is back, offers the page the tab was going to.
 
 ## Notifications
 - A site's question is the tab's permission dialog, as for the camera: "<site> wants to show notifications." with

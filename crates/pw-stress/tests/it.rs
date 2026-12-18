@@ -13512,6 +13512,246 @@ fn it471_the_users_tab_hands_no_one_the_browsers_own_pages() {
     app.quit();
 }
 
+/// The game's page (`address`) in the active tab, ready.
+fn open_game(app: &mut App, address: &str) {
+    let s = app.seq();
+    app.call(Command::Navigate {
+        text: address.into(),
+    });
+    app.wait(None, "finished", s);
+    app.until_eval(
+        None,
+        "document.getElementById('look-color')?.textContent === 'Color'",
+        "the game's page ready",
+    );
+}
+
+/// A key as the game's page hears it.
+fn game_key(app: &mut App, key: &str) {
+    app.eval(&format!(
+        "(() => {{ document.dispatchEvent(new KeyboardEvent('keydown', {{ key: {key:?}, bubbles: true }})); \
+         document.dispatchEvent(new KeyboardEvent('keyup', {{ key: {key:?}, bubbles: true }})); return 'ok'; }})()"
+    ));
+}
+
+/// How many of the game's pixels, drawn now, have a colour (are not a grey).
+fn game_colored_pixels(app: &mut App) -> u64 {
+    app.eval(
+        "(() => { draw(); const d = ctx.getImageData(0, 0, W, H).data; let n = 0; \
+         for (let i = 0; i < d.length; i += 4) if (Math.abs(d[i] - d[i + 1]) > 12 || Math.abs(d[i + 1] - d[i + 2]) > 12) n++; \
+         return String(n); })()",
+    )
+    .parse()
+    .expect("a count")
+}
+
+/// IT-474: `purowser://play`, the browser's small game, drawn by its own page. Space starts a run; the count rises
+/// as the cat runs; a jump leaves the floor and lands; running into a thing ends the run, and the best score is
+/// kept in the profile (a lower one after it changes nothing). Black and white is a look of the same game: no
+/// pixel has a colour then, and the look is remembered like the score. P pauses.
+#[test]
+#[ignore]
+fn it474_the_game_runs_and_keeps_its_best_and_its_look() {
+    let fx = Fixtures::start();
+    let mut app = launch_with_page(&fx, "Start");
+    open_game(&mut app, "purowser://play");
+    assert_eq!(app.eval("document.title"), "Play");
+    assert_eq!(
+        app.eval("document.getElementById('hint').textContent"),
+        "Press Space to start"
+    );
+    assert_eq!(
+        app.eval("String(canvas.width) + 'x' + String(canvas.height)"),
+        "288x96"
+    );
+    assert_eq!(
+        app.eval("String(document.getElementById('connection').hidden)"),
+        "true"
+    );
+    assert!(
+        game_colored_pixels(&mut app) > 50,
+        "the cat is drawn, in colour"
+    );
+
+    // A run (stepped here: a window nobody sees draws no frames). Nothing in the way for now.
+    game_key(&mut app, " ");
+    app.until_eval(None, "state === 'running'", "a run started by Space");
+    app.eval(
+        "(() => { things = []; next = 1e9; for (let i = 0; i < 120; i++) step(); return 'ok'; })()",
+    );
+    let ran: u64 = app.eval("String(score())").parse().unwrap();
+    assert!(ran > 0, "the count rises as the cat runs: {ran}");
+    game_key(&mut app, " ");
+    app.eval("(() => { for (let i = 0; i < 5; i++) step(); return 'ok'; })()");
+    assert_eq!(
+        app.eval("String(cat.y < FLOOR)"),
+        "true",
+        "a jump leaves the floor"
+    );
+    app.eval("(() => { for (let i = 0; i < 90; i++) step(); return 'ok'; })()");
+    assert_eq!(
+        app.eval("String(cat.y === FLOOR && state)"),
+        "running",
+        "and lands"
+    );
+    // A packet in the cat's way is taken, and counts.
+    app.eval("(() => { things.push({ kind: 'packet', x: CAT_X + 10, y: FLOOR - 8 }); step(); return 'ok'; })()");
+    assert_eq!(app.eval("String(packets)"), "1");
+
+    // Into a pile of books: the run is over, its score the best so far, kept in the profile.
+    app.eval("(() => { packets = 0; distance = 500; things.push({ kind: 'books', x: CAT_X + 8, y: 0 }); step(); return 'ok'; })()");
+    assert_eq!(app.eval("state"), "over");
+    assert_eq!(
+        app.eval("document.getElementById('hint').textContent"),
+        "Bumped. Press Space to run again"
+    );
+    assert_eq!(
+        app.eval("document.getElementById('best').textContent"),
+        "Best: 50"
+    );
+    let kept = app.profile().join("play.json");
+    let saved = |what: &str| {
+        let start = Instant::now();
+        loop {
+            let text = std::fs::read_to_string(&kept).unwrap_or_default();
+            if text.contains(what) {
+                return;
+            }
+            assert!(
+                start.elapsed() < Duration::from_secs(5),
+                "the profile keeps {what}: {text}"
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    };
+    saved("\"best\":50");
+    // A shorter run after it changes nothing.
+    game_key(&mut app, " ");
+    app.until_eval(None, "state === 'running'", "another run");
+    app.eval("(() => { things = [{ kind: 'mug', x: CAT_X + 8, y: 0 }]; next = 1e9; distance = 100; step(); return 'ok'; })()");
+    assert_eq!(app.eval("state"), "over");
+    assert_eq!(
+        app.eval("document.getElementById('best').textContent"),
+        "Best: 50"
+    );
+
+    // P pauses, Space goes on.
+    game_key(&mut app, " ");
+    app.until_eval(None, "state === 'running'", "a run to pause");
+    app.eval("(() => { things = []; next = 1e9; return 'ok'; })()");
+    game_key(&mut app, "p");
+    assert_eq!(app.eval("state"), "paused");
+    assert_eq!(
+        app.eval("document.getElementById('hint').textContent"),
+        "Paused. Press Space to go on"
+    );
+    let before = app.eval("String(distance)");
+    app.eval("(() => { for (let i = 0; i < 30; i++) step(); return 'ok'; })()");
+    assert_eq!(
+        app.eval("String(distance)"),
+        before,
+        "nothing moves while paused"
+    );
+    game_key(&mut app, " ");
+    assert_eq!(app.eval("state"), "running");
+
+    // Black and white: the same game with no colour in it; the look is kept like the score.
+    assert_eq!(
+        app.eval("document.getElementById('look-color').getAttribute('aria-checked')"),
+        "true"
+    );
+    app.eval("(() => { document.getElementById('look-mono').click(); return 'ok'; })()");
+    assert_eq!(
+        app.eval("document.getElementById('look-mono').getAttribute('aria-checked') + document.getElementById('look-color').getAttribute('aria-checked')"),
+        "truefalse"
+    );
+    assert_eq!(
+        game_colored_pixels(&mut app),
+        0,
+        "black and white has no colour"
+    );
+    saved("\"mono\":true");
+    open_game(&mut app, "purowser://play");
+    app.until_eval(
+        None,
+        "document.getElementById('look-mono').getAttribute('aria-checked') === 'true' \
+         && document.getElementById('best').textContent === 'Best: 50'",
+        "the look and the best score kept over a reload",
+    );
+    assert_eq!(game_colored_pixels(&mut app), 0);
+    game_key(&mut app, "c");
+    assert!(game_colored_pixels(&mut app) > 50, "C switches the look");
+
+    app.quit();
+}
+
+/// IT-475: a page that could not be reached for want of a connection offers the game beside Try Again; any other
+/// failure does not. The game opens in that tab and keeps where the tab was going. (Test builds take every failure
+/// for a missing connection when told to: the Mac's network is not a test's to cut.)
+#[test]
+#[ignore]
+fn it475_no_connection_offers_the_game() {
+    let fx = Fixtures::start();
+    // A port that was just free: connection refused.
+    let closed = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let refused = format!("http://127.0.0.1:{closed}/");
+    let fail = |app: &mut App| {
+        let s = app.seq();
+        app.call(Command::Navigate {
+            text: refused.clone(),
+        });
+        app.wait(None, "failed", s);
+        assert_eq!(app.active_tab()["overlay"], "error");
+    };
+    let play = || Command::Click {
+        control: "overlay_play".into(),
+    };
+
+    // A site that refuses: an error, no game.
+    let mut app = launch_with_page(&fx, "Before");
+    fail(&mut app);
+    assert!(
+        app.try_call(play()).is_err(),
+        "no offer when the site refused"
+    );
+    app.quit();
+
+    let mut app = App::launch_env(
+        &[&fx.url("/page?title=Before")],
+        &[("PUROWSER_TEST_NO_CONNECTION", "1")],
+    );
+    app.wait(None, "finished", 0);
+    fail(&mut app);
+    let tabs = app.tabs().len();
+    app.call(play());
+    app.until("the game in that tab", |s| {
+        s["windows"][0]["tabs"].as_array().unwrap().iter().any(|t| {
+            t["active"] == true
+                && t["url"]
+                    .as_str()
+                    .is_some_and(|u| u.starts_with("purowser://play?back="))
+        })
+    });
+    assert_eq!(app.tabs().len(), tabs, "in the same tab");
+    app.until_eval(
+        None,
+        "document.getElementById('look-color')?.textContent === 'Color'",
+        "the game's page ready",
+    );
+    assert_eq!(app.active_tab()["overlay"], "none");
+    assert_eq!(
+        app.eval("document.querySelector('#connection a')?.href"),
+        refused
+    );
+    // The offer goes with the error: on the game's page there is none.
+    assert!(app.try_call(play()).is_err());
+    app.quit();
+}
+
 /// IT-473: the browser's page is the tab's until another document takes its place. A tab leaving the history page
 /// for a slow site already says the site's address while the history is still what it shows: an agent let into
 /// the tab reads nothing of it then, and View Source and the Web Inspector do nothing. Once the site is there, the
@@ -28114,6 +28354,69 @@ fn bookmarks_page_looks() {
 }
 
 /// Pictures of `purowser://settings` (light and dark), its top and its end (what happens when an agent asks, the
+/// Pictures of `purowser://play`: a run with every thing in it, in colour and in black and white, light and dark;
+/// and the no-connection screen with the game offered.
+#[test]
+#[ignore]
+fn play_page_looks() {
+    let Some(dir) = std::env::var_os("PW_SHOTS").map(std::path::PathBuf::from) else {
+        return;
+    };
+    let fx = Fixtures::start();
+    let mut app = App::launch_env(
+        &[&fx.url("/page?title=Start")],
+        &[("PUROWSER_TEST_NO_CONNECTION", "1")],
+    );
+    app.wait(None, "finished", 0);
+    let closed = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let s = app.seq();
+    app.call(Command::Navigate {
+        text: format!("http://127.0.0.1:{closed}/"),
+    });
+    app.wait(None, "failed", s);
+    assert_eq!(app.active_tab()["overlay"], "error");
+    std::thread::sleep(Duration::from_millis(1500));
+    app.call(Command::Screenshot {
+        path: dir.join("play-offer.png").display().to_string(),
+    });
+    app.call(Command::Click {
+        control: "overlay_play".into(),
+    });
+    app.until_eval(
+        None,
+        "document.getElementById('look-color')?.textContent === 'Color'",
+        "the game's page ready",
+    );
+    for tone in ["light", "dark"] {
+        app.call(Command::Theme {
+            appearance: Some(tone.into()),
+            accent: None,
+            tint: None,
+        });
+        std::thread::sleep(Duration::from_millis(600));
+        for look in ["color", "mono"] {
+            app.eval(&format!(
+                "(() => {{ document.getElementById('look-{look}').click(); reset(); state = 'running'; showHint(''); \
+                 distance = 1240; packets = 3; frame = 3; \
+                 things = [{{kind:'yarn',x:80,y:0}},{{kind:'mug',x:125,y:0}},{{kind:'router',x:170,y:0}},{{kind:'books',x:225,y:0}},\
+                 {{kind:'packet',x:104,y:44}},{{kind:'packet',x:262,y:38}}]; draw(); state = 'paused'; return 'ok'; }})()"
+            ));
+            std::thread::sleep(Duration::from_millis(300));
+            app.call(Command::Screenshot {
+                path: dir
+                    .join(format!("play-{look}-{tone}.png"))
+                    .display()
+                    .to_string(),
+            });
+        }
+    }
+    app.quit();
+}
+
 /// experiments).
 #[test]
 #[ignore]
