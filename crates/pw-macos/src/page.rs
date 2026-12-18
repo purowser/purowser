@@ -36,12 +36,16 @@ use pw_core::profile::Profile;
 /// a WebContent process each (same-site pages too), and a closed page's process still exits.
 #[allow(deprecated)] // "no longer has any effect": it still decides which pool's caches a page uses.
 fn process_pool(mtm: MainThreadMarker) -> Retained<objc2_web_kit::WKProcessPool> {
+    // Never released: as the process ends, this thread's storage goes in no set order, and the pool's teardown
+    // calls back into Purowser (the notification provider) whose storage may be gone already. The process ends
+    // anyway.
     thread_local! {
-        static POOL: std::cell::OnceCell<Retained<objc2_web_kit::WKProcessPool>> = const { std::cell::OnceCell::new() };
+        static POOL: std::cell::OnceCell<std::mem::ManuallyDrop<Retained<objc2_web_kit::WKProcessPool>>> = const { std::cell::OnceCell::new() };
     }
     POOL.with(|p| {
-        p.get_or_init(|| unsafe { objc2_web_kit::WKProcessPool::new(mtm) })
-            .clone()
+        Retained::clone(p.get_or_init(|| {
+            std::mem::ManuallyDrop::new(unsafe { objc2_web_kit::WKProcessPool::new(mtm) })
+        }))
     })
 }
 

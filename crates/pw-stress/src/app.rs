@@ -215,12 +215,14 @@ impl App {
         let _ = self.client.call(Command::Quit);
         let start = Instant::now();
         while start.elapsed() < Duration::from_secs(5) {
-            if let Ok(Some(_)) = self.child.try_wait() {
-                return;
+            if let Ok(Some(status)) = self.child.try_wait() {
+                return quit_cleanly(status);
             }
             std::thread::sleep(Duration::from_millis(20));
         }
-        let _ = self.child.kill();
+        if let Some(status) = kill(&mut self.child) {
+            quit_cleanly(status);
+        }
     }
 }
 
@@ -253,7 +255,9 @@ impl App {
     /// Clean quit, keeping the profile for a relaunch.
     pub fn quit_keep_profile(mut self) -> KeptProfile {
         let _ = self.client.call(Command::Quit);
-        let _ = wait_exit(&mut self.child, Duration::from_secs(5));
+        if let Some(status) = wait_exit(&mut self.child, Duration::from_secs(5)) {
+            quit_cleanly(status);
+        }
         self.take_profile()
     }
 
@@ -273,16 +277,36 @@ impl App {
     }
 }
 
-fn wait_exit(child: &mut Child, timeout: Duration) -> bool {
+/// The app's end, once it has ended by itself (`None`: it didn't in time, and was killed).
+fn wait_exit(child: &mut Child, timeout: Duration) -> Option<std::process::ExitStatus> {
     let start = Instant::now();
     while start.elapsed() < timeout {
-        if let Ok(Some(_)) = child.try_wait() {
-            return true;
+        if let Ok(Some(status)) = child.try_wait() {
+            return Some(status);
         }
         std::thread::sleep(Duration::from_millis(20));
     }
+    kill(child)
+}
+
+/// An app that didn't end in time, killed. `Some`: it had ended by itself after all, just then (how, the caller
+/// still checks); `None`: this kill ended it.
+fn kill(child: &mut Child) -> Option<std::process::ExitStatus> {
+    use std::os::unix::process::ExitStatusExt;
     let _ = child.kill();
-    false
+    let status = child.wait().ok()?;
+    (status.signal() != Some(9)).then_some(status)
+}
+
+/// A quit the app asked for ends the process by itself: a signal is a crash on the way out (an abort as storage
+/// is torn down, say), which puts a crash report, and the system's "quit unexpectedly" alert, on the screen.
+fn quit_cleanly(status: std::process::ExitStatus) {
+    use std::os::unix::process::ExitStatusExt;
+    if let Some(signal) = status.signal() {
+        panic!(
+            "the app crashed as it quit (signal {signal}): see ~/Library/Logs/DiagnosticReports"
+        );
+    }
 }
 
 impl Drop for App {

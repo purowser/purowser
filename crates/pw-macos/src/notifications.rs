@@ -234,10 +234,12 @@ fn take_string(api: &Api, s: Ref) -> String {
 unsafe extern "C" fn on_nothing(_: Ref, _: *const c_void) {}
 
 /// A web context's manager is going (Purowser keeps one process pool, so not before quitting): nothing calls it after.
+/// It can come as the process ends, after this thread's storage went (`try_with`: a panic here can't unwind out of
+/// WebKit's call, it would abort the quit).
 unsafe extern "C" fn on_remove_manager(manager: Ref, _: *const c_void) {
     let manager = manager as usize;
-    MANAGERS.with(|m| m.borrow_mut().remove(&manager));
-    SHOWN.with(|s| {
+    let _ = MANAGERS.try_with(|m| m.borrow_mut().remove(&manager));
+    let _ = SHOWN.try_with(|s| {
         for v in s.borrow_mut().values_mut().filter(|v| v.manager == manager) {
             v.id = 0;
         }
