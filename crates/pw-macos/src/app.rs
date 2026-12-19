@@ -23,6 +23,9 @@ pub struct AppState {
     pub windows: Vec<Shared>,
     pub saver: crate::persist::Saver,
     pub bookmarks: pw_core::bookmarks::Bookmarks,
+    /// How many times the bookmark list changed (`edit_bookmarks`): what the windows' bars and open bookmarks pages
+    /// follow.
+    pub bookmarks_changes: u64,
     pub bookmarks_bar: bool,
     /// The user's settings; saved off the main thread when dirty.
     pub settings: pw_core::settings::Settings,
@@ -850,7 +853,11 @@ pub fn toggle_bookmark(url: &str, title: &str) {
 /// (the bar, the star, an open bookmarks page). Returns what `edit` said.
 pub fn edit_bookmarks(edit: impl FnOnce(&mut pw_core::bookmarks::Bookmarks) -> bool) -> bool {
     let saved = with_state(|s| {
-        edit(&mut s.bookmarks).then(|| (s.bookmarks.clone(), s.profile.dir().to_path_buf()))
+        let changed = edit(&mut s.bookmarks);
+        if changed {
+            s.bookmarks_changes += 1;
+        }
+        changed.then(|| (s.bookmarks.clone(), s.profile.dir().to_path_buf()))
     })
     .flatten();
     let Some((bookmarks, dir)) = saved else {
@@ -1728,6 +1735,7 @@ pub fn run() -> ExitCode {
             saver: crate::persist::Saver::start(profile.dir().to_path_buf()),
             // Small file, read once before the run loop starts.
             bookmarks: pw_core::bookmarks::Bookmarks::load(profile.dir()),
+            bookmarks_changes: 0,
             bookmarks_bar: true,
             // Small file, read once before the run loop starts.
             settings: {

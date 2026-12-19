@@ -70,38 +70,54 @@ impl History {
         }
     }
 
-    /// The title recorded for `url`, if it was visited.
-    /// Pages another browser visited: each kept with the larger of the two visit counts and the later visit (what
-    /// is here already stays as it is otherwise). Only web addresses; the oldest go past the limit. How many were
-    /// new.
+    /// Pages another browser visited. A page here already keeps the larger of the two visit counts and the later
+    /// visit (and takes the title it lacked); a new one is added only while the history has room, the latest visited
+    /// first, so an import never pushes the user's own pages out. Only web addresses. How many were new.
     pub fn import(&mut self, pages: &[crate::import::Visited]) -> usize {
-        let mut added = 0;
-        let latest = pages.iter().map(|p| p.last_visit).max().unwrap_or(0);
-        for p in pages {
-            if !(p.url.starts_with("http://") || p.url.starts_with("https://")) {
-                continue;
-            }
-            let e = self.entries.entry(p.url.clone()).or_insert_with(|| {
-                added += 1;
-                Entry {
-                    url: p.url.clone(),
-                    title: String::new(),
-                    visits: 0,
-                    last_visit: 0,
-                }
-            });
+        fn merge(e: &mut Entry, p: &crate::import::Visited) {
             e.visits = e.visits.max(p.visits.max(1));
             e.last_visit = e.last_visit.max(p.last_visit);
             if e.title.is_empty() && !p.title.is_empty() {
                 e.title = p.title.clone();
             }
         }
-        if self.entries.len() > MAX_ENTRIES {
-            self.prune(latest);
+        let mut new: Vec<&crate::import::Visited> = Vec::new();
+        for p in pages {
+            if !(p.url.starts_with("http://") || p.url.starts_with("https://")) {
+                continue;
+            }
+            match self.entries.get_mut(&p.url) {
+                Some(e) => merge(e, p),
+                None => new.push(p),
+            }
+        }
+        // The room left goes to what was visited last.
+        new.sort_by_key(|p| std::cmp::Reverse(p.last_visit));
+        let mut added = 0;
+        for p in new {
+            if let Some(e) = self.entries.get_mut(&p.url) {
+                // The same page twice in what was read.
+                merge(e, p);
+                continue;
+            }
+            if self.entries.len() >= MAX_ENTRIES {
+                continue;
+            }
+            self.entries.insert(
+                p.url.clone(),
+                Entry {
+                    url: p.url.clone(),
+                    title: p.title.clone(),
+                    visits: p.visits.max(1),
+                    last_visit: p.last_visit,
+                },
+            );
+            added += 1;
         }
         added
     }
 
+    /// The title recorded for `url`, if it was visited.
     pub fn title_of(&self, url: &str) -> Option<&str> {
         self.entries.get(url).map(|e| e.title.as_str())
     }
@@ -345,6 +361,65 @@ mod tests {
     }
 
     use super::*;
+
+    fn visited(url: &str, visits: u32, last_visit: u64) -> crate::import::Visited {
+        crate::import::Visited {
+            url: url.to_string(),
+            title: String::new(),
+            visits,
+            last_visit,
+        }
+    }
+
+    /// An import into a full history adds nothing and keeps every page of the user's; a page the user has gets the
+    /// larger visit count, the later visit and the title it lacked.
+    #[test]
+    fn an_import_never_pushes_the_users_pages_out() {
+        let mut h = History::default();
+        for i in 0..MAX_ENTRIES {
+            h.record(&format!("https://mine.test/{i}"), "", 1_000 + i as u64);
+        }
+        let mut known = visited("https://mine.test/7", 40, 5_000_000);
+        known.title = "Seven".into();
+        let pages = [
+            visited("https://elsewhere.test/a", 99, 9_000_000),
+            known,
+            visited("https://elsewhere.test/b", 1, 9_000_001),
+        ];
+        assert_eq!(h.import(&pages), 0);
+        assert_eq!(h.len(), MAX_ENTRIES);
+        assert!(
+            (0..MAX_ENTRIES).all(|i| h.entries.contains_key(&format!("https://mine.test/{i}")))
+        );
+        let e = &h.entries["https://mine.test/7"];
+        assert_eq!(
+            (e.visits, e.last_visit, e.title.as_str()),
+            (40, 5_000_000, "Seven")
+        );
+    }
+
+    /// The room left goes to the pages visited last; only web addresses, and a page read twice counts once.
+    #[test]
+    fn an_import_fills_the_room_left_latest_first() {
+        let mut h = History::default();
+        for i in 0..MAX_ENTRIES - 2 {
+            h.record(&format!("https://mine.test/{i}"), "", 1_000);
+        }
+        let pages = [
+            visited("https://elsewhere.test/old", 1, 100),
+            visited("https://elsewhere.test/new", 1, 300),
+            visited("file:///etc/hosts", 1, 999),
+            visited("https://elsewhere.test/middle", 2, 200),
+            visited("https://elsewhere.test/new", 5, 250),
+        ];
+        assert_eq!(h.import(&pages), 2);
+        assert_eq!(h.len(), MAX_ENTRIES);
+        assert!(!h.entries.contains_key("https://elsewhere.test/old"));
+        assert!(!h.entries.contains_key("file:///etc/hosts"));
+        assert_eq!(h.entries["https://elsewhere.test/new"].visits, 5);
+        assert_eq!(h.entries["https://elsewhere.test/new"].last_visit, 300);
+        assert!(h.entries.contains_key("https://elsewhere.test/middle"));
+    }
 
     const DAY: u64 = 86_400;
 

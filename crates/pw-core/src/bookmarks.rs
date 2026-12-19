@@ -28,12 +28,30 @@ impl Bookmarks {
         self.items.iter().any(|b| b.url == url)
     }
 
-    /// Adds `url` at the end unless it is bookmarked already; true when it was added.
-    pub fn add(&mut self, url: &str, title: &str) -> bool {
-        if self.contains(url) {
-            return false;
+    /// Adds each of `marks` (its address and title) that isn't bookmarked yet at the end, in their order, looking
+    /// each up once (an import brings thousands); a mark without a title shows its address. How many were added.
+    pub fn add_missing<'a>(
+        &mut self,
+        marks: impl IntoIterator<Item = (&'a str, &'a str)>,
+    ) -> usize {
+        let mut known: std::collections::HashSet<String> =
+            self.items.iter().map(|b| b.url.clone()).collect();
+        let before = self.items.len();
+        for (url, title) in marks {
+            if !known.insert(url.to_string()) {
+                continue;
+            }
+            let title = if title.trim().is_empty() {
+                url
+            } else {
+                title.trim()
+            };
+            self.items.push(Bookmark {
+                url: url.to_string(),
+                title: title.to_string(),
+            });
         }
-        self.toggle(url, title)
+        self.items.len() - before
     }
 
     /// Adds `url` (at the end) or removes it if already bookmarked. Returns true when it is now bookmarked.
@@ -143,6 +161,33 @@ impl Bookmarks {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Marks not bookmarked yet go at the end in their order, once each; those there already stay where they are.
+    #[test]
+    fn add_missing_keeps_the_list_and_adds_the_new_once() {
+        let mut b = Bookmarks::default();
+        b.toggle("https://a.test/", "A");
+        let added = b.add_missing([
+            ("https://b.test/", " B "),
+            ("https://a.test/", "Other A"),
+            ("https://c.test/", ""),
+            ("https://b.test/", "B again"),
+        ]);
+        assert_eq!(added, 2);
+        let items: Vec<(&str, &str)> = b
+            .items()
+            .iter()
+            .map(|m| (m.url.as_str(), m.title.as_str()))
+            .collect();
+        assert_eq!(
+            items,
+            [
+                ("https://a.test/", "A"),
+                ("https://b.test/", "B"),
+                ("https://c.test/", "https://c.test/")
+            ]
+        );
+    }
 
     #[test]
     fn toggle_dedup_and_roundtrip() {

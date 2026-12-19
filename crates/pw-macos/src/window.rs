@@ -384,7 +384,10 @@ pub struct BrowserWindow {
     bookmarks_bar: Retained<PwView>,
     /// The bookmarks bar's buttons, rebuilt when the list changes.
     bar_buttons: Vec<BarButton>,
+    /// The bookmarks the bar has buttons for: the list's first `BAR_MOST`.
     shown_bookmarks: Option<Vec<pw_core::bookmarks::Bookmark>>,
+    /// `AppState::bookmarks_changes` when the bar was last brought up to date.
+    shown_changes: Option<u64>,
     /// `favicon::generation()` when the bookmark views were built: they rebuild when icons arrive.
     shown_icons: u64,
     /// The new tab page, built the first time this window shows it (`newtab`).
@@ -771,6 +774,7 @@ impl BrowserWindow {
                 bookmarks_bar,
                 bar_buttons: Vec::new(),
                 shown_bookmarks: None,
+                shown_changes: None,
                 shown_icons: 0,
                 band,
                 sheet,
@@ -1414,15 +1418,26 @@ impl BrowserWindow {
 
     /// Star state, bookmarks bar, and the new tab grid from the app's bookmark list.
     pub fn refresh_bookmarks(&mut self) {
-        let (list, bar) =
-            crate::app::with_state(|s| (s.bookmarks.items().to_vec(), s.bookmarks_bar))
-                .unwrap_or_default();
+        let current = self.active_url_title();
+        // The bar's part of the list only (an import brings thousands; no bar shows more than `BAR_MOST`).
+        let (list, bar, marked, changes) = crate::app::with_state(|s| {
+            (
+                s.bookmarks
+                    .items()
+                    .iter()
+                    .take(BAR_MOST)
+                    .cloned()
+                    .collect::<Vec<_>>(),
+                s.bookmarks_bar,
+                current
+                    .as_ref()
+                    .is_some_and(|(u, _)| s.bookmarks.contains(u)),
+                s.bookmarks_changes,
+            )
+        })
+        .unwrap_or_default();
         // An empty bar takes no room: it shows (when turned on) once there is a bookmark.
         let bar = bar && !list.is_empty();
-        let current = self.active_url_title();
-        let marked = current
-            .as_ref()
-            .is_some_and(|(u, _)| list.iter().any(|b| &b.url == u));
         let (symbol, label) = if marked {
             ("star.fill", pw_i18n::BOOKMARKS_REMOVE())
         } else {
@@ -1437,16 +1452,19 @@ impl BrowserWindow {
             self.layout();
         }
         let icons = crate::favicon::generation();
+        // A change anywhere in the list, not the first drawing: the bookmarks page in a tab here reads it again.
+        if self.shown_changes != Some(changes) {
+            if self.shown_changes.is_some() {
+                self.tell_own_pages("bookmarks");
+            }
+            self.shown_changes = Some(changes);
+        }
         if self.shown_bookmarks.as_ref() != Some(&list) {
             for item in self.bar_buttons.drain(..) {
                 item.button.removeFromSuperview();
                 item.plate.removeFromSuperview();
             }
-            self.bar_buttons = self.bookmark_buttons(&list, &self.bookmarks_bar, usize::MAX);
-            // A change, not the first drawing: the bookmarks page in a tab here reads the list again.
-            if self.shown_bookmarks.is_some() {
-                self.tell_own_pages("bookmarks");
-            }
+            self.bar_buttons = self.bookmark_buttons(&list, &self.bookmarks_bar, BAR_MOST);
             self.shown_bookmarks = Some(list);
             self.shown_icons = icons;
             self.layout();
@@ -7972,6 +7990,10 @@ fn side_of(layout: TabLayout) -> Option<TabSide> {
         TabLayout::Right => Some(TabSide::Right),
     }
 }
+
+/// The bookmarks bar has buttons for this many bookmarks at most: no window shows more (a button is wider than
+/// 24 pt, and 256 of them are wider than any screen).
+const BAR_MOST: usize = 256;
 
 /// A bookmarks bar item's image: the site's icon at 16 pt, or a globe until it is known.
 fn bar_icon(url: &str) -> Retained<objc2_app_kit::NSImage> {

@@ -305,16 +305,12 @@ fn firefox_marks(db: &rusqlite::Connection) -> Result<Vec<Mark>, String> {
 }
 
 /// Adds what was read to the profile (main thread): bookmarks not there yet at the end of the list, pages into the
-/// history.
+/// history while it has room (`History::import`).
 fn add(marks: Vec<Mark>, pages: Vec<Visited>) -> Outcome {
     let mut bookmarks = 0;
     if !marks.is_empty() {
         crate::app::edit_bookmarks(|b| {
-            for m in &marks {
-                if b.add(&m.url, &m.title) {
-                    bookmarks += 1;
-                }
-            }
+            bookmarks = b.add_missing(marks.iter().map(|m| (m.url.as_str(), m.title.as_str())));
             bookmarks > 0
         });
     }
