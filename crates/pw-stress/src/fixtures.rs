@@ -1437,6 +1437,13 @@ fn serve(
                    <form onsubmit="this.nextElementSibling.textContent = 'kept ' + this.k.value; return false">
                    <input type=hidden name=parentElement value=x>
                    <label>Note <input name=k></label><button type=submit>Keep it</button>
+                   </form><p role=status></p>
+                   <form onsubmit="this.nextElementSibling.textContent = 'found ' + this.w.value; return false">
+                   <input type=hidden name=tagName value=x><input type=hidden name=localName value=x>
+                   <input type=hidden name=children value=x><input type=hidden name=nodeType value=x>
+                   <input type=hidden name=getBoundingClientRect value=x><input type=hidden name=getClientRects value=x>
+                   <input type=hidden name=getRootNode value=x><input type=hidden name=contains value=x>
+                   <label>Word <input name=w></label><button type=submit>Find it</button>
                    </form><p role=status></p>"#,
             ),
         ),

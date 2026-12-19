@@ -32183,7 +32183,9 @@ fn it440_a_dash_finds_its_other_forms() {
 
 /// IT-441: a page can't blind the browser's helpers by naming things like the document's or a form's own properties
 /// (DOM clobbering: `<img name=querySelector>`, a form field named `getAttribute`): its view, its text, a find, typing
-/// and a press all work there. A form field named `parentElement` can't send a walk up the page round for ever.
+/// and a press all work there. A form field named `parentElement` can't send a walk up the page round for ever, nor
+/// fields named `tagName`, `children`, `getBoundingClientRect`, `getRootNode`, `contains`… stop or blind a look, a
+/// form's fill or its extract.
 #[test]
 #[ignore]
 fn it441_a_clobbered_page_is_still_seen() {
@@ -32217,6 +32219,19 @@ fn it441_a_clobbered_page_is_still_seen() {
     a.ok("act.click", json!({"page": p, "target": {"ref": keep}}));
     let read = a.ok("tree.read", json!({"page": p}))["text"].to_string();
     assert!(read.contains("kept this"), "{read}");
+
+    // A form whose fields are named like an element's own properties and methods.
+    let word = node(&view, "textbox", "Word")["ref"].clone();
+    let find_it = node(&view, "button", "Find it")["ref"].clone();
+    let forms = a.ok("tree.extract", json!({"page": p, "kinds": ["forms"]}));
+    assert!(forms.to_string().contains("Word"), "{forms}");
+    a.ok(
+        "act.fill_form",
+        json!({"page": p, "fields": [{"target": {"ref": word}, "text": "it"}]}),
+    );
+    a.ok("act.click", json!({"page": p, "target": {"ref": find_it}}));
+    let read = a.ok("tree.read", json!({"page": p}))["text"].to_string();
+    assert!(read.contains("found it"), "{read}");
     app.quit();
 }
 

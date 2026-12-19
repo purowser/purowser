@@ -13782,6 +13782,43 @@ fn wheel_at(agent: &AgentId, page: &PageId, x: f64, y: f64, dx: f64, dy: f64) ->
 
 #[cfg(test)]
 mod tests {
+    /// The helpers read what a form's field can stand in for (an element's `tagName`, `children`, rectangles, root,
+    /// `contains`, `nodeType`) through the DOM's own getters (`tagOf`, `childrenOf`, `rectOf`…), never as a property:
+    /// `<input name=tagName>` would make a form's `tagName` that field. Comments and the getters' own lines aside.
+    #[test]
+    fn helpers_read_element_properties_through_their_own_getters() {
+        const READS: &[&str] = &[
+            ".tagName",
+            ".localName",
+            ".children",
+            ".nodeType",
+            ".getBoundingClientRect(",
+            ".getClientRects(",
+            ".getRootNode(",
+            ".contains(",
+        ];
+        let mut found = Vec::new();
+        for (n, line) in super::HELPERS.lines().enumerate() {
+            let code = line.split(" // ").next().unwrap_or_default();
+            if code.trim_start().starts_with("//") || code.contains("const childrenOf") {
+                continue;
+            }
+            for read in READS {
+                let mut at = 0;
+                while let Some(i) = code[at..].find(read) {
+                    let end = at + i + read.len();
+                    let word_ends = read.ends_with('(')
+                        || !code[end..].starts_with(|c: char| c.is_alphanumeric() || c == '_');
+                    if word_ends {
+                        found.push(format!("control.js:{}: {}", n + 1, code.trim()));
+                    }
+                    at = end;
+                }
+            }
+        }
+        assert!(found.is_empty(), "{}", found.join("\n"));
+    }
+
     /// Agents long gone with no page left are forgotten when another goes; one with a page, or gone a moment ago,
     /// keeps its time.
     #[test]
