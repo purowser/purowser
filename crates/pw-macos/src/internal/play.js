@@ -209,7 +209,11 @@ const LOOKS = {
     T: '#b4b4b4', t: '#4a4a4a', K: '#e6e6e6', k: '#4a4a4a', V: '#b4b4b4', v: '#4a4a4a', p: '#4a4a4a' },
 };
 
-let mono = false;
+// Black and white unless chosen otherwise; colour comes back with the connection, if the look wasn't chosen.
+let mono = true;
+let chosen = false;
+// The colour coming in (or going): the new look drawn over the old from the left, `wipe` of the way (1: done).
+let wipe = 1;
 
 function palette() {
   return LOOKS[mono ? 'mono' : 'color'];
@@ -423,6 +427,7 @@ function jump() {
 
 function step() {
   frame += 1;
+  if (wipe < 1) wipe = Math.min(1, wipe + 1 / 40);
   if (state !== 'running') return;
   speed = Math.min(5.5, speed + 0.001);
   distance += speed;
@@ -481,7 +486,22 @@ function over() {
 }
 
 function draw() {
-  const c = palette();
+  if (wipe >= 1 || still.matches) {
+    scene(palette());
+  } else {
+    // The look before, then the new one over it as far as the wipe has come.
+    scene(LOOKS[mono ? 'color' : 'mono']);
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(0, 0, Math.round(W * wipe), H);
+    ctx.clip();
+    scene(palette());
+    ctx.restore();
+  }
+  middle(palette());
+}
+
+function scene(c) {
   drawSky(c);
   drawGround(c);
   for (const t of things) drawThing(t, c);
@@ -491,8 +511,8 @@ function draw() {
     : cat.y < FLOOR ? 'up'
     : Math.floor(distance / 9) % 2 ? 'run1' : 'run0';
   picture(CAT[pose], CAT_X, Math.round(cat.y) - 14, c);
-  // Top right: the meteors caught and the count; under them, the best score.
-  number(score(), W - 6, 6, c.ink, false);
+  // Top right: the meteors caught and the count (none before the first run); under them, the best score.
+  if (state !== 'ready' || score()) number(score(), W - 6, 6, c.ink, false);
   if (meteors) {
     meteor(W - 66, 6, c);
     number(meteors, W - 53, 6, c.gold, false, true);
@@ -522,6 +542,48 @@ function showHint(text) {
   $('hint').hidden = !text;
 }
 
+// The space bar, as a key: pressed now and then (not for those who asked for less motion).
+function spaceKey(cx, y, c) {
+  const down = !still.matches && frame % 60 < 10 ? 1 : 0;
+  const x = cx - 14;
+  y += down;
+  px(x + 1, y, 26, 1, c.ink);
+  px(x, y + 1, 1, 7, c.ink);
+  px(x + 27, y + 1, 1, 7, c.ink);
+  px(x + 1, y + 8, 26, 1, c.ink);
+  if (!down) px(x + 1, y + 9, 26, 1, c.dim);
+  // Its mark: a wide U.
+  px(x + 9, y + 3, 1, 3, c.ink);
+  px(x + 18, y + 3, 1, 3, c.ink);
+  px(x + 9, y + 5, 10, 1, c.ink);
+}
+
+// The middle of the screen while no run goes on: before the first, a big 404; when paused, two bars; and the space
+// bar that starts, goes on or runs again.
+function middle(c) {
+  if (state === 'running') return;
+  const cx = Math.round(W / 2);
+  let y = Math.round(Math.max(12, FLOOR * 0.3));
+  if (state === 'ready') {
+    const k = 4;
+    const width = 3 * 3 * k + 2 * k;
+    let x = cx - Math.round(width / 2);
+    for (const d of '404') {
+      const bits = DIGITS[Number(d)];
+      for (let i = 0; i < 15; i++) {
+        if (bits[i] === '1') px(x + (i % 3) * k, y + Math.floor(i / 3) * k, k, k, c.ink);
+      }
+      x += 3 * k + k;
+    }
+    y += 5 * k + 10;
+  } else if (state === 'paused') {
+    px(cx - 6, y, 4, 14, c.ink);
+    px(cx + 2, y, 4, 14, c.ink);
+    y += 24;
+  }
+  spaceKey(cx, y, c);
+}
+
 // The best score, for those who don't see the screen (the screen shows it as a trophy and digits).
 function showBest() {
   $('best').textContent = best ? S.best.replace('{score}', String(best)) : '';
@@ -535,11 +597,18 @@ function showLook() {
   document.documentElement.dataset.look = mono ? 'mono' : 'color';
 }
 
+// A look the user picked: theirs from now on (kept; the connection coming back leaves it).
 function setLook(value) {
+  chosen = true;
+  api('/api/look', { mono: value }).catch(() => {});
+  turn(value);
+}
+
+function turn(value) {
   if (mono === value) return;
   mono = value;
+  wipe = 0;
   showLook();
-  api('/api/look', { mono }).catch(() => {});
 }
 
 // The screen fills the page: whole pixels, as big as `ACROSS` of them across allows; the sky takes the height.
@@ -578,8 +647,9 @@ function connection() {
     });
     line.appendChild(a);
   } else {
-    line.appendChild(el('span', '', S.offline));
-    line.appendChild(el('span', 'why', [why, back].filter(Boolean).join(' ')));
+    line.appendChild(el('span', '', S.offline.replace('{host}', hostOf(back))));
+    // What the system said, for whoever wants it.
+    line.title = why;
   }
 }
 
@@ -590,6 +660,8 @@ function goBack() {
 
 function cameBack() {
   offline = false;
+  // Colour again, while the run goes on, unless the user picked a look.
+  if (!chosen) turn(false);
   connection();
   if (back && state === 'ready') goBack();
 }
@@ -606,7 +678,10 @@ async function start() {
   try {
     const kept = await api('/api/best', {});
     best = kept.best || 0;
-    mono = !!kept.mono;
+    if (typeof kept.mono === 'boolean') {
+      chosen = true;
+      mono = kept.mono;
+    }
   } catch (e) {
     best = 0;
   }
@@ -615,8 +690,10 @@ async function start() {
   showHint(S.start);
   showBest();
   $('keys').textContent = S.keys;
-  $('look-color').textContent = S.color;
-  $('look-mono').textContent = S.mono;
+  for (const [id, name] of [['look-color', S.color], ['look-mono', S.mono]]) {
+    $(id).setAttribute('aria-label', name);
+    $(id).title = name;
+  }
   for (const [id, value] of [['look-color', false], ['look-mono', true]]) {
     const button = $(id);
     // A click keeps the keyboard where it was: Space goes on jumping, not pressing the button again.

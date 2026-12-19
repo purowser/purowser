@@ -166,12 +166,15 @@ pt in `secondaryLabelColor`. Then `memorychip` and "<n> MB memory", or `moon.zzz
   the ground (not at all for those who asked for less motion); the ground is a line and its grain, on the sky's
   colour. Space, ↑ or a click jumps (held,
   higher), once more in the air pounces, P pauses; a tab out of sight pauses itself. Drawn on the screen, top
-  right in 3 × 5 digits: the count (the way run, 5 a meteor), the meteors caught before it, and the best score
-  under it after a trophy. Over the screen: Color / Black and white in the top left (C switches), what to press
-  centred while waiting, the keys along the bottom. Space is dark in both looks, whatever the browser's.
+  right in 3 × 5 digits: the count (the way run, 5 a meteor; none before the first run), the meteors caught before
+  it, and the best score under it after a trophy. In the middle while no run goes on: a big pixel 404 before the
+  first, two bars when paused, and a space bar that is pressed now and then. Over the screen, top left: the two
+  looks as pictures (four colours; a black-and-white check), their names for VoiceOver and the pointer's tip; C
+  switches. Black and white until the user picks a look; then theirs, kept. Not picked, colour comes back with the
+  connection, wiping in from the left while the run goes on. Space is dark in both looks, whatever the browser's.
 - A page that can't be reached for want of a connection: the game in its place, the address bar still on that
-  address and the tab named after its host. At the top of the screen: there is no connection, then what the
-  system said and the address in a smaller line; once the connection is back, "Open <host>". Any other failure:
+  address and the tab named after its host. Top middle, a pill as tall as the looks: "No connection: <host>" (what
+  the system said as its tip); once the connection is back, "Open <host>". Any other failure:
   the screen with Try Again, as before.
 
 ## Notifications

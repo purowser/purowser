@@ -741,6 +741,6 @@ play_page.keys = Boşluk veya ↑ zıplatır: basılı tutarsan daha yükseğe, 
 play_page.best = En iyi: {score}
 play_page.color = Renkli
 play_page.mono = Siyah beyaz
-play_page.offline = Bağlantı yok. Kedi o gelene kadar meteor yakalamaya çıktı.
+play_page.offline = Bağlantı yok: {host}
 play_page.online = Bağlantı geri geldi.
 play_page.open = {host} sayfasını aç

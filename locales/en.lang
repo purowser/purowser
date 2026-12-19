@@ -746,6 +746,6 @@ play_page.keys = Space or ↑ jumps: hold it to go higher, press again in the ai
 play_page.best = Best: {score}
 play_page.color = Color
 play_page.mono = Black and white
-play_page.offline = No connection. The cat went out to catch meteors until it's back.
+play_page.offline = No connection: {host}
 play_page.online = The connection is back.
 play_page.open = Open {host}

@@ -13528,7 +13528,7 @@ fn open_game(app: &mut App, address: &str) {
     app.wait(None, "finished", s);
     app.until_eval(
         None,
-        "document.getElementById('look-color')?.textContent === 'Color'",
+        "document.getElementById('look-color')?.getAttribute('aria-label') === 'Color'",
         "the game's page ready",
     );
 }
@@ -13541,10 +13541,10 @@ fn game_key(app: &mut App, key: &str) {
     ));
 }
 
-/// How many of the game's pixels, drawn now, have a colour (are not a grey).
+/// How many of the game's pixels have a colour (are not a grey), drawn now with any change of look done.
 fn game_colored_pixels(app: &mut App) -> u64 {
     app.eval(
-        "(() => { draw(); const d = ctx.getImageData(0, 0, W, H).data; let n = 0; \
+        "(() => { wipe = 1; draw(); const d = ctx.getImageData(0, 0, W, H).data; let n = 0; \
          for (let i = 0; i < d.length; i += 4) if (Math.abs(d[i] - d[i + 1]) > 12 || Math.abs(d[i + 1] - d[i + 2]) > 12) n++; \
          return String(n); })()",
     )
@@ -13554,9 +13554,9 @@ fn game_colored_pixels(app: &mut App) -> u64 {
 
 /// IT-474: `purowser://play`, the browser's small game, drawn by its own page. Space starts a run; the count rises
 /// as the cat runs; the screen fills the page in whole pixels; a jump leaves the floor and lands; a meteor in the
-/// way is caught; running into a thing ends the run, and the best score is
-/// kept in the profile (a lower one after it changes nothing). Black and white is a look of the same game: no
-/// pixel has a colour then, and the look is remembered like the score. P pauses.
+/// way is caught; running into a thing ends the run, and the best score is kept in the profile (a lower one after
+/// it changes nothing). P pauses. It is black and white (no pixel has a colour) until the connection comes back,
+/// when colour comes in without stopping the run; a look the user picks is kept, and stays.
 #[test]
 #[ignore]
 fn it474_the_game_runs_and_keeps_its_best_and_its_look() {
@@ -13582,9 +13582,11 @@ fn it474_the_game_runs_and_keeps_its_best_and_its_look() {
         app.eval("String(document.getElementById('connection').hidden)"),
         "true"
     );
-    assert!(
-        game_colored_pixels(&mut app) > 50,
-        "the cat is drawn, in colour"
+    // Black and white at first: no colour on the screen.
+    assert_eq!(game_colored_pixels(&mut app), 0, "black and white at first");
+    assert_eq!(
+        app.eval("document.getElementById('look-mono').getAttribute('aria-checked')"),
+        "true"
     );
 
     // A run (stepped here: a window nobody sees draws no frames). Nothing in the way for now.
@@ -13669,11 +13671,30 @@ fn it474_the_game_runs_and_keeps_its_best_and_its_look() {
     game_key(&mut app, " ");
     assert_eq!(app.eval("state"), "running");
 
-    // Black and white: the same game with no colour in it; the look is kept like the score.
-    assert_eq!(
-        app.eval("document.getElementById('look-color').getAttribute('aria-checked')"),
-        "true"
+    // The connection comes back during the run: colour comes in over it (wiping in from the left) and the run
+    // goes on. Not a look the user picked: nothing is kept for it.
+    app.eval(
+        "(() => { things = []; next = 1e9; dispatchEvent(new Event('online')); return 'ok'; })()",
     );
+    assert_eq!(
+        app.eval("state + ' ' + String(mono) + ' ' + String(wipe < 1)"),
+        "running false true"
+    );
+    app.eval("(() => { for (let i = 0; i < 40; i++) step(); return 'ok'; })()");
+    assert_eq!(
+        app.eval("String(wipe) + ' ' + state"),
+        "1 running",
+        "nothing stopped the run"
+    );
+    assert!(game_colored_pixels(&mut app) > 50, "in colour now");
+    assert!(
+        !std::fs::read_to_string(&kept)
+            .unwrap_or_default()
+            .contains("\"look\":\""),
+        "no look kept that the user didn't pick"
+    );
+
+    // A look the user picks is theirs: kept like the score, and the connection coming back leaves it.
     app.eval("(() => { document.getElementById('look-mono').click(); return 'ok'; })()");
     assert_eq!(
         app.eval("document.getElementById('look-mono').getAttribute('aria-checked') + document.getElementById('look-color').getAttribute('aria-checked')"),
@@ -13684,7 +13705,7 @@ fn it474_the_game_runs_and_keeps_its_best_and_its_look() {
         0,
         "black and white has no colour"
     );
-    saved("\"mono\":true");
+    saved("\"look\":\"mono\"");
     open_game(&mut app, "purowser://play");
     app.until_eval(
         None,
@@ -13692,10 +13713,12 @@ fn it474_the_game_runs_and_keeps_its_best_and_its_look() {
          && document.getElementById('best').textContent === 'Best: 50'",
         "the look and the best score kept over a reload",
     );
+    app.eval("(() => { dispatchEvent(new Event('online')); return 'ok'; })()");
+    assert_eq!(app.eval("String(mono)"), "true", "a picked look stays");
     assert_eq!(game_colored_pixels(&mut app), 0);
     game_key(&mut app, "c");
     assert!(game_colored_pixels(&mut app) > 50, "C switches the look");
-
+    saved("\"look\":\"color\"");
     app.quit();
 }
 
@@ -13727,7 +13750,7 @@ fn it475_no_connection_shows_the_game_in_place() {
     let game_ready = |app: &mut App| {
         app.until_eval(
             None,
-            "document.getElementById('look-color')?.textContent === 'Color'",
+            "document.getElementById('look-color')?.getAttribute('aria-label') === 'Color'",
             "the game in the tab",
         );
     };
@@ -13799,11 +13822,15 @@ fn it475_no_connection_shows_the_game_in_place() {
     assert_eq!(t["url"], refused, "the tab stays at the address");
     assert_eq!(app.tabs().len(), tabs);
     assert_eq!(app.eval("document.title"), format!("127.0.0.1:{closed}"));
-    // It says there is no connection (the browser found so, whatever the system says yet), what failed and where.
-    let line = app.eval("document.getElementById('connection').textContent");
+    // It says there is no connection (the browser found so, whatever the system says yet) and where; what the
+    // system said is the line's tip.
+    assert_eq!(
+        app.eval("document.getElementById('connection').textContent"),
+        format!("No connection: 127.0.0.1:{closed}")
+    );
     assert!(
-        line.starts_with("No connection.") && line.contains(&refused),
-        "{line}"
+        !app.eval("document.getElementById('connection').title")
+            .is_empty()
     );
     assert_eq!(history(&mut app), before, "the game is no visit");
     // The browser's own page: nothing for the developer tools.
@@ -28490,7 +28517,7 @@ fn play_page_looks() {
     app.wait(None, "failed", s);
     app.until_eval(
         None,
-        "document.getElementById('look-color')?.textContent === 'Color'",
+        "document.getElementById('look-color')?.getAttribute('aria-label') === 'Color'",
         "the game in place",
     );
     for tone in ["light", "dark"] {
@@ -28501,12 +28528,24 @@ fn play_page_looks() {
         });
         std::thread::sleep(Duration::from_millis(600));
         for look in ["color", "mono"] {
+            // Before a run: the 404 and the space bar.
             app.eval(&format!(
-                "(() => {{ document.getElementById('look-{look}').click(); reset(); state = 'running'; showHint(''); \
-                 distance = 1240; meteors = 3; frame = 3; \
-                 things = [{{kind:'yarn',x:80}},{{kind:'mug',x:130}},{{kind:'router',x:180}},{{kind:'books',x:240}},\
-                 {{kind:'meteor',x:104,alt:36}},{{kind:'meteor',x:200,alt:22}}]; draw(); state = 'paused'; return 'ok'; }})()"
+                "(() => {{ document.getElementById('look-{look}').click(); wipe = 1; reset(); state = 'ready'; \
+                 frame = 20; draw(); return 'ok'; }})()"
             ));
+            std::thread::sleep(Duration::from_millis(300));
+            app.call(Command::Screenshot {
+                path: dir
+                    .join(format!("play-ready-{look}-{tone}.png"))
+                    .display()
+                    .to_string(),
+            });
+            // A run, paused.
+            app.eval(
+                "(() => { reset(); state = 'running'; distance = 1240; meteors = 3; frame = 3; \
+                 things = [{kind:'yarn',x:80},{kind:'mug',x:130},{kind:'router',x:180},{kind:'books',x:240},\
+                 {kind:'meteor',x:104,alt:36},{kind:'meteor',x:200,alt:22}]; state = 'paused'; draw(); return 'ok'; })()",
+            );
             std::thread::sleep(Duration::from_millis(300));
             app.call(Command::Screenshot {
                 path: dir
