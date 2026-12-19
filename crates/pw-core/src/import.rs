@@ -1,6 +1,7 @@
 //! What another browser keeps, read for importing: the bookmarks and the history of a Chromium-family browser's
-//! profile (its `Bookmarks` file, JSON; its `History`, an SQLite database read by the app), and the profiles' names
-//! (`Local State`). Only web addresses come over; a folder's structure is flattened in the order it shows.
+//! profile (its `Bookmarks` file, JSON; its `History`, an SQLite database read by the app) and the profiles' names
+//! (`Local State`); a Firefox profile's (its `places.sqlite`, read by the app) and its profiles (`profiles.ini`).
+//! Only web addresses come over; a folder's structure is flattened in the order it shows.
 
 use std::collections::HashMap;
 
@@ -79,6 +80,49 @@ pub fn chromium_time(micros: i64) -> u64 {
     (micros / 1_000_000 - EPOCH_GAP).max(0) as u64
 }
 
+/// A Firefox time (microseconds since the Unix epoch) in seconds; 0 for none.
+pub fn firefox_time(micros: i64) -> u64 {
+    (micros / 1_000_000).max(0) as u64
+}
+
+/// A Firefox profile in `profiles.ini`: its name, and its folder (relative to the ini's folder when `relative`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FirefoxProfile {
+    pub name: String,
+    pub path: String,
+    pub relative: bool,
+}
+
+/// The profiles a Firefox `profiles.ini` lists (its `[Profile…]` sections), in its order.
+pub fn firefox_profiles(ini: &str) -> Vec<FirefoxProfile> {
+    let mut out = Vec::new();
+    let mut current: Option<FirefoxProfile> = None;
+    for line in ini.lines().map(str::trim) {
+        if line.starts_with('[') {
+            out.extend(current.take().filter(|p| !p.path.is_empty()));
+            if line.starts_with("[Profile") {
+                current = Some(FirefoxProfile {
+                    name: String::new(),
+                    path: String::new(),
+                    relative: true,
+                });
+            }
+            continue;
+        }
+        let (Some(p), Some((key, value))) = (current.as_mut(), line.split_once('=')) else {
+            continue;
+        };
+        match key.trim() {
+            "Name" => p.name = value.trim().to_string(),
+            "Path" => p.path = value.trim().to_string(),
+            "IsRelative" => p.relative = value.trim() != "0",
+            _ => {}
+        }
+    }
+    out.extend(current.filter(|p| !p.path.is_empty()));
+    out
+}
+
 /// The profiles' names a `Local State` file gives, by the profile's folder (`Default`, `Profile 1`).
 pub fn profile_names(local_state: &[u8]) -> HashMap<String, String> {
     let Ok(v) = serde_json::from_slice::<serde_json::Value>(local_state) else {
@@ -129,6 +173,21 @@ mod tests {
         assert_eq!(marks[0].title, "Docs");
         assert!(chromium_bookmarks(b"{}").is_err());
         assert!(chromium_bookmarks(b"not json").is_err());
+    }
+
+    #[test]
+    fn firefox_profiles_listed() {
+        let ini = "[General]\nStartWithLastProfile=1\n\n[Profile1]\nName=default\nIsRelative=1\nPath=Profiles/a.default\n\n\
+                   [Profile0]\nName=default-release\nIsRelative=1\nPath=Profiles/b.default-release\nDefault=1\n\n\
+                   [Profile2]\nName=elsewhere\nIsRelative=0\nPath=/Volumes/x/p\n[Install4F96]\nDefault=Profiles/b\n";
+        let p = firefox_profiles(ini);
+        assert_eq!(p.len(), 3);
+        assert_eq!(
+            (p[1].name.as_str(), p[1].path.as_str()),
+            ("default-release", "Profiles/b.default-release")
+        );
+        assert!(!p[2].relative);
+        assert_eq!(firefox_time(1_767_225_600_000_000), 1_767_225_600);
     }
 
     #[test]

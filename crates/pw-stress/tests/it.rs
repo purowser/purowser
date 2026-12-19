@@ -30939,8 +30939,8 @@ fn it415_a_loader_holds_the_page_until_its_content() {
 }
 
 /// IT-481: Settings → Import lists another browser's profiles found on the Mac (a Chromium-family folder, its
-/// profiles' names), and importing one adds its bookmarks (not those there already) and its history's pages, read
-/// from a copy of its database. Fixture folders only, never a real browser's.
+/// profiles' names; a Firefox profile), and importing one adds its bookmarks (not those there already) and its
+/// history's pages, read from a copy of its database. Fixture folders only, never a real browser's.
 #[test]
 #[ignore]
 fn it481_import_from_another_browser() {
@@ -30983,6 +30983,35 @@ fn it481_import_from_another_browser() {
         .status()
         .unwrap();
     assert!(made.success());
+    // A Firefox profile: its list, and its places.
+    let firefox = root.path().join("Firefox");
+    let places = firefox.join("Profiles/abc.default-release");
+    std::fs::create_dir_all(&places).unwrap();
+    std::fs::write(
+        firefox.join("profiles.ini"),
+        "[General]\nStartWithLastProfile=1\n\n[Profile0]\nName=default-release\nIsRelative=1\n\
+         Path=Profiles/abc.default-release\nDefault=1\n",
+    )
+    .unwrap();
+    let fox_mark = fx.url("/page?title=FoxMark");
+    let fox_page = "https://fox-visited.test/";
+    let sql = format!(
+        "CREATE TABLE moz_places(id INTEGER PRIMARY KEY, url LONGVARCHAR, title LONGVARCHAR, \
+         visit_count INTEGER, hidden INTEGER, last_visit_date INTEGER); \
+         CREATE TABLE moz_bookmarks(id INTEGER PRIMARY KEY, type INTEGER, fk INTEGER, parent INTEGER, \
+         position INTEGER, title LONGVARCHAR, guid TEXT); \
+         INSERT INTO moz_places VALUES(1, '{fox_mark}', 'Fox Mark', 1, 0, 1767225600000000); \
+         INSERT INTO moz_places VALUES(2, '{fox_page}', 'Fox Visited', 3, 0, 1767225600000000); \
+         INSERT INTO moz_bookmarks VALUES(1, 2, NULL, 0, 0, '', 'root________'); \
+         INSERT INTO moz_bookmarks VALUES(2, 2, NULL, 1, 0, 'toolbar', 'toolbar_____'); \
+         INSERT INTO moz_bookmarks VALUES(3, 1, 1, 2, 0, 'Fox Mark', 'aaaaaaaaaaaa');"
+    );
+    let made = std::process::Command::new("/usr/bin/sqlite3")
+        .arg(places.join("places.sqlite"))
+        .arg(&sql)
+        .status()
+        .unwrap();
+    assert!(made.success());
 
     let mut app = App::launch_env(
         &[&fx.url("/page?title=Kept")],
@@ -31002,21 +31031,27 @@ fn it481_import_from_another_browser() {
     };
     let st = settings(&mut app, "state");
     let sources = st["imports"].as_array().cloned().unwrap_or_default();
-    assert_eq!(sources.len(), 1, "{st}");
-    assert_eq!(sources[0]["label"], "Google Chrome — Person 1", "{st}");
-    let id = sources[0]["id"].as_str().unwrap().to_string();
-    assert_eq!(settings(&mut app, &format!("import:{id}"))["started"], true);
-    let deadline = Instant::now() + Duration::from_secs(10);
-    let outcome = loop {
-        let o = settings(&mut app, "state")["imports"][0]["outcome"].clone();
-        if o["bookmarks"].is_number() || o["failed"].is_string() {
-            break o;
+    let labels: Vec<&str> = sources.iter().filter_map(|s| s["label"].as_str()).collect();
+    assert_eq!(
+        labels,
+        ["Google Chrome — Person 1", "Firefox — default-release"],
+        "{st}"
+    );
+    let import = |app: &mut App, at: usize| -> Value {
+        let id = sources[at]["id"].as_str().unwrap().to_string();
+        assert_eq!(settings(app, &format!("import:{id}"))["started"], true);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let o = settings(app, "state")["imports"][at]["outcome"].clone();
+            if o["bookmarks"].is_number() || o["failed"].is_string() {
+                break o;
+            }
+            assert!(Instant::now() < deadline, "the import ends: {o}");
+            std::thread::sleep(Duration::from_millis(100));
         }
-        assert!(Instant::now() < deadline, "the import ends: {o}");
-        std::thread::sleep(Duration::from_millis(100));
     };
     assert_eq!(
-        outcome,
+        import(&mut app, 0),
         json!({"bookmarks": 1, "pages": 1}),
         "the one not there yet; the shown page"
     );
@@ -31032,6 +31067,10 @@ fn it481_import_from_another_browser() {
     app.until("the imported page suggested", |s| {
         s["windows"][0]["suggestions"].to_string().contains(visited)
     });
+    // Firefox's: its toolbar's bookmark, and both of its pages.
+    assert_eq!(import(&mut app, 1), json!({"bookmarks": 1, "pages": 2}));
+    let marks = app.state()["bookmarks"].clone();
+    assert_eq!(marks, json!([kept, imported, fox_mark]));
     app.quit();
 }
 

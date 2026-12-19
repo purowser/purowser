@@ -1,5 +1,6 @@
-//! Settings → Import: the bookmarks and the history of another browser's profile on this Mac (the Chromium family:
-//! each keeps them in its folder under Application Support), read off the main thread and added to the profile's.
+//! Settings → Import: the bookmarks and the history of another browser's profile on this Mac (the Chromium family
+//! and Firefox: each keeps them in its folder under Application Support), read off the main thread and added to the
+//! profile's.
 //! Nothing is taken that is here already; nothing of the other browser changes. Passwords come from an export file
 //! instead (the Passwords page): another browser's saved passwords are sealed with its own key.
 
@@ -30,6 +31,8 @@ pub struct Source {
     /// "Google Chrome — Person 1".
     pub label: String,
     dir: PathBuf,
+    /// A Firefox profile (`places.sqlite`), else a Chromium one.
+    firefox: bool,
 }
 
 /// What an import did, or why it didn't.
@@ -83,7 +86,33 @@ pub fn sources() -> Vec<Source> {
                 id: format!("{folder}/{dir}"),
                 label: format!("{name} — {profile}"),
                 dir: path,
+                firefox: false,
             });
+        }
+    }
+    // Firefox: the profiles its `profiles.ini` lists that have their places.
+    let base = root.join("Firefox");
+    // io-ok: one small file, when the settings page draws.
+    if let Ok(ini) = std::fs::read_to_string(base.join("profiles.ini")) {
+        for p in import::firefox_profiles(&ini) {
+            let dir = if p.relative {
+                base.join(&p.path)
+            } else {
+                PathBuf::from(&p.path)
+            };
+            if dir.join("places.sqlite").is_file() {
+                let name = if p.name.is_empty() {
+                    p.path.clone()
+                } else {
+                    p.name
+                };
+                out.push(Source {
+                    id: format!("Firefox/{}", p.path),
+                    label: format!("Firefox — {name}"),
+                    dir,
+                    firefox: true,
+                });
+            }
         }
     }
     out
@@ -121,6 +150,14 @@ pub fn start(id: &str) -> bool {
 
 /// The profile's bookmarks and its latest history pages (thread).
 fn read(source: &Source) -> Result<(Vec<Mark>, Vec<Visited>), String> {
+    if source.firefox {
+        return with_copy(&source.dir, "places.sqlite", |db| {
+            Ok((
+                firefox_marks(db)?,
+                latest(db, FIREFOX_PAGES, import::firefox_time)?,
+            ))
+        });
+    }
     // io-ok: the import's own thread.
     let marks = match std::fs::read(source.dir.join("Bookmarks")) {
         Ok(bytes) => import::chromium_bookmarks(&bytes)?,
@@ -128,55 +165,108 @@ fn read(source: &Source) -> Result<(Vec<Mark>, Vec<Visited>), String> {
         Err(e) => return Err(e.to_string()),
     };
     let pages = if source.dir.join("History").is_file() {
-        history(&source.dir)?
+        with_copy(&source.dir, "History", |db| {
+            latest(db, CHROMIUM_PAGES, import::chromium_time)
+        })?
     } else {
         Vec::new()
     };
     Ok((marks, pages))
 }
 
-/// The latest pages of a profile's `History`, read from a copy (the browser may be open and holding the file).
-fn history(dir: &std::path::Path) -> Result<Vec<Visited>, String> {
+/// A Chromium history's latest pages, not hidden.
+const CHROMIUM_PAGES: &str = "SELECT url, title, visit_count, last_visit_time FROM urls WHERE hidden = 0 \
+                              ORDER BY last_visit_time DESC LIMIT ?1";
+/// A Firefox history's latest pages, not hidden and visited.
+const FIREFOX_PAGES: &str = "SELECT url, title, visit_count, last_visit_date FROM moz_places WHERE hidden = 0 \
+                             AND last_visit_date IS NOT NULL ORDER BY last_visit_date DESC LIMIT ?1";
+
+/// Runs `read` on a copy of the database `name` in `dir` (with what its write-ahead log holds): the browser may be
+/// open and holding the file.
+fn with_copy<T>(
+    dir: &std::path::Path,
+    name: &str,
+    read: impl FnOnce(&rusqlite::Connection) -> Result<T, String>,
+) -> Result<T, String> {
     let copy = std::env::temp_dir().join(format!("purowser-import-{}", std::process::id()));
     // io-ok: the import's own thread, as everything here.
     std::fs::create_dir_all(&copy).map_err(|e| e.to_string())?;
-    let db = copy.join("History");
+    let db = copy.join(name);
     let result = (|| {
         // io-ok: the import's thread.
-        std::fs::copy(dir.join("History"), &db).map_err(|e| e.to_string())?;
+        std::fs::copy(dir.join(name), &db).map_err(|e| e.to_string())?;
+        let wal = format!("{name}-wal");
         // Pages the browser has written but not yet moved into the file itself.
-        if dir.join("History-wal").is_file() {
+        if dir.join(&wal).is_file() {
             // io-ok: the import's thread.
-            std::fs::copy(dir.join("History-wal"), copy.join("History-wal"))
-                .map_err(|e| e.to_string())?;
+            std::fs::copy(dir.join(&wal), copy.join(&wal)).map_err(|e| e.to_string())?;
         }
         let conn = rusqlite::Connection::open_with_flags(
             &db,
             rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
         )
         .map_err(|e| e.to_string())?;
-        let mut q = conn
-            .prepare(
-                "SELECT url, title, visit_count, last_visit_time FROM urls WHERE hidden = 0 \
-                 ORDER BY last_visit_time DESC LIMIT ?1",
-            )
-            .map_err(|e| e.to_string())?;
-        let rows = q
-            .query_map([MAX_PAGES as i64], |r| {
-                Ok(Visited {
-                    url: r.get::<_, String>(0)?,
-                    title: r.get::<_, Option<String>>(1)?.unwrap_or_default(),
-                    visits: r.get::<_, i64>(2)?.clamp(0, u32::MAX as i64) as u32,
-                    last_visit: import::chromium_time(r.get::<_, i64>(3)?),
-                })
-            })
-            .map_err(|e| e.to_string())?;
-        rows.collect::<Result<Vec<_>, _>>()
-            .map_err(|e| e.to_string())
+        read(&conn)
     })();
     // io-ok: the import's thread.
     let _ = std::fs::remove_dir_all(&copy);
     result
+}
+
+/// The latest pages by `query` (url, title, visit count, last visit as `time` reads it).
+fn latest(
+    db: &rusqlite::Connection,
+    query: &str,
+    time: fn(i64) -> u64,
+) -> Result<Vec<Visited>, String> {
+    let mut q = db.prepare(query).map_err(|e| e.to_string())?;
+    let rows = q
+        .query_map([MAX_PAGES as i64], |r| {
+            Ok(Visited {
+                url: r.get::<_, String>(0)?,
+                title: r.get::<_, Option<String>>(1)?.unwrap_or_default(),
+                visits: r.get::<_, i64>(2)?.clamp(0, u32::MAX as i64) as u32,
+                last_visit: time(r.get::<_, Option<i64>>(3)?.unwrap_or(0)),
+            })
+        })
+        .map_err(|e| e.to_string())?;
+    rows.collect::<Result<Vec<_>, _>>()
+        .map_err(|e| e.to_string())
+}
+
+/// A Firefox profile's bookmarks: the toolbar's first, then the menu's, the other bookmarks and the mobile ones,
+/// each folder in its order, depth first. Only web addresses.
+fn firefox_marks(db: &rusqlite::Connection) -> Result<Vec<Mark>, String> {
+    let mut q = db
+        .prepare(
+            "WITH RECURSIVE tree(id, key) AS ( \
+               SELECT id, CASE guid WHEN 'toolbar_____' THEN '0' WHEN 'menu________' THEN '1' \
+                 WHEN 'unfiled_____' THEN '2' ELSE '3' END \
+               FROM moz_bookmarks WHERE parent = (SELECT id FROM moz_bookmarks WHERE guid = 'root________') \
+               UNION ALL \
+               SELECT b.id, tree.key || '.' || printf('%06d', b.position) \
+               FROM moz_bookmarks b JOIN tree ON b.parent = tree.id) \
+             SELECT p.url, b.title FROM tree JOIN moz_bookmarks b ON b.id = tree.id \
+             JOIN moz_places p ON p.id = b.fk WHERE b.type = 1 ORDER BY tree.key LIMIT ?1",
+        )
+        .map_err(|e| e.to_string())?;
+    let rows = q
+        .query_map([import::MAX_MARKS as i64], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?))
+        })
+        .map_err(|e| e.to_string())?;
+    let mut out = Vec::new();
+    for row in rows {
+        let (url, title) = row.map_err(|e| e.to_string())?;
+        let lower = url.to_ascii_lowercase();
+        if lower.starts_with("http://") || lower.starts_with("https://") {
+            out.push(Mark {
+                title: title.unwrap_or_default().trim().to_string(),
+                url,
+            });
+        }
+    }
+    Ok(out)
 }
 
 /// Adds what was read to the profile (main thread): bookmarks not there yet at the end of the list, pages into the
