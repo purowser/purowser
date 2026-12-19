@@ -11167,17 +11167,25 @@ fn it_history_suggestions() {
     app.call(Command::TypeAddress {
         text: "Alph".into(),
     });
-    app.until("one match", |s| {
+    let st = app.until("one match", |s| {
         s["windows"][0]["suggestions"]
             .as_array()
-            .is_some_and(|a| a.len() == 1)
+            .is_some_and(|a| a.len() == 2)
     });
+    // First what Return does with the typed words (a search), then the match.
+    assert_eq!(
+        st["windows"][0]["suggestion_kinds"],
+        serde_json::json!(["search", "history"]),
+        "{st}"
+    );
     let s = app.seq();
-    app.call(Command::Key {
-        key: "\u{F701}".into(),
-        modifiers: String::new(),
-        key_code: Some(125),
-    });
+    for _ in 0..2 {
+        app.call(Command::Key {
+            key: "\u{F701}".into(),
+            modifiers: String::new(),
+            key_code: Some(125),
+        });
+    }
     app.call(Command::Key {
         key: "\r".into(),
         modifiers: String::new(),
@@ -11187,7 +11195,7 @@ fn it_history_suggestions() {
     assert_eq!(
         app.active_tab()["title"],
         "Alpha",
-        "↓ + Enter opened the suggestion"
+        "↓ ↓ + Enter opened the suggestion"
     );
 
     std::thread::sleep(Duration::from_millis(1500)); // history is written on the next 1 s tick
@@ -30906,6 +30914,90 @@ fn it415_a_loader_holds_the_page_until_its_content() {
             .filter_map(|line| line.split_once("timing overrides: ").map(|(_, keys)| keys))
             .collect::<Vec<_>>(),
         ["PUROWSER_SETTLE_GRACE_MS"]
+    );
+    app.quit();
+}
+
+/// IT-480: the address suggestions begin with what Return does with the typed text, and list the window's open tabs
+/// ("Switch to Tab") and bookmarks that match before the history; picking a tab brings it to the front, nothing loads.
+#[test]
+#[ignore]
+fn it480_suggestions_list_open_tabs_and_bookmarks() {
+    let fx = Fixtures::start();
+    let mut app = launch_with_page(&fx, "Gamma");
+    app.call(Command::Click {
+        control: "bookmark_star".into(),
+    });
+    app.until("bookmarked", |s| {
+        s["bookmarks"].to_string().contains("title=Gamma")
+    });
+    let s = app.seq();
+    app.call(Command::Navigate {
+        text: fx.url("/page?title=Delta"),
+    });
+    app.wait(None, "finished", s);
+    let beta = app.call(Command::OpenTab {
+        url: Some(fx.url("/page?title=Beta")),
+        owner: None,
+        background: Some(true),
+    });
+    let beta = beta["tab"].as_u64().unwrap();
+    app.wait(Some(beta), "finished", 0);
+    app.call(Command::TypeAddress {
+        text: "title=".into(),
+    });
+    let st = app.until("tabs and bookmarks listed", |s| {
+        let kinds = s["windows"][0]["suggestion_kinds"].to_string();
+        kinds.contains("tab") && kinds.contains("bookmark")
+    });
+    let kinds: Vec<String> = st["windows"][0]["suggestion_kinds"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|k| k.as_str().unwrap().to_string())
+        .collect();
+    let urls: Vec<String> = st["windows"][0]["suggestions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|u| u.as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(kinds[0], "search", "first what Return does: {kinds:?}");
+    assert_eq!(urls[0], "title=", "{urls:?}");
+    let tab_row = kinds.iter().position(|k| k == "tab").unwrap();
+    let bookmark_row = kinds.iter().position(|k| k == "bookmark").unwrap();
+    assert!(urls[tab_row].ends_with("title=Beta"), "{urls:?}");
+    assert!(urls[bookmark_row].ends_with("title=Gamma"), "{urls:?}");
+    assert!(tab_row < bookmark_row, "tabs, then bookmarks: {kinds:?}");
+    let first_history = kinds.iter().position(|k| k == "history");
+    assert!(
+        first_history.is_none_or(|h| h > bookmark_row),
+        "then the history: {kinds:?}"
+    );
+    assert_eq!(
+        urls.iter().filter(|u| u.ends_with("title=Beta")).count(),
+        1,
+        "a tab isn't listed again as history: {urls:?}"
+    );
+    // The tab's row: that tab comes forward; nothing loads in the one that was.
+    let tabs_before = app.tabs().len();
+    app.call(Command::PointAtSuggestion {
+        row: Some(tab_row),
+        press: true,
+    });
+    app.until("the tab in front", |s| {
+        s["windows"][0]["tabs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["active"] == true && t["id"] == beta)
+    });
+    assert_eq!(app.tabs().len(), tabs_before);
+    assert!(
+        app.tabs().iter().any(|t| t["url"]
+            .as_str()
+            .is_some_and(|u| u.ends_with("title=Delta"))),
+        "the other tab stays where it was"
     );
     app.quit();
 }

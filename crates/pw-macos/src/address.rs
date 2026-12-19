@@ -22,6 +22,8 @@ pub const LARGE_RADIUS: f64 = 26.0;
 
 pub enum AddressEvent {
     Submit(String),
+    /// A suggestion's open tab of this window was picked: it comes to the front.
+    SwitchTab(u64),
     /// Editing started or ended (the container redraws its focus ring).
     FocusChanged,
     /// The security icon was clicked: show the site panel.
@@ -90,13 +92,15 @@ define_class!(
                 return Bool::YES;
             }
             if command == sel!(insertNewline:) {
-                // A highlighted suggestion wins over the typed text.
-                let text = popup
-                    .selected_url()
-                    .unwrap_or_else(|| field.stringValue().to_string());
+                // A highlighted suggestion wins over the typed text (which is the first row's).
+                let event = match popup.selected_pick() {
+                    Some(crate::suggest::Pick::Tab(tab)) => AddressEvent::SwitchTab(tab),
+                    Some(crate::suggest::Pick::Open(text)) => AddressEvent::Submit(text),
+                    None => AddressEvent::Submit(field.stringValue().to_string()),
+                };
                 popup.hide();
                 self.ivars().typed.replace(None);
-                (self.ivars().handler)(AddressEvent::Submit(text));
+                (self.ivars().handler)(event);
                 return Bool::YES;
             }
             if command == sel!(cancelOperation:) && popup.is_visible() {
@@ -264,8 +268,12 @@ impl AddressBar {
 
         let handler: Rc<dyn Fn(AddressEvent)> = Rc::new(handler);
         let pick = handler.clone();
-        let suggestions =
-            crate::suggest::SuggestPopup::new(mtm, move |url| pick(AddressEvent::Submit(url)));
+        let suggestions = crate::suggest::SuggestPopup::new(mtm, move |p| {
+            pick(match p {
+                crate::suggest::Pick::Open(url) => AddressEvent::Submit(url),
+                crate::suggest::Pick::Tab(tab) => AddressEvent::SwitchTab(tab),
+            })
+        });
         let h = handler.clone();
         let delegate = FieldDelegate::alloc(mtm).set_ivars(FieldDelegateIvars {
             handler: Box::new(move |e| h(e)),
@@ -713,14 +721,90 @@ fn show_suggestions(
     text: &str,
     searches: Vec<String>,
 ) {
+    use crate::suggest::{Item, Kind};
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0);
-    // A private window's field completes searches but shows nothing of the history (the profile's, not its own).
+    // A private window's field completes searches but shows nothing of the history or the bookmarks (the profile's,
+    // not its own).
     let private = field
         .window()
         .is_some_and(|w| crate::app::is_private_window(&w));
+    let typed = text.trim();
+    let mut rows: Vec<Item> = Vec::new();
+    // First, what Return does with the typed text: no surprise when it is pressed with nothing chosen.
+    match pw_core::input::resolve(typed, pw_core::input::DEFAULT_SEARCH) {
+        Some(pw_core::input::Resolved::Url(url)) => rows.push(Item {
+            kind: Kind::Go,
+            title: url.clone(),
+            detail: String::new(),
+            target: typed.to_string(),
+            icon_url: Some(url),
+            tab: None,
+        }),
+        Some(pw_core::input::Resolved::Search { query, .. }) => rows.push(Item {
+            kind: Kind::Search,
+            title: pw_i18n::fill(pw_i18n::SUGGEST_SEARCH_FOR(), &[("words", &query)]),
+            detail: String::new(),
+            target: typed.to_string(),
+            icon_url: None,
+            tab: None,
+        }),
+        None => {}
+    }
+    let words: Vec<String> = typed
+        .to_lowercase()
+        .split_whitespace()
+        .map(str::to_string)
+        .collect();
+    let matches = |title: &str, url: &str| {
+        let (title, url) = (title.to_lowercase(), url.to_lowercase());
+        !words.is_empty() && words.iter().all(|w| title.contains(w) || url.contains(w))
+    };
+    let mut shown: std::collections::HashSet<String> = std::collections::HashSet::new();
+    // The window's open tabs (the user's own, not the one in front).
+    for (id, title, url) in open_tabs(field) {
+        if rows.iter().filter(|r| r.kind == Kind::Tab).count() >= crate::suggest::TABS_OR_BOOKMARKS
+        {
+            break;
+        }
+        if matches(&title, &url) && shown.insert(url.clone()) {
+            rows.push(Item {
+                kind: Kind::Tab,
+                title: if title.is_empty() { url.clone() } else { title },
+                detail: pw_i18n::fill(pw_i18n::SUGGEST_TAB(), &[("url", &url)]),
+                target: url.clone(),
+                icon_url: Some(url),
+                tab: Some(id),
+            });
+        }
+    }
+    if !private {
+        let bookmarks =
+            crate::app::with_state(|s| s.bookmarks.items().to_vec()).unwrap_or_default();
+        for b in bookmarks {
+            if rows.iter().filter(|r| r.kind == Kind::Bookmark).count()
+                >= crate::suggest::TABS_OR_BOOKMARKS
+            {
+                break;
+            }
+            if matches(&b.title, &b.url) && shown.insert(b.url.clone()) {
+                rows.push(Item {
+                    kind: Kind::Bookmark,
+                    title: if b.title.is_empty() {
+                        b.url.clone()
+                    } else {
+                        b.title
+                    },
+                    detail: pw_i18n::fill(pw_i18n::SUGGEST_BOOKMARK(), &[("url", &b.url)]),
+                    target: b.url.clone(),
+                    icon_url: Some(b.url),
+                    tab: None,
+                });
+            }
+        }
+    }
     let mut items = if private {
         Vec::new()
     } else {
@@ -732,15 +816,70 @@ fn show_suggestions(
     if !own.is_empty() {
         items.retain(|e| !crate::internal_pages::is_internal(&e.url));
         items.splice(0..0, own);
-        items.truncate(crate::suggest::MAX_ROWS);
     }
-    if !searches.is_empty() {
-        items.truncate(crate::suggest::HISTORY_WITH_SEARCHES);
+    items.retain(|e| !shown.contains(&e.url));
+    let room = if searches.is_empty() {
+        crate::suggest::MAX_ROWS
+    } else {
+        crate::suggest::HISTORY_WITH_SEARCHES
+    };
+    let taken = rows
+        .iter()
+        .filter(|r| matches!(r.kind, Kind::Tab | Kind::Bookmark))
+        .count();
+    items.truncate(room.saturating_sub(taken).max(1));
+    for e in items {
+        rows.push(Item {
+            kind: Kind::History,
+            title: if e.title.is_empty() {
+                e.url.clone()
+            } else {
+                e.title
+            },
+            detail: e.url.clone(),
+            target: e.url.clone(),
+            icon_url: Some(e.url),
+            tab: None,
+        });
+    }
+    for words in searches {
+        rows.push(Item {
+            kind: Kind::Suggestion,
+            title: words.clone(),
+            detail: String::new(),
+            target: words,
+            icon_url: None,
+            tab: None,
+        });
     }
     let (Some(window), Some(anchor)) = (field.window(), unsafe { field.superview() }) else {
         return;
     };
-    popup.show(mtm, &window, &anchor, items, searches);
+    popup.show(mtm, &window, &anchor, rows);
+}
+
+/// The open tabs of `field`'s window that the user may switch to: their own (not an agent's), not the one in front;
+/// each as its id, title and address.
+fn open_tabs(field: &NSTextField) -> Vec<(u64, String, String)> {
+    let Some(ns) = field.window() else {
+        return Vec::new();
+    };
+    crate::app::with_state(|s| {
+        s.windows
+            .iter()
+            .find_map(|w| {
+                let w = w.try_borrow().ok()?;
+                std::ptr::eq(w.ns_window(), &*ns).then(|| {
+                    w.tab_snapshots()
+                        .into_iter()
+                        .filter(|t| t.owner == "human" && !t.active && !t.url.is_empty())
+                        .map(|t| (t.id, t.title, t.url))
+                        .collect::<Vec<_>>()
+                })
+            })
+            .unwrap_or_default()
+    })
+    .unwrap_or_default()
 }
 
 impl AddressBar {
@@ -774,13 +913,28 @@ impl AddressBar {
         self.suggestions.selection()
     }
 
+    /// What each row opens, in order (test hooks).
     #[cfg_attr(not(feature = "test-hooks"), allow(dead_code))]
     pub fn suggestion_urls(&self) -> Vec<String> {
         if self.suggestions.is_visible() {
             self.suggestions
                 .items()
                 .into_iter()
-                .map(|e| e.url)
+                .map(|e| e.target)
+                .collect()
+        } else {
+            Vec::new()
+        }
+    }
+
+    /// What each row is, in order (test hooks).
+    #[cfg_attr(not(feature = "test-hooks"), allow(dead_code))]
+    pub fn suggestion_kinds(&self) -> Vec<&'static str> {
+        if self.suggestions.is_visible() {
+            self.suggestions
+                .items()
+                .into_iter()
+                .map(|e| e.kind.name())
                 .collect()
         } else {
             Vec::new()

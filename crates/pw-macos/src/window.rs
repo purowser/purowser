@@ -1480,6 +1480,7 @@ impl BrowserWindow {
                     }
                     w.navigate(&text);
                 }
+                AddressEvent::SwitchTab(tab) => w.select_tab(TabId(tab)),
                 AddressEvent::FocusChanged => {
                     if let Some(page) = &w.newtab {
                         page.search.redraw();
@@ -2778,6 +2779,7 @@ impl BrowserWindow {
     fn on_address(&mut self, event: AddressEvent) {
         match event {
             AddressEvent::Submit(text) => self.navigate(&text),
+            AddressEvent::SwitchTab(tab) => self.select_tab(TabId(tab)),
             AddressEvent::FocusChanged => self.address.redraw(),
             // Deferred: the click arrives inside the button's action, with this window borrowed.
             AddressEvent::SiteInfo => {

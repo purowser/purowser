@@ -1,7 +1,9 @@
-//! Address bar suggestions: a borderless child window under the address field listing history matches (site icon,
-//! title, URL) and then search suggestions (`search_suggest`: a magnifying glass and the text). It never becomes key,
-//! so the field keeps keyboard focus; ↑/↓ move the selection, Enter opens it, Esc closes. There is one selection:
-//! the pointer over a row takes it (and gives it up on leaving), the arrows move it on from where it is.
+//! Address bar suggestions: a borderless child window under the address field. Its first row is what Return does
+//! with the typed text (the address it opens, or a search for it); then the window's open tabs that match ("Switch
+//! to Tab"), bookmarks, history (site icon, title, URL), and search suggestions (`search_suggest`: a magnifying glass
+//! and the text). It never becomes key, so the field keeps keyboard focus; ↑/↓ move the selection, Enter opens it,
+//! Esc closes. There is one selection: the pointer over a row takes it (and gives it up on leaving), the arrows move
+//! it on from where it is.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -13,7 +15,6 @@ use objc2_app_kit::{
     NSWindowStyleMask,
 };
 use objc2_foundation::{NSRect, NSString};
-use pw_core::history::Entry;
 
 use crate::ui::{self, Mouse, PwView, metrics};
 
@@ -24,6 +25,64 @@ const PADDING: f64 = 6.0;
 pub const MAX_ROWS: usize = 6;
 /// History rows kept when search suggestions show too.
 pub const HISTORY_WITH_SEARCHES: usize = 3;
+/// Open tabs and bookmarks listed at most, each.
+pub const TABS_OR_BOOKMARKS: usize = 2;
+
+/// What a row is.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Kind {
+    /// What Return does with the typed text: the address it opens.
+    Go,
+    /// What Return does with the typed text: a search for it.
+    Search,
+    /// An open tab of this window: picked, it comes to the front.
+    Tab,
+    Bookmark,
+    History,
+    /// A search engine's suggestion.
+    Suggestion,
+}
+
+impl Kind {
+    pub fn name(self) -> &'static str {
+        match self {
+            Kind::Go => "go",
+            Kind::Search => "search",
+            Kind::Tab => "tab",
+            Kind::Bookmark => "bookmark",
+            Kind::History => "history",
+            Kind::Suggestion => "suggestion",
+        }
+    }
+
+    /// A row of one line (what is typed, a search): the others have an address under their title.
+    fn one_line(self) -> bool {
+        matches!(self, Kind::Go | Kind::Search | Kind::Suggestion)
+    }
+}
+
+/// A row of the list.
+#[derive(Clone, Debug)]
+pub struct Item {
+    pub kind: Kind,
+    /// Its first line.
+    pub title: String,
+    /// Its second line; empty for a row of one line.
+    pub detail: String,
+    /// What it opens (an address, or the words to search); for a tab, its address. What the field shows while the
+    /// arrows have it.
+    pub target: String,
+    /// The site whose icon it shows (`Kind::Go`, `Tab`, `Bookmark`, `History`).
+    pub icon_url: Option<String>,
+    /// A tab's id (`Kind::Tab`).
+    pub tab: Option<u64>,
+}
+
+/// What a pick does.
+pub enum Pick {
+    Open(String),
+    Tab(u64),
+}
 
 struct Row {
     view: Retained<PwView>,
@@ -38,16 +97,15 @@ pub struct SuggestPopup {
     window: Retained<NSWindow>,
     list: Retained<PwView>,
     rows: RefCell<Vec<Row>>,
-    items: RefCell<Vec<Entry>>,
-    searches: RefCell<Vec<String>>,
+    items: RefCell<Vec<Item>>,
     selected: Rc<Cell<Option<usize>>>,
     /// The selection is the pointer's (a row it rests on), not the arrows': the field keeps what was typed.
     hovered: Cell<bool>,
-    on_pick: Rc<dyn Fn(String)>,
+    on_pick: Rc<dyn Fn(Pick)>,
 }
 
 impl SuggestPopup {
-    pub fn new(mtm: MainThreadMarker, on_pick: impl Fn(String) + 'static) -> Rc<Self> {
+    pub fn new(mtm: MainThreadMarker, on_pick: impl Fn(Pick) + 'static) -> Rc<Self> {
         let window = unsafe {
             NSWindow::initWithContentRect_styleMask_backing_defer(
                 NSWindow::alloc(mtm),
@@ -78,7 +136,6 @@ impl SuggestPopup {
             list,
             rows: RefCell::new(Vec::new()),
             items: RefCell::new(Vec::new()),
-            searches: RefCell::new(Vec::new()),
             selected: Rc::new(Cell::new(None)),
             hovered: Cell::new(false),
             on_pick: Rc::new(on_pick),
@@ -89,7 +146,7 @@ impl SuggestPopup {
         self.window.isVisible()
     }
 
-    pub fn items(&self) -> Vec<Entry> {
+    pub fn items(&self) -> Vec<Item> {
         self.items.borrow().clone()
     }
 
@@ -118,7 +175,7 @@ impl SuggestPopup {
             r.title.setTextColor(Some(&main));
             r.url.setTextColor(Some(&second));
             // A site's own icon keeps its colors; a symbol follows the text.
-            if r.icon.contentTintColor().is_some() || r.search.get() {
+            if r.icon.contentTintColor().is_some() {
                 r.icon.setContentTintColor(Some(&second));
             }
             r.view.setNeedsDisplay(true);
@@ -140,12 +197,27 @@ impl SuggestPopup {
 
     /// A press on `row`: opens it.
     pub fn press(&self, row: usize) -> bool {
-        let Some(target) = self.is_visible().then(|| self.target(row)).flatten() else {
+        let Some(pick) = self.is_visible().then(|| self.pick(row)).flatten() else {
             return false;
         };
         self.hide();
-        (self.on_pick)(target);
+        (self.on_pick)(pick);
         true
+    }
+
+    /// What picking the row at `index` does: a tab comes to the front, anything else opens.
+    fn pick(&self, index: usize) -> Option<Pick> {
+        let items = self.items.borrow();
+        let item = items.get(index)?;
+        Some(match (item.kind, item.tab) {
+            (Kind::Tab, Some(tab)) => Pick::Tab(tab),
+            _ => Pick::Open(item.target.clone()),
+        })
+    }
+
+    /// What Enter does with the highlighted row.
+    pub fn selected_pick(&self) -> Option<Pick> {
+        self.pick(self.selected.get()?)
     }
 
     /// The selected row and whether the pointer chose it (test hooks).
@@ -154,33 +226,25 @@ impl SuggestPopup {
         self.selected.get().map(|i| (i, self.hovered.get()))
     }
 
-    /// What the row at `index` opens: a history entry's URL, or a search suggestion's text.
+    /// What the row at `index` opens: an address, or the words to search.
     fn target(&self, index: usize) -> Option<String> {
-        let items = self.items.borrow();
-        match items.get(index) {
-            Some(e) => Some(e.url.clone()),
-            None => self.searches.borrow().get(index - items.len()).cloned(),
-        }
+        self.items.borrow().get(index).map(|i| i.target.clone())
     }
 
     fn count(&self) -> usize {
-        self.items.borrow().len() + self.searches.borrow().len()
+        self.items.borrow().len()
     }
 
-    /// Shows the history `items`, then the `searches`, under `anchor` (a view in `parent`); hides the popup when
-    /// there are none.
+    /// Shows the rows `items` under `anchor` (a view in `parent`); hides the popup when there are none.
     pub fn show(
         self: &Rc<Self>,
         mtm: MainThreadMarker,
         parent: &NSWindow,
         anchor: &NSView,
-        mut items: Vec<Entry>,
-        searches: Vec<String>,
+        items: Vec<Item>,
     ) {
-        items.truncate(MAX_ROWS);
-        let n = items.len() + searches.len();
+        let n = items.len();
         *self.items.borrow_mut() = items;
-        *self.searches.borrow_mut() = searches;
         if n == 0 {
             self.hide();
             return;
@@ -190,35 +254,37 @@ impl SuggestPopup {
         let mut height = PADDING;
         {
             let items = self.items.borrow();
-            let searches = self.searches.borrow();
             for (i, row) in self.rows.borrow().iter().enumerate() {
                 let visible = i < n;
                 row.view.setHidden(!visible);
                 if !visible {
                     continue;
                 }
-                let row_height = if let Some(e) = items.get(i) {
-                    let title = if e.title.is_empty() { &e.url } else { &e.title };
-                    row.title.setStringValue(&NSString::from_str(title));
-                    row.url.setStringValue(&NSString::from_str(&e.url));
-                    let icon = crate::favicon::key(&e.url).and_then(|k| crate::favicon::get(&k));
-                    let tint = icon.is_none();
-                    row.icon
-                        .setImage(icon.or_else(|| ui::symbol("globe", "")).as_deref());
-                    row.icon
-                        .setContentTintColor(tint.then(NSColor::secondaryLabelColor).as_deref());
-                    row.search.set(false);
-                    ROW_HEIGHT
-                } else {
-                    let text = &searches[i - items.len()];
-                    row.title.setStringValue(&NSString::from_str(text));
-                    row.url.setStringValue(&NSString::from_str(""));
-                    row.icon
-                        .setImage(ui::symbol("magnifyingglass", "").as_deref());
-                    row.icon
-                        .setContentTintColor(Some(&NSColor::secondaryLabelColor()));
-                    row.search.set(true);
+                let item = &items[i];
+                row.title.setStringValue(&NSString::from_str(&item.title));
+                row.url.setStringValue(&NSString::from_str(&item.detail));
+                // The site's own icon where it is known; else a symbol for what the row is.
+                let site = item
+                    .icon_url
+                    .as_deref()
+                    .and_then(crate::favicon::key)
+                    .and_then(|k| crate::favicon::get(&k));
+                let symbol = match item.kind {
+                    Kind::Search | Kind::Suggestion => "magnifyingglass",
+                    Kind::Tab => "square.on.square",
+                    Kind::Bookmark => "star",
+                    Kind::Go | Kind::History => "globe",
+                };
+                let tint = site.is_none();
+                row.icon
+                    .setImage(site.or_else(|| ui::symbol(symbol, "")).as_deref());
+                row.icon
+                    .setContentTintColor(tint.then(NSColor::secondaryLabelColor).as_deref());
+                row.search.set(item.kind.one_line());
+                let row_height = if item.kind.one_line() {
                     SEARCH_ROW_HEIGHT
+                } else {
+                    ROW_HEIGHT
                 };
                 row.view
                     .setFrame(ui::rect(PADDING, height, 0.0, row_height));
@@ -268,7 +334,7 @@ impl SuggestPopup {
         true
     }
 
-    /// What Enter opens: the highlighted history URL or search suggestion.
+    /// The highlighted row's address or words.
     pub fn selected_url(&self) -> Option<String> {
         self.target(self.selected.get()?)
     }
