@@ -55,6 +55,14 @@ unsafe extern "C" {
     fn SecTrustSetAnchorCertificates(trust: *const c_void, certs: *const c_void) -> i32;
     fn SecTrustSetAnchorCertificatesOnly(trust: *const c_void, only: u8) -> i32;
     fn SecTrustEvaluateWithError(trust: *const c_void, error: *mut *const c_void) -> bool;
+    fn SecTrustCopyCertificateChain(trust: *const c_void) -> *const c_void;
+    fn SecTrustCopyPolicies(trust: *const c_void, policies: *mut *const c_void) -> i32;
+    fn SecTrustCreateWithCertificates(
+        certs: *const c_void,
+        policies: *const c_void,
+        trust: *mut *const c_void,
+    ) -> i32;
+    fn SecTrustSetNetworkFetchAllowed(trust: *const c_void, allowed: u8) -> i32;
 }
 
 #[link(name = "CoreFoundation", kind = "framework")]
@@ -334,7 +342,28 @@ pub fn trust_challenge(challenge: &AnyObject) -> Option<*const c_void> {
         if trust.is_null() {
             return None;
         }
-        let anchored = |der: &[u8]| {
+        // Checked on a copy, offline: this runs on the main thread, and a check that may fetch (revocation, a
+        // missing intermediate) held it half a second. The challenge's own trust is left as it came unless the
+        // certificate is the browser's (then it is anchored as checked), so a site's real one is checked by the
+        // system as usual.
+        let chain = SecTrustCopyCertificateChain(trust);
+        if chain.is_null() {
+            return None;
+        }
+        let mut policies: *const c_void = std::ptr::null();
+        SecTrustCopyPolicies(trust, &mut policies);
+        let mut copy: *const c_void = std::ptr::null();
+        let made =
+            SecTrustCreateWithCertificates(chain, policies, &mut copy) == 0 && !copy.is_null();
+        CFRelease(chain);
+        if !policies.is_null() {
+            CFRelease(policies);
+        }
+        if !made {
+            return None;
+        }
+        SecTrustSetNetworkFetchAllowed(copy, 0);
+        let anchor = |trust: *const c_void, der: &[u8]| {
             let data = CFDataCreate(std::ptr::null(), der.as_ptr(), der.len() as isize);
             let cert = SecCertificateCreateWithData(std::ptr::null(), data);
             let ok = !cert.is_null() && {
@@ -352,8 +381,15 @@ pub fn trust_challenge(challenge: &AnyObject) -> Option<*const c_void> {
             CFRelease(data);
             ok
         };
-        let ok = anchored(&p.ca_der()) || test_page_roots().iter().any(|der| anchored(der));
-        if !ok {
+        let ca = p.ca_der();
+        let root = std::iter::once(ca.as_slice())
+            .chain(test_page_roots().iter().map(Vec::as_slice))
+            .find(|der| anchor(copy, der));
+        CFRelease(copy);
+        let root = root?;
+        // The credential carries the challenge's trust: anchored as the copy was, offline too.
+        SecTrustSetNetworkFetchAllowed(trust, 0);
+        if !anchor(trust, root) {
             return None;
         }
         let class =
