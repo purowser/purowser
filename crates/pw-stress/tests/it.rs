@@ -22417,6 +22417,18 @@ fn it330_saved_passwords() {
         std::thread::sleep(Duration::from_millis(100));
     }
     assert_eq!(offer, json!(["ann"]));
+    // The menu as it would open: the account as two lines (its username; its site and the password as dots) with
+    // an icon, then the Passwords page.
+    let menu = state(&mut app)["menu"].clone();
+    assert_eq!(
+        menu[0]["lines"],
+        json!(["ann", "127.0.0.1   ••••••••"]),
+        "{menu}"
+    );
+    assert!(menu[0]["icon"].is_string(), "{menu}");
+    assert_eq!(menu[1]["separator"], true, "{menu}");
+    assert_eq!(menu[2]["lines"], json!(["Passwords…"]), "{menu}");
+    assert_eq!(menu[2]["icon"], "symbol", "{menu}");
     assert_eq!(
         app.call(Command::Passwords {
             action: "fill:ann".into()
@@ -23748,6 +23760,14 @@ fn it381_password_suggest_steps_and_import() {
         std::thread::sleep(Duration::from_millis(100));
     }
     assert!(offered, "{}", pw(&mut app, "state"));
+    // The strong password's row says where it will be kept.
+    let menu = pw(&mut app, "state")["menu"].clone();
+    assert_eq!(
+        menu[0]["lines"],
+        json!(["Use a Strong Password", "Saved for 127.0.0.1 in Passwords"]),
+        "{menu}"
+    );
+    assert_eq!(menu[0]["icon"], "symbol", "{menu}");
     assert_eq!(pw(&mut app, "suggest"), json!(true));
     let mut both = String::new();
     for _ in 0..30 {

@@ -740,6 +740,7 @@ passwords.import_none = The file has no passwords for websites.
 passwords.import_unreadable = The file can't be read as a password export: {reason}.
 passwords.import_failed = The passwords couldn't be saved: {reason}
 passwords.suggest = Use a Strong Password
+passwords.suggest_saved = Saved for {site} in Passwords
 
 # The small game of the browser's own pages (purowser://play).
 play_page.title = Play

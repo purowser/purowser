@@ -195,8 +195,12 @@ pt in `secondaryLabelColor`. Then `memorychip` and "<n> MB memory", or `moon.zzz
   `fill_field`, a hairline at the bottom): "Save the password for <username> on <site>?" with Save, Never for This
   Site and Not Now; "Update the saved password…" with Update and Not Now when the username has another one. It never
   takes the keyboard, and stays until answered, replaced or the tab closes.
-- Filling: a click into a sign-in field of a site with saved passwords opens a menu under the field with the
-  usernames (the last used first), a separator and Passwords….
+- Filling: a click into a sign-in field of a site with saved passwords opens a menu under the field, without its
+  check-mark column so the icons line up with its edge. Each account is two lines: the username (No username where
+  there is none), and under it in 11 pt secondary the site and the password as eight dots; the site's icon at
+  18 pt, a `person.crop.circle` where none is known. The last used first. A field for a new password begins with
+  Use a Strong Password (`key.fill`) and under it where it will be kept ("Saved for <site> in Passwords"). A
+  separator, then Passwords… (`key`).
 - Purowser → Passwords… opens `purowser://passwords` in a tab (D-59): the search and Import… on top, then rows:
   the site's icon, the site, the username in secondary, and Show (an eye), Copy and Delete on the right under the
   pointer. Show and Copy ask for Touch ID or the login password first (the system's question); once passed, that

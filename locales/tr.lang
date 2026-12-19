@@ -735,6 +735,7 @@ passwords.import_none = Dosyada web siteleri için parola yok.
 passwords.import_unreadable = Dosya parola dışa aktarımı olarak okunamıyor: {reason}.
 passwords.import_failed = Parolalar kaydedilemedi: {reason}
 passwords.suggest = Güçlü Parola Kullan
+passwords.suggest_saved = Parolalar'da {site} için saklanır
 
 # The small game of the browser's own pages (purowser://play).
 play_page.title = Oyun

@@ -5958,6 +5958,7 @@ impl BrowserWindow {
                 );
                 self.fill_offer = Some(FillOffer {
                     tab,
+                    site: site.clone(),
                     users,
                     suggest,
                 });
@@ -6177,7 +6178,34 @@ impl BrowserWindow {
             "bar": (!self.password_bar.view.isHidden()).then(|| self.password_bar.label.stringValue().to_string()),
             "fill": self.fill_offer.as_ref().map(|f| f.users.iter().map(|(_, u)| u.clone()).collect::<Vec<_>>()),
             "suggest": self.fill_offer.as_ref().is_some_and(|f| f.suggest),
+            "menu": self.fill_menu_rows(),
         })
+    }
+
+    /// The fill menu's rows, as it would open: each row's lines, and whether its icon is the site's own or a symbol
+    /// (test hooks; built, never shown).
+    #[cfg_attr(not(feature = "test-hooks"), allow(dead_code))]
+    fn fill_menu_rows(&self) -> Vec<serde_json::Value> {
+        let Some(offer) = self.fill_offer.clone() else {
+            return Vec::new();
+        };
+        let menu = fill_menu(self.mtm, &self.me, &offer);
+        (0..menu.numberOfItems())
+            .filter_map(|i| menu.itemAtIndex(i))
+            .map(|item| {
+                if item.isSeparatorItem() {
+                    return serde_json::json!({ "separator": true });
+                }
+                let text = item
+                    .attributedTitle()
+                    .map(|t| t.string().to_string())
+                    .unwrap_or_else(|| item.title().to_string());
+                let icon = item
+                    .image()
+                    .map(|i| if i.isTemplate() { "symbol" } else { "site" });
+                serde_json::json!({ "lines": text.split('\n').collect::<Vec<_>>(), "icon": icon })
+            })
+            .collect()
     }
 
     #[cfg_attr(not(feature = "test-hooks"), allow(dead_code))] // used by test hooks
@@ -8515,6 +8543,8 @@ const SIGN_IN_STEP: std::time::Duration = std::time::Duration::from_secs(600);
 #[derive(Clone)]
 struct FillOffer {
     tab: TabId,
+    /// The page's site.
+    site: String,
     users: Vec<(String, String)>,
     /// A field for a new password: the menu offers a strong one.
     suggest: bool,
@@ -8606,49 +8636,7 @@ fn show_fill_menu(me: &Weak<RefCell<BrowserWindow>>, tab: TabId, at: (f64, f64))
         let Some(page) = w.page_of(tab) else { return };
         (w.mtm, offer, page)
     };
-    let menu = objc2_app_kit::NSMenu::new(mtm);
-    if offer.suggest {
-        let weak = me.clone();
-        menu.addItem(&ui::menu_item(
-            mtm,
-            pw_i18n::PASSWORDS_SUGGEST(),
-            move || {
-                let weak = weak.clone();
-                defer(move || {
-                    with(&weak, move |w| {
-                        w.fill_strong_password(tab);
-                    })
-                });
-            },
-        ));
-        if !offer.users.is_empty() {
-            menu.addItem(&objc2_app_kit::NSMenuItem::separatorItem(mtm));
-        }
-    }
-    for (site, user) in offer.users {
-        let weak = me.clone();
-        let title = if user.is_empty() {
-            site.clone()
-        } else {
-            user.clone()
-        };
-        menu.addItem(&ui::menu_item(mtm, &title, move || {
-            let (weak, site, user) = (weak.clone(), site.clone(), user.clone());
-            defer(move || {
-                with(&weak, move |w| {
-                    w.fill_saved(tab, &site, &user);
-                })
-            });
-        }));
-    }
-    menu.addItem(&objc2_app_kit::NSMenuItem::separatorItem(mtm));
-    menu.addItem(&ui::menu_item(
-        mtm,
-        pw_i18n::MENU_APP_PASSWORDS(),
-        move || {
-            defer(move || crate::app::show_internal_page(mtm, "purowser://passwords"));
-        },
-    ));
+    let menu = fill_menu(mtm, me, &offer);
     let wv: &NSView = page.webview();
     let h = wv.bounds().size.height;
     let point = if wv.isFlipped() {
@@ -8657,6 +8645,116 @@ fn show_fill_menu(me: &Weak<RefCell<BrowserWindow>>, tab: TabId, at: (f64, f64))
         objc2_foundation::NSPoint::new(at.0, h - at.1 - 4.0)
     };
     menu.popUpMenuPositioningItem_atLocation_inView(None, point, Some(wv));
+}
+
+/// The list a sign-in field offers: a strong password for a new one (with where it will be saved), each saved
+/// account as two lines (its username; its site and the password as dots) with the site's icon (a person where none
+/// is known), then the Passwords page.
+fn fill_menu(
+    mtm: MainThreadMarker,
+    me: &Weak<RefCell<BrowserWindow>>,
+    offer: &FillOffer,
+) -> Retained<objc2_app_kit::NSMenu> {
+    let tab = offer.tab;
+    let menu = objc2_app_kit::NSMenu::new(mtm);
+    // No column for a check mark: the icons line up with the menu's edge.
+    menu.setShowsStateColumn(false);
+    if offer.suggest {
+        let weak = me.clone();
+        let item = ui::menu_item(mtm, pw_i18n::PASSWORDS_SUGGEST(), move || {
+            let weak = weak.clone();
+            defer(move || {
+                with(&weak, move |w| {
+                    w.fill_strong_password(tab);
+                })
+            });
+        });
+        item.setAttributedTitle(Some(&two_lines(
+            pw_i18n::PASSWORDS_SUGGEST(),
+            &pw_i18n::fill(pw_i18n::PASSWORDS_SUGGEST_SAVED(), &[("site", &offer.site)]),
+        )));
+        item.setImage(
+            menu_icon(ui::symbol("key.fill", pw_i18n::PASSWORDS_SUGGEST()), true).as_deref(),
+        );
+        menu.addItem(&item);
+        if !offer.users.is_empty() {
+            menu.addItem(&objc2_app_kit::NSMenuItem::separatorItem(mtm));
+        }
+    }
+    for (site, user) in &offer.users {
+        let weak = me.clone();
+        let (fill_site, fill_user) = (site.clone(), user.clone());
+        let first = if user.is_empty() {
+            pw_i18n::PASSWORDS_NO_USERNAME().to_string()
+        } else {
+            user.clone()
+        };
+        let item = ui::menu_item(mtm, &first, move || {
+            let (weak, site, user) = (weak.clone(), fill_site.clone(), fill_user.clone());
+            defer(move || {
+                with(&weak, move |w| {
+                    w.fill_saved(tab, &site, &user);
+                })
+            });
+        });
+        item.setAttributedTitle(Some(&two_lines(&first, &format!("{site}   ••••••••"))));
+        let icon = crate::favicon::key(&format!("https://{site}/"))
+            .and_then(|k| crate::favicon::get(&k))
+            .map(|i| (i, false))
+            .or_else(|| ui::symbol("person.crop.circle", "").map(|i| (i, true)));
+        if let Some((icon, template)) = icon {
+            item.setImage(menu_icon(Some(icon), template).as_deref());
+        }
+        menu.addItem(&item);
+    }
+    menu.addItem(&objc2_app_kit::NSMenuItem::separatorItem(mtm));
+    let item = ui::menu_item(mtm, pw_i18n::MENU_APP_PASSWORDS(), move || {
+        defer(move || crate::app::show_internal_page(mtm, "purowser://passwords"));
+    });
+    item.setImage(menu_icon(ui::symbol("key", pw_i18n::MENU_APP_PASSWORDS()), true).as_deref());
+    menu.addItem(&item);
+    menu
+}
+
+/// A menu row's icon at the size its rows have: a copy (a site's icon is shared with the tabs that show it).
+fn menu_icon(
+    image: Option<Retained<objc2_app_kit::NSImage>>,
+    template: bool,
+) -> Option<Retained<objc2_app_kit::NSImage>> {
+    let image = image?;
+    let copy: Retained<objc2_app_kit::NSImage> = unsafe { msg_send![&*image, copy] };
+    copy.setSize(objc2_foundation::NSSize::new(18.0, 18.0));
+    copy.setTemplate(template);
+    Some(copy)
+}
+
+/// A menu row's title of two lines: the first as a menu's, the second smaller and secondary.
+fn two_lines(first: &str, second: &str) -> Retained<objc2_foundation::NSAttributedString> {
+    use objc2::AnyThread;
+    use objc2_foundation::{NSMutableAttributedString, NSRange};
+    let text = NSString::from_str(&format!("{first}\n{second}"));
+    let s = NSMutableAttributedString::initWithString(NSMutableAttributedString::alloc(), &text);
+    let first16 = first.encode_utf16().count();
+    let all = NSRange::new(0, text.length());
+    let below = NSRange::new(first16 + 1, text.length() - first16 - 1);
+    unsafe {
+        s.addAttribute_value_range(
+            objc2_app_kit::NSFontAttributeName,
+            &objc2_app_kit::NSFont::menuFontOfSize(0.0),
+            all,
+        );
+        s.addAttribute_value_range(
+            objc2_app_kit::NSFontAttributeName,
+            &objc2_app_kit::NSFont::systemFontOfSize(11.0),
+            below,
+        );
+        s.addAttribute_value_range(
+            objc2_app_kit::NSForegroundColorAttributeName,
+            &NSColor::secondaryLabelColor(),
+            below,
+        );
+    }
+    Retained::into_super(s)
 }
 
 struct AgentBar {
