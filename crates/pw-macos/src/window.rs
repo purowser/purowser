@@ -4875,8 +4875,11 @@ impl BrowserWindow {
             return;
         };
         let url = page.url().unwrap_or_default();
-        // The browser's own pages have no source to show and nothing to inspect (what they show is the user's).
-        if page.shows_own_page() {
+        // The browser's own pages have no source to show and nothing to inspect (what they show is the user's); a
+        // source shown is its own.
+        if page.shows_own_page()
+            || pw_core::source_view::target(&format!("view-source:{url}")).is_none()
+        {
             return;
         }
         let me = self.me.clone();
@@ -4887,7 +4890,7 @@ impl BrowserWindow {
                     return;
                 };
                 let source = String::from_utf8_lossy(&bytes).into_owned();
-                defer(move || with(&me, move |w| w.open_source_tab(&url, &source)));
+                defer(move || with(&me, move |w| w.open_source_tab(&url, source)));
             });
             return;
         }
@@ -4899,74 +4902,35 @@ impl BrowserWindow {
             "const r = await fetch(location.href, {cache: 'force-cache', credentials: 'include'}); return await r.text();",
             move |answer| match answer {
                 Ok(source) if !source.is_empty() => {
-                    defer(move || with(&me, move |w| w.open_source_tab(&url, &source)));
+                    defer(move || with(&me, move |w| w.open_source_tab(&url, source)));
                 }
                 _ => fallback.main_resource(move |resource| {
                     let Some((_mime, bytes)) = resource else {
                         return;
                     };
                     let source = String::from_utf8_lossy(&bytes).into_owned();
-                    defer(move || with(&me, move |w| w.open_source_tab(&url, &source)));
+                    defer(move || with(&me, move |w| w.open_source_tab(&url, source)));
                 }),
             },
         );
     }
 
-    fn open_source_tab(&mut self, url: &str, source: &str) {
-        let escape = |s: &str| {
-            s.replace('&', "&amp;")
-                .replace('<', "&lt;")
-                .replace('>', "&gt;")
-                .replace('"', "&quot;")
-        };
-        let title = pw_i18n::fill(pw_i18n::SOURCE_TITLE(), &[("url", url)]);
-        // Coloured as HTML (its styles and scripts as CSS and JavaScript), CSS or JavaScript; a very large source
-        // stays plain (thousands of pieces each its own element would make the tab slow to draw).
-        let mut body = String::with_capacity(source.len() + source.len() / 4);
-        // Escaped straight into the page (one pass, no copy per piece: a minified script is mostly punctuation).
-        let escape_into = |out: &mut String, s: &str| {
-            for c in s.chars() {
-                match c {
-                    '&' => out.push_str("&amp;"),
-                    '<' => out.push_str("&lt;"),
-                    '>' => out.push_str("&gt;"),
-                    '"' => out.push_str("&quot;"),
-                    c => out.push(c),
-                }
-            }
-        };
-        if source.len() <= SOURCE_COLOR_LIMIT {
-            let lang = pw_core::highlight::Lang::guess(url, source);
-            for (kind, piece) in pw_core::highlight::highlight(source, lang) {
-                match kind.class() {
-                    Some(class) => {
-                        body.push_str("<span class=");
-                        body.push_str(class);
-                        body.push('>');
-                        escape_into(&mut body, piece);
-                        body.push_str("</span>");
-                    }
-                    None => escape_into(&mut body, piece),
-                }
-            }
-        } else {
-            escape_into(&mut body, source);
-        }
-        let html = format!(
-            "<!doctype html><meta charset=utf-8><meta name=color-scheme content='light dark'><title>{}</title>\
-             <style>{SOURCE_STYLE}</style><pre>{}</pre>",
-            escape(&title),
-            body
-        );
+    /// Opens `view-source:<url>` in a new tab right after the active one, with the `source` the page fetched
+    /// (`view_source::hand_over`).
+    fn open_source_tab(&mut self, url: &str, source: String) {
+        crate::view_source::hand_over(url, source);
         let from = self.model.active();
-        let id = self.model.open(Owner::Human, None, Placement::End, true);
+        let id = self
+            .model
+            .open(Owner::Human, from, Placement::AfterOpener, true);
         let page = self.make_page(id, None);
-        page.load_html(&html);
+        let address = pw_core::source_view::address(url);
+        page.load_url(&address);
+        if let Some(t) = self.model.get_mut(id) {
+            t.url = address;
+        }
         self.tabs
             .insert(id, TabEntry::new(Some(page), Overlay::None, true));
-        if let Some(i) = from.and_then(|t| self.model.index_of(t)) {
-            self.model.move_tab(id, i + 1);
-        }
         self.refresh_all();
     }
 
@@ -8004,19 +7968,6 @@ fn bar_icon(url: &str) -> Retained<objc2_app_kit::NSImage> {
     padded.setTemplate(template);
     padded
 }
-
-/// View Source colours a source up to this size; a larger one shows plain. Colouring is quick (3 MB of minified
-/// script in ~60 ms, release), drawing isn't: a megabyte of script is already a few hundred thousand coloured pieces.
-const SOURCE_COLOR_LIMIT: usize = 1024 * 1024;
-
-/// View Source's look: the source in the system's monospaced font, wrapped; tags, attributes, values, comments,
-/// keywords, strings, numbers, properties and selectors each in a colour of their own, in light and in dark.
-const SOURCE_STYLE: &str = "body{margin:0}pre{margin:0;padding:12px 16px;font:12px/1.5 ui-monospace,Menlo,monospace;\
-white-space:pre-wrap;word-break:break-all;tab-size:4}\
-.t{color:#a626a4}.a{color:#b76b01}.v{color:#2f57c4}.c{color:#6a737d;font-style:italic}.d{color:#8a8f98}\
-.e{color:#c2410c}.k{color:#a626a4}.s{color:#0f7b5f}.n{color:#b45309}.p{color:#2f57c4}.l{color:#a626a4}.r{color:#c2410c}\
-@media (prefers-color-scheme:dark){.t{color:#d58cf7}.a{color:#f0b46b}.v{color:#8cb4ff}.c{color:#8b949e}.d{color:#8b949e}\
-.e{color:#ff9e64}.k{color:#d58cf7}.s{color:#7ee0b8}.n{color:#f6c177}.p{color:#8cb4ff}.l{color:#d58cf7}.r{color:#ff9e64}}";
 
 /// The space between a bookmarks bar item's icon and its title (on top of the button's own ~3 pt).
 const BAR_ICON_GAP: f64 = 2.0;

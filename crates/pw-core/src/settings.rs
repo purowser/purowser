@@ -163,6 +163,8 @@ pub struct Settings {
     /// The interface's language (a language pack's code, `"tr"`); `None`: the Mac's own. In force when Purowser
     /// opens.
     pub language: Option<String>,
+    /// View Source wraps long lines (its switch). On by default; a file without the key means on.
+    pub source_wrap: bool,
 }
 
 impl Default for Settings {
@@ -184,6 +186,7 @@ impl Default for Settings {
             loop_guard: false,
             pinch_zoom: true,
             language: None,
+            source_wrap: true,
         }
     }
 }
@@ -225,6 +228,10 @@ impl Settings {
                 .and_then(serde_json::Value::as_bool)
                 .unwrap_or(true),
             language: field(obj, "language"),
+            source_wrap: obj
+                .get("source_wrap")
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(true),
         })
     }
 
@@ -277,8 +284,13 @@ mod tests {
             loop_guard: true,
             pinch_zoom: true,
             language: Some("tr".into()),
+            source_wrap: false,
         };
         assert_eq!(Settings::from_json(&s.to_json()).unwrap(), s);
+        assert!(
+            Settings::default().source_wrap,
+            "View Source wraps unless the file says otherwise"
+        );
         let text = String::from_utf8(s.to_json()).unwrap();
         assert!(
             text.contains("\"right\"") && text.contains("\"dark\"") && text.contains("\"green\""),

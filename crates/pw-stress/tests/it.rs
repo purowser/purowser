@@ -9609,9 +9609,16 @@ fn it322_view_source_and_web_inspector() {
     assert_eq!(tab_id(&tabs[0]), opener, "the source right after its page");
     let source_tab = tab_id(&tabs[1]);
     app.wait(Some(source_tab), "finished", 0);
+    assert!(
+        tabs[1]["url"]
+            .as_str()
+            .is_some_and(|u| u.starts_with("view-source:http://127.0.0.1:")),
+        "the source's own address: {}",
+        tabs[1]
+    );
     let text = app.call(Command::Eval {
         tab: Some(source_tab),
-        js: "document.querySelector('pre').textContent".into(),
+        js: "document.querySelector('.src').textContent".into(),
     });
     let text = text.as_str().unwrap();
     assert!(
@@ -9622,7 +9629,7 @@ fn it322_view_source_and_web_inspector() {
     // Coloured: the tags, as pieces of their own (the text is the source all the same).
     let coloured = app.call(Command::Eval {
         tab: Some(source_tab),
-        js: "String(document.querySelectorAll('pre span.t').length > 2)".into(),
+        js: "String(document.querySelectorAll('.src span.t').length > 2)".into(),
     });
     assert_eq!(coloured, "true", "the source is coloured");
     let title = app.call(Command::Eval {
@@ -30899,6 +30906,137 @@ fn it415_a_loader_holds_the_page_until_its_content() {
             .filter_map(|line| line.split_once("timing overrides: ").map(|(_, keys)| keys))
             .collect::<Vec<_>>(),
         ["PUROWSER_SETTLE_GRACE_MS"]
+    );
+    app.quit();
+}
+
+/// IT-479: `view-source:<address>` typed in the address bar shows that document's source with the address kept;
+/// its lines are numbered rows, its `href` and `src` values link to their own sources (resolved against it), a click
+/// on one shows that source, Reload fetches again, and the wrap switch is remembered for the next source.
+#[test]
+#[ignore]
+fn it479_view_source_addresses() {
+    let fx = Fixtures::start();
+    let mut app = launch_with_page(&fx, "Start");
+    let address = format!("view-source:{}", fx.url("/source-me"));
+    // A web page can't send its tab there (the browser would fetch the other page with the user's cookies).
+    app.call(Command::Eval {
+        tab: None,
+        js: format!("location.href = '{address}'; 'ok'"),
+    });
+    std::thread::sleep(Duration::from_millis(1500));
+    let tab = app.active_tab();
+    assert!(
+        tab["url"]
+            .as_str()
+            .is_some_and(|u| u.ends_with("title=Start")),
+        "a page's own navigation was stopped: {tab}"
+    );
+    let s = app.wait(None, "finished", 0);
+    app.call(Command::Navigate {
+        text: address.clone(),
+    });
+    app.wait(None, "finished", s);
+    let tab = app.active_tab();
+    assert_eq!(tab["url"], address.as_str(), "{tab}");
+    let eval = |app: &mut App, js: &str| -> String {
+        app.call(Command::Eval {
+            tab: None,
+            js: js.into(),
+        })
+        .as_str()
+        .unwrap_or_default()
+        .to_string()
+    };
+    let text = eval(&mut app, "document.querySelector('.src').textContent");
+    assert!(text.contains("<title>SourceMe</title>"), "{text}");
+    // The next document is the one a load brings: the one before carries a mark.
+    let next_document = |app: &mut App, what: &str| {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let left = app.call(Command::Eval {
+                tab: None,
+                js: "String(window.it479 === undefined && !!document.querySelector('.src'))".into(),
+            });
+            if left == "true" {
+                break;
+            }
+            assert!(Instant::now() < deadline, "{what}");
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    };
+    let rows = eval(
+        &mut app,
+        "String(document.querySelectorAll('.src .row').length) + ' ' + document.querySelector('.src .row:last-child').id + ' ' + (document.querySelector('.src').textContent.split('\\n').length)",
+    );
+    let parts: Vec<&str> = rows.split(' ').collect();
+    assert_eq!(format!("L{}", parts[0]), parts[1], "{rows}");
+    assert_eq!(parts[0], parts[2], "a row per line: {rows}");
+    let links = eval(
+        &mut app,
+        "[...document.querySelectorAll('.src a')].map((a) => a.getAttribute('href')).join(' ')",
+    );
+    assert_eq!(
+        links,
+        format!(
+            "view-source:{} view-source:{}",
+            fx.url("/page?title=Linked"),
+            fx.url("/app.js?v=1")
+        ),
+        "{links}"
+    );
+    assert_eq!(
+        eval(
+            &mut app,
+            "String(document.querySelector('.src').classList.contains('wrap'))"
+        ),
+        "true",
+        "wrapped by default"
+    );
+
+    // The switch off: remembered for the next source shown.
+    eval(
+        &mut app,
+        "(() => { const box = document.getElementById('wrap'); box.checked = false; box.dispatchEvent(new Event('change')); return 'ok'; })()",
+    );
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while app.call(Command::SettingsPage {
+        action: "state".into(),
+    })["source_wrap"]
+        != false
+    {
+        assert!(Instant::now() < deadline, "the switch remembered");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+
+    // Reload fetches again: the same source.
+    eval(&mut app, "window.it479 = 1; 'ok'");
+    app.call(Command::Reload);
+    next_document(&mut app, "the source fetched again");
+    let text = eval(&mut app, "document.querySelector('.src').textContent");
+    assert!(text.contains("<title>SourceMe</title>"), "{text}");
+
+    // A link: that address's source, in the same tab.
+    eval(
+        &mut app,
+        "window.it479 = 1; document.querySelector('.src a').click(); 'ok'",
+    );
+    next_document(&mut app, "the link's source");
+    let tab = app.active_tab();
+    assert_eq!(
+        tab["url"],
+        format!("view-source:{}", fx.url("/page?title=Linked")).as_str(),
+        "{tab}"
+    );
+    let text = eval(&mut app, "document.querySelector('.src').textContent");
+    assert!(text.contains("<title>Linked</title>"), "{text}");
+    assert_eq!(
+        eval(
+            &mut app,
+            "String(document.querySelector('.src').classList.contains('wrap'))"
+        ),
+        "false",
+        "not wrapped, as the switch was left"
     );
     app.quit();
 }

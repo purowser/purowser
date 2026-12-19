@@ -172,6 +172,12 @@ pt in `secondaryLabelColor`. Then `memorychip` and "<n> MB memory", or `moon.zzz
   looks as pictures (four colours; a black-and-white check), their names for VoiceOver and the pointer's tip; C
   switches. Black and white until the user picks a look; then theirs, kept. Not picked, colour comes back with the
   connection, wiping in from the left while the run goes on. Space is dark in both looks, whatever the browser's.
+- View Source (`view-source:<address>`, also typed in the address bar): the source as the server sent it, in a tab
+  of its own whose address is that one; Reload fetches it again. Numbered lines (the numbers in a column of their
+  own, never selected or copied with the text), 12 px monospaced; tags, attribute names, values, comments,
+  keywords, strings, numbers and selectors in colours of their own, in light and in dark (a source past 1 MB
+  plain). `href` and `src` values are links to their own sources. A sticky bar on top with "Wrap lines", on by
+  default and remembered.
 - A page that can't be reached for want of a connection: the game in its place, the address bar still on that
   address and the tab named after its host. Top middle, a pill as tall as the looks: "No connection: <host>" (what
   the system said as its tip); once the connection is back, "Open <host>". Any other failure:

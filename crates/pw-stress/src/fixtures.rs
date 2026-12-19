@@ -1421,6 +1421,14 @@ fn serve(
         // IT-441: names that stand in for the document's and a form's own properties in every world (DOM
         // clobbering): pictures named like the document's methods, a form's fields named like the form's; in the
         // second form a field named `parentElement`, which answers for its form when asked its parent.
+        // IT-479: a page whose source has a link and a script's address, relative to it.
+        "/source-me" => (
+            200,
+            page(
+                "SourceMe",
+                "<a href=\"/page?title=Linked\">next</a>\n<script src=\"app.js?v=1\"></script>\n<p>end</p>",
+            ),
+        ),
         "/clobbered" => (
             200,
             page(

@@ -18,6 +18,7 @@ pub mod settings;
 pub mod site_notes;
 pub mod site_policies;
 pub mod site_waits;
+pub mod source_view;
 pub mod suspend;
 pub mod tabs;
 pub mod web_keys;

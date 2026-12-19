@@ -1183,6 +1183,21 @@ pub fn set_web_inspector_item(item: Retained<NSMenuItem>) {
     INSPECTOR_ITEM.with(|i| *i.borrow_mut() = Some(item));
 }
 
+/// Whether View Source wraps long lines (its switch, remembered).
+pub fn source_wrap() -> bool {
+    try_with_state(|s| s.settings.source_wrap).unwrap_or(true)
+}
+
+/// View Source's wrap switch: remembered for the next source shown.
+pub fn set_source_wrap(on: bool) {
+    with_state(|s| {
+        if s.settings.source_wrap != on {
+            s.settings.source_wrap = on;
+            s.settings_dirty = true;
+        }
+    });
+}
+
 /// Whether a trackpad pinch magnifies the user's pages (Settings).
 pub fn pinch_zoom() -> bool {
     try_with_state(|s| s.settings.pinch_zoom).unwrap_or(true)

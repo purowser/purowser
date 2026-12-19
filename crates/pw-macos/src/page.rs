@@ -182,6 +182,8 @@ impl PageConfig {
             if !self.private {
                 crate::internal_pages::register(mtm, &config);
             }
+            // `view-source:` addresses, private windows' too (their source comes with their own session).
+            crate::view_source::register(mtm, &config);
             // WebKit's developer extras: "Inspect Element" in the page's context menu, and the Web Inspector opening
             // at all (View → Developer → Show Web Inspector, F12). `isInspectable` alone only allows attaching from
             // another app's developer tools.
@@ -790,6 +792,32 @@ define_class!(
                             && (sent || again);
                         if !ok {
                             crate::log::log("internal page: a navigation the browser didn't send was stopped");
+                        }
+                        handler.call((if ok {
+                            WKNavigationActionPolicy::Allow
+                        } else {
+                            WKNavigationActionPolicy::Cancel
+                        },));
+                        return;
+                    }
+                    // A source shown as a page: a user's tab's main frame only, and never where a web page sends it.
+                    if scheme == pw_core::source_view::SCHEME {
+                        let address = url.absoluteString().map(|u| u.to_string()).unwrap_or_default();
+                        let main = action.targetFrame().is_some_and(|f| f.isMainFrame());
+                        let again = matches!(
+                            action.navigationType(),
+                            WKNavigationType::BackForward | WKNavigationType::Reload
+                        );
+                        let from_viewer = action
+                            .sourceFrame()
+                            .and_then(|f| f.request().URL())
+                            .and_then(|u| u.scheme())
+                            .is_some_and(|s| s.to_string() == pw_core::source_view::SCHEME);
+                        let ok = !self.ivars().agent.get()
+                            && main
+                            && crate::view_source::may_go(wv, &address, again, from_viewer);
+                        if !ok {
+                            crate::log::log("view source: a navigation the browser didn't send was stopped");
                         }
                         handler.call((if ok {
                             WKNavigationActionPolicy::Allow
@@ -1432,14 +1460,6 @@ impl Page {
         *self.delegate.ivars().popup.borrow_mut() = Some(hook);
     }
 
-    /// Shows `html` as the page (a document made here, with no address of its own).
-    pub fn load_html(&self, html: &str) {
-        unsafe {
-            self.webview
-                .loadHTMLString_baseURL(&NSString::from_str(html), None)
-        };
-    }
-
     /// Whether Safari's Web Inspector may attach (macOS 13.3+, which the baseline covers).
     /// The pinch was turned off in Settings: a page a pinch magnified goes back to its size.
     pub fn pinch_off(&self) {
@@ -1541,6 +1561,9 @@ impl Page {
         };
         if crate::internal_pages::is_internal(text) && !self.delegate.ivars().agent.get() {
             crate::internal_pages::allow_next(&self.webview, text);
+        }
+        if pw_core::source_view::target(text).is_some() && !self.delegate.ivars().agent.get() {
+            crate::view_source::allow_next(&self.webview, text);
         }
         unsafe {
             self.webview

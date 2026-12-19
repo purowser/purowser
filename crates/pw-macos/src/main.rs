@@ -126,6 +126,7 @@ mod ui;
 #[cfg(target_os = "macos")]
 mod unseen;
 mod updater;
+mod view_source;
 #[cfg(target_os = "macos")]
 mod web_keys;
 #[cfg(target_os = "macos")]

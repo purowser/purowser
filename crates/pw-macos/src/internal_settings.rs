@@ -149,6 +149,7 @@ pub fn state() -> Value {
         "private_passwords": s.private_passwords,
         "loop_guard": s.loop_guard,
         "pinch_zoom": s.pinch_zoom,
+        "source_wrap": s.source_wrap,
         "approvals": approvals,
     })
 }
