@@ -1463,6 +1463,13 @@ fn serve(
                    <input type=hidden name=getBoundingClientRect value=x><input type=hidden name=getClientRects value=x>
                    <input type=hidden name=getRootNode value=x><input type=hidden name=contains value=x>
                    <label>Word <input name=w></label><button type=submit>Find it</button>
+                   </form><p role=status></p>
+                   <form onsubmit="this.nextElementSibling.textContent = 'got ' + this.v.value; return false">
+                   <input type=hidden name=id value=x><input type=hidden name=innerText value=x>
+                   <input type=hidden name=textContent value=x><input type=hidden name=hasAttribute value=x>
+                   <input type=hidden name=isConnected value=x><input type=hidden name=ownerDocument value=x>
+                   <input type=hidden name=dispatchEvent value=x>
+                   <label>Value <input name=v></label><button type=submit>Take it</button>
                    </form><p role=status></p>"#,
             ),
         ),

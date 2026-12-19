@@ -13848,8 +13848,10 @@ fn wheel_at(agent: &AgentId, page: &PageId, x: f64, y: f64, dx: f64, dy: f64) ->
 #[cfg(test)]
 mod tests {
     /// The helpers read what a form's field can stand in for (an element's `tagName`, `children`, rectangles, root,
-    /// `contains`, `nodeType`) through the DOM's own getters (`tagOf`, `childrenOf`, `rectOf`…), never as a property:
-    /// `<input name=tagName>` would make a form's `tagName` that field. Comments and the getters' own lines aside.
+    /// `contains`, `nodeType`, its texts, document, `isConnected`, `hasAttribute`, `dispatchEvent`) through the DOM's
+    /// own getters (`tagOf`, `childrenOf`, `rectOf`, `textOf`, `docOf`…), never as a property: `<input name=tagName>`
+    /// would make a form's `tagName` that field. Comments, the getters' own lines and writes aside; the document the
+    /// helpers read through its prototypes (`pageDoc`) is safe as it is.
     #[test]
     fn helpers_read_element_properties_through_their_own_getters() {
         const READS: &[&str] = &[
@@ -13861,6 +13863,12 @@ mod tests {
             ".getClientRects(",
             ".getRootNode(",
             ".contains(",
+            ".innerText",
+            ".textContent",
+            ".ownerDocument",
+            ".isConnected",
+            ".hasAttribute(",
+            ".dispatchEvent(",
         ];
         let mut found = Vec::new();
         for (n, line) in super::HELPERS.lines().enumerate() {
@@ -13874,7 +13882,11 @@ mod tests {
                     let end = at + i + read.len();
                     let word_ends = read.ends_with('(')
                         || !code[end..].starts_with(|c: char| c.is_alphanumeric() || c == '_');
-                    if word_ends {
+                    // A write (`el.textContent = …`) reads nothing.
+                    let rest = code[end..].trim_start();
+                    let written = rest.starts_with('=') && !rest.starts_with("==");
+                    let safe = code[..at + i].ends_with("pageDoc");
+                    if word_ends && !written && !safe {
                         found.push(format!("control.js:{}: {}", n + 1, code.trim()));
                     }
                     at = end;

@@ -32918,6 +32918,26 @@ fn it441_a_clobbered_page_is_still_seen() {
     a.ok("act.click", json!({"page": p, "target": {"ref": find_it}}));
     let read = a.ok("tree.read", json!({"page": p}))["text"].to_string();
     assert!(read.contains("found it"), "{read}");
+
+    // And fields named `id`, `innerText`, `textContent`, `hasAttribute`, `isConnected`, `ownerDocument` and
+    // `dispatchEvent`: the page is seen and read whole, as Markdown too, and that form is filled and sent.
+    let view = a.ok("tree.view", json!({"page": p}));
+    let value = node(&view, "textbox", "Value")["ref"].clone();
+    let take = node(&view, "button", "Take it")["ref"].clone();
+    let md = a.ok("tree.read", json!({"page": p, "format": "markdown"}))["text"].to_string();
+    assert!(md.contains("Words to read on a clobbered page"), "{md}");
+    let found = a.ok("tree.view", json!({"page": p, "find": "Value"}));
+    assert!(found.to_string().contains("Value"), "{found}");
+    let forms = a.ok("tree.extract", json!({"page": p, "kinds": ["forms"]}));
+    assert!(forms.to_string().contains("Value"), "{forms}");
+    a.ok(
+        "act.fill_form",
+        json!({"page": p, "fields": [{"target": {"ref": value}, "text": "this"}]}),
+    );
+    a.ok("act.hover", json!({"page": p, "target": {"ref": take}}));
+    a.ok("act.click", json!({"page": p, "target": {"ref": take}}));
+    let read = a.ok("tree.read", json!({"page": p}))["text"].to_string();
+    assert!(read.contains("got this"), "{read}");
     app.quit();
 }
 
