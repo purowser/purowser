@@ -3,6 +3,8 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
+mod sweep;
+
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let release = args.iter().any(|a| a == "--release");
@@ -13,7 +15,8 @@ fn main() -> ExitCode {
         .skip(1)
         .cloned()
         .collect();
-    let result = match args.first().map(String::as_str) {
+    let command = args.first().map(String::as_str);
+    let result = match command {
         Some("check") => check(),
         Some("bundle") => bundle(release, hooks).map(|app| println!("{}", app.display())),
         Some("run") => bundle(release, hooks).and_then(|app| run(&app, &passthrough)),
@@ -22,11 +25,21 @@ fn main() -> ExitCode {
         Some("schema") => schema(),
         Some("stress") => stress(&args[1..]),
         Some("clean-stores") => clean_stores(args.iter().any(|a| a == "--delete")),
+        Some("sweep") => sweep::command(&args[1..]),
         Some("assistant-pi") => assistant_pi(),
         Some("dist") => dist(args.iter().any(|a| a == "--local")),
         Some("appcast") => appcast(&args[1..]),
-        _ => Err("usage: cargo xtask <check | assistant-pi | bundle [--release] [--hooks] | run [--release] [--hooks] [-- args] | it [-- test filter] | schema | clean-stores [--delete] | dist [--local] | appcast <dmg> --url <its address> [--ed-key-file <file>]>".into()),
+        _ => Err("usage: cargo xtask <check | assistant-pi | bundle [--release] [--hooks] | run [--release] [--hooks] [-- args] | it [-- test filter] | schema | clean-stores [--delete] | sweep [--delete] [--days N] | dist [--local] | appcast <dmg> --url <its address> [--ed-key-file <file>]>".into()),
     };
+    // What earlier builds left in `target/` and no configuration uses any more goes after the commands that build.
+    if result.is_ok()
+        && matches!(
+            command,
+            Some("check" | "bundle" | "run" | "it" | "stress" | "schema" | "dist")
+        )
+    {
+        sweep::after_command();
+    }
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
@@ -109,8 +122,9 @@ fn assistant_pi() -> Result<(), String> {
 
 /// fmt + clippy + tests + cargo-deny. Must pass before every commit.
 fn check() -> Result<(), String> {
-    let steps: &[(&str, &[&str])] = &[
-        ("fmt", &["fmt", "--all", "--check"]),
+    // Each step: its name, cargo's arguments, and the configuration a step that builds is recorded as (`sweep`).
+    let steps: &[(&str, &[&str], Option<&str>)] = &[
+        ("fmt", &["fmt", "--all", "--check"], None),
         (
             "clippy",
             &[
@@ -121,6 +135,7 @@ fn check() -> Result<(), String> {
                 "-D",
                 "warnings",
             ],
+            Some("clippy"),
         ),
         (
             "clippy (test-hooks)",
@@ -134,8 +149,9 @@ fn check() -> Result<(), String> {
                 "-D",
                 "warnings",
             ],
+            Some("clippy-test-hooks"),
         ),
-        ("test", &["test", "--workspace", "--quiet"]),
+        ("test", &["test", "--workspace", "--quiet"], Some("test")),
         (
             "deny",
             &[
@@ -147,13 +163,23 @@ fn check() -> Result<(), String> {
                 "bans",
                 "sources",
             ],
+            None,
         ),
     ];
     eprintln!("==> lint");
     lint()?;
-    for (name, args) in steps {
+    for (name, args, records) in steps {
         eprintln!("==> {name}");
-        cargo(args).map_err(|_| format!("check: {name} failed"))?;
+        let done = match records {
+            None => cargo(args),
+            // Tests: built first (recorded), then run.
+            Some(config) if args[0] == "test" => {
+                let build: Vec<&str> = args.iter().copied().chain(["--no-run"]).collect();
+                sweep::cargo_recorded(config, &build).and_then(|()| cargo(args))
+            }
+            Some(config) => sweep::cargo_recorded(config, args),
+        };
+        done.map_err(|_| format!("check: {name} failed"))?;
     }
     sdk_tests()?;
     eprintln!("xtask check: ok");
@@ -255,14 +281,16 @@ fn bundle_profile(release: bool, hooks: bool, optimized: bool) -> Result<PathBuf
     if hooks {
         args.extend(["--features", "pw-macos/test-hooks"]);
     }
-    cargo(&args)?;
-    let profile_dir = root().join("target").join(if release {
+    let profile = if release {
         "release"
     } else if profiling {
         "profiling"
     } else {
         "debug"
-    });
+    };
+    let hooked = if hooks { "-hooks" } else { "" };
+    sweep::cargo_recorded(&format!("bundle-{profile}{hooked}"), &args)?;
+    let profile_dir = root().join("target").join(profile);
     let app = profile_dir.join("Purowser.app");
     let macos = app.join("Contents/MacOS");
     std::fs::create_dir_all(&macos).map_err(|e| e.to_string())?;
@@ -752,6 +780,10 @@ fn stay_awake() {
 fn it(extra: &[String]) -> Result<(), String> {
     stay_awake();
     let app = bundle(false, true)?;
+    sweep::cargo_recorded(
+        "it",
+        &["test", "-p", "pw-stress", "--test", "it", "--no-run"],
+    )?;
     let mut args = vec![
         "test",
         "-p",
@@ -786,6 +818,18 @@ fn it(extra: &[String]) -> Result<(), String> {
 /// hooks). Any other use needs an `io-ok:` comment with the reason on the line above.
 /// Regenerates `schema/protocol.json` from the `pw-protocol` types (`check` fails while it is stale).
 fn schema() -> Result<(), String> {
+    sweep::cargo_recorded(
+        "schema",
+        &[
+            "test",
+            "-q",
+            "-p",
+            "pw-protocol",
+            "--test",
+            "protocol",
+            "--no-run",
+        ],
+    )?;
     let status = cargo_command()
         .args([
             "test",
@@ -936,6 +980,18 @@ fn stress(ids: &[String]) -> Result<(), String> {
     stay_awake();
     // Thresholds are judged on an optimized build.
     let app = bundle_profile(false, true, true)?;
+    sweep::cargo_recorded(
+        "stress-runner",
+        &[
+            "build",
+            "-q",
+            "--release",
+            "-p",
+            "pw-stress",
+            "--bin",
+            "pw-stress",
+        ],
+    )?;
     let mut args = vec!["run", "-q", "--release", "-p", "pw-stress", "--"];
     args.extend(ids.iter().map(String::as_str));
     let ok = cargo_command()

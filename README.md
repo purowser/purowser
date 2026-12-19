@@ -139,7 +139,9 @@ cargo xtask check               # fmt, clippy (with and without test hooks), uni
 cargo xtask it                  # integration tests: drives the real app through test hooks (serial)
 cargo xtask stress <ID…|all>    # stress / soak scenarios on the optimized `profiling` build; reports in reports/stress/
 cargo xtask schema              # regenerate schema/protocol.json, the reference and the SDKs' types after changing pw-protocol
+cargo xtask sweep               # what earlier builds left in target/ that no command used for a week; --delete removes it
 ```
+The commands that build remove such leftovers on their own afterwards (never more than half of a build folder at once).
 
 ## Layout
 ```
