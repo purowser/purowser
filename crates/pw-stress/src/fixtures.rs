@@ -1432,6 +1432,35 @@ fn serve(
                 "<a href=\"/page?title=Linked\">next</a>\n<script src=\"app.js?v=1\"></script>\n<p>end</p>",
             ),
         ),
+        // Storage access (IT-482): a page of the frame's site used as a page of its own first, then a page of another
+        // site whose frame of it asks for its cookies on a press.
+        "/sa/first" => (
+            200,
+            page(
+                "First",
+                "<button id=b style=\"position:fixed;left:0;top:0;width:300px;height:200px\" \
+                 onclick=\"this.textContent = 'touched'\">Touch</button>",
+            ),
+        ),
+        "/sa/top" => (
+            200,
+            page(
+                "Top",
+                "<iframe id=f style=\"position:fixed;left:0;top:0;width:400px;height:300px;border:0\"></iframe>\
+                 <p id=said style=\"margin-top:320px\">no answer</p>\
+                 <script>document.getElementById('f').src = 'http://localhost:' + location.port + '/sa/frame';\
+                 addEventListener('message', (e) => { document.getElementById('said').textContent = String(e.data); });</script>",
+            ),
+        ),
+        "/sa/frame" => (
+            200,
+            page(
+                "Frame",
+                "<button id=ask style=\"position:fixed;left:0;top:0;width:300px;height:200px\" \
+                 onclick=\"document.requestStorageAccess().then(() => parent.postMessage('access granted', '*'), \
+                 () => parent.postMessage('access refused', '*'))\">Ask</button>",
+            ),
+        ),
         // A document whose relative addresses resolve against its `<base>` (IT-479).
         "/source-base" => (
             200,

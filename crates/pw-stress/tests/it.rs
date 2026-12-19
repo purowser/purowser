@@ -31517,6 +31517,109 @@ fn it479_view_source_addresses() {
     app.quit();
 }
 
+/// IT-482: a frame of another site that asks for its cookies (the Storage Access API) on a press in an agent's page
+/// gets no for an answer from the page itself, said in the log; nothing comes on the screen. The frame's site was
+/// used as a page of its own first, which WebKit asks for before it would ask anyone.
+#[test]
+#[ignore]
+fn it482_a_frames_storage_access_on_an_agents_page_is_refused_unseen() {
+    use serde_json::json;
+    let fx = Fixtures::start();
+    let mut app = App::launch(&["--control", &fx.url("/page?title=Human")]);
+    app.wait(None, "finished", 0);
+    let profile = app.profile().to_path_buf();
+    let mut a = Agent::connect(app.profile());
+    a.ok("hello", json!({"protocol": "0.1"}));
+    let local = |path: &str| fx.url(path).replace("127.0.0.1", "localhost");
+    let p = a.ok("page.open", json!({"url": local("/sa/first")}))["page"].clone();
+    let st = app.state();
+    let tab = st["windows"][0]["tabs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["owner"] != "human")
+        .map(tab_id)
+        .expect("the agent's tab");
+    // A press of a person's kind (native mouse events to the web view: the agent's tab's glass keeps the user's
+    // own off it), in the agent's tab brought to the front.
+    let press = |app: &mut App, selector: &str| {
+        app.call(Command::SelectTab { tab });
+        app.until("the agent's tab in front", |s| {
+            s["windows"][0]["tabs"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|t| t["active"] == true && t["id"] == tab)
+        });
+        std::thread::sleep(Duration::from_millis(500));
+        app.call(Command::ClickPage {
+            selector: selector.into(),
+            modifiers: None,
+        });
+    };
+    press(&mut app, "#b");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let read = a.ok("tree.read", json!({"page": p}))["text"].to_string();
+        if read.contains("touched") {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "a press of the user's kind: {read}; {}",
+            app.state()["windows"][0]["tabs"]
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    a.ok(
+        "page.navigate",
+        json!({"page": p, "url": fx.url("/sa/top")}),
+    );
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let view = a.ok("tree.view", json!({"page": p})).to_string();
+        if view.contains("Ask") {
+            break;
+        }
+        assert!(Instant::now() < deadline, "the frame: {view}");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    // The frame fills the page's corner: a press at its middle is on its button. Its answer comes to the page.
+    press(&mut app, "#f");
+    let asked = || -> Vec<String> {
+        std::fs::read_to_string(profile.join("logs/purowser.log"))
+            .unwrap_or_default()
+            .lines()
+            .filter(|l| l.contains("storage access for localhost"))
+            .map(str::to_string)
+            .collect()
+    };
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let read = loop {
+        let read = a.ok("tree.read", json!({"page": p}))["text"].to_string();
+        if read.contains("access ") {
+            break read;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the frame's answer: {read}; the log: {:?}; a sheet: {}",
+            asked(),
+            app.state()["windows"][0]["sheet"]
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    assert!(read.contains("access refused"), "{read}");
+    assert!(
+        asked()
+            .iter()
+            .any(|l| l.contains("under 127.0.0.1 refused without asking the user")),
+        "the page answered, not WebKit's panel: {:?}",
+        asked()
+    );
+    assert!(app.state()["windows"][0]["sheet"].is_null());
+    app.quit();
+}
+
 /// IT-478: WebKit's storage-access question (a frame of another site asking for its cookies) never reaches the
 /// screen from an agent's tab: its page answers no itself. The user's tab leaves the question to WebKit, which asks
 /// the user as Safari does.
