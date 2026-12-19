@@ -3,7 +3,8 @@
 //! to Tab"), bookmarks, history (site icon, title, URL), and search suggestions (`search_suggest`: a magnifying glass
 //! and the text). It never becomes key, so the field keeps keyboard focus; ↑/↓ move the selection, Enter opens it,
 //! Esc closes. There is one selection: the pointer over a row takes it (and gives it up on leaving), the arrows move
-//! it on from where it is.
+//! it on from where it is. With none, the first row shows highlighted when it is what Return does, and ↓ goes on
+//! from it.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -22,6 +23,7 @@ const ROW_HEIGHT: f64 = 40.0;
 /// A search suggestion's row: one line.
 const SEARCH_ROW_HEIGHT: f64 = 30.0;
 const PADDING: f64 = 6.0;
+/// Rows of tabs, bookmarks and history at most, under the first row (what Return does).
 pub const MAX_ROWS: usize = 6;
 /// History rows kept when search suggestions show too.
 pub const HISTORY_WITH_SEARCHES: usize = 3;
@@ -99,6 +101,9 @@ pub struct SuggestPopup {
     rows: RefCell<Vec<Row>>,
     items: RefCell<Vec<Item>>,
     selected: Rc<Cell<Option<usize>>>,
+    /// The row that shows highlighted while none is selected: the first, when it is what Return does with the typed
+    /// text (`Kind::Go`, `Kind::Search`). ↓ goes on from it.
+    default: Rc<Cell<Option<usize>>>,
     /// The selection is the pointer's (a row it rests on), not the arrows': the field keeps what was typed.
     hovered: Cell<bool>,
     on_pick: Rc<dyn Fn(Pick)>,
@@ -137,6 +142,7 @@ impl SuggestPopup {
             rows: RefCell::new(Vec::new()),
             items: RefCell::new(Vec::new()),
             selected: Rc::new(Cell::new(None)),
+            default: Rc::new(Cell::new(None)),
             hovered: Cell::new(false),
             on_pick: Rc::new(on_pick),
         })
@@ -158,12 +164,14 @@ impl SuggestPopup {
         self.select(None, false);
     }
 
-    /// Sets the selection and shows it: the row's fill, and its words in the selection's text color.
+    /// Sets the selection and shows it: the row's fill, and its words in the selection's text color. With none,
+    /// the default row shows so (`default`).
     fn select(&self, row: Option<usize>, by_pointer: bool) {
         self.selected.set(row);
         self.hovered.set(by_pointer && row.is_some());
+        let shown = row.or(self.default.get());
         for (i, r) in self.rows.borrow().iter().enumerate() {
-            let on = row == Some(i);
+            let on = shown == Some(i);
             let (main, second) = if on {
                 (
                     NSColor::alternateSelectedControlTextColor(),
@@ -226,6 +234,12 @@ impl SuggestPopup {
         self.selected.get().map(|i| (i, self.hovered.get()))
     }
 
+    /// The row that shows highlighted: the selected one, else the default (test hooks).
+    #[cfg_attr(not(feature = "test-hooks"), allow(dead_code))]
+    pub fn highlighted(&self) -> Option<usize> {
+        self.selected.get().or(self.default.get())
+    }
+
     /// What the row at `index` opens: an address, or the words to search.
     fn target(&self, index: usize) -> Option<String> {
         self.items.borrow().get(index).map(|i| i.target.clone())
@@ -250,6 +264,10 @@ impl SuggestPopup {
             return;
         }
         self.ensure_rows(mtm, n);
+        // What Return does with the typed text shows highlighted until another row is chosen.
+        let default = self.items.borrow()[0].kind;
+        self.default
+            .set(matches!(default, Kind::Go | Kind::Search).then_some(0));
         self.select(None, false);
         let mut height = PADDING;
         {
@@ -326,7 +344,11 @@ impl SuggestPopup {
             return false;
         }
         let next = match self.selected.get() {
-            None if delta > 0 => 0,
+            // ↓ goes on from the row that shows highlighted.
+            None if delta > 0 => match self.default.get() {
+                Some(d) if d + 1 < n => d + 1,
+                _ => 0,
+            },
             None => n - 1,
             Some(i) => (i as isize + delta).rem_euclid(n as isize) as usize,
         };
@@ -349,10 +371,10 @@ impl SuggestPopup {
         while rows.len() < n {
             let index = rows.len();
             let view = PwView::new(mtm);
-            let selected = self.selected.clone();
+            let (selected, default) = (self.selected.clone(), self.default.clone());
             view.on_layer(move |_, l| {
-                let fill =
-                    (selected.get() == Some(index)).then(NSColor::selectedContentBackgroundColor);
+                let shown = selected.get().or(default.get());
+                let fill = (shown == Some(index)).then(NSColor::selectedContentBackgroundColor);
                 ui::style_layer(l, fill.as_deref(), None, metrics::TAB_RADIUS)
             });
             let icon = ui::image_view(mtm, None);

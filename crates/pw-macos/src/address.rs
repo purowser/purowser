@@ -733,16 +733,21 @@ fn show_suggestions(
         .is_some_and(|w| crate::app::is_private_window(&w));
     let typed = text.trim();
     let mut rows: Vec<Item> = Vec::new();
+    // The address Return opens: the history doesn't list it again.
+    let mut goes_to = None;
     // First, what Return does with the typed text: no surprise when it is pressed with nothing chosen.
     match pw_core::input::resolve(typed, pw_core::input::DEFAULT_SEARCH) {
-        Some(pw_core::input::Resolved::Url(url)) => rows.push(Item {
-            kind: Kind::Go,
-            title: url.clone(),
-            detail: String::new(),
-            target: typed.to_string(),
-            icon_url: Some(url),
-            tab: None,
-        }),
+        Some(pw_core::input::Resolved::Url(url)) => {
+            goes_to = Some(url.clone());
+            rows.push(Item {
+                kind: Kind::Go,
+                title: url.clone(),
+                detail: String::new(),
+                target: typed.to_string(),
+                icon_url: Some(url),
+                tab: None,
+            });
+        }
         Some(pw_core::input::Resolved::Search { query, .. }) => rows.push(Item {
             kind: Kind::Search,
             title: pw_i18n::fill(pw_i18n::SUGGEST_SEARCH_FOR(), &[("words", &query)]),
@@ -781,30 +786,31 @@ fn show_suggestions(
         }
     }
     if !private {
-        let bookmarks =
-            crate::app::with_state(|s| s.bookmarks.items().to_vec()).unwrap_or_default();
-        for b in bookmarks {
-            if rows.iter().filter(|r| r.kind == Kind::Bookmark).count()
-                >= crate::suggest::TABS_OR_BOOKMARKS
-            {
-                break;
-            }
-            if matches(&b.title, &b.url) && shown.insert(b.url.clone()) {
-                rows.push(Item {
-                    kind: Kind::Bookmark,
-                    title: if b.title.is_empty() {
-                        b.url.clone()
-                    } else {
-                        b.title
-                    },
-                    detail: pw_i18n::fill(pw_i18n::SUGGEST_BOOKMARK(), &[("url", &b.url)]),
-                    target: b.url.clone(),
-                    icon_url: Some(b.url),
-                    tab: None,
-                });
-            }
+        // The matching ones only, looked over where they are (an import brings thousands).
+        let found: Vec<(String, String)> = crate::app::with_state(|s| {
+            s.bookmarks
+                .items()
+                .iter()
+                .filter(|b| !shown.contains(&b.url) && matches(&b.title, &b.url))
+                .take(crate::suggest::TABS_OR_BOOKMARKS)
+                .map(|b| (b.title.clone(), b.url.clone()))
+                .collect()
+        })
+        .unwrap_or_default();
+        for (title, url) in found {
+            shown.insert(url.clone());
+            rows.push(Item {
+                kind: Kind::Bookmark,
+                title: if title.is_empty() { url.clone() } else { title },
+                detail: pw_i18n::fill(pw_i18n::SUGGEST_BOOKMARK(), &[("url", &url)]),
+                target: url.clone(),
+                icon_url: Some(url),
+                tab: None,
+            });
         }
     }
+    // A tab or a bookmark of the address Return opens says something of its own; the history's row wouldn't.
+    shown.extend(goes_to);
     let mut items = if private {
         Vec::new()
     } else {
@@ -823,6 +829,7 @@ fn show_suggestions(
     } else {
         crate::suggest::HISTORY_WITH_SEARCHES
     };
+    // The tabs and bookmarks listed count against the room; the first row comes on top of it.
     let taken = rows
         .iter()
         .filter(|r| matches!(r.kind, Kind::Tab | Kind::Bookmark))
@@ -911,6 +918,16 @@ impl AddressBar {
     #[cfg_attr(not(feature = "test-hooks"), allow(dead_code))]
     pub fn suggestion_selection(&self) -> Option<(usize, bool)> {
         self.suggestions.selection()
+    }
+
+    /// The row that shows highlighted, selected or not (test hooks).
+    #[cfg_attr(not(feature = "test-hooks"), allow(dead_code))]
+    pub fn suggestion_highlighted(&self) -> Option<usize> {
+        if self.suggestions.is_visible() {
+            self.suggestions.highlighted()
+        } else {
+            None
+        }
     }
 
     /// What each row opens, in order (test hooks).

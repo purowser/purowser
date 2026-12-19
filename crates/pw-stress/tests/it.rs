@@ -11172,20 +11172,19 @@ fn it_history_suggestions() {
             .as_array()
             .is_some_and(|a| a.len() == 2)
     });
-    // First what Return does with the typed words (a search), then the match.
+    // First what Return does with the typed words (a search), highlighted, then the match.
     assert_eq!(
         st["windows"][0]["suggestion_kinds"],
         serde_json::json!(["search", "history"]),
         "{st}"
     );
+    assert_eq!(st["windows"][0]["suggestion_highlighted"], 0, "{st}");
     let s = app.seq();
-    for _ in 0..2 {
-        app.call(Command::Key {
-            key: "\u{F701}".into(),
-            modifiers: String::new(),
-            key_code: Some(125),
-        });
-    }
+    app.call(Command::Key {
+        key: "\u{F701}".into(),
+        modifiers: String::new(),
+        key_code: Some(125),
+    });
     app.call(Command::Key {
         key: "\r".into(),
         modifiers: String::new(),
@@ -11195,7 +11194,7 @@ fn it_history_suggestions() {
     assert_eq!(
         app.active_tab()["title"],
         "Alpha",
-        "↓ ↓ + Enter opened the suggestion"
+        "↓ + Enter opened the suggestion under the highlighted first row"
     );
 
     std::thread::sleep(Duration::from_millis(1500)); // history is written on the next 1 s tick
@@ -30346,8 +30345,9 @@ fn it431_the_interface_speaks_the_chosen_language() {
     app.quit();
 }
 
-/// IT-422: the address suggestions have one selection. The arrows move it and the field shows the chosen row's
-/// address; Escape puts back what was typed and closes the list. The pointer over a row selects it without touching
+/// IT-422: the address suggestions have one selection; with none, the first row (what Return does) shows
+/// highlighted. The arrows move it on from there and the field shows the chosen row's address; Escape puts back what
+/// was typed and closes the list. The pointer over a row selects it without touching
 /// the field, gives it up on leaving, and the arrows go on from where the pointer was. A press on a row opens it.
 #[test]
 #[ignore]
@@ -30383,9 +30383,12 @@ fn it422_address_suggestions_have_one_selection() {
         .map(|u| u.as_str().unwrap().to_string())
         .collect();
     assert!(s["windows"][0]["suggestion_selected"].is_null(), "{s}");
+    assert_eq!(
+        s["windows"][0]["suggestion_highlighted"], 0,
+        "what Return does shows highlighted: {s}"
+    );
 
-    // ↓ twice: the second row is selected and the field shows its address.
-    key(&mut app, "\u{F701}", 125);
+    // ↓: the second row is selected (the first showed highlighted already) and the field shows its address.
     key(&mut app, "\u{F701}", 125);
     let s = app.until("the second row", |s| {
         s["windows"][0]["suggestion_selected"]["row"] == 1
@@ -30419,13 +30422,14 @@ fn it422_address_suggestions_have_one_selection() {
     assert_eq!(s["windows"][0]["suggestion_selected"]["row"], 2, "{s}");
     assert_eq!(s["windows"][0]["suggestion_selected"]["pointer"], true);
     assert_eq!(s["windows"][0]["address"], "127.0.0.1", "{s}");
-    // Leaving the rows gives the selection up.
+    // Leaving the rows gives the selection up: what Return does shows highlighted again.
     app.call(Command::PointAtSuggestion {
         row: None,
         press: false,
     });
     let s = app.state();
     assert!(s["windows"][0]["suggestion_selected"].is_null(), "{s}");
+    assert_eq!(s["windows"][0]["suggestion_highlighted"], 0, "{s}");
     // The arrows go on from the pointer's row, and then it is theirs: the field follows.
     app.call(Command::PointAtSuggestion {
         row: Some(1),
@@ -31108,8 +31112,9 @@ fn it481_import_from_another_browser() {
     app.quit();
 }
 
-/// IT-480: the address suggestions begin with what Return does with the typed text, and list the window's open tabs
-/// ("Switch to Tab") and bookmarks that match before the history; picking a tab brings it to the front, nothing loads.
+/// IT-480: the address suggestions begin with what Return does with the typed text (highlighted, and not listed again
+/// as history), and list the window's open tabs ("Switch to Tab") and bookmarks that match before the history;
+/// picking a tab brings it to the front, nothing loads, and an empty new tab it was picked in goes.
 #[test]
 #[ignore]
 fn it480_suggestions_list_open_tabs_and_bookmarks() {
@@ -31188,6 +31193,86 @@ fn it480_suggestions_list_open_tabs_and_bookmarks() {
             .as_str()
             .is_some_and(|u| u.ends_with("title=Delta"))),
         "the other tab stays where it was"
+    );
+
+    // An address typed whole: its first row, highlighted, opens it, and the history doesn't list it again.
+    for t in ["Epsilon", "Zeta"] {
+        let s = app.seq();
+        app.call(Command::Navigate {
+            text: fx.url(&format!("/page?title={t}")),
+        });
+        app.wait(None, "finished", s);
+    }
+    let epsilon = fx.url("/page?title=Epsilon");
+    app.call(Command::TypeAddress {
+        text: epsilon.clone(),
+    });
+    let st = app.until("the typed address's rows", |s| {
+        s["windows"][0]["suggestion_kinds"]
+            .as_array()
+            .is_some_and(|k| k.first().is_some_and(|k| k == "go"))
+    });
+    assert_eq!(st["windows"][0]["suggestion_highlighted"], 0, "{st}");
+    let urls = st["windows"][0]["suggestions"].as_array().unwrap().clone();
+    let kinds = st["windows"][0]["suggestion_kinds"]
+        .as_array()
+        .unwrap()
+        .clone();
+    assert!(
+        !urls
+            .iter()
+            .zip(&kinds)
+            .any(|(u, k)| k == "history" && u.as_str() == Some(epsilon.as_str())),
+        "what Return opens isn't listed again as history: {kinds:?} {urls:?}"
+    );
+    app.call(Command::Key {
+        key: "\u{1b}".into(),
+        modifiers: String::new(),
+        key_code: Some(53),
+    });
+
+    // From an empty new tab: the tab picked comes forward, and the empty one goes (it would be left behind blank).
+    let empty = app.call(Command::OpenTab {
+        url: None,
+        owner: None,
+        background: None,
+    });
+    let empty = empty["tab"].as_u64().unwrap();
+    let tabs_before = app.tabs().len();
+    app.call(Command::TypeAddress {
+        text: "title=Delta".into(),
+    });
+    let st = app.until("the Delta tab listed", |s| {
+        s["windows"][0]["suggestion_kinds"]
+            .to_string()
+            .contains("tab")
+    });
+    let kinds = st["windows"][0]["suggestion_kinds"]
+        .as_array()
+        .unwrap()
+        .clone();
+    let tab_row = kinds.iter().position(|k| k == "tab").unwrap();
+    app.call(Command::PointAtSuggestion {
+        row: Some(tab_row),
+        press: true,
+    });
+    let st = app.until("the empty tab gone", |s| {
+        s["windows"][0]["tabs"]
+            .as_array()
+            .is_some_and(|t| t.len() == tabs_before - 1 && !t.iter().any(|t| t["id"] == empty))
+    });
+    let front = st["windows"][0]["tabs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["active"] == true)
+        .cloned()
+        .unwrap();
+    assert!(
+        front["url"]
+            .as_str()
+            .is_some_and(|u| u.ends_with("title=Delta")),
+        "{front}"
     );
     app.quit();
 }

@@ -1498,7 +1498,7 @@ impl BrowserWindow {
                     }
                     w.navigate(&text);
                 }
-                AddressEvent::SwitchTab(tab) => w.select_tab(TabId(tab)),
+                AddressEvent::SwitchTab(tab) => w.switch_to_tab(TabId(tab)),
                 AddressEvent::FocusChanged => {
                     if let Some(page) = &w.newtab {
                         page.search.redraw();
@@ -2794,10 +2794,24 @@ impl BrowserWindow {
         }
     }
 
+    /// A suggestion's open tab comes to the front. The tab it was picked in goes if it was an empty new tab (nothing
+    /// loaded in it yet): it would be left behind, blank.
+    fn switch_to_tab(&mut self, tab: TabId) {
+        let from = self.model.active().filter(|from| *from != tab);
+        self.select_tab(tab);
+        let empty = from
+            .and_then(|from| self.tabs.get(&from).map(|e| (from, e)))
+            .filter(|(_, e)| e.page.is_none() && e.overlay == Overlay::NewTab)
+            .map(|(from, _)| from);
+        if let Some(from) = empty {
+            self.close_tab(from);
+        }
+    }
+
     fn on_address(&mut self, event: AddressEvent) {
         match event {
             AddressEvent::Submit(text) => self.navigate(&text),
-            AddressEvent::SwitchTab(tab) => self.select_tab(TabId(tab)),
+            AddressEvent::SwitchTab(tab) => self.switch_to_tab(TabId(tab)),
             AddressEvent::FocusChanged => self.address.redraw(),
             // Deferred: the click arrives inside the button's action, with this window borrowed.
             AddressEvent::SiteInfo => {

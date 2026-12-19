@@ -277,8 +277,9 @@ pt in `secondaryLabelColor`. Then `memorychip` and "<n> MB memory", or `moon.zzz
 ## Address suggestions
 A child window under the field (`windowBackgroundColor`, 1 pt `border`, `address_radius`). Its first row is what
 Return does with what was typed, so Return never surprises: the address it opens, or "Search for “…”", in a 30 pt
-row. Then the window's open tabs that match (at most two; the user's own, not the one in front; "Switch to Tab —
-<address>" under the title: picked, that tab comes forward and nothing loads), bookmarks that match (at most two;
+row, highlighted until another row is chosen (↓ goes on from it). Then the window's open tabs that match (at most
+two; the user's own, not the one in front; "Switch to Tab — <address>" under the title: picked, that tab comes
+forward and nothing loads; an empty new tab it was picked in goes), bookmarks that match (at most two;
 "Bookmark — <address>"), the history (40 pt rows: the title and the URL), and search suggestions (30 pt rows with
 `magnifyingglass` and the text). An address shows once, as its first kind. Each row has the site's icon, or a symbol
 for what it is where none is known (`square.on.square` a tab, `star` a bookmark, `globe` an address). The
