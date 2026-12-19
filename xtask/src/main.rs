@@ -3,6 +3,7 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
+mod font_service;
 mod sweep;
 
 fn main() -> ExitCode {
@@ -775,10 +776,26 @@ fn stay_awake() {
     }
 }
 
+/// Before a run that measures: the Mac stays awake for it, and a Mac whose own trouble would fail it is named first.
+fn before_measuring() {
+    if let Some(warning) = font_service::warning() {
+        eprintln!("xtask: warning: {warning}");
+    }
+    stay_awake();
+}
+
+/// What a measuring run that failed says: with the Mac's own trouble again, when it has one.
+fn failed(what: &str) -> String {
+    match font_service::warning() {
+        Some(warning) => format!("{what}\nxtask: {warning}"),
+        None => what.into(),
+    }
+}
+
 /// Integration tests (IT-1xx): bundle with test hooks, then run the ignored `it` tests serially (Cocoa main-thread
 /// constraint). Extra arguments are passed to the test binary (e.g. a name filter).
 fn it(extra: &[String]) -> Result<(), String> {
-    stay_awake();
+    before_measuring();
     let app = bundle(false, true)?;
     sweep::cargo_recorded(
         "it",
@@ -810,7 +827,7 @@ fn it(extra: &[String]) -> Result<(), String> {
     if ok {
         Ok(())
     } else {
-        Err("integration tests failed".into())
+        Err(failed("integration tests failed"))
     }
 }
 
@@ -977,7 +994,7 @@ fn agent_facing_words() -> Result<(), String> {
 
 /// Stress scenarios (ST-xx): hook-enabled bundle + release-built runner. `cargo xtask stress ST-01 ST-09` or `all`.
 fn stress(ids: &[String]) -> Result<(), String> {
-    stay_awake();
+    before_measuring();
     // Thresholds are judged on an optimized build.
     let app = bundle_profile(false, true, true)?;
     sweep::cargo_recorded(
@@ -1003,7 +1020,7 @@ fn stress(ids: &[String]) -> Result<(), String> {
     if ok {
         Ok(())
     } else {
-        Err("stress scenarios failed".into())
+        Err(failed("stress scenarios failed"))
     }
 }
 

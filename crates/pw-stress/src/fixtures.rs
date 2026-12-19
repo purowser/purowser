@@ -1738,9 +1738,9 @@ fn serve(
             200,
             page(
                 "Rate",
-                "<p id=r>measuring</p><script>let t = 0, f = 0; setInterval(() => t++, 10);\
-                 (function g() { f++; requestAnimationFrame(g); })();\
-                 setTimeout(() => { document.getElementById('r').textContent = 'timer ' + t + ' raf ' + f + ' visible ' + document.visibilityState; }, 3000);</script>",
+                "<p id=r>measuring</p><script>let t = 0, f = 0, gap = 0, last = performance.now(); setInterval(() => t++, 10);\
+                 (function g() { f++; const now = performance.now(); gap = Math.max(gap, Math.round(now - last)); last = now; requestAnimationFrame(g); })();\
+                 setTimeout(() => { document.getElementById('r').textContent = 'timer ' + t + ' raf ' + f + ' visible ' + document.visibilityState + ' gap ' + gap; }, 3000);</script>",
             ),
         ),
         "/whoami" => (
