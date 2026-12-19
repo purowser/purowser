@@ -4090,6 +4090,15 @@ impl BrowserWindow {
         self.sheet_for
     }
 
+    /// What the tab's page answers WebKit's storage-access question with; `None`: WebKit asks the user (test hooks).
+    #[cfg_attr(not(feature = "test-hooks"), allow(dead_code))]
+    pub fn tab_storage_access(&self, tab: TabId) -> Option<bool> {
+        self.tabs
+            .get(&tab)
+            .and_then(|t| t.page.as_ref())
+            .and_then(|p| p.storage_access_answer())
+    }
+
     #[cfg_attr(not(feature = "test-hooks"), allow(dead_code))] // used by test hooks
     /// Whether `tab`'s page holds its media until first shown.
     pub fn tab_media_held(&self, tab: TabId) -> bool {

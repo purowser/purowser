@@ -30903,6 +30903,40 @@ fn it415_a_loader_holds_the_page_until_its_content() {
     app.quit();
 }
 
+/// IT-478: WebKit's storage-access question (a frame of another site asking for its cookies) never reaches the
+/// screen from an agent's tab: its page answers no itself. The user's tab leaves the question to WebKit, which asks
+/// the user as Safari does.
+#[test]
+#[ignore]
+fn it478_an_agents_tab_answers_storage_access_itself() {
+    use serde_json::json;
+    let fx = Fixtures::start();
+    let mut app = App::launch(&["--control", &fx.url("/page?title=Human")]);
+    app.wait(None, "finished", 0);
+    let mut a = Agent::connect(app.profile());
+    a.ok("hello", json!({"protocol": "0.1"}));
+    a.ok("page.open", json!({"url": fx.url("/page?title=Agent")}));
+    let st = app.state();
+    let tabs = st["windows"][0]["tabs"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    let human = tabs.iter().find(|t| t["owner"] == "human").cloned();
+    let agent = tabs.iter().find(|t| t["owner"] != "human").cloned();
+    let (Some(human), Some(agent)) = (human, agent) else {
+        panic!("a human and an agent tab: {st}");
+    };
+    assert_eq!(
+        agent["storage_access"], false,
+        "the agent's page says no: {agent}"
+    );
+    assert!(
+        human["storage_access"].is_null(),
+        "WebKit asks the user: {human}"
+    );
+    app.quit();
+}
+
 /// IT-477: a form's list is picked as `act.select` picks it, by a hand's way (the page's `change` is trusted, the
 /// action says so); a pick that loads another document ends the form there, saying which fields weren't filled.
 #[test]

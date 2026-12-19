@@ -403,6 +403,22 @@ const WEB_SCHEMES: &[&str] = &[
     "view-source",
 ];
 
+/// WebKit's storage-access questions (`PageDelegate::storage_access`), the older and the newer.
+fn is_storage_access_panel(sel: objc2::runtime::Sel) -> bool {
+    sel == objc2::sel!(_webView:requestStorageAccessPanelForDomain:underCurrentDomain:completionHandler:)
+        || sel
+            == objc2::sel!(
+                _webView:requestStorageAccessPanelForDomain:underCurrentDomain:forQuirkDomains:completionHandler:
+            )
+}
+
+/// An agent's page was asked for a frame's storage access: refused, and said in the log (never on the screen).
+fn storage_access_refused(requesting: &NSString, current: &NSString) {
+    crate::log::log(format!(
+        "an agent's page: storage access for {requesting} under {current} refused without asking the user"
+    ));
+}
+
 /// Synchronous popup hook: create a page with the configuration WebKit provides and return its WKWebView.
 /// `None` blocks the popup.
 pub type PopupHook = Box<dyn Fn(Retained<WKWebViewConfiguration>) -> Option<Retained<WKWebView>>>;
@@ -600,7 +616,18 @@ define_class!(
     #[ivars = DelegateIvars]
     struct PageDelegate;
 
-    unsafe impl NSObjectProtocol for PageDelegate {}
+    unsafe impl NSObjectProtocol for PageDelegate {
+        /// The storage-access answer is declared for an agent's page only: WebKit asks the user itself in the user's
+        /// own tabs (`storage_access`). WebKit reads this when the UI delegate is set (`Page::set_agent` sets it
+        /// again).
+        #[unsafe(method(respondsToSelector:))]
+        fn responds_to_selector(&self, sel: objc2::runtime::Sel) -> Bool {
+            if is_storage_access_panel(sel) && !self.ivars().agent.get() {
+                return Bool::NO;
+            }
+            unsafe { msg_send![super(self), respondsToSelector: sel] }
+        }
+    }
 
     impl PageDelegate {
         /// WebKit's private `WKNavigationDelegatePrivate` callback for the main frame's `DOMContentLoaded` (not
@@ -1108,6 +1135,36 @@ define_class!(
                     .as_deref()
                     .map_or(std::ptr::null_mut(), |d| std::ptr::from_ref(d).cast_mut()),));
             });
+        }
+
+        /// A frame of another site asks for its cookies under this page's site (the Storage Access API), and WebKit
+        /// would ask the user on the screen ("Allow … to use cookies and website data?"). On an agent's page,
+        /// which runs unseen, the answer is no, quietly: the agent never puts a question on the user's screen.
+        /// Declared for agents' pages only (`respondsToSelector:`).
+        #[unsafe(method(_webView:requestStorageAccessPanelForDomain:underCurrentDomain:completionHandler:))]
+        fn storage_access(
+            &self,
+            _wv: &WKWebView,
+            requesting: &NSString,
+            current: &NSString,
+            done: &block2::DynBlock<dyn Fn(Bool)>,
+        ) {
+            storage_access_refused(requesting, current);
+            done.call((Bool::NO,));
+        }
+
+        /// The same question for sites that share their sign-in ("… and related websites"), newer WebKits.
+        #[unsafe(method(_webView:requestStorageAccessPanelForDomain:underCurrentDomain:forQuirkDomains:completionHandler:))]
+        fn storage_access_related(
+            &self,
+            _wv: &WKWebView,
+            requesting: &NSString,
+            current: &NSString,
+            _related: Option<&AnyObject>,
+            done: &block2::DynBlock<dyn Fn(Bool)>,
+        ) {
+            storage_access_refused(requesting, current);
+            done.call((Bool::NO,));
         }
 
         /// WebKit's private UI delegate question behind `outerWidth`, `outerHeight`, `screenX` and `screenY`: the
@@ -2237,9 +2294,37 @@ impl Page {
         *self.delegate.ivars().downloads.borrow_mut() = dir;
     }
 
-    /// An agent's page: its navigations follow the user's site policies (D-49).
+    /// An agent's page: its navigations follow the user's site policies (D-49), and WebKit's storage-access
+    /// question is answered no without being shown.
     pub fn set_agent(&self, agent: bool) {
         self.delegate.ivars().agent.set(agent);
+        // WebKit learns which private methods the UI delegate answers when it is set: set again, it hears that.
+        unsafe {
+            self.webview
+                .setUIDelegate(Some(ProtocolObject::from_ref(&*self.delegate)))
+        };
+    }
+
+    /// Whether WebKit asks this page's delegate (not the user) for a frame's storage access, and what the delegate
+    /// answers then (test hooks).
+    #[cfg_attr(not(feature = "test-hooks"), allow(dead_code))]
+    pub fn storage_access_answer(&self) -> Option<bool> {
+        let sel = objc2::sel!(_webView:requestStorageAccessPanelForDomain:underCurrentDomain:completionHandler:);
+        let answers: bool = unsafe { msg_send![&*self.delegate, respondsToSelector: sel] };
+        if !answers {
+            return None;
+        }
+        let said = std::rc::Rc::new(std::cell::Cell::new(None));
+        let to = said.clone();
+        let done = block2::RcBlock::new(move |b: Bool| to.set(Some(b.as_bool())));
+        let (site, here) = (
+            NSString::from_str("frame.test"),
+            NSString::from_str("page.test"),
+        );
+        let _: () = unsafe {
+            msg_send![&*self.delegate, _webView: &*self.webview, requestStorageAccessPanelForDomain: &*site, underCurrentDomain: &*here, completionHandler: &*done]
+        };
+        said.get()
     }
 
     /// The site whose `block` policy last stopped this page's navigation, taken (said once to the agent).
