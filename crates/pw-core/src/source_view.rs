@@ -61,7 +61,8 @@ pub fn page(url: &str, source: &str, wrap: bool, key: &str, strings: &Strings) -
     } else {
         vec![(Kind::Text, source)]
     };
-    let lines = source.matches('\n').count() + 1;
+    // A source ending with a line break has no line after it.
+    let lines = (source.matches('\n').count() + usize::from(!source.ends_with('\n'))).max(1);
     let digits = lines.to_string().len();
     let mut rows = String::with_capacity(source.len() + source.len() / 3 + lines * 32);
     let mut n = 1;
@@ -112,6 +113,12 @@ pub fn page(url: &str, source: &str, wrap: bool, key: &str, strings: &Strings) -
             if class.is_some() {
                 rows.push_str("</span>");
             }
+        }
+    }
+    if source.ends_with('\n') && n > 1 {
+        let empty = format!("</div>\n<div class=row id=L{n}>");
+        if rows.ends_with(&empty) {
+            rows.truncate(rows.len() - empty.len());
         }
     }
     rows.push_str("</div>");
@@ -308,6 +315,9 @@ mod tests {
         assert!(!html.contains("<script>alert"), "the source is escaped");
         assert!(html.contains("&lt;"));
         assert!(!html.contains('\r'));
+        // A last line break opens no empty line after it.
+        let ended = page("https://site.test/", "a\nb\n", true, "k", &STRINGS);
+        assert_eq!(ended.matches("class=row").count(), 2);
         assert!(html.contains("class='src'"), "not wrapped");
         assert!(page("https://site.test/", "x", true, "k1", &STRINGS).contains("class='src wrap'"));
         // The only script is the viewer's own, by its nonce.
@@ -340,7 +350,7 @@ mod tests {
         assert!(!html.contains("<span class=t>"));
         assert_eq!(
             html.matches("class=row").count(),
-            source.matches('\n').count() + 1
+            source.matches('\n').count()
         );
     }
 }
