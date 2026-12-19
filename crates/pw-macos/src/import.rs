@@ -7,6 +7,8 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 
 use pw_core::import::{self, Mark, Visited};
 
@@ -22,6 +24,13 @@ const BROWSERS: &[(&str, &str)] = &[
 
 /// The most history pages read from one profile: the latest.
 const MAX_PAGES: usize = 5_000;
+
+/// How long the profiles found are known without looking again: the settings page asks for them with every change
+/// it shows.
+const SOURCES_KEEP: Duration = Duration::from_secs(10);
+
+/// The number of the next import's folder for its copies: each has its own (two may run at once).
+static COPIES: AtomicU64 = AtomicU64::new(0);
 
 /// A profile another browser keeps.
 #[derive(Debug, Clone)]
@@ -46,6 +55,8 @@ pub enum Outcome {
 thread_local! {
     /// The imports of this session, by source.
     static OUTCOMES: RefCell<HashMap<String, Outcome>> = RefCell::new(HashMap::new());
+    /// The profiles found last, and when (`SOURCES_KEEP`).
+    static FOUND: RefCell<Option<(Instant, Vec<Source>)>> = const { RefCell::new(None) };
 }
 
 /// Where the browsers keep their folders: Application Support (a test build may point elsewhere).
@@ -59,6 +70,21 @@ fn root() -> Option<PathBuf> {
 
 /// The profiles on this Mac that have bookmarks or a history, each browser's in its own order.
 pub fn sources() -> Vec<Source> {
+    let known = FOUND.with(|f| {
+        f.borrow()
+            .as_ref()
+            .filter(|(at, _)| at.elapsed() < SOURCES_KEEP)
+            .map(|(_, found)| found.clone())
+    });
+    if let Some(found) = known {
+        return found;
+    }
+    let found = find_sources();
+    FOUND.with(|f| *f.borrow_mut() = Some((Instant::now(), found.clone())));
+    found
+}
+
+fn find_sources() -> Vec<Source> {
     let Some(root) = root() else {
         return Vec::new();
     };
@@ -181,15 +207,23 @@ const CHROMIUM_PAGES: &str = "SELECT url, title, visit_count, last_visit_time FR
 const FIREFOX_PAGES: &str = "SELECT url, title, visit_count, last_visit_date FROM moz_places WHERE hidden = 0 \
                              AND last_visit_date IS NOT NULL ORDER BY last_visit_date DESC LIMIT ?1";
 
-/// Runs `read` on a copy of the database `name` in `dir` (with what its write-ahead log holds): the browser may be
-/// open and holding the file.
+/// Runs `read` on a copy of the database `name` in `dir` (with what its write-ahead log holds), in a folder of its
+/// own: the browser may be open and holding the file.
 fn with_copy<T>(
     dir: &std::path::Path,
     name: &str,
     read: impl FnOnce(&rusqlite::Connection) -> Result<T, String>,
 ) -> Result<T, String> {
-    let copy = std::env::temp_dir().join(format!("purowser-import-{}", std::process::id()));
+    let copy = std::env::temp_dir().join(format!(
+        "purowser-import-{}-{}",
+        std::process::id(),
+        COPIES.fetch_add(1, Ordering::Relaxed)
+    ));
+    // A folder of that name an earlier run left (it ended before removing it): its write-ahead log would be read as
+    // this database's.
     // io-ok: the import's own thread, as everything here.
+    let _ = std::fs::remove_dir_all(&copy);
+    // io-ok: the import's thread.
     std::fs::create_dir_all(&copy).map_err(|e| e.to_string())?;
     let db = copy.join(name);
     let result = (|| {
@@ -235,17 +269,18 @@ fn latest(
 }
 
 /// A Firefox profile's bookmarks: the toolbar's first, then the menu's, the other bookmarks and the mobile ones,
-/// each folder in its order, depth first. Only web addresses.
+/// each folder in its order, depth first, 64 folders deep at most (a damaged database whose folders go round in a
+/// circle is read to an end). Only web addresses.
 fn firefox_marks(db: &rusqlite::Connection) -> Result<Vec<Mark>, String> {
     let mut q = db
         .prepare(
-            "WITH RECURSIVE tree(id, key) AS ( \
+            "WITH RECURSIVE tree(id, key, depth) AS ( \
                SELECT id, CASE guid WHEN 'toolbar_____' THEN '0' WHEN 'menu________' THEN '1' \
-                 WHEN 'unfiled_____' THEN '2' ELSE '3' END \
+                 WHEN 'unfiled_____' THEN '2' ELSE '3' END, 0 \
                FROM moz_bookmarks WHERE parent = (SELECT id FROM moz_bookmarks WHERE guid = 'root________') \
                UNION ALL \
-               SELECT b.id, tree.key || '.' || printf('%06d', b.position) \
-               FROM moz_bookmarks b JOIN tree ON b.parent = tree.id) \
+               SELECT b.id, tree.key || '.' || printf('%06d', b.position), tree.depth + 1 \
+               FROM moz_bookmarks b JOIN tree ON b.parent = tree.id WHERE tree.depth < 64) \
              SELECT p.url, b.title FROM tree JOIN moz_bookmarks b ON b.id = tree.id \
              JOIN moz_places p ON p.id = b.fk WHERE b.type = 1 ORDER BY tree.key LIMIT ?1",
         )
@@ -290,4 +325,62 @@ fn add(marks: Vec<Mark>, pages: Vec<Visited>) -> Outcome {
     })
     .unwrap_or(0);
     Outcome::Done { bookmarks, pages }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A database `History` in `dir` with one word in it.
+    fn database(dir: &std::path::Path, word: &str) {
+        std::fs::create_dir_all(dir).unwrap();
+        let db = rusqlite::Connection::open(dir.join("History")).unwrap();
+        db.execute_batch(&format!(
+            "CREATE TABLE t(w TEXT); INSERT INTO t VALUES('{word}');"
+        ))
+        .unwrap();
+    }
+
+    fn word(db: &rusqlite::Connection) -> Result<String, String> {
+        db.query_row("SELECT w FROM t", [], |r| r.get(0))
+            .map_err(|e| e.to_string())
+    }
+
+    /// Two imports at once (two profiles of one browser: both databases are called `History`) each read their own
+    /// copy, and the one that ends first doesn't take the other's away.
+    #[test]
+    fn imports_at_once_read_their_own_copies() {
+        let base = std::env::temp_dir().join(format!("pw-import-test-{}", std::process::id()));
+        let (a, b) = (base.join("a"), base.join("b"));
+        database(&a, "first");
+        database(&b, "second");
+        let read = with_copy(&a, "History", |first| {
+            let second = with_copy(&b, "History", word)?;
+            Ok((word(first)?, second))
+        });
+        let _ = std::fs::remove_dir_all(&base);
+        assert_eq!(read, Ok(("first".to_string(), "second".to_string())));
+    }
+
+    /// A damaged Firefox database whose root folder is its own parent (its folders go round in a circle) is read to
+    /// an end, with its bookmarks.
+    #[test]
+    fn a_firefox_folder_circle_is_read_to_an_end() {
+        let db = rusqlite::Connection::open_in_memory().unwrap();
+        db.execute_batch(
+            "CREATE TABLE moz_places(id INTEGER PRIMARY KEY, url LONGVARCHAR, title LONGVARCHAR); \
+             CREATE TABLE moz_bookmarks(id INTEGER PRIMARY KEY, type INTEGER, fk INTEGER, parent INTEGER, \
+               position INTEGER, title LONGVARCHAR, guid TEXT); \
+             INSERT INTO moz_places VALUES(1, 'https://example.com/', 'Example'); \
+             INSERT INTO moz_bookmarks VALUES(1, 2, NULL, 1, 0, '', 'root________'); \
+             INSERT INTO moz_bookmarks VALUES(2, 2, NULL, 1, 0, 'toolbar', 'toolbar_____'); \
+             INSERT INTO moz_bookmarks VALUES(3, 1, 1, 2, 0, 'Example', 'aaaaaaaaaaaa');",
+        )
+        .unwrap();
+        let marks = firefox_marks(&db).unwrap();
+        assert!(
+            marks.iter().any(|m| m.url == "https://example.com/"),
+            "{marks:?}"
+        );
+    }
 }

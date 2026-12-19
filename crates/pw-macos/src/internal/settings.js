@@ -186,9 +186,10 @@ function render() {
       hint = S.import_running;
       b.disabled = true;
     } else if (o && o.failed) {
-      hint = S.import_failed.replace('{why}', o.failed);
+      // Replaced by a function: a reason's own `$&` or `$1` is text, never a pattern.
+      hint = S.import_failed.replace('{why}', () => o.failed);
     } else if (o) {
-      hint = S.import_done.replace('{bookmarks}', o.bookmarks).replace('{pages}', o.pages);
+      hint = S.import_done.replace('{bookmarks}', () => o.bookmarks).replace('{pages}', () => o.pages);
     }
     b.addEventListener('click', () => api('/api/import', { id: src.id }).catch(() => {}).then(load));
     return row(src.label, b, hint);
