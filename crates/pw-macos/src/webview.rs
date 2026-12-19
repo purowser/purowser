@@ -70,6 +70,7 @@ const OPEN_LINK_NEW_WINDOW: &str = "WKMenuItemIdentifierOpenLinkInNewWindow";
 const SEARCH_WEB: &str = "WKMenuItemIdentifierSearchWeb";
 const RELOAD: &str = "WKMenuItemIdentifierReload";
 const INSPECT: &str = "WKMenuItemIdentifierInspectElement";
+const SPELLING_MENU: &str = "WKMenuItemIdentifierSpellingMenu";
 /// What marks the editing group a right click on one of the browser's own pages keeps (in a field being typed in).
 const OWN_PAGE_KEEPS: &[&str] = &["WKMenuItemIdentifierCopy", "WKMenuItemIdentifierPaste"];
 /// Items WebKit adds when the context menu is about text (a selection or an editable field).
@@ -197,12 +198,48 @@ define_class!(
             search_here(self, menu);
             page_items(self, menu);
             own_page_items(self, menu);
+            typing_items(menu);
             if let Some(title) = PICK.with(|p| p.borrow_mut().take()) {
                 choose(menu, &title);
             }
         }
+
+        #[unsafe(method(didCloseMenu:withEvent:))]
+        fn did_close_menu(&self, menu: &NSMenu, event: Option<&NSEvent>) {
+            unsafe {
+                let _: () = msg_send![super(self), didCloseMenu: menu, withEvent: event];
+            }
+            // What changes typed text is Settings → Typing's: a choice the menu made (after it closes) is undone.
+            let (mtm, me) = (self.mtm(), self.retain());
+            crate::window::defer(move || crate::typing_changes::reassert(mtm, &me));
+        }
     }
 );
+
+/// The items of WebKit's menu in a field that change what is typed (Spelling and Grammar → Correct Spelling
+/// Automatically, and Substitutions): Settings → Typing has them, one switch for every page. WebKit marks neither
+/// with an identifier: the first is the spelling menu's item without one, the second the menu without one that comes
+/// right after the spelling menu.
+fn typing_items(menu: &NSMenu) {
+    let items: Vec<Retained<NSMenuItem>> = menu.itemArray().iter().collect();
+    let Some(at) = items.iter().position(|i| identifier(i) == SPELLING_MENU) else {
+        return;
+    };
+    if let Some(spelling) = items[at].submenu() {
+        let inside: Vec<Retained<NSMenuItem>> = spelling.itemArray().iter().collect();
+        for item in inside {
+            if !item.isSeparatorItem() && identifier(&item).is_empty() && item.submenu().is_none() {
+                spelling.removeItem(&item);
+            }
+        }
+    }
+    if let Some(next) = items.get(at + 1)
+        && next.submenu().is_some()
+        && identifier(next).is_empty()
+    {
+        menu.removeItem(next);
+    }
+}
 
 /// The page's own menu (a right click on the page, not on a link, image or selection: WebKit's has Reload then): Save
 /// Page As…, Print… and View Source after it, through the same commands as the menus. "Inspect Element" is WebKit's

@@ -1204,8 +1204,18 @@ pub fn set_typing_changes(mtm: MainThreadMarker, on: bool) {
             s.settings_dirty = true;
         }
     });
-    crate::typing_changes::apply(mtm, any_webview().as_deref(), on);
+    crate::typing_changes::apply(mtm, on);
     crate::internal_pages::changed("settings");
+}
+
+/// Every web view of the profile's, from every window: tabs' pages and the assistant's.
+pub fn all_webviews() -> Vec<Retained<objc2_web_kit::WKWebView>> {
+    let windows = with_state(|s| s.windows.clone()).unwrap_or_default();
+    windows
+        .iter()
+        .filter_map(|w| w.try_borrow().ok().map(|w| w.webviews()))
+        .flatten()
+        .collect()
 }
 
 /// Whether View Source wraps long lines (its switch, remembered).

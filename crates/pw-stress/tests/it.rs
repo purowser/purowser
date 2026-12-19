@@ -31552,7 +31552,7 @@ fn it483_typed_text_stays_as_typed_unless_the_user_lets_the_mac_change_it() {
     let st = app.state()["typing_changes"].clone();
     assert!(
         st.as_object()
-            .is_some_and(|o| !o.is_empty() && o.values().all(|v| v == false)),
+            .is_some_and(|o| o.len() == 4 && o.values().all(|v| v == false)),
         "nothing changes what is typed: {st}"
     );
     // Typed as on a keyboard, into the page's box.
@@ -31572,6 +31572,50 @@ fn it483_typed_text_stays_as_typed_unless_the_user_lets_the_mac_change_it() {
         app.eval("document.getElementById('t').value")
     };
     assert_eq!(typed(&mut app, "\"a\" "), "\"a\" ", "off: as typed");
+    // The browser's own field too (the address field's editor is AppKit's).
+    let in_address = |app: &mut App, text: &str| -> String {
+        app.call(Command::Focus {
+            control: "address".into(),
+        });
+        for c in text.chars() {
+            app.call(Command::Key {
+                key: c.to_string(),
+                modifiers: String::new(),
+                key_code: None,
+            });
+        }
+        std::thread::sleep(Duration::from_millis(500));
+        let text = app.state()["windows"][0]["address"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string();
+        app.call(Command::Key {
+            key: "\u{1b}".into(),
+            modifiers: String::new(),
+            key_code: Some(53),
+        });
+        text
+    };
+    let address = in_address(&mut app, "\"x\" i ");
+    assert!(
+        address.ends_with("\"x\" i "),
+        "the address field as typed: {address:?}"
+    );
+    let mac_values = |on: bool| -> Value {
+        let mac = |key: &str| {
+            on && std::process::Command::new("/usr/bin/defaults")
+                .args(["read", "-g", key])
+                .output()
+                .map(|o| String::from_utf8_lossy(&o.stdout).trim() != "0")
+                .unwrap_or(true)
+        };
+        json!({
+            "WebAutomaticSpellingCorrectionEnabled": mac("NSAutomaticSpellingCorrectionEnabled"),
+            "WebAutomaticTextReplacementEnabled": mac("NSAutomaticTextReplacementEnabled"),
+            "WebAutomaticQuoteSubstitutionEnabled": mac("NSAutomaticQuoteSubstitutionEnabled"),
+            "WebAutomaticDashSubstitutionEnabled": mac("NSAutomaticDashSubstitutionEnabled"),
+        })
+    };
 
     // On: as this Mac's Keyboard settings say.
     let mac_quotes = std::process::Command::new("/usr/bin/defaults")
@@ -31583,6 +31627,12 @@ fn it483_typed_text_stays_as_typed_unless_the_user_lets_the_mac_change_it() {
         action: "set:typing_changes=true".into(),
     });
     assert_eq!(quotes(&mut app), mac_quotes, "the Mac's own smart quotes");
+    assert_eq!(
+        app.state()["typing_changes"],
+        mac_values(true),
+        "every change as the Mac has it, spelling correction too"
+    );
+
     if mac_quotes {
         // The opening quote curls at once (and, where the Mac capitalizes, the word after it is capitalized).
         let text = typed(&mut app, "\"b\" ");
@@ -31619,12 +31669,14 @@ fn it483_typed_text_stays_as_typed_unless_the_user_lets_the_mac_change_it() {
         mac_quotes,
         "the Mac's changes back after the agent"
     );
+    assert_eq!(app.state()["typing_changes"], mac_values(true));
 
     // Off again: at once.
     app.call(Command::SettingsPage {
         action: "set:typing_changes=false".into(),
     });
     assert_eq!(quotes(&mut app), false);
+    assert_eq!(app.state()["typing_changes"], mac_values(false));
     assert_eq!(typed(&mut app, "\"d\" "), "\"d\" ", "off again: as typed");
     app.quit();
     assert_eq!(

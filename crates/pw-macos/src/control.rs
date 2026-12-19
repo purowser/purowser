@@ -13386,29 +13386,48 @@ fn key_window(agent: &AgentId, page: &PageId) -> Rpc<()> {
 }
 
 /// The Mac's changes to typed text (a correction, a smart quote: `typing_changes`) paused while an agent types, for
-/// as long as this is kept.
-struct AgentTyping;
+/// as long as this is kept. Nothing to pause while the setting keeps them off (as it does by default).
+struct AgentTyping {
+    agent: AgentId,
+    page: PageId,
+    /// The page's web view's address (`typing_changes::key`), when the changes were paused there.
+    paused: Option<usize>,
+}
 
 impl AgentTyping {
     fn start(agent: &AgentId, page: &PageId) -> Self {
+        let mut typing = AgentTyping {
+            agent: agent.clone(),
+            page: page.clone(),
+            paused: None,
+        };
+        if !crate::typing_changes::on() {
+            return typing;
+        }
         let (a, p) = (agent.clone(), page.clone());
-        let _ = on_main(move |mtm| {
-            let wv = live_page(&a, &p)
-                .ok()
-                .map(|page| objc2::Message::retain(page.0.webview()));
-            crate::typing_changes::agent_typing(mtm, wv.as_deref(), true);
-            Ok(())
-        });
-        AgentTyping
+        typing.paused = on_main(move |mtm| {
+            let page = live_page(&a, &p)?;
+            let wv = page.0.webview();
+            let key = crate::typing_changes::key(wv);
+            crate::typing_changes::agent_typing(mtm, key, Some(wv), true);
+            Ok(key)
+        })
+        .ok();
+        typing
     }
 }
 
 impl Drop for AgentTyping {
     fn drop(&mut self) {
-        // Any web view: the agent's page may be gone by now, and the changes must come back all the same.
-        let _ = on_main(|mtm| {
-            let wv = crate::app::any_webview();
-            crate::typing_changes::agent_typing(mtm, wv.as_deref(), false);
+        let Some(key) = self.paused else {
+            return;
+        };
+        // The page may be gone by now (nothing to give back there), or in another process (it hears it there).
+        let (a, p) = (self.agent.clone(), self.page.clone());
+        let _ = on_main(move |mtm| {
+            let page = live_page(&a, &p).ok();
+            let wv = page.as_ref().map(|page| page.0.webview());
+            crate::typing_changes::agent_typing(mtm, key, wv, false);
             Ok(())
         });
     }

@@ -251,8 +251,9 @@ pt in `secondaryLabelColor`. Then `memorychip` and "<n> MB memory", or `moon.zzz
   spectrum swatch has it, with the color in its middle.
 - Under Typing, "Correct and replace text as you type", off by default: off, nothing changes what is typed, in pages
   or in the browser's own fields (no spelling correction, text replacements, smart quotes or dashes, capitals or a
-  period after two spaces); on, the Mac's Keyboard settings apply. An agent's typing is never changed. The Edit
-  menu keeps Spelling and Grammar → Check Spelling While Typing (marks only); the Substitutions menu is this switch.
+  period after two spaces); on, pages follow the Mac's Keyboard settings. An agent's typing is never changed. The
+  Edit menu keeps Spelling and Grammar → Check Spelling While Typing (marks only); the Substitutions menu, and the
+  same items of a page's right-click menu, gave way to this switch.
 - Under Experiments, "Zoom pages with a trackpad pinch", on by default: on, a pinch magnifies the user's pages
   (never an agent's), scaled by the browser rather than by the web view's own pinch (D-51); turned off again, or
   with Actual Size, a magnified page goes back to its size.

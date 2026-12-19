@@ -1,14 +1,18 @@
 //! Changes the Mac makes to what is typed: spelling corrected, the user's text replacements, smart quotes and
 //! dashes, and in the browser's own fields capitals and a period after two spaces. Off by default (Settings →
-//! Typing): what is typed stays as typed. On: as the Mac's Keyboard settings say. An agent's typing is never
-//! changed: while one types, the changes pause (for every page: WebKit keeps one state for all).
+//! Typing): what is typed stays as typed. On: pages follow the Mac's Keyboard settings. An agent's typing is never
+//! changed: while one types, the changes pause in its page.
 //!
 //! WebKit and AppKit read these from the user defaults: they are set in the process's argument domain, which wins
 //! over the app's own and the Mac's and is never written to disk (test builds share the app's defaults). WebKit
-//! reads its keys once, so a change while running is also handed to it through a web view; WebKit then writes its
-//! keys to the app's defaults, which are put back as they were at once.
+//! reads its keys once, and keeps the running state in the app and a copy in each page's process, which it sends
+//! a page's process only when the state changes through that page: a change while running is handed to every page
+//! (flipped there and back where the app's state is already the new one). WebKit then writes its keys to the app's
+//! defaults, which are put back as they were at once.
 
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, Bool, ProtocolObject, Sel};
@@ -64,11 +68,19 @@ const APPKIT_ONLY: [&str; 2] = [
     "NSAutomaticPeriodSubstitutionEnabled",
 ];
 
+/// The setting, for threads that ask before going to the main one (an agent's typing: nothing to pause when off).
+static ON: AtomicBool = AtomicBool::new(false);
+
+/// Whether the setting lets the Mac change what is typed (any thread).
+pub fn on() -> bool {
+    ON.load(Ordering::Relaxed)
+}
+
 thread_local! {
     /// The Mac's own setting for each AppKit key, read before the argument domain hides it.
     static MAC: RefCell<Vec<(&'static str, bool)>> = const { RefCell::new(Vec::new()) };
-    /// Agents typing now: while any is, nothing is changed.
-    static PAUSED: Cell<u32> = const { Cell::new(0) };
+    /// Agents typing now, by the page they type in (its web view's address): nothing is changed there meanwhile.
+    static TYPING: RefCell<HashMap<usize, u32>> = RefCell::new(HashMap::new());
     /// WebKit's keys in the app's own defaults as they were when it opened (`None`: not there).
     static KEPT: RefCell<Vec<Kept>> = const { RefCell::new(Vec::new()) };
 }
@@ -136,13 +148,23 @@ fn app_domain() -> Option<Retained<objc2_foundation::NSDictionary<NSString, AnyO
 /// Puts WebKit's keys in the app's own defaults back as they were when it opened: WebKit writes them when its state
 /// is set, and test builds share these defaults with the app the user runs.
 fn put_back() {
-    if NSBundle::mainBundle().bundleIdentifier().is_none() {
+    let Some(now) = app_domain() else {
         return;
-    }
+    };
     let defaults = NSUserDefaults::standardUserDefaults();
     KEPT.with(|kept| {
         for (key, value) in kept.borrow().iter() {
             let key = NSString::from_str(key);
+            let there = now.objectForKey(&key);
+            // Written only where WebKit changed it.
+            let same = match (&there, value) {
+                (None, None) => true,
+                (Some(a), Some(b)) => unsafe { msg_send![&**a, isEqual: &**b] },
+                _ => false,
+            };
+            if same {
+                continue;
+            }
             match value {
                 Some(value) => unsafe { defaults.setObject_forKey(Some(&**value), &key) },
                 None => defaults.removeObjectForKey(&key),
@@ -171,37 +193,95 @@ pub fn apply_at_launch(on: bool) {
         .map(|key| (key, mac_setting(key)))
         .collect();
     MAC.with(|m| *m.borrow_mut() = mac);
+    ON.store(on, Ordering::Relaxed);
     set_defaults(&values(on));
 }
 
-/// The setting is now `on`: the defaults, and WebKit's own state through `wv` (any web view: one state for all).
-pub fn apply(mtm: MainThreadMarker, wv: Option<&WKWebView>, on: bool) {
-    let values = values(on && PAUSED.with(Cell::get) == 0);
-    set_defaults(&values);
-    if let Some(wv) = wv {
-        let want = |key: &str| values.iter().any(|(k, v)| *k == key && *v);
-        for change in CHANGES {
-            set_webkit(mtm, wv, change, want(change.web_key()));
+/// The setting is now `on`: the defaults, and every page's process (the pages an agent types in stay as they are
+/// until it is done).
+pub fn apply(mtm: MainThreadMarker, on: bool) {
+    ON.store(on, Ordering::Relaxed);
+    let wanted = values(on);
+    set_defaults(&wanted);
+    let typing = |wv: &WKWebView| TYPING.with(|t| t.borrow().get(&key(wv)).is_some_and(|n| *n > 0));
+    // The pages an agent types in first: the app's own state ends as the setting's, which a new process starts with.
+    let mut views = crate::app::all_webviews();
+    views.sort_by_key(|wv| !typing(wv));
+    for wv in &views {
+        let here = if typing(wv) {
+            values(false)
+        } else {
+            wanted.clone()
+        };
+        hand_over(mtm, wv, &here);
+    }
+    put_back();
+}
+
+/// A menu of `wv`'s page closed: a choice it made about these changes (WebKit's own items) is undone there.
+pub fn reassert(mtm: MainThreadMarker, wv: &WKWebView) {
+    let typing = TYPING.with(|t| t.borrow().get(&key(wv)).is_some_and(|n| *n > 0));
+    hand_over(mtm, wv, &values(on() && !typing));
+    put_back();
+}
+
+/// An agent starts (`true`) or ends typing in the page whose web view's address is `page` (`wv`: the web view, while
+/// it is there): what it types is never changed. Nothing to do while the setting keeps the changes off.
+pub fn agent_typing(mtm: MainThreadMarker, page: usize, wv: Option<&WKWebView>, start: bool) {
+    let now = TYPING.with(|t| {
+        let mut t = t.borrow_mut();
+        let n = t.entry(page).or_insert(0);
+        *n = if start { *n + 1 } else { n.saturating_sub(1) };
+        let now = *n;
+        if now == 0 {
+            t.remove(&page);
         }
+        now
+    });
+    let edge = (start && now == 1) || (!start && now == 0);
+    if let (true, true, Some(wv)) = (edge, on(), wv) {
+        hand_over(mtm, wv, &values(!start));
         put_back();
     }
 }
 
-/// An agent starts (`true`) or ends typing: what is typed then is never changed. `wv`: a web view to hand the change
-/// to (the agent's page; any, once it ends). Nothing to do when the setting keeps the changes off anyway.
-pub fn agent_typing(mtm: MainThreadMarker, wv: Option<&WKWebView>, start: bool) {
-    let now = PAUSED.with(|p| {
-        let n = if start {
-            p.get() + 1
-        } else {
-            p.get().saturating_sub(1)
+/// A web view's address: what the pages agents type in are known by.
+pub fn key(wv: &WKWebView) -> usize {
+    wv as *const WKWebView as usize
+}
+
+/// Sets `values` in WebKit's running state through `wv`, so that its page's process hears them: a change WebKit's
+/// own state has already is set the other way first (it sends a page's process only what changes through it).
+fn hand_over(mtm: MainThreadMarker, wv: &WKWebView, values: &[(&str, bool)]) {
+    for change in CHANGES {
+        let want = values.iter().any(|(k, v)| *k == change.web_key() && *v);
+        if current(mtm, wv, change) == Some(want) {
+            set_webkit(mtm, wv, change, !want);
+        }
+        set_webkit(mtm, wv, change, want);
+    }
+}
+
+/// WebKit's running state of one change (`None`: this WebKit can't say).
+fn current(mtm: MainThreadMarker, wv: &WKWebView, change: Change) -> Option<bool> {
+    let view: &AnyObject = wv.as_ref();
+    unsafe {
+        let on: Bool = match change {
+            Change::Spelling if answers(view, sel!(toggleAutomaticSpellingCorrection:)) => {
+                return Some(spelling_correction(mtm, wv));
+            }
+            Change::Replacement if answers(view, sel!(isAutomaticTextReplacementEnabled)) => {
+                msg_send![wv, isAutomaticTextReplacementEnabled]
+            }
+            Change::Quotes if answers(view, sel!(isAutomaticQuoteSubstitutionEnabled)) => {
+                msg_send![wv, isAutomaticQuoteSubstitutionEnabled]
+            }
+            Change::Dashes if answers(view, sel!(isAutomaticDashSubstitutionEnabled)) => {
+                msg_send![wv, isAutomaticDashSubstitutionEnabled]
+            }
+            _ => return None,
         };
-        p.set(n);
-        n
-    });
-    let edge = (start && now == 1) || (!start && now == 0);
-    if edge && crate::app::typing_changes() {
-        apply(mtm, wv, true);
+        Some(on.as_bool())
     }
 }
 
@@ -244,21 +324,8 @@ fn spelling_correction(mtm: MainThreadMarker, wv: &WKWebView) -> bool {
 /// WebKit's running state, for a test build's look: each WebKit key and whether it is on.
 #[cfg_attr(not(feature = "test-hooks"), allow(dead_code))]
 pub fn state(mtm: MainThreadMarker, wv: &WKWebView) -> Vec<(&'static str, bool)> {
-    let view: &AnyObject = wv.as_ref();
-    let mut out = vec![(Change::Spelling.web_key(), spelling_correction(mtm, wv))];
-    unsafe {
-        if answers(view, sel!(isAutomaticTextReplacementEnabled)) {
-            let on: Bool = msg_send![wv, isAutomaticTextReplacementEnabled];
-            out.push((Change::Replacement.web_key(), on.as_bool()));
-        }
-        if answers(view, sel!(isAutomaticQuoteSubstitutionEnabled)) {
-            let on: Bool = msg_send![wv, isAutomaticQuoteSubstitutionEnabled];
-            out.push((Change::Quotes.web_key(), on.as_bool()));
-        }
-        if answers(view, sel!(isAutomaticDashSubstitutionEnabled)) {
-            let on: Bool = msg_send![wv, isAutomaticDashSubstitutionEnabled];
-            out.push((Change::Dashes.web_key(), on.as_bool()));
-        }
-    }
-    out
+    CHANGES
+        .iter()
+        .filter_map(|c| Some((c.web_key(), current(mtm, wv, *c)?)))
+        .collect()
 }

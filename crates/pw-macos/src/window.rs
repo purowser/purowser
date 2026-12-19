@@ -1199,6 +1199,15 @@ impl BrowserWindow {
             .map(|_| "site")
     }
 
+    /// This window's web views: its tabs' pages and the assistant's.
+    pub fn webviews(&self) -> Vec<Retained<objc2_web_kit::WKWebView>> {
+        self.tabs
+            .values()
+            .filter_map(|e| e.page.as_ref().map(|p| p.webview().retain()))
+            .chain(self.assistant.as_ref().map(|a| a.view().retain()))
+            .collect()
+    }
+
     /// A web view of one of this window's pages (resuming a download).
     pub fn any_webview(&self) -> Option<Retained<objc2_web_kit::WKWebView>> {
         self.tabs
