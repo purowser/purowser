@@ -6,6 +6,7 @@ pub mod assistant_account;
 pub mod bookmarks;
 pub mod highlight;
 pub mod history;
+pub mod import;
 pub mod input;
 pub mod origins;
 pub mod page_text;

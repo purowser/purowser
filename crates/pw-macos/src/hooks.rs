@@ -1167,6 +1167,12 @@ fn handle(command: Command) -> Reply {
                 Ok(Value::Null)
             }
             "state" => Ok(crate::internal_settings::state()),
+            // The import button of a profile (`import:<id>`), as the page posts it.
+            other if other.starts_with("import:") => Ok(crate::internal_settings::post(
+                "import",
+                &json!({ "id": &other["import:".len()..] }),
+            )
+            .unwrap_or(Value::Null)),
             other => match other.strip_prefix("set:").and_then(|p| p.split_once('=')) {
                 // What the page posts: `true` / `false` for a switch, else the value's name.
                 Some((key, value)) => {

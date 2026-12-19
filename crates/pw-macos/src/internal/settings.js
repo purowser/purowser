@@ -175,6 +175,26 @@ function render() {
     toggle(S.private_passwords, 'private_passwords', st.private_passwords),
   ]));
 
+  // Another browser's bookmarks and history: one row per profile found, with what its import did.
+  const imports = (st.imports || []).map((src) => {
+    const b = el('button', 'plain', S.import_button);
+    b.type = 'button';
+    b.dataset.key = 'import:' + src.id;
+    let hint = S.import_hint;
+    const o = src.outcome;
+    if (o && o.running) {
+      hint = S.import_running;
+      b.disabled = true;
+    } else if (o && o.failed) {
+      hint = S.import_failed.replace('{why}', o.failed);
+    } else if (o) {
+      hint = S.import_done.replace('{bookmarks}', o.bookmarks).replace('{pages}', o.pages);
+    }
+    b.addEventListener('click', () => api('/api/import', { id: src.id }).catch(() => {}).then(load));
+    return row(src.label, b, hint);
+  });
+  main.appendChild(section(S.import, imports.length ? imports : [row(S.import_none, null)]));
+
   const answers = [['ask', S.ask], ['allow', S.allow], ['refuse', S.refuse]];
   const approvals = st.approvals.map((a) => {
     const s = select(answers, a.answer, (v) => set('approval', v, { name: a.name }), a.label);

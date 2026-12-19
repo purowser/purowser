@@ -209,6 +209,10 @@ pt in `secondaryLabelColor`. Then `memorychip` and "<n> MB memory", or `moon.zzz
   is hidden or left. A copied one is marked concealed and leaves the clipboard after 90 s unless something else was
   copied. Delete asks first, on a sheet; Import… is the file panel and a sheet.
 - Settings → Passwords: a Passwords… button, and "Share saved passwords with agents" with an 11 pt secondary hint.
+- Settings → Import from Another Browser: a row for each profile of a browser on the Mac that keeps bookmarks or a
+  history ("Google Chrome — Person 1"), with Import; under it what the import did ("Added 12 bookmarks, and 340
+  pages to the history") or why it couldn't. One sentence when none is found. Passwords come from an export file
+  (the Passwords page's Import…).
 
 ## Dragging tabs
 - A press on a tab selects it; moving it 4 pt makes it a drag. The tab follows the pointer along the row (or the

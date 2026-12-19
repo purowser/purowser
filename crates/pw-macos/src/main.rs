@@ -37,6 +37,7 @@ mod find_bar;
 mod full_screen;
 #[cfg(all(target_os = "macos", feature = "test-hooks"))]
 mod hooks;
+mod import;
 mod internal_bookmarks;
 mod internal_pages;
 mod internal_passwords;

@@ -71,6 +71,37 @@ impl History {
     }
 
     /// The title recorded for `url`, if it was visited.
+    /// Pages another browser visited: each kept with the larger of the two visit counts and the later visit (what
+    /// is here already stays as it is otherwise). Only web addresses; the oldest go past the limit. How many were
+    /// new.
+    pub fn import(&mut self, pages: &[crate::import::Visited]) -> usize {
+        let mut added = 0;
+        let latest = pages.iter().map(|p| p.last_visit).max().unwrap_or(0);
+        for p in pages {
+            if !(p.url.starts_with("http://") || p.url.starts_with("https://")) {
+                continue;
+            }
+            let e = self.entries.entry(p.url.clone()).or_insert_with(|| {
+                added += 1;
+                Entry {
+                    url: p.url.clone(),
+                    title: String::new(),
+                    visits: 0,
+                    last_visit: 0,
+                }
+            });
+            e.visits = e.visits.max(p.visits.max(1));
+            e.last_visit = e.last_visit.max(p.last_visit);
+            if e.title.is_empty() && !p.title.is_empty() {
+                e.title = p.title.clone();
+            }
+        }
+        if self.entries.len() > MAX_ENTRIES {
+            self.prune(latest);
+        }
+        added
+    }
+
     pub fn title_of(&self, url: &str) -> Option<&str> {
         self.entries.get(url).map(|e| e.title.as_str())
     }

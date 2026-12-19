@@ -11,7 +11,7 @@ use pw_i18n as l;
 use serde_json::{Value, json};
 
 pub fn strings() -> Value {
-    json!({
+    let mut strings = json!({
         "lang": l::language(),
         "title": l::SETTINGS_TITLE(),
         "appearance": l::SETTINGS_APPEARANCE(),
@@ -51,13 +51,32 @@ pub fn strings() -> Value {
         "loop_guard_hint": l::SETTINGS_LOOP_GUARD_HINT(),
         "pinch_zoom": l::SETTINGS_PINCH_ZOOM(),
         "pinch_zoom_hint": l::SETTINGS_PINCH_ZOOM_HINT(),
-    })
+    });
+    // Import from another browser (apart: one `json!` that long is past the macro's depth).
+    if let Some(o) = strings.as_object_mut() {
+        for (k, v) in [
+            ("import", l::SETTINGS_IMPORT()),
+            ("import_button", l::SETTINGS_IMPORT_BUTTON()),
+            ("import_hint", l::SETTINGS_IMPORT_HINT()),
+            ("import_none", l::SETTINGS_IMPORT_NONE()),
+            ("import_running", l::SETTINGS_IMPORT_RUNNING()),
+            ("import_done", l::SETTINGS_IMPORT_DONE()),
+            ("import_failed", l::SETTINGS_IMPORT_FAILED()),
+        ] {
+            o.insert(k.into(), v.into());
+        }
+    }
+    strings
 }
 
 pub fn post(route: &str, body: &Value) -> Option<Value> {
     let mtm = MainThreadMarker::new()?;
     match route {
         "state" => Some(state()),
+        // Another browser's bookmarks and history, read off the main thread; the page hears when it is done.
+        "import" => Some(
+            json!({ "started": crate::import::start(body["id"].as_str().unwrap_or_default()) }),
+        ),
         "set" => Some(set(mtm, body)),
         "passwords" => {
             crate::window::defer(move || {
@@ -150,8 +169,26 @@ pub fn state() -> Value {
         "loop_guard": s.loop_guard,
         "pinch_zoom": s.pinch_zoom,
         "source_wrap": s.source_wrap,
+        "imports": imports(),
         "approvals": approvals,
     })
+}
+
+/// The profiles of other browsers on this Mac, and what importing each did this session.
+fn imports() -> Vec<Value> {
+    crate::import::sources()
+        .into_iter()
+        .map(|s| {
+            let outcome = crate::import::outcome(&s.id).map(|o| match o {
+                crate::import::Outcome::Running => json!({ "running": true }),
+                crate::import::Outcome::Done { bookmarks, pages } => {
+                    json!({ "bookmarks": bookmarks, "pages": pages })
+                }
+                crate::import::Outcome::Failed(why) => json!({ "failed": why }),
+            });
+            json!({ "id": s.id, "label": s.label, "outcome": outcome })
+        })
+        .collect()
 }
 
 fn swatch_label(s: Swatch) -> &'static str {

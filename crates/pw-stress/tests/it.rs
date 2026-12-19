@@ -30938,6 +30938,103 @@ fn it415_a_loader_holds_the_page_until_its_content() {
     app.quit();
 }
 
+/// IT-481: Settings → Import lists another browser's profiles found on the Mac (a Chromium-family folder, its
+/// profiles' names), and importing one adds its bookmarks (not those there already) and its history's pages, read
+/// from a copy of its database. Fixture folders only, never a real browser's.
+#[test]
+#[ignore]
+fn it481_import_from_another_browser() {
+    use serde_json::json;
+    let fx = Fixtures::start();
+    let root = tempfile::tempdir().unwrap();
+    let chrome = root.path().join("Google/Chrome");
+    let profile = chrome.join("Default");
+    std::fs::create_dir_all(&profile).unwrap();
+    std::fs::write(
+        chrome.join("Local State"),
+        json!({"profile": {"info_cache": {"Default": {"name": "Person 1"}}}}).to_string(),
+    )
+    .unwrap();
+    let kept = fx.url("/page?title=Kept");
+    let imported = fx.url("/page?title=Imported");
+    std::fs::write(
+        profile.join("Bookmarks"),
+        json!({"roots": {
+            "bookmark_bar": {"type": "folder", "children": [
+                {"type": "url", "name": "Imported", "url": imported},
+                {"type": "folder", "name": "Folder", "children": [{"type": "url", "name": "Kept", "url": kept}]}
+            ]},
+            "other": {"type": "folder", "children": []}
+        }})
+        .to_string(),
+    )
+    .unwrap();
+    // A history database as the browser keeps it (its `urls` table).
+    let visited = "https://visited-elsewhere.test/page";
+    let sql = format!(
+        "CREATE TABLE urls(id INTEGER PRIMARY KEY, url LONGVARCHAR, title LONGVARCHAR, visit_count INTEGER, \
+         typed_count INTEGER, last_visit_time INTEGER, hidden INTEGER); \
+         INSERT INTO urls VALUES(1, '{visited}', 'Visited Elsewhere', 4, 0, 13411699200000000, 0); \
+         INSERT INTO urls VALUES(2, 'https://hidden.test/', 'Hidden', 1, 0, 13411699200000000, 1);"
+    );
+    let made = std::process::Command::new("/usr/bin/sqlite3")
+        .arg(profile.join("History"))
+        .arg(&sql)
+        .status()
+        .unwrap();
+    assert!(made.success());
+
+    let mut app = App::launch_env(
+        &[&fx.url("/page?title=Kept")],
+        &[("PUROWSER_TEST_IMPORT_ROOT", root.path().to_str().unwrap())],
+    );
+    app.wait(None, "finished", 0);
+    app.call(Command::Click {
+        control: "bookmark_star".into(),
+    });
+    app.until("one bookmark of the user's", |s| {
+        s["bookmarks"].as_array().is_some_and(|b| b.len() == 1)
+    });
+    let settings = |app: &mut App, action: &str| {
+        app.call(Command::SettingsPage {
+            action: action.into(),
+        })
+    };
+    let st = settings(&mut app, "state");
+    let sources = st["imports"].as_array().cloned().unwrap_or_default();
+    assert_eq!(sources.len(), 1, "{st}");
+    assert_eq!(sources[0]["label"], "Google Chrome — Person 1", "{st}");
+    let id = sources[0]["id"].as_str().unwrap().to_string();
+    assert_eq!(settings(&mut app, &format!("import:{id}"))["started"], true);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let outcome = loop {
+        let o = settings(&mut app, "state")["imports"][0]["outcome"].clone();
+        if o["bookmarks"].is_number() || o["failed"].is_string() {
+            break o;
+        }
+        assert!(Instant::now() < deadline, "the import ends: {o}");
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    assert_eq!(
+        outcome,
+        json!({"bookmarks": 1, "pages": 1}),
+        "the one not there yet; the shown page"
+    );
+    let marks = app.state()["bookmarks"].clone();
+    assert_eq!(
+        marks,
+        json!([kept, imported]),
+        "the user's first, then the imported"
+    );
+    app.call(Command::TypeAddress {
+        text: "visited-elsewhere".into(),
+    });
+    app.until("the imported page suggested", |s| {
+        s["windows"][0]["suggestions"].to_string().contains(visited)
+    });
+    app.quit();
+}
+
 /// IT-480: the address suggestions begin with what Return does with the typed text, and list the window's open tabs
 /// ("Switch to Tab") and bookmarks that match before the history; picking a tab brings it to the front, nothing loads.
 #[test]

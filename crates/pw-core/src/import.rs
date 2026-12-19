@@ -1,0 +1,147 @@
+//! What another browser keeps, read for importing: the bookmarks and the history of a Chromium-family browser's
+//! profile (its `Bookmarks` file, JSON; its `History`, an SQLite database read by the app), and the profiles' names
+//! (`Local State`). Only web addresses come over; a folder's structure is flattened in the order it shows.
+
+use std::collections::HashMap;
+
+/// A bookmark: its title and address.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Mark {
+    pub title: String,
+    pub url: String,
+}
+
+/// A page of the history.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Visited {
+    pub url: String,
+    pub title: String,
+    pub visits: u32,
+    /// Seconds since the Unix epoch.
+    pub last_visit: u64,
+}
+
+/// The most bookmarks read from one file.
+pub const MAX_MARKS: usize = 20_000;
+
+/// The bookmarks of a `Bookmarks` file: the bar's first, then the other bookmarks, then the synced ones, each folder
+/// in its order, depth first. Only `http` and `https` addresses.
+pub fn chromium_bookmarks(json: &[u8]) -> Result<Vec<Mark>, String> {
+    let v: serde_json::Value = serde_json::from_slice(json).map_err(|e| e.to_string())?;
+    let roots = v
+        .get("roots")
+        .and_then(serde_json::Value::as_object)
+        .ok_or("no bookmarks in this file")?;
+    let mut out = Vec::new();
+    for root in ["bookmark_bar", "other", "synced"] {
+        if let Some(node) = roots.get(root) {
+            walk(node, &mut out, 0);
+        }
+    }
+    Ok(out)
+}
+
+fn walk(node: &serde_json::Value, out: &mut Vec<Mark>, depth: usize) {
+    if out.len() >= MAX_MARKS || depth > 64 {
+        return;
+    }
+    match node.get("type").and_then(serde_json::Value::as_str) {
+        Some("url") => {
+            let url = node
+                .get("url")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("");
+            let lower = url.to_ascii_lowercase();
+            if lower.starts_with("http://") || lower.starts_with("https://") {
+                let title = node
+                    .get("name")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("");
+                out.push(Mark {
+                    title: title.trim().to_string(),
+                    url: url.to_string(),
+                });
+            }
+        }
+        _ => {
+            if let Some(children) = node.get("children").and_then(serde_json::Value::as_array) {
+                for c in children {
+                    walk(c, out, depth + 1);
+                }
+            }
+        }
+    }
+}
+
+/// A Chromium time (microseconds since 1601-01-01, UTC) in seconds since the Unix epoch; 0 for none.
+pub fn chromium_time(micros: i64) -> u64 {
+    const EPOCH_GAP: i64 = 11_644_473_600;
+    (micros / 1_000_000 - EPOCH_GAP).max(0) as u64
+}
+
+/// The profiles' names a `Local State` file gives, by the profile's folder (`Default`, `Profile 1`).
+pub fn profile_names(local_state: &[u8]) -> HashMap<String, String> {
+    let Ok(v) = serde_json::from_slice::<serde_json::Value>(local_state) else {
+        return HashMap::new();
+    };
+    v.pointer("/profile/info_cache")
+        .and_then(serde_json::Value::as_object)
+        .map(|cache| {
+            cache
+                .iter()
+                .filter_map(|(dir, info)| {
+                    let name = info.get("name")?.as_str()?.trim();
+                    (!name.is_empty()).then(|| (dir.clone(), name.to_string()))
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bookmarks_flattened_in_order() {
+        let json = br#"{"roots": {
+            "bookmark_bar": {"type": "folder", "children": [
+                {"type": "url", "name": " Docs ", "url": "https://docs.test/"},
+                {"type": "folder", "name": "Work", "children": [
+                    {"type": "url", "name": "Tracker", "url": "https://work.test/t"},
+                    {"type": "url", "name": "Local", "url": "file:///Users/x/a.html"}
+                ]},
+                {"type": "url", "name": "Script", "url": "javascript:alert(1)"}
+            ]},
+            "other": {"type": "folder", "children": [{"type": "url", "name": "", "url": "http://other.test"}]},
+            "synced": {"type": "folder", "children": []}
+        }, "version": 1}"#;
+        let marks = chromium_bookmarks(json).unwrap();
+        let urls: Vec<&str> = marks.iter().map(|m| m.url.as_str()).collect();
+        assert_eq!(
+            urls,
+            [
+                "https://docs.test/",
+                "https://work.test/t",
+                "http://other.test"
+            ]
+        );
+        assert_eq!(marks[0].title, "Docs");
+        assert!(chromium_bookmarks(b"{}").is_err());
+        assert!(chromium_bookmarks(b"not json").is_err());
+    }
+
+    #[test]
+    fn times_and_names() {
+        // 2026-01-01T00:00:00Z.
+        assert_eq!(chromium_time(13_411_699_200_000_000), 1_767_225_600);
+        assert_eq!(chromium_time(0), 0);
+        let names = profile_names(
+            br#"{"profile": {"info_cache": {"Default": {"name": "Person 1"}, "Profile 2": {"name": "Work"}, "Profile 3": {"name": " "}}}}"#,
+        );
+        assert_eq!(names.get("Default").map(String::as_str), Some("Person 1"));
+        assert_eq!(names.get("Profile 2").map(String::as_str), Some("Work"));
+        assert!(!names.contains_key("Profile 3"));
+        assert!(profile_names(b"[]").is_empty());
+    }
+}

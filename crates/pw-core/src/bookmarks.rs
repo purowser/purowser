@@ -28,6 +28,14 @@ impl Bookmarks {
         self.items.iter().any(|b| b.url == url)
     }
 
+    /// Adds `url` at the end unless it is bookmarked already; true when it was added.
+    pub fn add(&mut self, url: &str, title: &str) -> bool {
+        if self.contains(url) {
+            return false;
+        }
+        self.toggle(url, title)
+    }
+
     /// Adds `url` (at the end) or removes it if already bookmarked. Returns true when it is now bookmarked.
     pub fn toggle(&mut self, url: &str, title: &str) -> bool {
         if let Some(i) = self.items.iter().position(|b| b.url == url) {
