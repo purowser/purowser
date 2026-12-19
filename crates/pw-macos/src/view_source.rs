@@ -182,8 +182,8 @@ fn serve(wv: &WKWebView, task: &Task) {
     let Some(target) = source_view::target(&address).map(str::to_string) else {
         return fail(task);
     };
-    // Only as a tab's own document (the navigation was let through, `may_go`): never a frame's, nor what a page
-    // fetches.
+    // Only as a tab's own document (its navigation was let through: the page's navigation policy): never a frame's,
+    // nor what a page fetches.
     if url_string(request.mainDocumentURL()) != address {
         crate::log::log("view source: a load that isn't a tab's own document was refused");
         return fail(task);
@@ -196,6 +196,11 @@ fn serve(wv: &WKWebView, task: &Task) {
     let (task, url_owned, asked) = (task.retain(), url.clone(), target.clone());
     fetch(wv, &asked, move |fetched| {
         if !LIVE.with(|l| l.borrow().contains(&id)) {
+            // WebKit stopped the load meanwhile: a fetched copy goes all the same.
+            if let Ok(Source::Saved { path, .. }) = fetched {
+                // io-ok: one file removed, once, as a load that was stopped ends.
+                let _ = std::fs::remove_file(path);
+            }
             return;
         }
         match fetched {
