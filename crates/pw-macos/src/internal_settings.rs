@@ -62,6 +62,9 @@ pub fn strings() -> Value {
             ("import_running", l::SETTINGS_IMPORT_RUNNING()),
             ("import_done", l::SETTINGS_IMPORT_DONE()),
             ("import_failed", l::SETTINGS_IMPORT_FAILED()),
+            ("typing", l::SETTINGS_TYPING()),
+            ("typing_changes", l::SETTINGS_TYPING_CHANGES()),
+            ("typing_changes_hint", l::SETTINGS_TYPING_CHANGES_HINT()),
         ] {
             o.insert(k.into(), v.into());
         }
@@ -169,6 +172,7 @@ pub fn state() -> Value {
         "loop_guard": s.loop_guard,
         "pinch_zoom": s.pinch_zoom,
         "source_wrap": s.source_wrap,
+        "typing_changes": s.typing_changes,
         "imports": imports(),
         "approvals": approvals,
     })
@@ -286,6 +290,10 @@ pub fn set(mtm: MainThreadMarker, body: &Value) -> Value {
         }
         ("pinch_zoom", _, Some(b)) => {
             crate::app::set_pinch_zoom(b);
+            applied(true)
+        }
+        ("typing_changes", _, Some(b)) => {
+            crate::app::set_typing_changes(mtm, b);
             applied(true)
         }
         ("approval", Some(v), _) => set_approval(mtm, body["name"].as_str().unwrap_or_default(), v),

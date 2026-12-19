@@ -7135,6 +7135,10 @@ impl BrowserWindow {
                 self.address.focus();
                 true
             }
+            // The shown tab's page: keys go to it as typed on a keyboard.
+            "page" => self
+                .active_page()
+                .is_some_and(|p| self.window.makeFirstResponder(Some(p.webview()))),
             _ => false,
         }
     }

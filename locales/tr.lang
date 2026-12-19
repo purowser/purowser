@@ -32,6 +32,9 @@ settings.tabs.right = Sağda
 settings.language = Dil
 settings.language.system = Sistem ({language})
 settings.language_hint = Purowser yeniden açıldığında geçerli olur.
+settings.typing = Yazma
+settings.typing_changes = Yazarken metni düzelt ve değiştir
+settings.typing_changes_hint = Mac'in Klavye ayarlarındaki gibi: yazım düzeltme, metin değişimleriniz, akıllı tırnak ve tireler. Kapalıyken yazdığınız, yazdığınız gibi kalır. Bir ajanın yazdığı hiç değiştirilmez.
 menu.app.agent_control = Ajan Denetimine İzin Ver
 menu.app.agent_clipboard = Ajanlar Mac'in Panosunu Kullanabilsin
 menu.app.decrypt_traffic = HTTPS Trafiğinin Şifresini Çöz
@@ -255,11 +258,6 @@ memory.notice.ok = Tamam
 
 menu.edit.spelling = Yazım ve Dilbilgisi Denetimi
 menu.edit.spelling.check_while_typing = Yazarken Yazım Denetimi Yap
-menu.edit.spelling.correct_automatically = Yazım Hatalarını Otomatik Düzelt
-menu.edit.substitutions = Değişimler
-menu.edit.substitutions.smart_quotes = Akıllı Tırnaklar
-menu.edit.substitutions.smart_dashes = Akıllı Tireler
-menu.edit.substitutions.text_replacement = Metin Değişimi
 
 address.search = Ara
 

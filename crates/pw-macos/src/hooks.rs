@@ -1773,6 +1773,8 @@ fn state(mtm: MainThreadMarker) -> Value {
             "theme": theme_state(mtm),
             "fades": crate::ui::fades_started(),
             "downloads": { "active": downloads.active, "last": downloads.last_finished.map(|p| p.to_string_lossy().into_owned()) },
+            // WebKit's changes to what is typed, as it has them now (one state for every page).
+            "typing_changes": crate::app::any_webview().map(|wv| crate::typing_changes::state(mtm, &wv).into_iter().collect::<std::collections::BTreeMap<_, _>>()),
         })
     }
 }

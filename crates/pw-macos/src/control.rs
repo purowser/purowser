@@ -13385,8 +13385,37 @@ fn key_window(agent: &AgentId, page: &PageId) -> Rpc<()> {
     })
 }
 
+/// The Mac's changes to typed text (a correction, a smart quote: `typing_changes`) paused while an agent types, for
+/// as long as this is kept.
+struct AgentTyping;
+
+impl AgentTyping {
+    fn start(agent: &AgentId, page: &PageId) -> Self {
+        let (a, p) = (agent.clone(), page.clone());
+        let _ = on_main(move |mtm| {
+            let wv = live_page(&a, &p)
+                .ok()
+                .map(|page| objc2::Message::retain(page.0.webview()));
+            crate::typing_changes::agent_typing(mtm, wv.as_deref(), true);
+            Ok(())
+        });
+        AgentTyping
+    }
+}
+
+impl Drop for AgentTyping {
+    fn drop(&mut self) {
+        // Any web view: the agent's page may be gone by now, and the changes must come back all the same.
+        let _ = on_main(|mtm| {
+            let wv = crate::app::any_webview();
+            crate::typing_changes::agent_typing(mtm, wv.as_deref(), false);
+            Ok(())
+        });
+    }
+}
+
 /// Focuses the target and types the strokes (no settle). The ref typed into, and whether a key opened a dialog
-/// (typing ends there).
+/// (typing ends there). What it types is never changed by the Mac (`AgentTyping`).
 fn type_strokes(
     agent: &AgentId,
     page: &PageId,
@@ -13394,6 +13423,7 @@ fn type_strokes(
     clear: bool,
     mut strokes: Vec<crate::keys::Stroke>,
 ) -> Rpc<(Option<pw_protocol::types::NodeRef>, bool)> {
+    let _typing = AgentTyping::start(agent, page);
     let mut resolved = None;
     if let Some(target) = target {
         let at = located(agent, page, "locate", target)?;

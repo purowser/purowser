@@ -31517,6 +31517,123 @@ fn it479_view_source_addresses() {
     app.quit();
 }
 
+/// IT-483: what is typed into a page stays as typed (no smart quotes, no corrections) unless Settings → Typing lets
+/// the Mac change it. On, the Mac's own Keyboard settings apply (smart quotes here, where this Mac has them on), at
+/// once in every page; an agent's typing is never changed all the same. Nothing is written to the app's defaults.
+#[test]
+#[ignore]
+fn it483_typed_text_stays_as_typed_unless_the_user_lets_the_mac_change_it() {
+    use serde_json::json;
+    // WebKit's keys in the app's own defaults (shared with the app the user runs): read, never changed here.
+    let app_defaults = || -> Vec<String> {
+        [
+            "WebAutomaticSpellingCorrectionEnabled",
+            "WebAutomaticTextReplacementEnabled",
+            "WebAutomaticQuoteSubstitutionEnabled",
+            "WebAutomaticDashSubstitutionEnabled",
+        ]
+        .iter()
+        .map(|key| {
+            std::process::Command::new("/usr/bin/defaults")
+                .args(["read", "dev.purowser.Purowser", key])
+                .output()
+                .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+                .unwrap_or_default()
+        })
+        .collect()
+    };
+    let before = app_defaults();
+    let fx = Fixtures::start();
+    let mut app = App::launch(&["--control", &fx.url("/typing-changes")]);
+    app.wait(None, "finished", 0);
+    let quotes = |app: &mut App| {
+        app.state()["typing_changes"]["WebAutomaticQuoteSubstitutionEnabled"].clone()
+    };
+    let st = app.state()["typing_changes"].clone();
+    assert!(
+        st.as_object()
+            .is_some_and(|o| !o.is_empty() && o.values().all(|v| v == false)),
+        "nothing changes what is typed: {st}"
+    );
+    // Typed as on a keyboard, into the page's box.
+    let typed = |app: &mut App, text: &str| -> String {
+        app.eval("(() => { const t = document.getElementById('t'); t.value = ''; t.focus(); return 'ok'; })()");
+        app.call(Command::Focus {
+            control: "page".into(),
+        });
+        for c in text.chars() {
+            app.call(Command::Key {
+                key: c.to_string(),
+                modifiers: String::new(),
+                key_code: None,
+            });
+        }
+        std::thread::sleep(Duration::from_millis(500));
+        app.eval("document.getElementById('t').value")
+    };
+    assert_eq!(typed(&mut app, "\"a\" "), "\"a\" ", "off: as typed");
+
+    // On: as this Mac's Keyboard settings say.
+    let mac_quotes = std::process::Command::new("/usr/bin/defaults")
+        .args(["read", "-g", "NSAutomaticQuoteSubstitutionEnabled"])
+        .output()
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim() != "0")
+        .unwrap_or(true);
+    app.call(Command::SettingsPage {
+        action: "set:typing_changes=true".into(),
+    });
+    assert_eq!(quotes(&mut app), mac_quotes, "the Mac's own smart quotes");
+    if mac_quotes {
+        // The opening quote curls at once (and, where the Mac capitalizes, the word after it is capitalized).
+        let text = typed(&mut app, "\"b\" ");
+        assert!(
+            text.starts_with('\u{201c}'),
+            "the Mac's smart quotes: {text:?}"
+        );
+    }
+
+    // An agent's typing stays as typed, on or not; the Mac's changes come back after it.
+    let mut a = Agent::connect(app.profile());
+    a.ok("hello", json!({"protocol": "0.1"}));
+    let p = a.ok("page.open", json!({"url": fx.url("/typing-changes")}))["page"].clone();
+    let view = a.ok("tree.view", json!({"page": p}));
+    let field = node(&view, "textbox", "")["ref"].clone();
+    a.ok(
+        "act.type",
+        json!({"page": p, "target": {"ref": field}, "text": "\"c\" -- teh "}),
+    );
+    let agent_tab = app.state()["windows"][0]["tabs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["owner"] != "human")
+        .map(tab_id)
+        .expect("the agent's tab");
+    let value = app.call(Command::Eval {
+        tab: Some(agent_tab),
+        js: "document.getElementById('t').value".into(),
+    });
+    assert_eq!(value, "\"c\" -- teh ", "the agent's words as it typed them");
+    assert_eq!(
+        quotes(&mut app),
+        mac_quotes,
+        "the Mac's changes back after the agent"
+    );
+
+    // Off again: at once.
+    app.call(Command::SettingsPage {
+        action: "set:typing_changes=false".into(),
+    });
+    assert_eq!(quotes(&mut app), false);
+    assert_eq!(typed(&mut app, "\"d\" "), "\"d\" ", "off again: as typed");
+    app.quit();
+    assert_eq!(
+        app_defaults(),
+        before,
+        "the app's own defaults as they were"
+    );
+}
+
 /// IT-482: a frame of another site that asks for its cookies (the Storage Access API) on a press in an agent's page
 /// gets no for an answer from the page itself, said in the log; nothing comes on the screen. The frame's site was
 /// used as a page of its own first, which WebKit asks for before it would ask anyone.

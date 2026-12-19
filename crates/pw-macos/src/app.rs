@@ -198,7 +198,8 @@ pub fn watched_locked(window: &objc2_app_kit::NSWindow, wv: &objc2_web_kit::WKWe
     })
 }
 
-/// A web view of the profile's, from any window: resuming a download needs one.
+/// A web view of the profile's, from any window: resuming a download needs one, and so does a change WebKit keeps one
+/// state of for all its pages (`typing_changes`).
 pub fn any_webview() -> Option<Retained<objc2_web_kit::WKWebView>> {
     let windows = with_state(|s| s.windows.clone()).unwrap_or_default();
     windows
@@ -1190,6 +1191,23 @@ pub fn set_web_inspector_item(item: Retained<NSMenuItem>) {
     INSPECTOR_ITEM.with(|i| *i.borrow_mut() = Some(item));
 }
 
+/// Whether the Mac may change what is typed (Settings → Typing; `typing_changes`).
+pub fn typing_changes() -> bool {
+    try_with_state(|s| s.settings.typing_changes).unwrap_or(false)
+}
+
+/// Settings → Typing's switch: in force at once, in every page and field.
+pub fn set_typing_changes(mtm: MainThreadMarker, on: bool) {
+    with_state(|s| {
+        if s.settings.typing_changes != on {
+            s.settings.typing_changes = on;
+            s.settings_dirty = true;
+        }
+    });
+    crate::typing_changes::apply(mtm, any_webview().as_deref(), on);
+    crate::internal_pages::changed("settings");
+}
+
 /// Whether View Source wraps long lines (its switch, remembered).
 pub fn source_wrap() -> bool {
     try_with_state(|s| s.settings.source_wrap).unwrap_or(true)
@@ -1762,30 +1780,12 @@ pub fn run() -> ExitCode {
 
     safari_http_loader();
 
+    // What is typed stays as typed unless the user lets the Mac change it (Settings → Typing): set before WebKit and
+    // AppKit read it.
+    crate::typing_changes::apply_at_launch(typing_changes());
+
     if cfg!(debug_assertions) {
-        // Debug builds are for development (Web Inspector editing): no autocorrect, smart quotes / dashes, or text
-        // replacement by default — they corrupt code. Registered defaults only; the Edit menu toggles still win.
         let defaults = objc2_foundation::NSUserDefaults::standardUserDefaults();
-        let no = objc2_foundation::NSNumber::new_bool(false);
-        let keys = [
-            "WebAutomaticSpellingCorrectionEnabled",
-            "WebAutomaticQuoteSubstitutionEnabled",
-            "WebAutomaticDashSubstitutionEnabled",
-            "WebAutomaticTextReplacementEnabled",
-            "NSAutomaticSpellingCorrectionEnabled",
-            "NSAutomaticQuoteSubstitutionEnabled",
-            "NSAutomaticDashSubstitutionEnabled",
-            "NSAutomaticTextReplacementEnabled",
-        ];
-        let keys: Vec<objc2::rc::Retained<NSString>> =
-            keys.iter().map(|k| NSString::from_str(k)).collect();
-        let values: Vec<&objc2::runtime::AnyObject> = keys
-            .iter()
-            .map(|_| &**no as &objc2::runtime::AnyObject)
-            .collect();
-        let key_refs: Vec<&NSString> = keys.iter().map(|k| &**k).collect();
-        let dict = objc2_foundation::NSDictionary::from_slices(&key_refs, &values);
-        unsafe { defaults.registerDefaults(&dict) };
         // The Web Inspector opens docked to the right of the page, not in a window of its own. Registered defaults:
         // once the user docks it elsewhere or detaches it, WebKit keeps their choice.
         let yes = objc2_foundation::NSNumber::new_bool(true);

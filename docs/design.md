@@ -237,7 +237,7 @@ pt in `secondaryLabelColor`. Then `memorychip` and "<n> MB memory", or `moon.zzz
 - Purowser → Settings… (⌘,) opens `purowser://settings` in a tab (D-59): groups on cards (12 px corners, a hairline
   between rows): Appearance (Light or dark as a segmented control, Accent color and Window tint as 22 px swatches
   with the chosen one ringed and its name under the row, Translucent window frame), Tabs (where, Collapse),
-  Language, Passwords (Open… opens the passwords page; Share with agents; private windows), When an
+  Language, Typing, Passwords (Open… opens the passwords page; Share with agents; private windows), When an
   agent asks (a menu per approval, D-42), Experiments. Switches as the system's. A row's text on the left, its hint
   under it, the control on the right.
 - What widens what agents may do (Share saved passwords with agents turned on, an approval set to Allow) asks first
@@ -249,6 +249,10 @@ pt in `secondaryLabelColor`. Then `memorychip` and "<n> MB memory", or `moon.zzz
   for the accent or for the tint, and may be any color, purple and red included: the fixed swatches keep clear
   of those, a user who picks one has chosen it. While such a color is in force no fixed swatch has the ring: the
   spectrum swatch has it, with the color in its middle.
+- Under Typing, "Correct and replace text as you type", off by default: off, nothing changes what is typed, in pages
+  or in the browser's own fields (no spelling correction, text replacements, smart quotes or dashes, capitals or a
+  period after two spaces); on, the Mac's Keyboard settings apply. An agent's typing is never changed. The Edit
+  menu keeps Spelling and Grammar → Check Spelling While Typing (marks only); the Substitutions menu is this switch.
 - Under Experiments, "Zoom pages with a trackpad pinch", on by default: on, a pinch magnifies the user's pages
   (never an agent's), scaled by the browser rather than by the web view's own pinch (D-51); turned off again, or
   with Actual Size, a magnified page goes back to its size.

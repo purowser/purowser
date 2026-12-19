@@ -36,6 +36,9 @@ settings.tabs.right = Right
 settings.language = Language
 settings.language.system = System ({language})
 settings.language_hint = Takes effect when Purowser opens again.
+settings.typing = Typing
+settings.typing_changes = Correct and replace text as you type
+settings.typing_changes_hint = As the Mac’s Keyboard settings say: spelling corrected, your text replacements, smart quotes and dashes. Off, what you type stays as you typed it. An agent’s typing is never changed.
 menu.app.agent_control = Allow Agent Control
 menu.app.agent_clipboard = Let Agents Use the Mac Clipboard
 menu.app.decrypt_traffic = Decrypt HTTPS Traffic
@@ -259,11 +262,6 @@ memory.notice.ok = OK
 
 menu.edit.spelling = Spelling and Grammar
 menu.edit.spelling.check_while_typing = Check Spelling While Typing
-menu.edit.spelling.correct_automatically = Correct Spelling Automatically
-menu.edit.substitutions = Substitutions
-menu.edit.substitutions.smart_quotes = Smart Quotes
-menu.edit.substitutions.smart_dashes = Smart Dashes
-menu.edit.substitutions.text_replacement = Text Replacement
 
 address.search = Search
 

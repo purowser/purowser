@@ -165,6 +165,9 @@ pub struct Settings {
     pub language: Option<String>,
     /// View Source wraps long lines (its switch). On by default; a file without the key means on.
     pub source_wrap: bool,
+    /// The Mac may change what is typed (spelling corrected, text replacements, smart quotes and dashes), as its
+    /// Keyboard settings say. Off by default: what is typed stays as typed; a file without the key means off.
+    pub typing_changes: bool,
 }
 
 impl Default for Settings {
@@ -187,6 +190,7 @@ impl Default for Settings {
             pinch_zoom: true,
             language: None,
             source_wrap: true,
+            typing_changes: false,
         }
     }
 }
@@ -232,6 +236,7 @@ impl Settings {
                 .get("source_wrap")
                 .and_then(serde_json::Value::as_bool)
                 .unwrap_or(true),
+            typing_changes: field(obj, "typing_changes"),
         })
     }
 
@@ -285,11 +290,16 @@ mod tests {
             pinch_zoom: true,
             language: Some("tr".into()),
             source_wrap: false,
+            typing_changes: true,
         };
         assert_eq!(Settings::from_json(&s.to_json()).unwrap(), s);
         assert!(
             Settings::default().source_wrap,
             "View Source wraps unless the file says otherwise"
+        );
+        assert!(
+            !Settings::default().typing_changes,
+            "what is typed stays as typed unless the file says otherwise"
         );
         let text = String::from_utf8(s.to_json()).unwrap();
         assert!(

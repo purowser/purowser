@@ -1432,6 +1432,8 @@ fn serve(
                 "<a href=\"/page?title=Linked\">next</a>\n<script src=\"app.js?v=1\"></script>\n<p>end</p>",
             ),
         ),
+        // A box to type into (IT-483).
+        "/typing-changes" => (200, page("Typing", "<textarea id=t rows=3 cols=40></textarea>")),
         // Storage access (IT-482): a page of the frame's site used as a page of its own first, then a page of another
         // site whose frame of it asks for its cookies on a press.
         "/sa/first" => (

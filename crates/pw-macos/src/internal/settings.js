@@ -166,6 +166,10 @@ function render() {
     row(S.ui_language, select(langs, st.language || 'system', (v) => set('language', v), S.language), S.language_hint),
   ]));
 
+  main.appendChild(section(S.typing, [
+    toggle(S.typing_changes, 'typing_changes', st.typing_changes, S.typing_changes_hint),
+  ]));
+
   const open = el('button', 'plain', S.passwords_open);
   open.type = 'button';
   open.addEventListener('click', () => api('/api/passwords', {}).catch(() => {}));

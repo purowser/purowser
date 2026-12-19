@@ -257,17 +257,11 @@ pub fn install(mtm: MainThreadMarker, app: &NSApplication) {
     );
     let help_menu = submenu(mtm, l::MENU_HELP(), &[]);
 
-    // Standard text-checking submenus: WKWebView handles these actions and WebKit persists the choices.
+    // Spelling marked while typing: WKWebView handles the action and WebKit keeps the choice. What changes the typed
+    // text (correction, replacements, smart quotes and dashes) is Settings → Typing's, one switch for all.
     #[rustfmt::skip]
     let spelling = submenu(mtm, l::MENU_EDIT_SPELLING(), &[
         Some((l::MENU_EDIT_SPELLING_CHECK_WHILE_TYPING(), sel!(toggleContinuousSpellChecking:), "", CMD)),
-        Some((l::MENU_EDIT_SPELLING_CORRECT_AUTOMATICALLY(), sel!(toggleAutomaticSpellingCorrection:), "", CMD)),
-    ]);
-    #[rustfmt::skip]
-    let substitutions = submenu(mtm, l::MENU_EDIT_SUBSTITUTIONS(), &[
-        Some((l::MENU_EDIT_SUBSTITUTIONS_SMART_QUOTES(), sel!(toggleAutomaticQuoteSubstitution:), "", CMD)),
-        Some((l::MENU_EDIT_SUBSTITUTIONS_SMART_DASHES(), sel!(toggleAutomaticDashSubstitution:), "", CMD)),
-        Some((l::MENU_EDIT_SUBSTITUTIONS_TEXT_REPLACEMENT(), sel!(toggleAutomaticTextReplacement:), "", CMD)),
     ]);
     // View → Developer: inspecting the user's pages, off until allowed.
     #[rustfmt::skip]
@@ -298,7 +292,6 @@ pub fn install(mtm: MainThreadMarker, app: &NSApplication) {
     for (title, sub) in [
         (l::MENU_EDIT_FIND(), &find),
         (l::MENU_EDIT_SPELLING(), &spelling),
-        (l::MENU_EDIT_SUBSTITUTIONS(), &substitutions),
     ] {
         let mi = NSMenuItem::new(mtm);
         mi.setTitle(&NSString::from_str(title));
