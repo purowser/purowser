@@ -75,6 +75,12 @@ pub mod colors {
         NSColor::systemPurpleColor()
     }
 
+    /// A hairline between two quiet tabs. Not `separatorColor`: over the window's material that one blends in its own
+    /// way (lighter than the strip in light, darker in dark), all but gone.
+    pub fn hairline() -> Retained<NSColor> {
+        NSColor::labelColor().colorWithAlphaComponent(if high_contrast() { 0.4 } else { 0.10 })
+    }
+
     /// The sheet: the one surface the active tab, the toolbar and the page share. White in light, the window's own
     /// background in dark (lighter than the strip behind it either way).
     /// Call while drawing or styling a layer: it follows the appearance being drawn in.

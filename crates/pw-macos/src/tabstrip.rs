@@ -40,6 +40,10 @@ pub struct TabVisual {
 const FILL_FADE: f64 = 0.12;
 /// How long after the pointer's event a fill change still counts as its own.
 const USER_INPUT_WINDOW: std::time::Duration = std::time::Duration::from_millis(150);
+/// A hairline between two quiet top tabs: how tall, and how far its top stands below the top of the tabs' row (its
+/// middle level with the middle of the titles' capitals and the icons).
+const HAIRLINE: f64 = 14.0;
+const HAIRLINE_TOP: f64 = 8.0;
 
 pub enum TabAction {
     Select(TabId),
@@ -142,6 +146,16 @@ pub struct TabStrip {
     /// When the user's pointer last changed a tab (hover, click): fills that change right after it fade.
     user_input: Rc<Cell<Option<std::time::Instant>>>,
     handler: Rc<dyn Fn(TabAction)>,
+    /// The hairlines of the top row, one per gap between two tabs, and the two tabs each one stands between.
+    hairlines: RefCell<Vec<Hairline>>,
+    hairline_pairs: RefCell<Vec<(TabId, TabId)>>,
+}
+
+/// A hairline between two tabs: shown or not, and whether its next change fades (the user's pointer caused it).
+struct Hairline {
+    view: Retained<PwView>,
+    shown: Rc<Cell<bool>>,
+    fade: Rc<Cell<bool>>,
 }
 
 impl TabStrip {
@@ -182,6 +196,8 @@ impl TabStrip {
             wheeled: Cell::new(false),
             followed: Cell::new(None),
             handler,
+            hairlines: RefCell::new(Vec::new()),
+            hairline_pairs: RefCell::new(Vec::new()),
         });
         *strip.me.borrow_mut() = Rc::downgrade(&strip);
         // A link or text dropped on the strip opens in a new tab.
@@ -305,7 +321,7 @@ impl TabStrip {
     }
 
     /// Test hooks: the new tab button (its frame in the strip, its plate's corner radius) and, for comparing, the
-    /// vertical middle of the first tab's icon's place in the strip.
+    /// vertical middle of the first tab's icon's place in the strip; and the hairlines that show.
     #[cfg(feature = "test-hooks")]
     pub fn new_tab_state(&self) -> serde_json::Value {
         let f = self.plus.frame();
@@ -337,6 +353,8 @@ impl TabStrip {
             "tab_icon_middle": icon_mid,
             "last_tab_end": last_end,
             "strip_height": self.view.bounds().size.height,
+            // The hairlines that show between quiet tabs: each one's left edge and top.
+            "hairlines": self.hairlines_shown(),
         })
     }
 
@@ -352,6 +370,7 @@ impl TabStrip {
                 item.view.resizeSubviewsWithOldSize(item.view.bounds().size);
             }
         }
+        self.show_hairlines();
     }
 
     /// A tab's frame on screen (the hover card goes under it).
@@ -705,6 +724,9 @@ impl TabStrip {
                 hv_m.set(entered);
                 v.setNeedsDisplay(true);
                 v.resizeSubviewsWithOldSize(v.bounds().size);
+                if let Some(s) = me.upgrade() {
+                    s.show_hairlines();
+                }
                 h(TabAction::Hover(entered.then_some(id)));
             }
             Mouse::Up => {
@@ -822,7 +844,8 @@ impl TabStrip {
     fn layout(&self) {
         self.layouts.set(self.layouts.get() + 1);
         if self.vertical.get() {
-            return self.layout_column();
+            self.layout_column();
+            return self.show_hairlines();
         }
         let b = self.view.bounds();
         let order = self.order.borrow();
@@ -916,6 +939,105 @@ impl TabStrip {
             plus_w,
             plus_w,
         ));
+        // A hairline in the middle of each gap between two tabs (none after the last: "+" follows it), on whole
+        // pixels at 2x.
+        let gaps = order.len().saturating_sub(1);
+        let pairs: Vec<(TabId, TabId)> = order.windows(2).map(|w| (w[0], w[1])).collect();
+        let frames: Vec<objc2_foundation::NSRect> = (0..gaps)
+            .map(|i| {
+                let (px, w) = place(i);
+                let x = leading + px - offset + w + (metrics::TAB_GAP - 1.0) / 2.0;
+                ui::rect((x * 2.0).round() / 2.0, y + HAIRLINE_TOP, 1.0, HAIRLINE)
+            })
+            .collect();
+        drop(items);
+        self.place_hairlines(pairs, &frames);
+    }
+
+    /// Gives the hairlines their places (making more when there are more gaps), then shows the right ones.
+    fn place_hairlines(&self, pairs: Vec<(TabId, TabId)>, frames: &[objc2_foundation::NSRect]) {
+        let mut lines = self.hairlines.borrow_mut();
+        while lines.len() < frames.len() {
+            let mtm = objc2::MainThreadOnly::mtm(&*self.view);
+            let view = PwView::new(mtm);
+            view.set_passthrough(true);
+            let (shown, fade) = (Rc::new(Cell::new(false)), Rc::new(Cell::new(false)));
+            let (s, f) = (shown.clone(), fade.clone());
+            view.on_layer(move |_, l| {
+                if f.take() {
+                    ui::fade_background(l, FILL_FADE);
+                }
+                let color = s.get().then(colors::hairline);
+                ui::style_layer(l, color.as_deref(), None, 0.0);
+            });
+            // Under the tabs: a dragged tab passes over them.
+            self.view.addSubview_positioned_relativeTo(
+                &view,
+                objc2_app_kit::NSWindowOrderingMode::Below,
+                None,
+            );
+            lines.push(Hairline { view, shown, fade });
+        }
+        for (line, frame) in lines.iter().zip(frames) {
+            line.view.setFrame(*frame);
+        }
+        drop(lines);
+        *self.hairline_pairs.borrow_mut() = pairs;
+        self.show_hairlines();
+    }
+
+    /// Which hairlines show: one between two quiet top tabs. None beside the active tab, the one under the pointer or
+    /// the one being dragged, none before an agent's tab (its bar divides already), none between two pinned tabs,
+    /// none beside a tab scrolled out of the strip, none in a column. A change the user's pointer just caused fades,
+    /// as a tab's fill does; any other snaps.
+    fn show_hairlines(&self) {
+        let items = self.items.borrow();
+        let pairs = self.hairline_pairs.borrow();
+        let dragged = self.drag.borrow().as_ref().map(|d| d.id);
+        let top_row = !self.vertical.get();
+        let by_user = self
+            .user_input
+            .get()
+            .is_some_and(|t| t.elapsed() < USER_INPUT_WINDOW)
+            && ui::motion_allowed();
+        let quiet = |id: &TabId| {
+            items.get(id).is_some_and(|i| {
+                !i.state.borrow().active
+                    && !i.hover.get()
+                    && Some(*id) != dragged
+                    && !i.view.isHidden()
+            })
+        };
+        let state = |id: &TabId, f: fn(&TabVisual) -> bool| {
+            items.get(id).is_some_and(|i| f(&i.state.borrow()))
+        };
+        for (i, line) in self.hairlines.borrow().iter().enumerate() {
+            let show = top_row
+                && pairs.get(i).is_some_and(|(a, b)| {
+                    quiet(a)
+                        && quiet(b)
+                        && !state(b, |s| s.agent)
+                        && !(state(a, |s| s.pinned) && state(b, |s| s.pinned))
+                });
+            if line.shown.replace(show) != show {
+                line.fade.set(by_user);
+                line.view.setNeedsDisplay(true);
+            }
+        }
+    }
+
+    /// Test hooks: the hairlines that show, as the left edge and top of each in the strip.
+    #[cfg(feature = "test-hooks")]
+    pub fn hairlines_shown(&self) -> Vec<[f64; 2]> {
+        self.hairlines
+            .borrow()
+            .iter()
+            .filter(|l| l.shown.get())
+            .map(|l| {
+                let f = l.view.frame();
+                [f.origin.x, f.origin.y]
+            })
+            .collect()
     }
 }
 

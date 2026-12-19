@@ -37,7 +37,10 @@ With tabs on top, the active tab, the toolbar and the page are one surface, the 
 tab row to the window's lower inset. The page is its lower part (square at the top, its border the line under the
 toolbar). The active tab is filled with the sheet's color and its outline runs into the sheet: rounded shoulders,
 and feet that curve outward past the tab's own width. The other tabs have no plate; the pointer over one gives it a
-soft plate (`fill_hover`, radius 8, clear of the sheet). Beside a column of tabs there is no sheet: the page is a
+soft plate (`fill_hover`, radius 8, clear of the sheet). Between two quiet tabs stands a `hairline`, 1 × 14 pt, in
+the middle of the gap and level with the icons (on whole pixels at 2x): none beside the active tab, the one under the
+pointer or the one being dragged, none before an agent's tab (its bar divides already), none between two pinned
+tabs, none after the last tab. Beside a column of tabs there is no sheet: the page is a
 card of its own, and the active row is a plate in the sheet's color (`tab_radius`; with Increase Contrast it also
 gets the `border`, 1 pt).
 
@@ -80,6 +83,7 @@ assistant's composer, and the tab strip (the active tab shows where the arrow ke
 | `fill_hover` | `labelColor` 6% | hover |
 | `fill_field` | `labelColor` 6% | address bar |
 | `border` | `separatorColor` | content border |
+| `hairline` | `labelColor` 10% (40% with Increase Contrast) | between two quiet top tabs (`separatorColor` blends away over the window's material) |
 | `text` / `text_secondary` | `labelColor` / `secondaryLabelColor` | |
 | `progress` | `controlAccentColor` | progress line |
 | **`agent`** | `systemPurpleColor` | agent tab: 2 pt bar on the leading edge, icon tint (an active one stands on the sheet, or on its plate in a column, as any tab does); 14% as the agent bar's ground |
@@ -90,7 +94,7 @@ With Increase Contrast on, fills go to 16% and the border becomes 1 pt `labelCol
 Only a change the user's own pointer caused moves, and only on layer properties run by Core Animation (nothing
 repeats, nothing per frame on our side). Everything else snaps, agents' changes and page updates included.
 - Tab fill (hover, selection by click): 0.12 s from the current color (a top tab's shape, a column row's layer). It counts as the pointer's when it
-  comes within 0.15 s of its event.
+  comes within 0.15 s of its event. The hairlines beside a tab come and go with it, in the same time.
 - A toolbar button has no bezel: a plate behind it (`fill_active`, radius 7) comes up under the pointer and goes
   as it leaves, 0.15 s each way. A disabled button gets none.
 - The new tab button ("+") is the same, with a round plate. On top it sits level with the tabs' icons (centred on

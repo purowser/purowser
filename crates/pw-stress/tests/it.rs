@@ -30048,6 +30048,75 @@ fn it424_site_panel_clears_the_sites_data() {
     app.quit();
 }
 
+/// IT-484: hairlines between quiet top tabs. One stands in the middle of the gap between two tabs that are neither
+/// active nor under the pointer, level with the tabs' icons. None before an agent's tab (its bar divides already),
+/// none between two pinned tabs, none in a column; the pointer over a tab takes away the ones beside it.
+#[test]
+#[ignore]
+fn it484_hairlines_stand_between_quiet_tabs() {
+    let fx = Fixtures::start();
+    let mut app = launch_with_page(&fx, "Alpha");
+    let mut tabs = vec![app.state()["windows"][0]["tabs"][0]["id"].as_u64().unwrap()];
+    for (title, owner) in [
+        ("Beta", None),
+        ("Gamma", None),
+        ("Booking", Some("agent:x")),
+        ("Delta", None),
+    ] {
+        let t = app.call(Command::OpenTab {
+            url: Some(fx.url(&format!("/page?title={title}"))),
+            owner: owner.map(str::to_string),
+            background: Some(true),
+        });
+        tabs.push(t["tab"].as_u64().unwrap());
+    }
+    let strip = |app: &mut App| app.call(Command::NewTabButton { hover: None });
+    let count = |app: &mut App| strip(app)["hairlines"].as_array().unwrap().len();
+    // Alpha (active) | Beta | Gamma | Booking (an agent's) | Delta: between Beta and Gamma, and after the agent's tab.
+    let st = strip(&mut app);
+    let lines = st["hairlines"].as_array().unwrap().clone();
+    assert_eq!(lines.len(), 2, "{st}");
+    let icon = st["tab_icon_middle"].as_f64().unwrap();
+    for line in &lines {
+        let middle = line[1].as_f64().unwrap() + 7.0;
+        assert!(
+            (middle - icon).abs() <= 0.5,
+            "level with the icons: {line} {icon}"
+        );
+        // On whole pixels at 2x.
+        let x = line[0].as_f64().unwrap();
+        assert_eq!((x * 2.0).fract(), 0.0, "{line}");
+    }
+    // The pointer over Beta: the line beside it goes, and comes back after.
+    app.call(Command::TabHover { tab: Some(tabs[1]) });
+    assert_eq!(count(&mut app), 1);
+    app.call(Command::TabHover { tab: None });
+    assert_eq!(count(&mut app), 2);
+    // Delta active: Alpha | Beta | Gamma.
+    app.call(Command::SelectTab { tab: tabs[4] });
+    assert_eq!(count(&mut app), 2);
+    // Alpha and Beta pinned (first in the row): none between them, one after them.
+    for tab in [tabs[0], tabs[1]] {
+        app.call(Command::TabMenu {
+            tab,
+            title: "Pin Tab".into(),
+        });
+    }
+    assert_eq!(count(&mut app), 1, "{}", strip(&mut app));
+    // None in a column.
+    app.call(Command::TabLayout {
+        layout: "left".into(),
+        collapsed: None,
+    });
+    assert_eq!(count(&mut app), 0);
+    app.call(Command::TabLayout {
+        layout: "top".into(),
+        collapsed: None,
+    });
+    assert_eq!(count(&mut app), 1);
+    app.quit();
+}
+
 /// IT-428: the new tab button sits level with the tabs' icons (on the tabs' row, not the strip above it), the gap
 /// between tabs after the last one, with no bezel of its own; under the pointer a round plate comes up behind it,
 /// clear of the active last tab's foot (the corner where the tab meets the sheet). With tabs in a column the plate
