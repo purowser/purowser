@@ -7174,13 +7174,15 @@ fn located_in_frame_once(
             let (px, py) = (shown.x + at.x, shown.y + at.y);
             arm()?;
             point_at(agent, page, px, py, false)?;
-            // The frame sees the pointer come in on its way: its last place, once it holds still, is the one.
+            // The frame sees the pointer come in on its way: its last place, once it holds still, is the one. It
+            // answers as soon as it holds still; a frame of another site is another process, which on battery can
+            // take well over 200 ms to hear the pointer.
             let seen = (|| {
                 #[derive(serde::Deserialize)]
                 struct Seen {
                     at: Option<[f64; 2]>,
                 }
-                let deadline = Instant::now() + Duration::from_millis(200);
+                let deadline = Instant::now() + FRAME_SEES_POINTER;
                 let (mut last, mut still) = (None::<[f64; 2]>, 0);
                 loop {
                     let now = helper::<Seen>(agent, page, "pointerSeen", Value::Null)
@@ -7250,6 +7252,9 @@ fn frame_origin_for(agent: &AgentId, page: &PageId, target: Option<&Target>) -> 
     }
     Err(frame_not_found())
 }
+
+/// How long a frame of another site is given to see the pointer arrive (the wait ends as soon as it has).
+const FRAME_SEES_POINTER: Duration = Duration::from_millis(800);
 
 fn frame_not_found() -> RpcError {
     RpcError::new(

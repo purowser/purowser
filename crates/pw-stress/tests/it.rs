@@ -5178,6 +5178,8 @@ fn it446_a_pinch_on_the_users_page_is_scaled_by_the_browser() {
         (p[0], p[1])
     };
     // Sends a pinch, then reads the magnification until it has held still for 300 ms: the lowest seen and the last.
+    // (The hook sends the steps 30 ms apart on timers, which a Mac on battery delays for a window nobody sees: the
+    // reading goes on well past the last one's time.)
     let pinch = |app: &mut App, steps: Vec<f64>| -> (f64, f64) {
         let n = steps.len();
         app.call(Command::Pinch {
@@ -5193,7 +5195,7 @@ fn it446_a_pinch_on_the_users_page_is_scaled_by_the_browser() {
             if (m - last).abs() > 1e-6 {
                 (last, since) = (m, Instant::now());
             }
-            if start.elapsed() > Duration::from_millis(30 * n as u64 + 300)
+            if start.elapsed() > Duration::from_millis(30 * n as u64 + 1500)
                 && since.elapsed() > Duration::from_millis(300)
             {
                 break;
