@@ -1648,8 +1648,6 @@ impl Page {
         self.delegate.ivars().parsed.get()
     }
 
-    /// The document is still loading and its parse hasn't finished (its own scripts haven't all run), on a
-    /// WebKit that says when one has: what it shows so far is its shell.
     /// A navigation of the main frame is on its way: started, and nothing of its document came yet. What the page
     /// shows meanwhile is the document before it (or nothing, for a new page).
     pub fn is_arriving(&self) -> bool {
@@ -1657,6 +1655,8 @@ impl Page {
         self.delegate.ivars().arriving.get() && self.is_loading()
     }
 
+    /// The document is still loading and its parse hasn't finished (its own scripts haven't all run), on a
+    /// WebKit that says when one has: what it shows so far is its shell.
     pub fn is_unparsed(&self) -> bool {
         PARSED_IS_TOLD.load(std::sync::atomic::Ordering::Relaxed)
             && self.is_loading()

@@ -2174,7 +2174,8 @@ export interface TreeReadParams {
    */
   max_bytes?: number | null;
   /**
-   * As the page is now: no wait for a page that just loaded to finish filling itself in (see `still_changing`).
+   * As the page is now: no wait for a page that just loaded to finish filling itself in (see `still_changing`),
+   * nor for one whose next document is still on its way (see `still_loading`).
    */
   now?: boolean;
   page: string;
@@ -2232,7 +2233,8 @@ export interface TreeViewParams {
    */
   keys?: boolean;
   /**
-   * As the page is now: no wait for a page that just loaded to finish filling itself in (see `still_changing`).
+   * As the page is now: no wait for a page that just loaded to finish filling itself in (see `still_changing`),
+   * nor for one whose next document is still on its way (see `still_loading`).
    */
   now?: boolean;
   page: string;

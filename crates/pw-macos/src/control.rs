@@ -5244,15 +5244,15 @@ fn wait_ready_after(agent: &AgentId, page: &PageId, arrival: Arrival) -> Rpc<m::
             }
             // A page without scripts is as ready as it gets; a dialog waits for an answer, not for time.
             Err(e) if is_no_scripts(&e) => None,
-            Err(e) if is_dialog(&e) => Some("a dialog to be answered".into()),
-            Err(_) => Some("the page to respond".into()),
+            Err(e) if is_dialog(&e) => Some(DIALOG_ANSWER.into()),
+            Err(_) => Some(PAGE_RESPOND.into()),
         };
         // A document handed over still loading before its parse finished (a slow site: its own scripts took past
         // the load wait) shows its shell, however much that says: not ready by any of the above.
         // A load whose document hasn't even come is waiting for that, rather than for its content (a dialog to answer
         // or a page that doesn't respond is told as it is: the wait ends on a dialog).
         let waiting_for = match waiting_for {
-            Some(w) if w.starts_with("a dialog") || w == "the page to respond" => Some(w),
+            Some(w) if w == DIALOG_ANSWER || w == PAGE_RESPOND => Some(w),
             _ if arriving(agent, page) => Some(PAGE_ITSELF.to_string()),
             None if scripted && unparsed(agent, page) => {
                 Some("the document's own scripts to load".to_string())
@@ -5273,7 +5273,7 @@ fn wait_ready_after(agent: &AgentId, page: &PageId, arrival: Arrival) -> Rpc<m::
                     in_flight: loads.map(|l| l.own_in_flight as u32).filter(|n| *n > 0),
                 });
             }
-            Some(w) if (start.elapsed() >= max && !extended) || w.starts_with("a dialog") => {
+            Some(w) if (start.elapsed() >= max && !extended) || w == DIALOG_ANSWER => {
                 decided = Some(m::Readiness {
                     ready: false,
                     ms,
@@ -6856,6 +6856,13 @@ const ARRIVAL_WAIT: Duration = Duration::from_secs(10);
 
 /// What a page whose next document hasn't come yet is waiting for.
 const PAGE_ITSELF: &str = "the page itself (the site hasn't answered yet)";
+
+/// What a page with a dialog open is waiting for: the readiness wait ends on it (a dialog waits for an answer, not
+/// for time).
+const DIALOG_ANSWER: &str = "a dialog to be answered";
+
+/// What a page that didn't answer the readiness question is waiting for.
+const PAGE_RESPOND: &str = "the page to respond";
 
 /// Waits for a page's next document to arrive (`ARRIVAL_WAIT` at most; not at all with `now`); `Some` when it still
 /// hasn't come.

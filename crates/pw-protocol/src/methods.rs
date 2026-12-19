@@ -783,7 +783,8 @@ pub struct TreeViewParams {
     /// and not the base of the next one (it's a part of the page).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub find: Option<String>,
-    /// As the page is now: no wait for a page that just loaded to finish filling itself in (see `still_changing`).
+    /// As the page is now: no wait for a page that just loaded to finish filling itself in (see `still_changing`),
+    /// nor for one whose next document is still on its way (see `still_loading`).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub now: bool,
     /// Each element's `key` too, where the page gives it one: for finding the same element again once the page has
@@ -1128,7 +1129,8 @@ pub struct TreeReadParams {
     /// visible text that have them. `max_bytes` applies to what is found.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub find: Option<String>,
-    /// As the page is now: no wait for a page that just loaded to finish filling itself in (see `still_changing`).
+    /// As the page is now: no wait for a page that just loaded to finish filling itself in (see `still_changing`),
+    /// nor for one whose next document is still on its way (see `still_loading`).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub now: bool,
 }

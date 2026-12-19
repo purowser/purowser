@@ -5715,7 +5715,7 @@
           ]
         },
         "now": {
-          "description": "As the page is now: no wait for a page that just loaded to finish filling itself in (see `still_changing`).",
+          "description": "As the page is now: no wait for a page that just loaded to finish filling itself in (see `still_changing`),\nnor for one whose next document is still on its way (see `still_loading`).",
           "type": "boolean"
         },
         "page": {
@@ -5820,7 +5820,7 @@
           "type": "boolean"
         },
         "now": {
-          "description": "As the page is now: no wait for a page that just loaded to finish filling itself in (see `still_changing`).",
+          "description": "As the page is now: no wait for a page that just loaded to finish filling itself in (see `still_changing`),\nnor for one whose next document is still on its way (see `still_loading`).",
           "type": "boolean"
         },
         "page": {

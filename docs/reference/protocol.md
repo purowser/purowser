@@ -1089,7 +1089,7 @@ Parameters:
 | `find` | string |  | Only the parts of the content that have these words (case-insensitive, a plural finds the singular, link targets don't count): paragraphs, list items, table rows under their header row, definitions with their term, each under its nearest heading; a heading that has them brings its section, first. No part with every word: the parts with the most of them. Nothing in Markdown's main content: the lines of the whole visible text that have them. `max_bytes` applies to what is found. |
 | `format` | `ReadFormat` |  |  |
 | `max_bytes` | integer |  | Inline up to this many bytes; larger content comes back as a blob. |
-| `now` | boolean |  | As the page is now: no wait for a page that just loaded to finish filling itself in (see `still_changing`). |
+| `now` | boolean |  | As the page is now: no wait for a page that just loaded to finish filling itself in (see `still_changing`), nor for one whose next document is still on its way (see `still_loading`). |
 | `page` | string | yes |  |
 
 Result: `TreeReadResult`
@@ -1118,7 +1118,7 @@ Parameters:
 | `budget_bytes` | integer |  | Byte budget for the node list (default 12 000; 0 = no limit). Nodes in the viewport are kept first, then the nearest ones; `truncated` says whether any were left out. |
 | `find` | string |  | Only the elements with these words (case-insensitive, a plural finds the singular) in their name, value, description, form, region or nearest heading: a heading's name gives its section's elements. When five items (rows, posts) or fewer have the words, in an element or in their own text, each comes whole with up to eight of its elements (a row's buttons beside the title that matched). Within the budget as usual; never a delta, and not the base of the next one (it's a part of the page). |
 | `keys` | boolean |  | Each element's `key` too, where the page gives it one: for finding the same element again once the page has changed (a script does), not for a model to read. |
-| `now` | boolean |  | As the page is now: no wait for a page that just loaded to finish filling itself in (see `still_changing`). |
+| `now` | boolean |  | As the page is now: no wait for a page that just loaded to finish filling itself in (see `still_changing`), nor for one whose next document is still on its way (see `still_loading`). |
 | `page` | string | yes |  |
 | `peek` | boolean |  | A look that isn't the caller's view: the base for the next `since` stays the previous view (a client checking the page for its own purposes doesn't take a change away from what the agent sees next). |
 | `since` | `StateToken` |  | The `state` of the caller's previous view of this page: if it is still the latest one the server sent, the result carries only the changes (`delta`) instead of all nodes. |
