@@ -6236,10 +6236,13 @@ impl BrowserWindow {
                     .attributedTitle()
                     .map(|t| t.string().to_string())
                     .unwrap_or_else(|| item.title().to_string());
+                let mut lines: Vec<String> = text.split('\n').map(str::to_string).collect();
+                let subtitle = has_subtitles(&item).then(|| item.subtitle()).flatten();
+                lines.extend(subtitle.map(|s| s.to_string()).filter(|s| !s.is_empty()));
                 let icon = item
                     .image()
                     .map(|i| if i.isTemplate() { "symbol" } else { "site" });
-                serde_json::json!({ "lines": text.split('\n').collect::<Vec<_>>(), "icon": icon })
+                serde_json::json!({ "lines": lines, "icon": icon, "subtitle": has_subtitles(&item) })
             })
             .collect()
     }
@@ -8709,10 +8712,11 @@ fn fill_menu(
                 })
             });
         });
-        item.setAttributedTitle(Some(&two_lines(
+        two_lines(
+            &item,
             pw_i18n::PASSWORDS_SUGGEST(),
             &pw_i18n::fill(pw_i18n::PASSWORDS_SUGGEST_SAVED(), &[("site", &offer.site)]),
-        )));
+        );
         item.setImage(
             menu_icon(ui::symbol("key.fill", pw_i18n::PASSWORDS_SUGGEST()), true).as_deref(),
         );
@@ -8737,7 +8741,7 @@ fn fill_menu(
                 })
             });
         });
-        item.setAttributedTitle(Some(&two_lines(&first, &format!("{site}   ••••••••"))));
+        two_lines(&item, &first, &format!("{site}   ••••••••"));
         let icon = crate::favicon::key(&format!("https://{site}/"))
             .and_then(|k| crate::favicon::get(&k))
             .map(|i| (i, false))
@@ -8768,8 +8772,25 @@ fn menu_icon(
     Some(copy)
 }
 
-/// A menu row's title of two lines: the first as a menu's, the second smaller and secondary.
-fn two_lines(first: &str, second: &str) -> Retained<objc2_foundation::NSAttributedString> {
+/// Makes a menu row two lines: the first as a menu's, the second smaller and secondary under it. The system's own
+/// subtitle where it has one (macOS 14.4 and later), which follows the row's highlight; else a title of two lines,
+/// whose second line keeps its grey on the highlight.
+fn two_lines(item: &objc2_app_kit::NSMenuItem, first: &str, second: &str) {
+    if has_subtitles(item) {
+        item.setTitle(&NSString::from_str(first));
+        item.setSubtitle(Some(&NSString::from_str(second)));
+    } else {
+        item.setAttributedTitle(Some(&two_line_title(first, second)));
+    }
+}
+
+/// Whether this macOS's menu rows take a subtitle (`setSubtitle:`, macOS 14.4).
+fn has_subtitles(item: &objc2_app_kit::NSMenuItem) -> bool {
+    unsafe { msg_send![item, respondsToSelector: objc2::sel!(setSubtitle:)] }
+}
+
+/// A menu row's title of two lines (`two_lines` where there are no subtitles).
+fn two_line_title(first: &str, second: &str) -> Retained<objc2_foundation::NSAttributedString> {
     use objc2::AnyThread;
     use objc2_foundation::{NSMutableAttributedString, NSRange};
     let text = NSString::from_str(&format!("{first}\n{second}"));

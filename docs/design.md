@@ -198,7 +198,8 @@ pt in `secondaryLabelColor`. Then `memorychip` and "<n> MB memory", or `moon.zzz
   takes the keyboard, and stays until answered, replaced or the tab closes.
 - Filling: a click into a sign-in field of a site with saved passwords opens a menu under the field, without its
   check-mark column so the icons line up with its edge. Each account is two lines: the username (No username where
-  there is none), and under it in 11 pt secondary the site and the password as eight dots; the site's icon at
+  there is none), and under it the site and the password as eight dots, as the system's subtitle (which follows the
+  row's highlight; before macOS 14.4, a second line in 11 pt secondary); the site's icon at
   18 pt, a `person.crop.circle` where none is known. The last used first. A field for a new password begins with
   Use a Strong Password (`key.fill`) and under it where it will be kept ("Saved for <site> in Passwords"). A
   separator, then Passwords… (`key`).

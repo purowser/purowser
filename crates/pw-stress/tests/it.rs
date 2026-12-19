@@ -22424,6 +22424,18 @@ fn it330_saved_passwords() {
         json!(["ann", "127.0.0.1   ••••••••"]),
         "{menu}"
     );
+    // On a macOS whose menu rows take a subtitle (14.4 and later) the second line is that: it follows the row's
+    // highlight.
+    let version = std::process::Command::new("/usr/bin/sw_vers")
+        .arg("-productVersion")
+        .output()
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .unwrap_or_default();
+    let mut parts = version.split('.').map(|p| p.parse::<u32>().unwrap_or(0));
+    let (major, minor) = (parts.next().unwrap_or(0), parts.next().unwrap_or(0));
+    if (major, minor) >= (14, 4) {
+        assert_eq!(menu[0]["subtitle"], true, "macOS {version}: {menu}");
+    }
     assert!(menu[0]["icon"].is_string(), "{menu}");
     assert_eq!(menu[1]["separator"], true, "{menu}");
     assert_eq!(menu[2]["lines"], json!(["Passwords…"]), "{menu}");
