@@ -30903,6 +30903,44 @@ fn it415_a_loader_holds_the_page_until_its_content() {
     app.quit();
 }
 
+/// IT-477: a form's list is picked as `act.select` picks it, by a hand's way (the page's `change` is trusted, the
+/// action says so); a pick that loads another document ends the form there, saying which fields weren't filled.
+#[test]
+#[ignore]
+fn it477_a_forms_list_is_picked_as_a_hand_does() {
+    use serde_json::json;
+    let fx = Fixtures::start();
+    let mut app = App::launch(&["--control", &fx.url("/page?title=Human")]);
+    app.wait(None, "finished", 0);
+    let mut a = Agent::connect(app.profile());
+    a.ok("hello", json!({"protocol": "0.1"}));
+    let k = a.ok("page.open", json!({"url": fx.url("/reload-pick")}))["page"].clone();
+    let r = a.ok(
+        "act.fill_form",
+        json!({"page": k, "fields": [{"target": {"selector": "#kind"}, "label": "All"}]}),
+    );
+    assert_eq!(r["trusted"], true, "{r}");
+    let heard = a.ok("tree.read", json!({"page": k}))["text"].to_string();
+    assert!(
+        heard.contains("kind All, changes 1, by hand true"),
+        "{heard}"
+    );
+    // The year's pick loads the page again: the kind after it was the old document's.
+    let e = a.call(
+        "act.fill_form",
+        json!({"page": k, "fields": [
+            {"target": {"selector": "#year"}, "label": "2027"},
+            {"target": {"selector": "#kind"}, "label": "Public"},
+        ]}),
+    );
+    assert_eq!(e.err().as_deref(), Some("ref_stale"), "{}", a.last_error);
+    assert_eq!(a.last_error["data"]["field"], 1, "{}", a.last_error);
+    assert_eq!(a.last_error["data"]["filled"], 1, "{}", a.last_error);
+    let pages = a.ok("page.list", json!({}));
+    assert!(pages.to_string().contains("year=2027"), "{pages}");
+    app.quit();
+}
+
 /// IT-476: a look at a page whose document hasn't arrived when its open stopped waiting waits for it (10 s at
 /// most) instead of answering the page before, or nothing; past that it says the page is still loading.
 #[test]

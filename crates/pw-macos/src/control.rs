@@ -12581,53 +12581,89 @@ fn act_select(agent: &AgentId, p: m::ActSelectParams) -> Rpc<m::ActionResult> {
         false,
         Some((NoteAction::Select, Some(&p.target))),
         || {
-            let arg =
-                json!({ "target": target_json(&p.target), "value": p.value, "label": p.label });
-            // A pick whose `change` takes the page to another document was taken, whatever is asked of the page
-            // afterwards: the new document knows nothing of the list (its ref is stale there). Without this the
-            // next way picked again (the page saw its list chosen from two or three times), or the action failed
-            // with a stale ref, the page already where the pick had taken it. Only once a way has sent its pick
-            // (`sent`): a page that goes elsewhere by itself while nothing was picked took no pick.
-            // The option the list shows already: a person choosing it again changes nothing and the page hears
-            // nothing. So nothing is sent, by any way (set by script it would hear a `change` no hand can make).
-            let shown: Filled = helper(agent, &p.page, "selectShown", arg.clone())?;
-            if shown.already {
+            let picked = pick_option(agent, &p.page, &p.target, &p.value, &p.label, false)?;
+            if picked.already {
                 ACT_ALREADY.with(|a| a.set(true));
+            }
+            if picked.trusted {
                 ACT_TRUSTED.with(|t| t.set(Some(true)));
-                return Ok(Some(shown.node));
             }
-            let from = Departure::of(agent, &p.page);
-            let sent = std::cell::Cell::new(false);
-            let known = match &p.target {
-                Target::Ref(n) => Some(n.0),
-                _ => None,
-            };
-            type Way =
-                fn(&AgentId, &PageId, &Target, &Value, &std::cell::Cell<bool>) -> Rpc<Option<u32>>;
-            for way in [select_by_pointer as Way, select_in_list, select_by_key] {
-                match way(agent, &p.page, &p.target, &arg, &sent) {
-                    Ok(Some(node)) => {
-                        ACT_TRUSTED.with(|t| t.set(Some(true)));
-                        return Ok(Some(node));
-                    }
-                    Ok(None) if !(sent.get() && from.left(agent, &p.page)) => {}
-                    Err(e) if !(sent.get() && from.left_by_now(agent, &p.page)) => return Err(e),
-                    _ => {
-                        ACT_TRUSTED.with(|t| t.set(Some(true)));
-                        return Ok(known);
-                    }
-                }
-            }
-            match helper::<Filled>(agent, &p.page, "select", arg) {
-                Ok(f) => Ok(Some(f.node)),
-                Err(_) if sent.get() && from.left_by_now(agent, &p.page) => {
-                    ACT_TRUSTED.with(|t| t.set(Some(true)));
-                    Ok(known)
-                }
-                Err(e) => Err(e),
-            }
+            Ok(picked.node)
         },
     )
+}
+
+/// How a list's option was picked.
+struct Picked {
+    node: Option<u32>,
+    /// By a way a hand has (the pointer and the list's menu, a row of an open list, a letter), or nothing was sent
+    /// (`already`); false: set by script, the last resort.
+    trusted: bool,
+    /// The list showed that option already: nothing was sent.
+    already: bool,
+    /// The pick took the page to another document (its `change` loads one).
+    left: bool,
+}
+
+/// Picks a list's option as `act.select` does: as a hand does first (`select_by_pointer`, `select_in_list`,
+/// `select_by_key`), by script only when none of those can; nothing when the list shows that option already.
+/// `more`: something is still to be done on this document (a form's next field): whether the pick took the page
+/// elsewhere is then waited for a moment (`Departure::left_by_now`), so the next field isn't filled in a document
+/// on its way out.
+fn pick_option(
+    agent: &AgentId,
+    page: &PageId,
+    target: &Target,
+    value: &Option<String>,
+    label: &Option<String>,
+    more: bool,
+) -> Rpc<Picked> {
+    let picked = |node, trusted, already, left| Picked {
+        node,
+        trusted,
+        already,
+        left,
+    };
+    let arg = json!({ "target": target_json(target), "value": value, "label": label });
+    // A pick whose `change` takes the page to another document was taken, whatever is asked of the page
+    // afterwards: the new document knows nothing of the list (its ref is stale there). Without this the
+    // next way picked again (the page saw its list chosen from two or three times), or the action failed
+    // with a stale ref, the page already where the pick had taken it. Only once a way has sent its pick
+    // (`sent`): a page that goes elsewhere by itself while nothing was picked took no pick.
+    // The option the list shows already: a person choosing it again changes nothing and the page hears
+    // nothing. So nothing is sent, by any way (set by script it would hear a `change` no hand can make).
+    let shown: Filled = helper(agent, page, "selectShown", arg.clone())?;
+    if shown.already {
+        return Ok(picked(Some(shown.node), true, true, false));
+    }
+    let from = Departure::of(agent, page);
+    let sent = std::cell::Cell::new(false);
+    let known = match target {
+        Target::Ref(n) => Some(n.0),
+        _ => None,
+    };
+    type Way = fn(&AgentId, &PageId, &Target, &Value, &std::cell::Cell<bool>) -> Rpc<Option<u32>>;
+    for way in [select_by_pointer as Way, select_in_list, select_by_key] {
+        match way(agent, page, target, &arg, &sent) {
+            Ok(Some(node)) => {
+                let left = more && sent.get() && from.left_by_now(agent, page);
+                return Ok(picked(Some(node), true, false, left));
+            }
+            Ok(None) if !(sent.get() && from.left(agent, page)) => {}
+            Err(e) if !(sent.get() && from.left_by_now(agent, page)) => return Err(e),
+            _ => return Ok(picked(known, true, false, true)),
+        }
+    }
+    match helper::<Filled>(agent, page, "select", arg) {
+        Ok(f) => {
+            let left = more && from.left_by_now(agent, page);
+            Ok(picked(Some(f.node), false, false, left))
+        }
+        Err(_) if sent.get() && from.left_by_now(agent, page) => {
+            Ok(picked(known, true, false, true))
+        }
+        Err(e) => Err(e),
+    }
 }
 
 /// Where a page was when a pick began, to tell whether the pick sent it elsewhere: the documents it had committed,
@@ -13028,16 +13064,21 @@ fn act_fill_form(agent: &AgentId, p: m::ActFillFormParams) -> Rpc<m::ActionResul
     let id = action_id();
     crate::net::action_started(&p.page, &id);
     watch_action_started(&p.page, &id);
-    let fill_one = |field: &m::FormField, fill: &Fill| -> Rpc<bool> {
+    // A list set by script (none of a hand's ways could pick it); a pick that took the page to another document.
+    let by_script = std::cell::Cell::new(false);
+    let left = std::cell::Cell::new(false);
+    let fill_one = |field: &m::FormField, fill: &Fill, more: bool| -> Rpc<bool> {
         match fill {
             Fill::Text(t) => {
                 let strokes = text_strokes(t);
                 Ok(type_strokes(agent, &p.page, Some(&field.target), true, strokes)?.1)
             }
+            // As `act.select` picks: as a hand does, by script only as the last resort.
             Fill::Select(f) => {
-                let arg =
-                    json!({ "target": target_json(&f.target), "value": f.value, "label": f.label });
-                helper::<Filled>(agent, &p.page, "select", arg).map(|_| false)
+                let picked = pick_option(agent, &p.page, &f.target, &f.value, &f.label, more)?;
+                by_script.set(by_script.get() || !picked.trusted);
+                left.set(picked.left);
+                Ok(false)
             }
             Fill::Check(c) => check_field(agent, &p.page, &field.target, *c).map(|_| false),
         }
@@ -13051,7 +13092,8 @@ fn act_fill_form(agent: &AgentId, p: m::ActFillFormParams) -> Rpc<m::ActionResul
                 kind(fill),
                 Some(&field.target),
             )?);
-            let mut r = fill_one(field, fill);
+            let more = i + 1 < p.fields.len();
+            let mut r = fill_one(field, fill, more);
             // Not there yet (or its options aren't): it may come with an earlier field's reaction, which a page
             // can take its time over. Looked for again for a while, as a settle would have waited.
             let deadline = Instant::now() + FIELD_WAIT;
@@ -13062,11 +13104,25 @@ fn act_fill_form(agent: &AgentId, p: m::ActFillFormParams) -> Rpc<m::ActionResul
                 && Instant::now() < deadline
             {
                 std::thread::sleep(Duration::from_millis(100));
-                r = fill_one(field, fill);
+                r = fill_one(field, fill, more);
             }
             match r {
                 // A key opened a dialog: the rest waits for its answer.
                 Ok(true) => return Ok(()),
+                // A pick whose `change` loaded another document ends the form there: the fields after it were
+                // the old document's.
+                Ok(false) if left.get() && i + 1 < p.fields.len() => {
+                    let rest = i + 1;
+                    return Err(RpcError::new(
+                        ErrorKind::RefStale,
+                        format!(
+                            "field {rest}: field {i}'s pick took the page to another document, so field {rest} \
+                             on weren't filled: look at the page, then fill what it asks for"
+                        ),
+                    )
+                    .with("field", rest)
+                    .with("filled", rest));
+                }
                 Ok(false) => {}
                 Err(e) => {
                     let message = format!("field {i}: {}", e.message);
@@ -13094,7 +13150,7 @@ fn act_fill_form(agent: &AgentId, p: m::ActFillFormParams) -> Rpc<m::ActionResul
         action: id,
         state,
         settled_ms,
-        trusted: true,
+        trusted: !by_script.get(),
         resolved: None,
         already: false,
         effects,
