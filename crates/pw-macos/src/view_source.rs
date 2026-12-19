@@ -2,19 +2,22 @@
 //! (`pw_core::source_view`). The tab's address is the `view-source:` one, Reload fetches the source again, and the
 //! links in it open their own sources. Served by the browser on the user's tabs: from what View → View Source
 //! fetched already (`hand_over`), else fetched with the tab's own session (its cookies and the HTTP cache), as a
-//! download no one sees.
+//! download no one sees; a private window's into memory with its own cookies, so its pages never touch the disk.
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
+use std::ptr::NonNull;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject};
 use objc2::{AnyThread, MainThreadMarker, MainThreadOnly, Message, define_class, msg_send};
 use objc2_foundation::{
-    NSData, NSDictionary, NSError, NSHTTPURLResponse, NSObject, NSObjectProtocol, NSString, NSURL,
-    NSURLRequest,
+    NSArray, NSData, NSDictionary, NSError, NSHTTPCookie, NSHTTPURLResponse, NSMutableURLRequest,
+    NSObject, NSObjectProtocol, NSString, NSURL, NSURLRequest, NSURLResponse, NSURLSession,
+    NSURLSessionConfiguration,
 };
 use objc2_web_kit::{
     WKDownload, WKURLSchemeHandler, WKURLSchemeTask, WKWebView, WKWebViewConfiguration,
@@ -27,10 +30,17 @@ const READY_KEEP: Duration = Duration::from_secs(30);
 const SOURCE_LIMIT: u64 = 32 * 1024 * 1024;
 /// The viewers whose wrap switch is heard: the latest shown (an older one's switch still wraps, unremembered).
 const KEYS_KEPT: usize = 256;
+/// What a private window's fetch asks for, as a page's navigation does.
+const ACCEPT: &str = "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8";
+
+/// The number of the next fetch into memory.
+static FETCHES: AtomicU64 = AtomicU64::new(0);
 
 type Task = ProtocolObject<dyn WKURLSchemeTask>;
 /// A viewer's load waiting for its page: the task to answer, and its address.
 type Waiting = (Retained<Task>, Retained<NSURL>);
+/// Who hears what a fetch brought.
+type Fetched = Box<dyn FnOnce(Result<Source, String>)>;
 
 thread_local! {
     static HANDLER: RefCell<Option<Retained<Handler>>> = const { RefCell::new(None) };
@@ -46,6 +56,8 @@ thread_local! {
     /// The viewer the browser sends a web view to next (the address field, View Source), by web view: for its next
     /// main-frame navigation only (`take_allowance`).
     static ALLOWED: RefCell<HashMap<usize, String>> = RefCell::new(HashMap::new());
+    /// Who hears what a fetch into memory brought, by its number (the answer comes on another thread).
+    static FETCHING: RefCell<HashMap<u64, Fetched>> = RefCell::new(HashMap::new());
 }
 
 /// The browser sends `webview` to the viewer at `address` (typed, or View → View Source).
@@ -187,16 +199,7 @@ fn serve(wv: &WKWebView, task: &Task) {
             return;
         }
         match fetched {
-            Ok(saved) => answer(
-                &task,
-                &url_owned,
-                &target,
-                Source::Saved {
-                    path: saved.path,
-                    mime: saved.mime,
-                    encoding: saved.encoding,
-                },
-            ),
+            Ok(source) => answer(&task, &url_owned, &target, source),
             Err(why) => {
                 LIVE.with(|l| l.borrow_mut().remove(&id));
                 let text = pw_i18n::fill(
@@ -236,6 +239,12 @@ enum Source {
         mime: String,
         encoding: Option<String>,
     },
+    /// Fetched into memory (a private window's), with its type and the encoding its server named.
+    Fetched {
+        bytes: Vec<u8>,
+        mime: String,
+        encoding: Option<String>,
+    },
 }
 
 impl Source {
@@ -258,6 +267,15 @@ impl Source {
                     mime.contains("html"),
                 ))
             }
+            Source::Fetched {
+                bytes,
+                mime,
+                encoding,
+            } => Ok(crate::charset::decode(
+                &bytes,
+                encoding.as_deref(),
+                mime.contains("html"),
+            )),
         }
     }
 }
@@ -313,9 +331,106 @@ fn new_key() -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
+/// Fetches `url` with `wv`'s session: a private window's into memory (`fetch_in_memory`), else as a download.
+fn fetch(wv: &WKWebView, url: &str, done: impl FnOnce(Result<Source, String>) + 'static) {
+    let private = unsafe { !wv.configuration().websiteDataStore().isPersistent() };
+    if private {
+        return fetch_in_memory(wv, url, done);
+    }
+    download(wv, url, move |saved| {
+        done(saved.map(|saved| Source::Saved {
+            path: saved.path,
+            mime: saved.mime,
+            encoding: saved.encoding,
+        }))
+    });
+}
+
+/// Fetches `url` into memory with `wv`'s cookies and the user agent the browser's pages send: a private window's
+/// source, which a download would write to a file, if only for a moment. A private window's HTTP cache is out of
+/// reach, so the source comes from the server again. A source past `SOURCE_LIMIT` is refused once it has come.
+fn fetch_in_memory(wv: &WKWebView, url: &str, done: impl FnOnce(Result<Source, String>) + 'static) {
+    let Some(u) = NSURL::URLWithString(&NSString::from_str(url)) else {
+        return done(Err(format!("not a web address: {url}")));
+    };
+    crate::log::log("view source: a private window's source, fetched into memory");
+    let id = FETCHES.fetch_add(1, Ordering::Relaxed);
+    FETCHING.with(|f| f.borrow_mut().insert(id, Box::new(done)));
+    let cookies = unsafe { wv.configuration().websiteDataStore().httpCookieStore() };
+    let with_cookies = block2::RcBlock::new(move |cookies: NonNull<NSArray<NSHTTPCookie>>| {
+        // A session of its own, in memory, holding the window's cookies; gone when its one request is.
+        let config = NSURLSessionConfiguration::ephemeralSessionConfiguration();
+        if let Some(jar) = config.HTTPCookieStorage() {
+            for cookie in unsafe { cookies.as_ref() }.iter() {
+                jar.setCookie(&cookie);
+            }
+        }
+        let request = NSMutableURLRequest::requestWithURL(&u);
+        for (name, value) in [
+            ("User-Agent", crate::page::user_agent()),
+            ("Accept", ACCEPT.to_string()),
+        ] {
+            request.setValue_forHTTPHeaderField(
+                Some(&NSString::from_str(&value)),
+                &NSString::from_str(name),
+            );
+        }
+        let session = NSURLSession::sessionWithConfiguration(&config);
+        // The answer comes on the session's own thread: only what may cross threads goes on to the main one.
+        let answered = block2::RcBlock::new(
+            move |data: *mut NSData, response: *mut NSURLResponse, error: *mut NSError| {
+                let fetched = unsafe { fetched(data.as_ref(), response.as_ref(), error.as_ref()) };
+                dispatch2::DispatchQueue::main().exec_async(move || {
+                    if let Some(done) = FETCHING.with(|f| f.borrow_mut().remove(&id)) {
+                        done(fetched);
+                    }
+                });
+            },
+        );
+        let request: &NSURLRequest = &request;
+        let task = unsafe { session.dataTaskWithRequest_completionHandler(request, &answered) };
+        task.resume();
+        session.finishTasksAndInvalidate();
+    });
+    unsafe { cookies.getAllCookies(&with_cookies) };
+}
+
+/// What a fetch into memory brought, as a source (any thread).
+fn fetched(
+    data: Option<&NSData>,
+    response: Option<&NSURLResponse>,
+    error: Option<&NSError>,
+) -> Result<Source, String> {
+    if let Some(e) = error {
+        return Err(e.localizedDescription().to_string());
+    }
+    let response = response.ok_or("the server gave no answer")?;
+    if let Some(http) = response.downcast_ref::<NSHTTPURLResponse>() {
+        let status = http.statusCode();
+        if !(200..300).contains(&status) {
+            return Err(format!("the server answered {status}"));
+        }
+    }
+    let bytes = data.map(|d| d.to_vec()).unwrap_or_default();
+    if bytes.len() as u64 > SOURCE_LIMIT {
+        return Err(format!(
+            "{} bytes is over the {SOURCE_LIMIT}-byte limit",
+            bytes.len()
+        ));
+    }
+    Ok(Source::Fetched {
+        bytes,
+        mime: response
+            .MIMEType()
+            .map(|m| m.to_string())
+            .unwrap_or_default(),
+        encoding: response.textEncodingName().map(|e| e.to_string()),
+    })
+}
+
 /// Fetches `url` with `wv`'s session (its cookies, the HTTP cache) as a download into a folder of the browser's own;
 /// `done` gets the file (its reader removes it).
-fn fetch(
+fn download(
     wv: &WKWebView,
     url: &str,
     done: impl FnOnce(Result<crate::requests::Saved, String>) + 'static,

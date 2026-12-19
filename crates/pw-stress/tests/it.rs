@@ -23537,6 +23537,40 @@ fn it379_private_window_leaves_nothing() {
         !normal_cookies.to_string().contains(&secret),
         "{normal_cookies}"
     );
+    // Its source viewer fetches with the window's own cookies, into memory (a download would write a file).
+    pw(
+        &mut app,
+        format!("navigate:view-source:{}", fx.url("/net/cookie-echo")),
+    );
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let text = pw(
+            &mut app,
+            "eval:String(document.querySelector('.src')?.textContent)".into(),
+        );
+        if text
+            .as_str()
+            .is_some_and(|t| t.contains(&format!("cookie: s={secret}")))
+        {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the private source, with its cookie: {text}"
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !std::fs::read_to_string(profile.join("logs/purowser.log"))
+        .unwrap_or_default()
+        .contains("a private window's source, fetched into memory")
+    {
+        assert!(
+            Instant::now() < deadline,
+            "fetched into memory, not as a file"
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
 
     // Agents: no private tab listed, their pages go to the normal window.
     let listed = a.ok("page.list", json!({}));

@@ -4159,6 +4159,19 @@ fn net_route(
 ) -> Option<Vec<u8>> {
     match path {
         "/net" => Some(plain(200, "text/html; charset=utf-8", NET_PAGE.as_bytes())),
+        // The cookies the request came with, in the page itself (IT-379: a private window's source viewer sends the
+        // window's own).
+        "/net/cookie-echo" => {
+            let cookie = headers
+                .iter()
+                .find(|(k, _)| k == "cookie")
+                .map_or("", |(_, v)| v.as_str());
+            let body = format!(
+                "<!doctype html><title>Cookies</title><p>cookie: {}</p>",
+                cookie.replace('<', "&lt;")
+            );
+            Some(plain(200, "text/html; charset=utf-8", body.as_bytes()))
+        }
         // `/net/pair/<how>/<run>`: one address asked for twice by a page (`/ready/pair-data`). The second request
         // is answered a second and a half late; `swapped`: the first one is. `kept`: the answer is kept by the
         // browser and asked about again on each use, and it is the second such question that is answered late.
