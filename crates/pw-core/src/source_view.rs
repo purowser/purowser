@@ -61,6 +61,11 @@ pub fn page(url: &str, source: &str, wrap: bool, key: &str, strings: &Strings) -
     } else {
         vec![(Kind::Text, source)]
     };
+    // What the document's relative addresses resolve against: its first `<base href>`, else its own address.
+    let base = (lang == Lang::Html)
+        .then(|| base_of(url, &pieces))
+        .flatten();
+    let base = base.as_deref().unwrap_or(url);
     // A source ending with a line break has no line after it.
     let lines = (source.matches('\n').count() + usize::from(!source.ends_with('\n'))).max(1);
     let digits = lines.to_string().len();
@@ -74,7 +79,7 @@ pub fn page(url: &str, source: &str, wrap: bool, key: &str, strings: &Strings) -
             && kind == Kind::Value
             && matches!(attr.as_deref(), Some("href" | "src"))
             && !piece.contains('\n'))
-        .then(|| link_of(url, piece))
+        .then(|| link_of(base, piece))
         .flatten();
         match kind {
             Kind::Attr => attr = Some(piece.to_ascii_lowercase()),
@@ -138,6 +143,25 @@ pub fn page(url: &str, source: &str, wrap: bool, key: &str, strings: &Strings) -
         checked = if wrap { " checked" } else { "" },
         wrapped = if wrap { " wrap" } else { "" },
     )
+}
+
+/// The web address a document's first `<base href>` gives (resolved against the document's own `url`), from its
+/// HTML pieces.
+fn base_of(url: &str, pieces: &[(Kind, &str)]) -> Option<String> {
+    let (mut in_base, mut href) = (false, false);
+    for (kind, piece) in pieces {
+        match kind {
+            // A tag's name opens it (`<base`); its end (`>`, `/>`) closes it.
+            Kind::Tag => {
+                in_base = piece.eq_ignore_ascii_case("<base");
+                href = false;
+            }
+            Kind::Attr if in_base => href = piece.eq_ignore_ascii_case("href"),
+            Kind::Value if in_base && href => return link_of(url, piece).map(|(.., to)| to),
+            _ => {}
+        }
+    }
+    None
 }
 
 /// An attribute value (its quotes included) as a link: the quote before, the address as written, the quote after,
@@ -341,6 +365,23 @@ mod tests {
             "{html}"
         );
         assert_eq!(html.matches("<a href=\"view-source:").count(), 2, "{html}");
+    }
+
+    /// The document's first `<base href>` is what its relative addresses resolve against.
+    #[test]
+    fn links_follow_the_documents_base() {
+        let source = r#"<head><BASE target=_top HREF="/deep/dir/"><base href="/ignored/"></head><a href="x.html">x</a>"#;
+        let html = page("https://site.test/a/b.html", source, true, "k", &STRINGS);
+        assert!(
+            html.contains("<a href=\"view-source:https://site.test/deep/dir/x.html\">x.html</a>"),
+            "{html}"
+        );
+        let other = r#"<base href="https://cdn.test/v2/"><script src="app.js"></script>"#;
+        let html = page("https://site.test/", other, true, "k", &STRINGS);
+        assert!(
+            html.contains("<a href=\"view-source:https://cdn.test/v2/app.js\">app.js</a>"),
+            "{html}"
+        );
     }
 
     #[test]

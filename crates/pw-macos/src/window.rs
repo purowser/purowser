@@ -4906,29 +4906,33 @@ impl BrowserWindow {
         // An agent's page runs nothing for the user: its live document, from WebKit's web archive.
         if self.model.active().is_some_and(|t| self.is_agent_tab(t)) {
             page.main_resource(move |resource| {
-                let Some((_mime, bytes)) = resource else {
+                let Some(resource) = resource else {
                     return;
                 };
-                let source = String::from_utf8_lossy(&bytes).into_owned();
+                let source = resource.text();
                 defer(move || with(&me, move |w| w.open_source_tab(&url, source)));
             });
             return;
         }
         // The document as the server sent it: fetched again from the HTTP cache with the page's own cookies, in
-        // Purowser's script world (WebKit's web archive gives the live DOM). A page whose policy refuses the fetch
-        // shows its live DOM instead.
+        // Purowser's script world (WebKit's web archive gives the live DOM), and read in the encoding the page was
+        // read in (a response's `text()` is always UTF-8). A page whose policy refuses the fetch shows its live DOM
+        // instead.
         let fallback = page.clone();
         page.call_isolated(
-            "const r = await fetch(location.href, {cache: 'force-cache', credentials: 'include'}); return await r.text();",
+            "const r = await fetch(location.href, {cache: 'force-cache', credentials: 'include'}); \
+             const bytes = await r.arrayBuffer(); let reader; \
+             try { reader = new TextDecoder(document.characterSet); } catch (e) { reader = new TextDecoder(); } \
+             return reader.decode(bytes);",
             move |answer| match answer {
                 Ok(source) if !source.is_empty() => {
                     defer(move || with(&me, move |w| w.open_source_tab(&url, source)));
                 }
                 _ => fallback.main_resource(move |resource| {
-                    let Some((_mime, bytes)) = resource else {
+                    let Some(resource) = resource else {
                         return;
                     };
-                    let source = String::from_utf8_lossy(&bytes).into_owned();
+                    let source = resource.text();
                     defer(move || with(&me, move |w| w.open_source_tab(&url, source)));
                 }),
             },

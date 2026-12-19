@@ -12,6 +12,8 @@ mod assistant;
 #[cfg(target_os = "macos")]
 mod bookmark_menu;
 #[cfg(target_os = "macos")]
+mod charset;
+#[cfg(target_os = "macos")]
 mod clear_data;
 #[cfg(target_os = "macos")]
 mod clipboard;

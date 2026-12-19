@@ -405,6 +405,27 @@ const WEB_SCHEMES: &[&str] = &[
     "view-source",
 ];
 
+/// Whether a navigation is a link clicked with ⌘ or the middle button, which opens in a new tab (`Some`: behind the
+/// current one, unless ⇧ was down too) instead of here.
+fn link_to_new_tab(wv: &WKWebView, action: &WKNavigationAction) -> Option<bool> {
+    let (is_link, mods, middle) = unsafe {
+        (
+            action.navigationType() == WKNavigationType::LinkActivated,
+            action.modifierFlags(),
+            action.buttonNumber() == 2,
+        )
+    };
+    // A page that hasn't loaded anything yet is the new tab itself: a popup WebKit just made for "Open Link in New
+    // Tab" gets the link's navigation with the click that started it. Opening it elsewhere again left this tab blank
+    // and opened a second one.
+    let fresh = unsafe { wv.URL().is_none() && !wv.canGoBack() };
+    // "Open Link" from the page's menu: WebKit's navigation for it comes as a middle click's, which opened the link
+    // in a new tab behind instead of here. The menu said where (`take_popup_here`).
+    let menu_here = is_link && middle && crate::webview::take_popup_here(wv);
+    (is_link && !fresh && !menu_here && (mods.contains(NSEventModifierFlags::Command) || middle))
+        .then(|| !mods.contains(NSEventModifierFlags::Shift))
+}
+
 /// WebKit's storage-access questions (`PageDelegate::storage_access`), the older and the newer.
 fn is_storage_access_panel(sel: objc2::runtime::Sel) -> bool {
     sel == objc2::sel!(_webView:requestStorageAccessPanelForDomain:underCurrentDomain:completionHandler:)
@@ -744,17 +765,25 @@ define_class!(
                     handler.call((WKNavigationActionPolicy::Cancel,));
                     return;
                 }
-                // The browser's pass to its own pages is for the next main-frame navigation only, whatever it is.
-                let sent_here = action.targetFrame().is_some_and(|f| f.isMainFrame())
-                    && crate::internal_pages::take_allowance(
-                        wv,
-                        &action
+                // The browser's passes to its own pages and to the source viewer are for the next main-frame
+                // navigation only, whatever it is.
+                let main_to = action
+                    .targetFrame()
+                    .is_some_and(|f| f.isMainFrame())
+                    .then(|| {
+                        action
                             .request()
                             .URL()
                             .and_then(|u| u.absoluteString())
                             .map(|u| u.to_string())
-                            .unwrap_or_default(),
-                    );
+                            .unwrap_or_default()
+                    });
+                let sent_here = main_to
+                    .as_deref()
+                    .is_some_and(|to| crate::internal_pages::take_allowance(wv, to));
+                let source_sent = main_to
+                    .as_deref()
+                    .is_some_and(|to| crate::view_source::take_allowance(wv, to));
                 // The proxy is about to see this navigation's request: tell it which page makes it.
                 if action.targetFrame().is_some_and(|f| f.isMainFrame())
                     && let Some(url) = action.request().URL().and_then(|u| u.absoluteString())
@@ -813,17 +842,22 @@ define_class!(
                             .and_then(|f| f.request().URL())
                             .and_then(|u| u.scheme())
                             .is_some_and(|s| s.to_string() == pw_core::source_view::SCHEME);
-                        let ok = !self.ivars().agent.get()
-                            && main
-                            && crate::view_source::may_go(wv, &address, again, from_viewer);
+                        // The browser sent it (once), the tab goes back, forward or reloads, or it is a link in a
+                        // viewer itself. Never a web page's: its link, script, redirect, frame or popup would have
+                        // the browser fetch another site's page with the user's cookies.
+                        let ok = !self.ivars().agent.get() && main && (source_sent || again || from_viewer);
                         if !ok {
                             crate::log::log("view source: a navigation the browser didn't send was stopped");
+                            handler.call((WKNavigationActionPolicy::Cancel,));
+                            return;
                         }
-                        handler.call((if ok {
-                            WKNavigationActionPolicy::Allow
-                        } else {
-                            WKNavigationActionPolicy::Cancel
-                        },));
+                        // A viewer's link with ⌘ or the middle button: that source in a new tab, as any link.
+                        if let Some(background) = link_to_new_tab(wv, action) {
+                            (self.ivars().sink)(PageEvent::OpenInNewTab { url: address, background });
+                            handler.call((WKNavigationActionPolicy::Cancel,));
+                            return;
+                        }
+                        handler.call((WKNavigationActionPolicy::Allow,));
                         return;
                     }
                     if !scheme.is_empty() && !WEB_SCHEMES.contains(&scheme.as_str()) {
@@ -834,19 +868,8 @@ define_class!(
                         return;
                     }
                 }
-                let is_link = action.navigationType() == WKNavigationType::LinkActivated;
-                let mods = action.modifierFlags();
-                let middle = action.buttonNumber() == 2;
-                // A page that hasn't loaded anything yet is the new tab itself: a popup WebKit just made for
-                // "Open Link in New Tab" gets the link's navigation with the click that started it. Opening it
-                // elsewhere again left this tab blank and opened a second one.
-                let fresh = wv.URL().is_none() && !wv.canGoBack();
-                // "Open Link" from the page's menu: WebKit's navigation for it comes as a middle click's, which
-                // opened the link in a new tab behind instead of here. The menu said where (`take_popup_here`).
-                let menu_here = is_link && middle && crate::webview::take_popup_here(wv);
-                if is_link && !fresh && !menu_here && (mods.contains(NSEventModifierFlags::Command) || middle) {
+                if let Some(background) = link_to_new_tab(wv, action) {
                     if let Some(url) = action.request().URL().and_then(|u| u.absoluteString()) {
-                        let background = !mods.contains(NSEventModifierFlags::Shift);
                         (self.ivars().sink)(PageEvent::OpenInNewTab { url: url.to_string(), background });
                     }
                     handler.call((WKNavigationActionPolicy::Cancel,));
@@ -2290,9 +2313,9 @@ impl Page {
         call_isolated_on(&self.webview, frame, body, done);
     }
 
-    /// The document's own bytes and MIME type, from WebKit's web archive: works where the site turned scripts off
-    /// (a `sandbox` CSP), which the isolated world can't read.
-    pub fn main_resource(&self, done: impl FnOnce(Option<(String, Vec<u8>)>) + 'static) {
+    /// The document's own bytes, MIME type and text encoding, from WebKit's web archive: works where the site turned
+    /// scripts off (a `sandbox` CSP), which the isolated world can't read.
+    pub fn main_resource(&self, done: impl FnOnce(Option<Resource>) + 'static) {
         let done = std::cell::Cell::new(Some(done));
         let block = block2::RcBlock::new(move |data: *mut NSData, err: *mut NSError| {
             let Some(done) = done.take() else { return };
@@ -2656,7 +2679,26 @@ fn is_uniform(rep: &objc2_app_kit::NSBitmapImageRep) -> bool {
 
 /// `(MIME type, bytes)` of a web archive's main resource (a binary property list: `WebMainResource` holds
 /// `WebResourceData` and `WebResourceMIMEType`).
-fn archive_main_resource(data: &NSData) -> Option<(String, Vec<u8>)> {
+/// A document as WebKit keeps it (`Page::main_resource`).
+pub struct Resource {
+    pub mime: String,
+    pub bytes: Vec<u8>,
+    /// The encoding the server named for it, if any.
+    pub encoding: Option<String>,
+}
+
+impl Resource {
+    /// Its text, read in the encoding a browser reads it in (`charset::decode`).
+    pub fn text(&self) -> String {
+        crate::charset::decode(
+            &self.bytes,
+            self.encoding.as_deref(),
+            self.mime.contains("html"),
+        )
+    }
+}
+
+fn archive_main_resource(data: &NSData) -> Option<Resource> {
     let plist: *mut AnyObject = unsafe {
         msg_send![objc2::class!(NSPropertyListSerialization), propertyListWithData: data, options: 0usize,
             format: std::ptr::null_mut::<usize>(), error: std::ptr::null_mut::<*mut NSError>()]
@@ -2668,13 +2710,17 @@ fn archive_main_resource(data: &NSData) -> Option<(String, Vec<u8>)> {
     let main = get(unsafe { plist.as_ref() }?, "WebMainResource")?;
     let bytes: &NSData =
         unsafe { &*(get(main, "WebResourceData")? as *const AnyObject as *const NSData) };
-    let mime = get(main, "WebResourceMIMEType")
-        .map(|m| {
+    let text = |key: &str| {
+        get(main, key).map(|m| {
             let d: Retained<NSString> = unsafe { msg_send![m, description] };
             d.to_string()
         })
-        .unwrap_or_default();
-    Some((mime, bytes.to_vec()))
+    };
+    Some(Resource {
+        mime: text("WebResourceMIMEType").unwrap_or_default(),
+        bytes: bytes.to_vec(),
+        encoding: text("WebResourceTextEncodingName").filter(|e| !e.is_empty()),
+    })
 }
 
 /// A script error with the exception's message and line when WebKit gives them (`WKJavaScriptExceptionMessage`):

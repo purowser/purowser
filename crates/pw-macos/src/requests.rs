@@ -407,6 +407,8 @@ pub struct DownloadIvars {
     /// events are sent for it.
     save: RefCell<Option<SaveTo>>,
     mime: RefCell<String>,
+    /// The text encoding the response named (a save's).
+    encoding: RefCell<Option<String>>,
     /// Where a page's own download goes: the agent's folder for an agent's tab, else the downloads directory.
     dir: Option<PathBuf>,
     /// The download's row in the downloads panel (the user's downloads only).
@@ -426,6 +428,8 @@ pub struct SaveTo {
 pub struct Saved {
     pub path: PathBuf,
     pub mime: String,
+    /// The text encoding the server named (its `Content-Type`'s `charset`), if any.
+    pub encoding: Option<String>,
     pub bytes: u64,
 }
 
@@ -485,6 +489,8 @@ define_class!(
                     .MIMEType()
                     .map(|m| m.to_string())
                     .unwrap_or_default();
+                *self.ivars().encoding.borrow_mut() =
+                    response.textEncodingName().map(|e| e.to_string());
                 let path = unique_path(&dir, &name.unwrap_or_else(|| suggested.to_string()));
                 let url = NSURL::fileURLWithPath(&NSString::from_str(&path.to_string_lossy()));
                 *self.ivars().destination.borrow_mut() = Some(path);
@@ -534,6 +540,7 @@ define_class!(
                     Ok(Saved {
                         path,
                         mime: self.ivars().mime.borrow().clone(),
+                        encoding: self.ivars().encoding.borrow().clone(),
                         bytes,
                     })
                 };
@@ -677,6 +684,7 @@ fn track(
         finished: Cell::new(false),
         save: RefCell::new(save),
         mime: RefCell::new(String::new()),
+        encoding: RefCell::new(None),
         dir,
         entry: Cell::new(None),
         partial: RefCell::new(None),

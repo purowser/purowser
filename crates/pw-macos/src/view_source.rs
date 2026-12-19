@@ -5,7 +5,8 @@
 //! download no one sees.
 
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use objc2::rc::Retained;
@@ -24,19 +25,26 @@ use pw_core::source_view::{self, SCHEME};
 const READY_KEEP: Duration = Duration::from_secs(30);
 /// The most a fetched source may be.
 const SOURCE_LIMIT: u64 = 32 * 1024 * 1024;
+/// The viewers whose wrap switch is heard: the latest shown (an older one's switch still wraps, unremembered).
+const KEYS_KEPT: usize = 256;
 
 type Task = ProtocolObject<dyn WKURLSchemeTask>;
+/// A viewer's load waiting for its page: the task to answer, and its address.
+type Waiting = (Retained<Task>, Retained<NSURL>);
 
 thread_local! {
     static HANDLER: RefCell<Option<Retained<Handler>>> = const { RefCell::new(None) };
     /// Sources fetched already, by address: the next viewer of that address takes its own, once.
     static READY: RefCell<HashMap<String, (Instant, String)>> = RefCell::new(HashMap::new());
-    /// The viewer's loads still waiting for their source (a fetch takes time): one WebKit stopped is never answered.
+    /// The viewer's loads still waiting for their page (a fetch, and making the page, take time): one WebKit
+    /// stopped is never answered.
     static LIVE: RefCell<HashSet<usize>> = RefCell::new(HashSet::new());
-    /// The keys of the viewers shown: what their wrap switch sends to be remembered.
-    static KEYS: RefCell<HashSet<String>> = RefCell::new(HashSet::new());
-    /// The viewer the browser sends a web view to next (the address field, View Source), by web view: let through
-    /// once (`may_go`).
+    /// The loads whose page is being made off the main thread, by id: answered when it is ready.
+    static MAKING: RefCell<HashMap<usize, Waiting>> = RefCell::new(HashMap::new());
+    /// The keys of the latest viewers shown (`KEYS_KEPT`): what their wrap switch sends to be remembered.
+    static KEYS: RefCell<VecDeque<String>> = const { RefCell::new(VecDeque::new()) };
+    /// The viewer the browser sends a web view to next (the address field, View Source), by web view: for its next
+    /// main-frame navigation only (`take_allowance`).
     static ALLOWED: RefCell<HashMap<usize, String>> = RefCell::new(HashMap::new());
 }
 
@@ -48,20 +56,15 @@ pub fn allow_next(webview: &WKWebView, address: &str) {
     });
 }
 
-/// Whether a main-frame navigation of a user's tab to the viewer at `address` may go: the browser sent it (once),
-/// the tab goes back, forward or reloads, or it is a link in a viewer itself. Never a web page's: its link, script,
-/// redirect, frame or popup would have the browser fetch another site's page with the user's cookies.
-pub fn may_go(webview: &WKWebView, address: &str, again: bool, from_viewer: bool) -> bool {
-    let sent = ALLOWED.with(|a| {
-        let mut a = a.borrow_mut();
-        let key = webview as *const WKWebView as usize;
-        let ok = a.get(&key).is_some_and(|to| to == address);
-        if ok {
-            a.remove(&key);
-        }
-        ok
-    });
-    sent || again || from_viewer
+/// Whether the browser sent `webview`'s main-frame navigation to `to` (the viewer at that address): asked of every
+/// main-frame navigation, which uses the pass up whatever it is, so one never waits for a later navigation.
+pub fn take_allowance(webview: &WKWebView, to: &str) -> bool {
+    ALLOWED
+        .with(|a| {
+            a.borrow_mut()
+                .remove(&(webview as *const WKWebView as usize))
+        })
+        .is_some_and(|sent| sent == to)
 }
 
 /// The source of the document at `url`, fetched by the page that shows it (with its cookies, from the HTTP cache):
@@ -153,7 +156,8 @@ fn serve(wv: &WKWebView, task: &Task) {
                 .split('&')
                 .find_map(|kv| kv.strip_prefix(name)?.strip_prefix('='))
         };
-        let known = param("key").is_some_and(|k| KEYS.with(|keys| keys.borrow().contains(k)));
+        let known = param("key")
+            .is_some_and(|k| KEYS.with(|keys| keys.borrow().iter().any(|kept| kept == k)));
         if !document.starts_with(&format!("{SCHEME}:")) || !known {
             crate::log::log("view source: a request from outside the viewer was refused");
             return fail(task);
@@ -172,19 +176,29 @@ fn serve(wv: &WKWebView, task: &Task) {
         crate::log::log("view source: a load that isn't a tab's own document was refused");
         return fail(task);
     }
-    if let Some(source) = take_ready(&target) {
-        return answer(task, &url, &target, &source);
-    }
     let id = task_id(task);
     LIVE.with(|l| l.borrow_mut().insert(id));
+    if let Some(source) = take_ready(&target) {
+        return answer(task, &url, &target, Source::Text(source));
+    }
     let (task, url_owned, asked) = (task.retain(), url.clone(), target.clone());
     fetch(wv, &asked, move |fetched| {
-        if !LIVE.with(|l| l.borrow_mut().remove(&id)) {
+        if !LIVE.with(|l| l.borrow().contains(&id)) {
             return;
         }
         match fetched {
-            Ok(source) => answer(&task, &url_owned, &target, &source),
+            Ok(saved) => answer(
+                &task,
+                &url_owned,
+                &target,
+                Source::Saved {
+                    path: saved.path,
+                    mime: saved.mime,
+                    encoding: saved.encoding,
+                },
+            ),
             Err(why) => {
+                LIVE.with(|l| l.borrow_mut().remove(&id));
                 let text = pw_i18n::fill(
                     pw_i18n::SOURCE_FAILED(),
                     &[("url", target.as_str()), ("why", why.as_str())],
@@ -212,18 +226,85 @@ fn serve(wv: &WKWebView, task: &Task) {
     });
 }
 
-/// The viewer for `target`'s `source`, with a key of its own.
-fn answer(task: &Task, url: &NSURL, target: &str, source: &str) {
+/// A source to show.
+enum Source {
+    /// Text already (View → View Source read it in the page's own encoding).
+    Text(String),
+    /// A fetched copy in a file, with its type and the encoding its server named: read, then removed.
+    Saved {
+        path: PathBuf,
+        mime: String,
+        encoding: Option<String>,
+    },
+}
+
+impl Source {
+    /// The source as text, in the encoding a browser would read it in (off the main thread).
+    fn text(self) -> Result<String, String> {
+        match self {
+            Source::Text(text) => Ok(text),
+            Source::Saved {
+                path,
+                mime,
+                encoding,
+            } => {
+                // io-ok: the viewer's own thread.
+                let bytes = std::fs::read(&path).map_err(|e| e.to_string());
+                // io-ok: the fetched copy goes at once, read or not.
+                let _ = std::fs::remove_file(&path);
+                Ok(crate::charset::decode(
+                    &bytes?,
+                    encoding.as_deref(),
+                    mime.contains("html"),
+                ))
+            }
+        }
+    }
+}
+
+/// Answers the load `task` (in `LIVE`) with the viewer for `target`'s `source`, with a key of its own. The page is
+/// made off the main thread (a source of megabytes takes a while to read, decode, colour and escape), and sent
+/// from it unless WebKit stopped the load meanwhile.
+fn answer(task: &Task, url: &NSURL, target: &str, source: Source) {
+    let id = task_id(task);
     let key = new_key();
-    KEYS.with(|k| k.borrow_mut().insert(key.clone()));
+    KEYS.with(|k| {
+        let mut k = k.borrow_mut();
+        k.push_back(key.clone());
+        while k.len() > KEYS_KEPT {
+            k.pop_front();
+        }
+    });
+    MAKING.with(|m| m.borrow_mut().insert(id, (task.retain(), url.retain())));
     let title = pw_i18n::fill(pw_i18n::SOURCE_TITLE(), &[("url", target)]);
-    let wrap = pw_i18n::SOURCE_WRAP();
-    let strings = source_view::Strings {
-        title: &title,
-        wrap,
-    };
-    let html = source_view::page(target, source, crate::app::source_wrap(), &key, &strings);
-    respond(task, url, "text/html; charset=utf-8", html.as_bytes());
+    let (wrap, wrap_label) = (crate::app::source_wrap(), pw_i18n::SOURCE_WRAP());
+    let target = target.to_string();
+    std::thread::spawn(move || {
+        let html = source.text().map(|text| {
+            let strings = source_view::Strings {
+                title: &title,
+                wrap: wrap_label,
+            };
+            source_view::page(&target, &text, wrap, &key, &strings)
+        });
+        dispatch2::DispatchQueue::main().exec_async(move || {
+            let Some((task, url)) = MAKING.with(|m| m.borrow_mut().remove(&id)) else {
+                return;
+            };
+            if !LIVE.with(|l| l.borrow_mut().remove(&id)) {
+                return;
+            }
+            match html {
+                Ok(html) => respond(&task, &url, "text/html; charset=utf-8", html.as_bytes()),
+                Err(why) => {
+                    crate::log::log(format!(
+                        "view source: the fetched copy couldn't be read: {why}"
+                    ));
+                    fail(&task);
+                }
+            }
+        });
+    });
 }
 
 fn new_key() -> String {
@@ -232,9 +313,13 @@ fn new_key() -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// Fetches `url` with `wv`'s session (its cookies, the HTTP cache) as a download into a folder of the browser's own,
-/// reads it and lets it go; `done` gets the text.
-fn fetch(wv: &WKWebView, url: &str, done: impl FnOnce(Result<String, String>) + 'static) {
+/// Fetches `url` with `wv`'s session (its cookies, the HTTP cache) as a download into a folder of the browser's own;
+/// `done` gets the file (its reader removes it).
+fn fetch(
+    wv: &WKWebView,
+    url: &str,
+    done: impl FnOnce(Result<crate::requests::Saved, String>) + 'static,
+) {
     let Some(u) = NSURL::URLWithString(&NSString::from_str(url)) else {
         return done(Err(format!("not a web address: {url}")));
     };
@@ -243,15 +328,7 @@ fn fetch(wv: &WKWebView, url: &str, done: impl FnOnce(Result<String, String>) + 
         dir,
         name: Some(format!("{}.txt", new_key())),
         limit: SOURCE_LIMIT,
-        done: Box::new(move |saved: Result<crate::requests::Saved, String>| {
-            done(saved.and_then(|s| {
-                // io-ok: a source of a few MB at most, read once on the main thread for the task's answer.
-                let bytes = std::fs::read(&s.path).map_err(|e| e.to_string());
-                // io-ok: the fetched copy goes at once.
-                let _ = std::fs::remove_file(&s.path);
-                bytes.map(|b| String::from_utf8_lossy(&b).into_owned())
-            }));
-        }),
+        done: Box::new(done),
     };
     let request = NSURLRequest::requestWithURL(&u);
     let mtm = wv.mtm();

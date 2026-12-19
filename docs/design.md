@@ -176,8 +176,9 @@ pt in `secondaryLabelColor`. Then `memorychip` and "<n> MB memory", or `moon.zzz
   of its own whose address is that one; Reload fetches it again. Numbered lines (the numbers in a column of their
   own, never selected or copied with the text), 12 px monospaced; tags, attribute names, values, comments,
   keywords, strings, numbers and selectors in colours of their own, in light and in dark (a source past 1 MB
-  plain). `href` and `src` values are links to their own sources. A sticky bar on top with "Wrap lines", on by
-  default and remembered.
+  plain). `href` and `src` values are links to their own sources (against the document's `<base>` where it has
+  one; with ⌘ or the middle button, in a new tab). Read in the page's own encoding. A sticky bar on top with "Wrap
+  lines", on by default and remembered.
 - A page that can't be reached for want of a connection: the game in its place, the address bar still on that
   address and the tab named after its host. Top middle, a pill as tall as the looks: "No connection: <host>" (what
   the system said as its tip); once the connection is back, "Open <host>". Any other failure:

@@ -31159,8 +31159,9 @@ fn it480_suggestions_list_open_tabs_and_bookmarks() {
 }
 
 /// IT-479: `view-source:<address>` typed in the address bar shows that document's source with the address kept;
-/// its lines are numbered rows, its `href` and `src` values link to their own sources (resolved against it), a click
-/// on one shows that source, Reload fetches again, and the wrap switch is remembered for the next source.
+/// its lines are numbered rows, its `href` and `src` values link to their own sources (resolved against it, or its
+/// `<base>`), a click on one shows that source (with ⌘, in a new tab), Reload fetches again, and the wrap switch is
+/// remembered for the next source. A page in an older encoding reads right, typed or by View → View Source.
 #[test]
 #[ignore]
 fn it479_view_source_addresses() {
@@ -31285,6 +31286,102 @@ fn it479_view_source_addresses() {
         ),
         "false",
         "not wrapped, as the switch was left"
+    );
+
+    // A page in an older encoding (windows-1254) reads right, whether its server names it or only its `<meta>`.
+    for path in ["/source-1254", "/source-1254-meta"] {
+        eval(&mut app, "window.it479 = 1; 'ok'");
+        app.call(Command::Navigate {
+            text: format!("view-source:{}", fx.url(path)),
+        });
+        next_document(&mut app, path);
+        let text = eval(&mut app, "document.querySelector('.src').textContent");
+        assert!(text.contains("<p>Çiçek ışığı</p>"), "{path}: {text}");
+    }
+
+    // Relative addresses resolve against the document's `<base>`.
+    eval(&mut app, "window.it479 = 1; 'ok'");
+    app.call(Command::Navigate {
+        text: format!("view-source:{}", fx.url("/source-base")),
+    });
+    next_document(&mut app, "the source with a base");
+    let links = eval(
+        &mut app,
+        "[...document.querySelectorAll('.src a')].map((a) => a.getAttribute('href')).join(' ')",
+    );
+    assert_eq!(
+        links,
+        format!(
+            "view-source:{} view-source:{}",
+            fx.url("/page"),
+            fx.url("/page?title=Based")
+        ),
+        "the base's own address, then the link's against it: {links}"
+    );
+    // A link clicked with ⌘: its source opens in a new tab behind, and this one stays.
+    let tabs = app.tabs().len();
+    app.call(Command::ClickPage {
+        selector: ".src a[href*=Based]".into(),
+        modifiers: Some("cmd".into()),
+    });
+    let st = app.until("the link's source in a new tab", |s| {
+        s["windows"][0]["tabs"]
+            .as_array()
+            .is_some_and(|t| t.len() == tabs + 1)
+    });
+    let all = st["windows"][0]["tabs"].as_array().unwrap().clone();
+    let opened = all
+        .iter()
+        .find(|t| t["active"] != true && t["url"].as_str().is_some_and(|u| u.contains("Based")))
+        .cloned();
+    assert!(opened.is_some(), "{all:?}");
+    let opened = tab_id(&opened.unwrap());
+    app.wait(Some(opened), "finished", 0);
+    let text = app.call(Command::Eval {
+        tab: Some(opened),
+        js: "document.querySelector('.src').textContent".into(),
+    });
+    assert!(
+        text.as_str()
+            .is_some_and(|t| t.contains("<title>Based</title>")),
+        "{text}"
+    );
+    assert_eq!(
+        app.active_tab()["url"],
+        format!("view-source:{}", fx.url("/source-base")).as_str()
+    );
+
+    // View → View Source reads a page in the encoding the page was read in.
+    let s = app.seq();
+    app.call(Command::Navigate {
+        text: fx.url("/source-1254"),
+    });
+    app.wait(None, "finished", s);
+    let tabs = app.tabs().len();
+    app.call(Command::Developer {
+        action: "view_source".into(),
+    });
+    let st = app.until("the source tab", |s| {
+        s["windows"][0]["tabs"]
+            .as_array()
+            .is_some_and(|t| t.len() == tabs + 1)
+    });
+    let source_tab = st["windows"][0]["tabs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["active"] == true)
+        .map(tab_id)
+        .unwrap();
+    app.wait(Some(source_tab), "finished", 0);
+    let text = app.call(Command::Eval {
+        tab: Some(source_tab),
+        js: "document.querySelector('.src').textContent".into(),
+    });
+    assert!(
+        text.as_str()
+            .is_some_and(|t| t.contains("<p>Çiçek ışığı</p>")),
+        "{text}"
     );
     app.quit();
 }

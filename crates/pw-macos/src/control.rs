@@ -7030,7 +7030,7 @@ fn frames_text(agent: &AgentId, page: &PageId, op: &'static str) -> String {
 /// has none to give; `screenshot` shows it).
 fn document_text(agent: &AgentId, page: &PageId) -> Rpc<String> {
     let (a, p) = (agent.clone(), page.clone());
-    let (mime, bytes) = on_main_async(Duration::from_secs(15), move |_, tx| {
+    let resource = on_main_async(Duration::from_secs(15), move |_, tx| {
         match live_page(&a, &p) {
             Ok(page) => page.0.main_resource(move |r| {
                 let _ = tx.send(r.ok_or_else(|| {
@@ -7045,14 +7045,16 @@ fn document_text(agent: &AgentId, page: &PageId) -> Rpc<String> {
             }
         }
     })?;
+    let mime = &resource.mime;
     let textual = mime.starts_with("text/")
         || ["json", "xml", "javascript"]
             .iter()
             .any(|t| mime.contains(t));
     if !textual {
-        return Err(no_scripts().with("mime", mime));
+        return Err(no_scripts().with("mime", mime.clone()));
     }
-    Ok(String::from_utf8_lossy(&bytes).into_owned())
+    // In the encoding the page is in (a page in windows-1254 isn't UTF-8).
+    Ok(resource.text())
 }
 
 // ── act.* ───────────────────────────────────────────────────────────────────────────────────────────────────────

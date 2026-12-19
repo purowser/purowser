@@ -4,6 +4,7 @@
 pub mod approvals;
 pub mod assistant_account;
 pub mod bookmarks;
+pub mod charset;
 pub mod highlight;
 pub mod history;
 pub mod import;

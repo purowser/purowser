@@ -170,6 +170,9 @@ fn serve(
             "application/xml",
             b"<?xml version=\"1.0\"?><urlset><url><loc>/page?title=One</loc></url><url><loc>/page?title=Two</loc></url></urlset>",
         )),
+        // A page in an older encoding (windows-1254), which its server names, or only its own `<meta>` (IT-479).
+        "/source-1254" => Some(("text/html; charset=windows-1254", OLDER_SOURCE)),
+        "/source-1254-meta" => Some(("text/html", OLDER_SOURCE_META)),
         _ => None,
     };
     if let Some((ty, body)) = machine {
@@ -1427,6 +1430,14 @@ fn serve(
             page(
                 "SourceMe",
                 "<a href=\"/page?title=Linked\">next</a>\n<script src=\"app.js?v=1\"></script>\n<p>end</p>",
+            ),
+        ),
+        // A document whose relative addresses resolve against its `<base>` (IT-479).
+        "/source-base" => (
+            200,
+            page(
+                "SourceBase",
+                "<base href=\"/page\">\n<a href=\"?title=Based\">based</a>",
             ),
         ),
         "/clobbered" => (
@@ -4386,6 +4397,13 @@ fn base64(bytes: &[u8]) -> String {
 }
 
 /// Deterministic download payload (64 KiB) so tests can compare contents.
+/// "Çiçek ışığı" in windows-1254 (not UTF-8), in a page that says nothing of its encoding.
+const OLDER_SOURCE: &[u8] =
+    b"<!doctype html><title>Older</title><p>\xC7i\xE7ek \xFD\xFE\xFD\xF0\xFD</p>";
+/// The same words, in a page whose `<meta>` names its encoding.
+const OLDER_SOURCE_META: &[u8] = b"<!doctype html><meta charset=windows-1254><title>Older</title>\
+    <p>\xC7i\xE7ek \xFD\xFE\xFD\xF0\xFD</p>";
+
 pub fn download_body() -> Vec<u8> {
     download_body_sized(65536)
 }
