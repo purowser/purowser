@@ -135,8 +135,8 @@ pub struct TabSnapshot {
     pub title: String,
     pub loading: bool,
     pub overlay: &'static str,
-    /// The error screen offers the game (no connection).
-    pub offers_game: bool,
+    /// The game shows in place of a page the tab could not reach (no connection).
+    pub game: bool,
     pub can_go_back: bool,
     pub can_go_forward: bool,
     pub live: bool,
@@ -163,9 +163,6 @@ enum Overlay {
     NewTab,
     Error {
         message: String,
-        /// The address that could not be reached for want of a connection, where the game is offered while waiting
-        /// (a user's tab, not a private window's): `None`, no offer.
-        play: Option<String>,
     },
     Crashed,
     /// The memory guard stopped the page.
@@ -353,8 +350,6 @@ pub struct BrowserWindow {
     /// The private window's mark on its new tab.
     private_art: Retained<PwView>,
     overlay_button: Retained<NSButton>,
-    /// "Play While You Wait", beside Try Again when a page could not be reached for want of a connection.
-    overlay_play: Retained<NSButton>,
     star: Retained<NSButton>,
     notes_button: Retained<NSButton>,
     notes_panel: Option<crate::notes_panel::NotesPanel>,
@@ -603,20 +598,12 @@ impl BrowserWindow {
                 message: overlay_message,
                 button: overlay_button,
                 target: overlay_target,
-                play: overlay_play,
-                play_target: overlay_play_target,
                 art: private_art,
             } = {
-                let (weak, weak_play) = (me.clone(), me.clone());
-                build_overlay(
-                    mtm,
-                    &overlay,
-                    move || with(&weak, |w| w.overlay_action()),
-                    move || with(&weak_play, |w| w.overlay_play()),
-                )
+                let weak = me.clone();
+                build_overlay(mtm, &overlay, move || with(&weak, |w| w.overlay_action()))
             };
             targets.push(overlay_target);
-            targets.push(overlay_play_target);
             // Clicking the page background (outside the search field) drops keyboard focus.
             {
                 let weak = me.clone();
@@ -766,7 +753,6 @@ impl BrowserWindow {
                 overlay_message,
                 private_art,
                 overlay_button,
-                overlay_play,
                 star,
                 notes_button,
                 notes_panel: None,
@@ -2356,6 +2342,15 @@ impl BrowserWindow {
         if self.refuse_if_locked() {
             return;
         }
+        // The game in place of a page that couldn't be reached, while the Mac is on no network: nothing to try yet
+        // (a try that failed again would put the address in the tab's history a second time).
+        if self
+            .active_page()
+            .is_some_and(|p| crate::internal_pages::shows_game(p.webview()))
+            && !crate::online::on_a_network()
+        {
+            return;
+        }
         self.leave_address();
         // A page known not to answer can't take a reload (its process is stuck): its process is restarted instead.
         if let Some(active) = self.model.active()
@@ -2829,26 +2824,6 @@ impl BrowserWindow {
         self.reload();
     }
 
-    /// "Play While You Wait": this tab goes to the game, which keeps where the tab was going (and offers it again
-    /// once the connection is back).
-    fn overlay_play(&mut self) {
-        let wanted = self
-            .model
-            .active()
-            .and_then(|id| self.tabs.get(&id))
-            .and_then(|t| match &t.overlay {
-                Overlay::Error { play, .. } => play.clone(),
-                _ => None,
-            });
-        if let Some(url) = wanted {
-            // Not as typed text: an address of the browser's own with more after its name is a search there.
-            self.go_to(input::Resolved::Url(format!(
-                "purowser://play?back={}",
-                pw_core::input::percent_encode(&url)
-            )));
-        }
-    }
-
     fn on_page_event(&mut self, tab: TabId, event: PageEvent) {
         if cfg!(debug_assertions) && !matches!(event, PageEvent::StateChanged) {
             eprintln!("[page {}] {event:?}", tab.0);
@@ -3009,9 +2984,11 @@ impl BrowserWindow {
             PageEvent::Committed => {
                 // A private window's pages are in no list of the profile's: not its origins, not its history
                 // (D-43).
+                // Nor the game shown in place of a page that couldn't be reached: nothing of the site came.
                 if let Some(url) = entry
                     .page
                     .as_ref()
+                    .filter(|p| !crate::internal_pages::shows_game(p.webview()))
                     .and_then(|p| p.url())
                     .filter(|_| !self.config.private)
                 {
@@ -3059,10 +3036,14 @@ impl BrowserWindow {
             }
             PageEvent::Failed { code, message, url } => {
                 entry.loading = false;
-                let human = self.model.get(tab).is_some_and(|t| t.owner == Owner::Human);
-                let play = url.clone().filter(|u| {
-                    no_connection(code) && human && !self.config.private && web_address(u)
-                });
+                // The game took the page's place, at its address (no connection): no error screen over it.
+                if entry
+                    .page
+                    .as_ref()
+                    .is_some_and(|p| crate::internal_pages::shows_game(p.webview()))
+                {
+                    return self.refresh_all();
+                }
                 let message = match url {
                     Some(url) => format!("{message}\n{url}"),
                     None => message,
@@ -3070,7 +3051,7 @@ impl BrowserWindow {
                 if cfg!(debug_assertions) {
                     eprintln!("[page {}] load failed ({code})", tab.0);
                 }
-                entry.overlay = Overlay::Error { message, play };
+                entry.overlay = Overlay::Error { message };
             }
             PageEvent::ContentProcessTerminated => {
                 crate::log::log(format!("tab {}: web content process terminated", tab.0));
@@ -3950,7 +3931,6 @@ impl BrowserWindow {
             .active()
             .and_then(|id| self.tabs.get(&id))
             .map(|t| t.overlay.clone());
-        let play = matches!(&overlay, Some(Overlay::Error { play: Some(_), .. }));
         let (visible, title, message, button) = match overlay.clone().unwrap_or(Overlay::None) {
             Overlay::None => (false, String::new(), String::new(), None),
             // A private window's new tab says what it keeps and what it doesn't.
@@ -4011,7 +3991,6 @@ impl BrowserWindow {
             }
             None => self.overlay_button.setHidden(true),
         }
-        self.overlay_play.setHidden(!play);
         self.overlay_view.relayout();
     }
 
@@ -4092,10 +4071,9 @@ impl BrowserWindow {
                         Some(Overlay::MemoryLimit) => "memory_limit",
                         _ => "none",
                     },
-                    offers_game: matches!(
-                        entry.map(|e| &e.overlay),
-                        Some(Overlay::Error { play: Some(_), .. })
-                    ),
+                    game: page
+                        .as_ref()
+                        .is_some_and(|p| crate::internal_pages::shows_game(p.webview())),
                     can_go_back: page.as_ref().is_some_and(|p| p.can_go_back()),
                     can_go_forward: page.as_ref().is_some_and(|p| p.can_go_forward()),
                     live: page.is_some(),
@@ -7059,7 +7037,6 @@ impl BrowserWindow {
             "reload" => Some(self.reload.clone()),
             "new_tab" => Some(self.strip.new_tab_button()),
             "bookmark_star" => Some(self.star.clone()),
-            "overlay_play" => (!self.overlay_play.isHidden()).then(|| self.overlay_play.clone()),
             "downloads" => Some(self.downloads.clone()),
             "dialog_ok" => Some(self.dialog.ok.clone()),
             "dialog_cancel" => Some(self.dialog.cancel.clone()),
@@ -9048,9 +9025,6 @@ struct OverlayParts {
     message: Retained<NSTextField>,
     button: Retained<NSButton>,
     target: Retained<Target>,
-    /// The second button, beside the first when shown (the game, when there is no connection).
-    play: Retained<NSButton>,
-    play_target: Retained<Target>,
     art: Retained<PwView>,
 }
 
@@ -9058,7 +9032,6 @@ fn build_overlay(
     mtm: MainThreadMarker,
     overlay: &Retained<PwView>,
     action: impl Fn() + 'static,
-    play_action: impl Fn() + 'static,
 ) -> OverlayParts {
     let title = ui::label(mtm, "", 28.0);
     title.setFont(Some(&NSFont::systemFontOfSize_weight(28.0, 0.3)));
@@ -9077,16 +9050,6 @@ fn build_overlay(
             mtm,
         )
     };
-    let play_target = Target::new(mtm, play_action);
-    let play = unsafe {
-        NSButton::buttonWithTitle_target_action(
-            &NSString::from_str(pw_i18n::PAGE_ERROR_PLAY()),
-            Some(&play_target),
-            Some(Target::selector()),
-            mtm,
-        )
-    };
-    play.setHidden(true);
     // A private window's mark, above the title of its new tab.
     let art = crate::private_mark::view(mtm, PRIVATE_MARK);
     art.setHidden(true);
@@ -9094,9 +9057,7 @@ fn build_overlay(
     overlay.addSubview(&title);
     overlay.addSubview(&message);
     overlay.addSubview(&button);
-    overlay.addSubview(&play);
     let (t, m, b, a) = (title.clone(), message.clone(), button.clone(), art.clone());
-    let second = play.clone();
     overlay.on_layout(move |v| {
         let bounds = v.bounds();
         let cx = bounds.size.width / 2.0;
@@ -9112,21 +9073,7 @@ fn build_overlay(
         m.setFrame(ui::rect(cx - w / 2.0, cy + 26.0, w, 54.0));
         b.sizeToFit();
         let bw = b.frame().size.width.max(120.0);
-        if second.isHidden() {
-            b.setFrame(ui::rect(cx - bw / 2.0, cy + 90.0, bw, 32.0));
-        } else {
-            // Two buttons: side by side, the pair centred.
-            second.sizeToFit();
-            let sw = second.frame().size.width.max(120.0);
-            let left = cx - (bw + OVERLAY_BUTTON_GAP + sw) / 2.0;
-            b.setFrame(ui::rect(left, cy + 90.0, bw, 32.0));
-            second.setFrame(ui::rect(
-                left + bw + OVERLAY_BUTTON_GAP,
-                cy + 90.0,
-                sw,
-                32.0,
-            ));
-        }
+        b.setFrame(ui::rect(cx - bw / 2.0, cy + 90.0, bw, 32.0));
     });
     OverlayParts {
         view: overlay.clone(),
@@ -9134,37 +9081,8 @@ fn build_overlay(
         message,
         button,
         target,
-        play,
-        play_target,
         art,
     }
-}
-
-/// Between the error screen's two buttons (points).
-const OVERLAY_BUTTON_GAP: f64 = 10.0;
-
-/// Whether a load failed for want of a connection (not for anything about the site). The engine says so itself
-/// only for what it loads directly; a tab's pages come through the browser's own proxy, and every failure there
-/// reaches the engine as one of a few (a connection lost, a host not found), so then the Mac is asked: with no
-/// network to be on, that is why. (Test builds: any failure counts when `PUROWSER_TEST_NO_CONNECTION` is set, a
-/// Mac's network not being a test's to cut.)
-fn no_connection(code: isize) -> bool {
-    const NOT_CONNECTED: isize = -1009;
-    const DATA_NOT_ALLOWED: isize = -1020;
-    // Timed out, no such host, couldn't connect, the connection lost.
-    const MAYBE: [isize; 4] = [-1001, -1003, -1004, -1005];
-    #[cfg(feature = "test-hooks")]
-    if std::env::var_os("PUROWSER_TEST_NO_CONNECTION").is_some() {
-        return true;
-    }
-    matches!(code, NOT_CONNECTED | DATA_NOT_ALLOWED)
-        || (MAYBE.contains(&code) && !crate::online::on_a_network())
-}
-
-/// An address of the web (the game keeps only such a one to go back to).
-fn web_address(url: &str) -> bool {
-    let lower = url.to_ascii_lowercase();
-    lower.starts_with("http://") || lower.starts_with("https://")
 }
 
 /// The private window's mark on its new tab (points).

@@ -904,15 +904,15 @@ define_class!(
         }
 
         #[unsafe(method(webView:didFailProvisionalNavigation:withError:))]
-        fn did_fail_provisional(&self, _wv: &WKWebView, _nav: Option<&WKNavigation>, err: &NSError) {
-            if let Some(failure) = self.report_failure(err) {
+        fn did_fail_provisional(&self, wv: &WKWebView, _nav: Option<&WKNavigation>, err: &NSError) {
+            if let Some(failure) = self.report_failure(err, Some(wv)) {
                 self.ivars().failed.replace(Some(failure));
             }
         }
 
         #[unsafe(method(webView:didFailNavigation:withError:))]
         fn did_fail(&self, _wv: &WKWebView, _nav: Option<&WKNavigation>, err: &NSError) {
-            self.report_failure(err);
+            self.report_failure(err, None);
         }
 
         #[unsafe(method(webViewWebContentProcessDidTerminate:))]
@@ -1197,7 +1197,10 @@ impl PageDelegate {
     }
 
     /// Tells the window; the failure, unless it was a cancel.
-    fn report_failure(&self, err: &NSError) -> Option<LoadFailure> {
+    /// `before`: the web view, when nothing of the page came yet (its provisional load failed): a user's tab that
+    /// couldn't reach a web address for want of a connection shows the game there instead, at that address (in
+    /// this callback, before the window hears of the failure, which then shows no error screen over it).
+    fn report_failure(&self, err: &NSError, before: Option<&WKWebView>) -> Option<LoadFailure> {
         // Cancellation (a new navigation interrupted this one) and "frame load interrupted" (a load that became a
         // download) are not errors.
         let code = err.code();
@@ -1222,6 +1225,15 @@ impl PageDelegate {
                     Some(url.absoluteString()?.to_string())
                 });
             let message = err.localizedDescription().to_string();
+            if let (Some(wv), Some(failed)) = (before, url.as_deref())
+                && domain == "NSURLErrorDomain"
+                && !self.ivars().agent.get()
+                && unsafe { wv.configuration().websiteDataStore().isPersistent() }
+                && crate::online::web_address(failed)
+                && crate::online::no_connection(code)
+            {
+                crate::internal_pages::show_game(wv, failed, &message);
+            }
             (self.ivars().sink)(PageEvent::Failed {
                 code,
                 message: message.clone(),

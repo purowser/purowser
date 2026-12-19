@@ -186,7 +186,6 @@ newtab.bookmarks = Bookmarks
 
 page.error.title = Can't open this page
 page.error.retry = Try Again
-page.error.play = Play While You Wait
 page.crashed.title = This page stopped working
 page.crashed.message = The page's process ended unexpectedly. Reloading usually fixes it.
 page.crashed.reload = Reload Page

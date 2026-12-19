@@ -25,8 +25,16 @@ pub const HISTORY: &str = "purowser://history";
 
 /// What the page may load and talk to: its own files and routes, nothing else (no frames, no forms, no remote
 /// images: a page's icon would tell its site that the user opened their history).
-const CONTENT_POLICY: &str = "default-src 'none'; script-src purowser:; style-src purowser:; connect-src purowser:; \
-     img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+macro_rules! policy {
+    () => {
+        "default-src 'none'; script-src purowser:; style-src purowser:; connect-src purowser:; img-src data:; \
+         base-uri 'none'; form-action 'none'"
+    };
+}
+const CONTENT_POLICY: &str = concat!(policy!(), "; frame-ancestors 'none'");
+/// The same, in the page itself, for the game shown in place of a page (no response carries it there; a `<meta>`
+/// can't say `frame-ancestors`, and that page is only ever a user's tab's main frame).
+const META_POLICY: &str = policy!();
 
 /// Pages listed at first, and added by each "Show more".
 const PAGE_ROWS: usize = 300;
@@ -180,6 +188,66 @@ thread_local! {
     /// Web views whose document (the one last committed) is one of the browser's pages. A web view's address moves
     /// on as soon as another load starts; its document, and what it shows, stays until the next one commits.
     static SHOWN: RefCell<std::collections::HashSet<usize>> = RefCell::new(std::collections::HashSet::new());
+    /// Web views the browser put the game in, in place of a page they couldn't reach for want of a connection
+    /// (`show_game`): from the call to its commit (`GAME_COMING`), then while that document stays (`GAME`). Their
+    /// address is the page that wasn't reached; their document is the game's.
+    static GAME_COMING: RefCell<std::collections::HashSet<usize>> = RefCell::new(std::collections::HashSet::new());
+    static GAME: RefCell<std::collections::HashSet<usize>> = RefCell::new(std::collections::HashSet::new());
+}
+
+/// The game in `webview`, in place of `failed` (a web address it couldn't reach for want of a connection; `why`,
+/// what the system said). The tab stays at that address, as for any page that failed: Reload and Back try it
+/// again. WebKit's own way to show a page in place of one that failed (as error pages are shown); where it is
+/// missing, `false` (the error screen, as before). Call it from the failure's own callback: later, the tab's
+/// forward history is lost.
+pub fn show_game(webview: &WKWebView, failed: &str, why: &str) -> bool {
+    let load = objc2::sel!(_loadAlternateHTMLString:baseURL:forUnreachableURL:);
+    let Some(def) = PAGES.iter().find(|p| p.name == "play") else {
+        return false;
+    };
+    if !webview.respondsToSelector(load) {
+        return false;
+    }
+    let encode = pw_core::input::percent_encode;
+    let base = NSURL::URLWithString(&NSString::from_str(&format!(
+        "purowser://play?back={}&why={}",
+        encode(failed),
+        encode(why)
+    )));
+    let (Some(base), Some(unreached)) = (base, NSURL::URLWithString(&NSString::from_str(failed)))
+    else {
+        return false;
+    };
+    let key = new_key();
+    let at = webview as *const WKWebView as usize;
+    KEYS.with(|k| k.borrow_mut().insert(at, key.clone()));
+    let html = def.html.replace("__PW_KEY__", &key).replacen(
+        "<head>",
+        &format!("<head>\n<meta http-equiv=\"Content-Security-Policy\" content=\"{META_POLICY}\">"),
+        1,
+    );
+    GAME_COMING.with(|g| g.borrow_mut().insert(at));
+    // SAFETY: the selector is there (checked); it takes an HTML string and two URLs, and returns nothing.
+    unsafe {
+        let _: () = msg_send![webview, _loadAlternateHTMLString: &*NSString::from_str(&html), baseURL: &*base, forUnreachableURL: &*unreached];
+    }
+    true
+}
+
+/// Whether `webview` shows the game in place of a page it couldn't reach (or is about to).
+pub fn shows_game(webview: &WKWebView) -> bool {
+    let at = webview as *const WKWebView as usize;
+    GAME.with(|g| g.borrow().contains(&at)) || GAME_COMING.with(|g| g.borrow().contains(&at))
+}
+
+/// The address WebKit shows a page in place of, if `webview`'s document is such a page.
+fn unreachable_url(webview: &WKWebView) -> Option<Retained<NSURL>> {
+    let get = objc2::sel!(_unreachableURL);
+    if !webview.respondsToSelector(get) {
+        return None;
+    }
+    // SAFETY: the getter is there (checked); it returns an NSURL or nil.
+    unsafe { msg_send![webview, _unreachableURL] }
 }
 
 fn webview_url(webview: &WKWebView) -> String {
@@ -188,8 +256,19 @@ fn webview_url(webview: &WKWebView) -> String {
 
 /// A document committed in `webview` (its address is the committed one now): whether it is one of the pages.
 pub fn committed(webview: &WKWebView) {
-    let own = is_internal(&webview_url(webview));
     let at = webview as *const WKWebView as usize;
+    // The game the browser put there commits as a page in place of the address (`show_game`); any other commit
+    // ends it.
+    let game =
+        GAME_COMING.with(|g| g.borrow_mut().remove(&at)) && unreachable_url(webview).is_some();
+    GAME.with(|g| {
+        if game {
+            g.borrow_mut().insert(at);
+        } else {
+            g.borrow_mut().remove(&at);
+        }
+    });
+    let own = game || is_internal(&webview_url(webview));
     SHOWN.with(|s| {
         if own {
             s.borrow_mut().insert(at);
@@ -213,6 +292,8 @@ pub fn forget(webview: &WKWebView) {
     let _ = SHOWN.try_with(|s| s.borrow_mut().remove(&at));
     let _ = KEYS.try_with(|k| k.borrow_mut().remove(&at));
     let _ = ALLOWED.try_with(|a| a.borrow_mut().remove(&at));
+    let _ = GAME.try_with(|g| g.borrow_mut().remove(&at));
+    let _ = GAME_COMING.try_with(|g| g.borrow_mut().remove(&at));
 }
 
 fn new_key() -> String {
@@ -320,7 +401,10 @@ fn may_answer(wv: &WKWebView, task: &ProtocolObject<dyn WKURLSchemeTask>, page: 
     let request = unsafe { task.request() };
     let shown = url_string(unsafe { wv.URL() });
     let document = url_string(request.mainDocumentURL());
-    page_of(&shown) == Some(page) && page_of(&document) == Some(page)
+    // The game in place of a page: the tab's address is that page's, its document the game's.
+    let game =
+        page == "play" && GAME.with(|g| g.borrow().contains(&(wv as *const WKWebView as usize)));
+    page_of(&document) == Some(page) && (page_of(&shown) == Some(page) || game)
 }
 
 fn serve(wv: &WKWebView, task: &ProtocolObject<dyn WKURLSchemeTask>) {

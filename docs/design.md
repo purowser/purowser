@@ -169,9 +169,10 @@ pt in `secondaryLabelColor`. Then `memorychip` and "<n> MB memory", or `moon.zzz
   right in 3 × 5 digits: the count (the way run, 5 a meteor), the meteors caught before it, and the best score
   under it after a trophy. Over the screen: Color / Black and white in the top left (C switches), what to press
   centred while waiting, the keys along the bottom. Space is dark in both looks, whatever the browser's.
-- The screen for a page that can't be opened has Try Again; for want of a connection, Play While You Wait beside it
-  (10 pt apart, the pair centred). The game then says, at the top of its screen, that there is no connection, and
-  once it is back, offers the page the tab was going to.
+- A page that can't be reached for want of a connection: the game in its place, the address bar still on that
+  address and the tab named after its host. At the top of the screen: there is no connection, then what the
+  system said and the address in a smaller line; once the connection is back, "Open <host>". Any other failure:
+  the screen with Try Again, as before.
 
 ## Notifications
 - A site's question is the tab's permission dialog, as for the camera: "<site> wants to show notifications." with

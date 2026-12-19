@@ -21,9 +21,12 @@ let H = 120;
 let FLOOR = H - GROUND;
 let scale = 1;
 
-// Where the tab was going when the connection went (the no-connection page passes it): web addresses only.
-const wanted = new URLSearchParams(location.search).get('back') || '';
+// Shown in place of a page the tab couldn't reach for want of a connection, the browser says which (web
+// addresses only) and what the system said.
+const given = new URLSearchParams(location.search);
+const wanted = given.get('back') || '';
 const back = /^https?:\/\//i.test(wanted) ? wanted : '';
+const why = back ? given.get('why') || '' : '';
 
 // The pictures: one letter a pixel, a colour each (`palette`), `.` nothing.
 const HEAD = [
@@ -554,7 +557,9 @@ function fit() {
   draw();
 }
 
-// When the tab came here from a page it could not reach: is the connection back?
+// In place of a page the tab couldn't reach: there is no connection, what the system said and where; once the
+// connection is back, that page again. It is opened by itself when the connection comes back before a run
+// started (never in the middle of one, never just because the page opened online).
 function connection() {
   const line = $('connection');
   line.replaceChildren();
@@ -564,10 +569,25 @@ function connection() {
     line.appendChild(el('span', '', S.online + ' '));
     const a = el('a', '', S.open.replace('{host}', hostOf(back)));
     a.href = back;
+    a.addEventListener('click', (e) => {
+      e.preventDefault();
+      goBack();
+    });
     line.appendChild(a);
   } else {
     line.appendChild(el('span', '', S.offline));
+    line.appendChild(el('span', 'why', [why, back].filter(Boolean).join(' ')));
   }
+}
+
+// The page the tab was going to, in this place (not a step more in the tab's history).
+function goBack() {
+  location.replace(back);
+}
+
+function cameBack() {
+  connection();
+  if (back && state === 'ready') goBack();
 }
 
 function pause() {
@@ -601,8 +621,9 @@ async function start() {
   }
   showLook();
   connection();
-  addEventListener('online', connection);
+  addEventListener('online', cameBack);
   addEventListener('offline', connection);
+  if (back) document.title = hostOf(back);
   const jumps = (e) => e.key === ' ' || e.key === 'ArrowUp';
   document.addEventListener('keydown', (e) => {
     if (e.metaKey || e.ctrlKey || e.altKey) return;

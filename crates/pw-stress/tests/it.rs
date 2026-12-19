@@ -13697,13 +13697,15 @@ fn it474_the_game_runs_and_keeps_its_best_and_its_look() {
     app.quit();
 }
 
-/// IT-475: a page that could not be reached for want of a connection offers the game beside Try Again; any other
-/// failure does not, nor an agent's tab or a private window's. The game opens in that tab and keeps where the tab
-/// was going. (Test builds take every failure
+/// IT-475: a user's tab that can't reach a page for want of a connection shows the game in its place, as an error
+/// page is shown: the tab stays at that address (no error screen, nothing in the history), and the game says what
+/// failed. It is the browser's own page all the same: View Source and the inspector do nothing there. Reload tries
+/// the address again; once it answers, the game's link opens it in that place. A site that refused (the Mac on a
+/// network) gets the error screen, as do an agent's tab and a private window's. (Test builds take every failure
 /// for a missing connection when told to: the Mac's network is not a test's to cut.)
 #[test]
 #[ignore]
-fn it475_no_connection_offers_the_game() {
+fn it475_no_connection_shows_the_game_in_place() {
     use serde_json::json;
     let fx = Fixtures::start();
     // A port that was just free: connection refused.
@@ -13719,19 +13721,21 @@ fn it475_no_connection_offers_the_game() {
             text: refused.clone(),
         });
         app.wait(None, "failed", s);
-        assert_eq!(app.active_tab()["overlay"], "error");
     };
-    let play = || Command::Click {
-        control: "overlay_play".into(),
+    let game_ready = |app: &mut App| {
+        app.until_eval(
+            None,
+            "document.getElementById('look-color')?.textContent === 'Color'",
+            "the game in the tab",
+        );
     };
 
-    // A site that refuses: an error, no game.
+    // A site that refuses, the Mac on a network: the error screen.
     let mut app = launch_with_page(&fx, "Before");
     fail(&mut app);
-    assert!(
-        app.try_call(play()).is_err(),
-        "no offer when the site refused"
-    );
+    let t = app.active_tab();
+    assert_eq!(t["overlay"], "error", "{t}");
+    assert_eq!(t["game"], false);
     app.quit();
 
     let mut app = App::launch_env(
@@ -13739,24 +13743,23 @@ fn it475_no_connection_offers_the_game() {
         &[("PUROWSER_TEST_NO_CONNECTION", "1")],
     );
     app.wait(None, "finished", 0);
-    let offered = |app: &mut App| -> Vec<String> {
+    let games = |app: &mut App| -> usize {
         app.state()["windows"]
             .as_array()
             .unwrap()
             .iter()
             .flat_map(|w| w["tabs"].as_array().unwrap().clone())
-            .filter(|t| t["offers_game"] == true)
-            .map(|t| t["owner"].to_string())
-            .collect()
+            .filter(|t| t["game"] == true)
+            .count()
     };
-    // An agent's page that fails is no place for it (the agent is told the load failed, as ever).
+    // An agent's page that fails: the agent is told, as ever; no game there.
     let mut a = Agent::connect(app.profile());
     a.ok("hello", json!({"protocol": "0.1", "token": "it475"}));
     let page = a.ok("page.open", json!({"url": fx.url("/page?title=Agent")}))["page"].clone();
     let r = a.call_raw("page.navigate", json!({"page": page, "url": refused}));
     assert_eq!(r.err().as_deref(), Some("nav_failed"), "{}", a.last_error);
-    assert!(offered(&mut app).is_empty(), "no game on an agent's tab");
-    // Nor a private window's tab (the browser's pages don't open there).
+    assert_eq!(games(&mut app), 0, "no game in an agent's tab");
+    // Nor in a private window (the browser's pages don't open there).
     app.call(Command::MenuAction {
         selector: "newPrivateWindow:".into(),
     });
@@ -13769,7 +13772,7 @@ fn it475_no_connection_offers_the_game() {
     app.until("the private tab's error", |s| {
         s["windows"][1]["tabs"][0]["overlay"] == "error"
     });
-    assert!(offered(&mut app).is_empty(), "no game in a private window");
+    assert_eq!(games(&mut app), 0, "no game in a private window");
     app.call(Command::PrivateWindow {
         action: "close".into(),
     });
@@ -13777,35 +13780,83 @@ fn it475_no_connection_offers_the_game() {
         s["windows"].as_array().is_some_and(|w| w.len() == 1)
     });
 
-    fail(&mut app);
-    assert_eq!(
-        offered(&mut app),
-        ["\"human\""],
-        "the user's own tab is offered it"
-    );
-    let tabs = app.tabs().len();
-    app.call(play());
-    app.until("the game in that tab", |s| {
-        s["windows"][0]["tabs"].as_array().unwrap().iter().any(|t| {
-            t["active"] == true
-                && t["url"]
-                    .as_str()
-                    .is_some_and(|u| u.starts_with("purowser://play?back="))
+    // The user's tab: the game, in place, at the address that failed.
+    let history = |app: &mut App| -> String {
+        app.call(Command::HistoryPages {
+            query: String::new(),
         })
+        .to_string()
+    };
+    let before = history(&mut app);
+    let tabs = app.tabs().len();
+    fail(&mut app);
+    game_ready(&mut app);
+    let t = app.active_tab();
+    assert_eq!(t["game"], true, "{t}");
+    assert_eq!(t["overlay"], "none", "no error screen over it");
+    assert_eq!(t["url"], refused, "the tab stays at the address");
+    assert_eq!(app.tabs().len(), tabs);
+    assert_eq!(app.eval("document.title"), format!("127.0.0.1:{closed}"));
+    assert!(
+        app.eval("document.getElementById('connection').textContent")
+            .starts_with("The connection is back. Open 127.0.0.1"),
+        "{}",
+        app.eval("document.getElementById('connection').textContent")
+    );
+    assert_eq!(history(&mut app), before, "the game is no visit");
+    // The browser's own page: nothing for the developer tools.
+    app.call(Command::Developer {
+        action: "allow:on".into(),
     });
-    assert_eq!(app.tabs().len(), tabs, "in the same tab");
-    app.until_eval(
-        None,
-        "document.getElementById('look-color')?.textContent === 'Color'",
-        "the game's page ready",
-    );
-    assert_eq!(app.active_tab()["overlay"], "none");
+    app.call(Command::Developer {
+        action: "view_source".into(),
+    });
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(app.tabs().len(), tabs, "no source tab for the game");
+    // Reload tries the address again (on a network here): the game again, still at the address.
+    app.eval("(() => { window.firstGame = true; return 'ok'; })()");
+    let s = app.seq();
+    app.call(Command::Click {
+        control: "reload".into(),
+    });
+    app.wait(None, "failed", s);
+    game_ready(&mut app);
     assert_eq!(
-        app.eval("document.querySelector('#connection a')?.href"),
-        refused
+        app.eval("String(window.firstGame === undefined)"),
+        "true",
+        "a new game page"
     );
-    // The offer goes with the error: on the game's page there is none.
-    assert!(app.try_call(play()).is_err());
+    assert_eq!(app.active_tab()["url"], refused);
+
+    // The address answers now: the game's link opens it in that place.
+    let listener = std::net::TcpListener::bind(("127.0.0.1", closed)).unwrap();
+    std::thread::spawn(move || {
+        use std::io::{Read, Write};
+        for stream in listener.incoming().flatten().take(4) {
+            let mut stream = stream;
+            let mut buf = [0u8; 2048];
+            let _ = stream.read(&mut buf);
+            let body = "<!doctype html><title>Answered</title><p>here";
+            let _ = write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+        }
+    });
+    let s = app.seq();
+    app.eval("(() => { document.querySelector('#connection a').click(); return 'ok'; })()");
+    app.wait(None, "finished", s);
+    app.until("the page that answered", |s| {
+        s["windows"][0]["tabs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["active"] == true && t["title"] == "Answered")
+    });
+    let t = app.active_tab();
+    assert_eq!(t["game"], false, "{t}");
+    assert_eq!(t["url"], refused);
     app.quit();
 }
 
@@ -28411,8 +28462,8 @@ fn bookmarks_page_looks() {
 }
 
 /// Pictures of `purowser://settings` (light and dark), its top and its end (what happens when an agent asks, the
-/// Pictures of `purowser://play`: a run with every thing in it, in colour and in black and white (the browser
-/// light and dark around it); and the no-connection screen with the game offered.
+/// Pictures of `purowser://play`, shown in place of a page that couldn't be reached: a run with every thing in it,
+/// in colour and in black and white (the browser light and dark around it).
 #[test]
 #[ignore]
 fn play_page_looks() {
@@ -28435,18 +28486,10 @@ fn play_page_looks() {
         text: format!("http://127.0.0.1:{closed}/"),
     });
     app.wait(None, "failed", s);
-    assert_eq!(app.active_tab()["overlay"], "error");
-    std::thread::sleep(Duration::from_millis(1500));
-    app.call(Command::Screenshot {
-        path: dir.join("play-offer.png").display().to_string(),
-    });
-    app.call(Command::Click {
-        control: "overlay_play".into(),
-    });
     app.until_eval(
         None,
         "document.getElementById('look-color')?.textContent === 'Color'",
-        "the game's page ready",
+        "the game in place",
     );
     for tone in ["light", "dark"] {
         app.call(Command::Theme {

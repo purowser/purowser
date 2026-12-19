@@ -31,11 +31,15 @@ never from what a page says.**
   in nothing but the page's own files (no remote icons: an icon request would tell a site the user opened their
   history). The page's own visits aren't history.
 - The game (`purowser://play`) is a page like the others: drawn by its own script, with no picture file and no
-  request but its own; the profile keeps only its best score and its look. A user's tab that could not reach a page
-  for want of a connection (the engine says so, or the load failed while the Mac is on no network at all: its
-  interfaces are asked, nothing is sent; not a site that refused, and never an agent's tab or a private window's)
-  offers it beside Try Again; the tab goes there only when the user asks, and the game keeps the address
-  the tab was going to (a web address, nothing else) to offer it again once the connection is back.
+  request but its own; the profile keeps only its best score and its look. A user's tab that can't reach a web
+  address for want of a connection (the engine says so, or the load failed while the Mac is on no network at all:
+  its interfaces are asked, nothing is sent) shows the game in that page's place, as an error page is shown: the
+  tab stays at the address (Reload and Back try it again; no visit is recorded), the game's document is the
+  browser's (WebKit's own way to show a page in place of one that failed; where it is missing, the error screen as
+  before). The browser marks the web view as it does this; only the commit that follows keeps the mark, and while
+  it holds, every guard counts the tab as showing the browser's page. Not for a site that refused, never in an
+  agent's tab or a private window's. The game says what the system said and where; it opens the address again in
+  that place when the connection comes back before a run started, or when asked.
 - A private window's tabs never show them (it keeps nothing, D-43): History, or the address typed there, opens in the
   front normal window, in the tab that already shows it if there is one.
 

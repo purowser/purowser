@@ -182,7 +182,6 @@ newtab.bookmarks = Yer işaretleri
 
 page.error.title = Bu sayfa açılamıyor
 page.error.retry = Yeniden Dene
-page.error.play = Beklerken Oyna
 page.crashed.title = Bu sayfa çalışmayı durdurdu
 page.crashed.message = Sayfanın işlemi beklenmedik biçimde sona erdi. Yeniden yüklemek genellikle düzeltir.
 page.crashed.reload = Sayfayı Yeniden Yükle
