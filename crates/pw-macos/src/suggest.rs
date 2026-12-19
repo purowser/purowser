@@ -268,7 +268,6 @@ impl SuggestPopup {
         let default = self.items.borrow()[0].kind;
         self.default
             .set(matches!(default, Kind::Go | Kind::Search).then_some(0));
-        self.select(None, false);
         let mut height = PADDING;
         {
             let items = self.items.borrow();
@@ -309,6 +308,8 @@ impl SuggestPopup {
                 height += row_height;
             }
         }
+        // The highlighted row's colours, once its symbol and text are set (they would otherwise be the plain ones).
+        self.select(None, false);
         height += PADDING;
 
         // Place it right under the anchor, in screen coordinates (y up).
