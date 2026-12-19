@@ -27,6 +27,9 @@ const given = new URLSearchParams(location.search);
 const wanted = given.get('back') || '';
 const back = /^https?:\/\//i.test(wanted) ? wanted : '';
 const why = back ? given.get('why') || '' : '';
+// The browser found there is no connection (that's why it shows the game here): so until the system says it is
+// back, whatever `navigator.onLine` said at first.
+let offline = !!back;
 
 // The pictures: one letter a pixel, a colour each (`palette`), `.` nothing.
 const HEAD = [
@@ -565,7 +568,7 @@ function connection() {
   line.replaceChildren();
   line.hidden = !back;
   if (!back) return;
-  if (navigator.onLine) {
+  if (!offline) {
     line.appendChild(el('span', '', S.online + ' '));
     const a = el('a', '', S.open.replace('{host}', hostOf(back)));
     a.href = back;
@@ -586,6 +589,7 @@ function goBack() {
 }
 
 function cameBack() {
+  offline = false;
   connection();
   if (back && state === 'ready') goBack();
 }
@@ -622,7 +626,10 @@ async function start() {
   showLook();
   connection();
   addEventListener('online', cameBack);
-  addEventListener('offline', connection);
+  addEventListener('offline', () => {
+    offline = true;
+    connection();
+  });
   if (back) document.title = hostOf(back);
   const jumps = (e) => e.key === ' ' || e.key === 'ArrowUp';
   document.addEventListener('keydown', (e) => {

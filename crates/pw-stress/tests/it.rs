@@ -13702,7 +13702,7 @@ fn it474_the_game_runs_and_keeps_its_best_and_its_look() {
 /// IT-475: a user's tab that can't reach a page for want of a connection shows the game in its place, as an error
 /// page is shown: the tab stays at that address (no error screen, nothing in the history), and the game says what
 /// failed. It is the browser's own page all the same: View Source and the inspector do nothing there. Reload tries
-/// the address again; once it answers, the game's link opens it in that place. A site that refused (the Mac on a
+/// the address again; when the connection comes back before a run started, the game opens it in that place. A site that refused (the Mac on a
 /// network) gets the error screen, as do an agent's tab and a private window's. (Test builds take every failure
 /// for a missing connection when told to: the Mac's network is not a test's to cut.)
 #[test]
@@ -13799,11 +13799,11 @@ fn it475_no_connection_shows_the_game_in_place() {
     assert_eq!(t["url"], refused, "the tab stays at the address");
     assert_eq!(app.tabs().len(), tabs);
     assert_eq!(app.eval("document.title"), format!("127.0.0.1:{closed}"));
+    // It says there is no connection (the browser found so, whatever the system says yet), what failed and where.
+    let line = app.eval("document.getElementById('connection').textContent");
     assert!(
-        app.eval("document.getElementById('connection').textContent")
-            .starts_with("The connection is back. Open 127.0.0.1"),
-        "{}",
-        app.eval("document.getElementById('connection').textContent")
+        line.starts_with("No connection.") && line.contains(&refused),
+        "{line}"
     );
     assert_eq!(history(&mut app), before, "the game is no visit");
     // The browser's own page: nothing for the developer tools.
@@ -13830,7 +13830,7 @@ fn it475_no_connection_shows_the_game_in_place() {
     );
     assert_eq!(app.active_tab()["url"], refused);
 
-    // The address answers now: the game's link opens it in that place.
+    // The connection comes back: before a run started, the game opens the address in that place by itself.
     let listener = std::net::TcpListener::bind(("127.0.0.1", closed)).unwrap();
     std::thread::spawn(move || {
         use std::io::{Read, Write};
@@ -13847,7 +13847,7 @@ fn it475_no_connection_shows_the_game_in_place() {
         }
     });
     let s = app.seq();
-    app.eval("(() => { document.querySelector('#connection a').click(); return 'ok'; })()");
+    app.eval("(() => { dispatchEvent(new Event('online')); return 'ok'; })()");
     app.wait(None, "finished", s);
     app.until("the page that answered", |s| {
         s["windows"][0]["tabs"]
