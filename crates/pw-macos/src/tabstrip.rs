@@ -530,17 +530,19 @@ impl TabStrip {
             if by_user {
                 ui::fade_background(l, FILL_FADE);
             }
+            // The active row is a plate in the sheet's color, an agent's too (its bar and icon say whose it is);
+            // with Increase Contrast it gets the border as well, as the sheet is close to the strip's color.
             let st = s.borrow();
-            let fill = if st.active && st.agent {
-                Some(colors::agent_fill())
-            } else if st.active {
-                Some(colors::fill_active())
+            let fill = if st.active {
+                Some(colors::sheet())
             } else if hv.get() {
                 Some(colors::fill_hover())
             } else {
                 None
             };
-            ui::style_layer(l, fill.as_deref(), None, metrics::TAB_RADIUS);
+            let border = colors::border();
+            let outline = (st.active && colors::high_contrast()).then_some((&*border, 1.0));
+            ui::style_layer(l, fill.as_deref(), outline, metrics::TAB_RADIUS);
         });
         // Agent marker: a short bar on the leading edge.
         let marker = PwView::new(mtm);

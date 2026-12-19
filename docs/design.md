@@ -38,7 +38,8 @@ tab row to the window's lower inset. The page is its lower part (square at the t
 toolbar). The active tab is filled with the sheet's color and its outline runs into the sheet: rounded shoulders,
 and feet that curve outward past the tab's own width. The other tabs have no plate; the pointer over one gives it a
 soft plate (`fill_hover`, radius 8, clear of the sheet). Beside a column of tabs there is no sheet: the page is a
-card of its own, as before.
+card of its own, and the active row is a plate in the sheet's color (`tab_radius`; with Increase Contrast it also
+gets the `border`, 1 pt).
 
 ## The toolbar's end
 After the address field, from the left: the notes button, the assistant's, the downloads button while something
@@ -75,13 +76,13 @@ assistant's composer, and the tab strip (the active tab shows where the arrow ke
 
 | Token | Source | Use |
 |---|---|---|
-| `fill_active` | `labelColor` 10% | selected tab, pressed button |
+| `fill_active` | `labelColor` 10% | pressed button, a button's plate under the pointer |
 | `fill_hover` | `labelColor` 6% | hover |
 | `fill_field` | `labelColor` 6% | address bar |
 | `border` | `separatorColor` | content border |
 | `text` / `text_secondary` | `labelColor` / `secondaryLabelColor` | |
 | `progress` | `controlAccentColor` | progress line |
-| **`agent`** | `systemPurpleColor` | agent tab: 2 pt bar on the leading edge, icon tint, 14% fill when selected |
+| **`agent`** | `systemPurpleColor` | agent tab: 2 pt bar on the leading edge, icon tint (an active one stands on the sheet, or on its plate in a column, as any tab does); 14% as the agent bar's ground |
 
 With Increase Contrast on, fills go to 16% and the border becomes 1 pt `labelColor` at 40%. With Reduce Motion on, nothing animates.
 

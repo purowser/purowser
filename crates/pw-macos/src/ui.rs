@@ -46,7 +46,8 @@ pub mod metrics {
 pub mod colors {
     use super::*;
 
-    fn high_contrast() -> bool {
+    /// Increase Contrast is on (System Settings → Accessibility → Display).
+    pub fn high_contrast() -> bool {
         NSWorkspace::sharedWorkspace().accessibilityDisplayShouldIncreaseContrast()
     }
 

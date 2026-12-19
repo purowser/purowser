@@ -28966,7 +28966,8 @@ fn paw_bench() {
 
 /// The chrome's look, for showing a change before it lands: with `PW_SHOTS=<dir>` set, pictures of the window (taken
 /// from its own views, never the screen) in light and dark, with the active tab first, in the middle, and an
-/// agent's tab, and the pointer over another tab. Without the variable it does nothing.
+/// agent's tab, and the pointer over another tab; the tabs in a column, full and collapsed; and the new tab page.
+/// Without the variable it does nothing.
 #[test]
 #[ignore]
 fn chrome_looks() {
@@ -29044,6 +29045,33 @@ fn chrome_looks() {
             accent: Some("none".into()),
             tint: Some("none".into()),
         });
+        // The tabs in a column, the second one active, then the column collapsed to its icons.
+        app.call(Command::SelectTab { tab: tabs[1] });
+        for collapsed in [false, true] {
+            app.call(Command::TabLayout {
+                layout: "left".into(),
+                collapsed: Some(collapsed),
+            });
+            let name = if collapsed { "side-rail" } else { "side" };
+            shot(&mut app, &format!("{tone}-{name}"));
+        }
+        app.call(Command::TabLayout {
+            layout: "top".into(),
+            collapsed: Some(false),
+        });
+        app.call(Command::SelectTab { tab: tabs[0] });
+        // The new tab page, in a tab of its own (closed after its picture).
+        let page = app.call(Command::OpenTab {
+            url: None,
+            owner: None,
+            background: Some(false),
+        })["tab"]
+            .as_u64()
+            .unwrap();
+        std::thread::sleep(Duration::from_millis(300));
+        shot(&mut app, &format!("{tone}-new-tab-page"));
+        app.call(Command::CloseTab { tab: page });
+        app.call(Command::SelectTab { tab: tabs[0] });
     }
     app.quit();
 }
