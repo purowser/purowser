@@ -43,10 +43,35 @@ fn root() -> PathBuf {
         .to_path_buf()
 }
 
+/// `cargo` in the repository, without what `cargo xtask` (a `cargo run`) set for xtask itself. A build script that
+/// reads one of those (`ring`'s reads `CARGO_MANIFEST_DIR` and `CARGO_PKG_NAME`) would otherwise see them change
+/// between a build from xtask and one from a shell, and every switch would build it, and all that depends on it, again.
+fn cargo_command() -> Command {
+    let mut command = Command::new("cargo");
+    for (key, _) in std::env::vars_os() {
+        let Some(key) = key.to_str() else { continue };
+        if key == "CARGO"
+            || key.starts_with("CARGO_PKG_")
+            || matches!(
+                key,
+                "CARGO_MANIFEST_DIR"
+                    | "CARGO_MANIFEST_PATH"
+                    | "CARGO_CRATE_NAME"
+                    | "CARGO_BIN_NAME"
+                    | "CARGO_PRIMARY_PACKAGE"
+                    | "CARGO_RUSTC_CURRENT_DIR"
+            )
+        {
+            command.env_remove(key);
+        }
+    }
+    command.current_dir(root());
+    command
+}
+
 fn cargo(args: &[&str]) -> Result<(), String> {
-    let ok = Command::new("cargo")
+    let ok = cargo_command()
         .args(args)
-        .current_dir(root())
         .status()
         .is_ok_and(|s| s.success());
     if ok {
@@ -738,7 +763,7 @@ fn it(extra: &[String]) -> Result<(), String> {
         "--test-threads=1",
     ];
     args.extend(extra.iter().map(String::as_str));
-    let ok = Command::new("cargo")
+    let ok = cargo_command()
         .args(&args)
         .env("PUROWSER_APP", &app)
         // Every app, host and daemon the tests start keeps the key for sealed passwords in its test profile: tests
@@ -761,7 +786,7 @@ fn it(extra: &[String]) -> Result<(), String> {
 /// hooks). Any other use needs an `io-ok:` comment with the reason on the line above.
 /// Regenerates `schema/protocol.json` from the `pw-protocol` types (`check` fails while it is stale).
 fn schema() -> Result<(), String> {
-    let status = Command::new(env!("CARGO"))
+    let status = cargo_command()
         .args([
             "test",
             "-q",
@@ -772,7 +797,6 @@ fn schema() -> Result<(), String> {
             "committed_",
         ])
         .env("PW_UPDATE_SCHEMA", "1")
-        .current_dir(root())
         .status()
         .map_err(|e| e.to_string())?;
     if !status.success() {
@@ -914,11 +938,10 @@ fn stress(ids: &[String]) -> Result<(), String> {
     let app = bundle_profile(false, true, true)?;
     let mut args = vec!["run", "-q", "--release", "-p", "pw-stress", "--"];
     args.extend(ids.iter().map(String::as_str));
-    let ok = Command::new("cargo")
+    let ok = cargo_command()
         .args(&args)
         .env("PUROWSER_APP", &app)
         .env("PUROWSER_UI_LANG", ui_lang())
-        .current_dir(root())
         .status()
         .is_ok_and(|s| s.success());
     if ok {
