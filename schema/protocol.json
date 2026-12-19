@@ -5764,6 +5764,13 @@
           "description": "The page had just loaded and was still changing when the look's wait (1.5 s at most) ended: parts may still\nbe filling in; look again for them (or give the site a `ready` note).",
           "type": "boolean"
         },
+        "still_loading": {
+          "description": "The page's next document hadn't arrived when the look ended (the look waited for it 10 s at most): what it\nwaits for. What the look shows is the document before, or nothing. Look again in a few seconds.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "text": {
           "description": "The content (with `find`: what was found), or its first `max_bytes` when `blob` is set.",
           "type": "string"
@@ -5912,6 +5919,13 @@
         "still_changing": {
           "description": "The page had just loaded and was still changing when the look's wait (1.5 s at most) ended: parts may still\nbe filling in; look again for them (or give the site a `ready` note).",
           "type": "boolean"
+        },
+        "still_loading": {
+          "description": "The page's next document hadn't arrived when the look ended (the look waited for it 10 s at most): what it\nwaits for. What the look shows is the document before, or nothing. Look again in a few seconds.",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "truncated": {
           "type": "boolean"

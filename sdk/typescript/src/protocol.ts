@@ -2198,6 +2198,11 @@ export interface TreeReadResult {
    */
   still_changing?: boolean;
   /**
+   * The page's next document hadn't arrived when the look ended (the look waited for it 10 s at most): what it
+   * waits for. What the look shows is the document before, or nothing. Look again in a few seconds.
+   */
+  still_loading?: string | null;
+  /**
    * The content (with `find`: what was found), or its first `max_bytes` when `blob` is set.
    */
   text: string;
@@ -2286,6 +2291,11 @@ export interface TreeViewResult {
    * be filling in; look again for them (or give the site a `ready` note).
    */
   still_changing?: boolean;
+  /**
+   * The page's next document hadn't arrived when the look ended (the look waited for it 10 s at most): what it
+   * waits for. What the look shows is the document before, or nothing. Look again in a few seconds.
+   */
+  still_loading?: string | null;
   truncated: boolean;
   /**
    * `[width, height, scroll_x, scroll_y]` in CSS pixels.

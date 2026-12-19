@@ -83,6 +83,7 @@ fn values_round_trip() {
             }],
         }],
         still_changing: true,
+        still_loading: None,
         notes: vec![],
         delta: None,
         challenge: Some(pw_protocol::methods::Challenge {
@@ -151,6 +152,7 @@ fn values_round_trip() {
         found: None,
         outline: vec!["Attributes".into(), "Methods".into()],
         still_changing: false,
+        still_loading: Some("the page itself (the site hasn't answered yet)".into()),
     });
     round_trip(TreeReadResult {
         state: StateToken("s:4".into()),
@@ -164,6 +166,7 @@ fn values_round_trip() {
         }),
         outline: vec![],
         still_changing: true,
+        still_loading: None,
     });
     round_trip(Response::ok(Id::Number(1), Empty {}));
     round_trip(Response::err(

@@ -442,9 +442,11 @@ class AsyncPage:
     async def view(self, budget_bytes: Optional[int] = None, now: bool = False) -> list[Node]:
         """Interactive elements (on-screen ones first within the budget; 0 = all). On a page that just loaded, waits
         (1.5 s at most) until it stops filling itself in; ``now=True`` looks at once. ``still_changing`` says when
-        the wait ended with the page still changing."""
+        the wait ended with the page still changing; ``still_loading``, what a page still loading waits for (its next
+        document is waited for 10 s at most)."""
         tree = await self._call("tree.view", budget_bytes=budget_bytes, now=now or None)
         self.still_changing = bool(tree.get("still_changing"))
+        self.still_loading: Optional[str] = tree.get("still_loading")
         self.state = tree["state"]
         self.viewport = tree.get("viewport")
         return [Node(ref=n["ref"], role=n["role"], name=n["name"], value=n.get("value"), url=n.get("url"), within=n.get("within"),
@@ -464,10 +466,12 @@ class AsyncPage:
         """The page's visible text, or with ``markdown=True`` its main content as Markdown (headings, lists,
         tables, links; navigation, sidebars, footers and banners left out). On a page that just loaded, waits (1.5 s
         at most) until its own scripts stop filling it in (a table fetched after the load); ``now=True`` reads at
-        once. ``still_changing`` says when the wait ended with the page still changing."""
+        once. ``still_changing`` says when the wait ended with the page still changing; ``still_loading``, what a page
+        still loading waits for."""
         fmt = "markdown" if markdown else "text"
         r = await self._call("tree.read", max_bytes=max_bytes, format=fmt, now=now or None)
         self.still_changing = bool(r.get("still_changing"))
+        self.still_loading: Optional[str] = r.get("still_loading")
         return r["text"]
 
     async def wait_for_text(self, text: str, gone: bool = False, timeout: float = 10) -> int:

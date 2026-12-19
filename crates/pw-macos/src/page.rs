@@ -415,6 +415,8 @@ pub struct DelegateIvars {
     downloads: RefCell<Option<std::path::PathBuf>>,
     /// The main frame's current document is parsed (`DOMContentLoaded`), as WebKit tells it.
     parsed: std::cell::Cell<bool>,
+    /// A main-frame navigation started and nothing of it committed yet (nor did it fail).
+    arriving: std::cell::Cell<bool>,
     /// This page's web view (its address): a popup shares its opener's content controller, so a script message is
     /// taken only from the web view it came from.
     webview: std::cell::Cell<usize>,
@@ -871,6 +873,7 @@ define_class!(
         #[unsafe(method(webView:didStartProvisionalNavigation:))]
         fn did_start(&self, _wv: &WKWebView, _nav: Option<&WKNavigation>) {
             self.ivars().parsed.set(false);
+            self.ivars().arriving.set(true);
             self.ivars().failed.replace(None);
             // Its response comes next, if from the network (not from the cache or history).
             self.ivars().response.set(None);
@@ -880,6 +883,7 @@ define_class!(
         #[unsafe(method(webView:didCommitNavigation:))]
         fn did_commit(&self, wv: &WKWebView, _nav: Option<&WKNavigation>) {
             crate::internal_pages::committed(wv);
+            self.ivars().arriving.set(false);
             self.ivars().parsed.set(false);
             self.ivars().failed.replace(None);
             // The link the pointer was over went with the old document.
@@ -896,6 +900,7 @@ define_class!(
 
         #[unsafe(method(webView:didFinishNavigation:))]
         fn did_finish(&self, wv: &WKWebView, _nav: Option<&WKNavigation>) {
+            self.ivars().arriving.set(false);
             // An agent's page gets the keyboard once its load has finished (if its document's parse didn't give it
             // already), as a page opened by an address typed into Safari does: not at its first script, and with no
             // click needed (later, out of this callback).
@@ -905,6 +910,7 @@ define_class!(
 
         #[unsafe(method(webView:didFailProvisionalNavigation:withError:))]
         fn did_fail_provisional(&self, wv: &WKWebView, _nav: Option<&WKNavigation>, err: &NSError) {
+            self.ivars().arriving.set(false);
             if let Some(failure) = self.report_failure(err, Some(wv)) {
                 self.ivars().failed.replace(Some(failure));
             }
@@ -912,11 +918,13 @@ define_class!(
 
         #[unsafe(method(webView:didFailNavigation:withError:))]
         fn did_fail(&self, _wv: &WKWebView, _nav: Option<&WKNavigation>, err: &NSError) {
+            self.ivars().arriving.set(false);
             self.report_failure(err, None);
         }
 
         #[unsafe(method(webViewWebContentProcessDidTerminate:))]
         fn did_terminate(&self, _wv: &WKWebView) {
+            self.ivars().arriving.set(false);
             (self.ivars().sink)(PageEvent::ContentProcessTerminated);
         }
     }
@@ -1184,6 +1192,7 @@ impl PageDelegate {
             popup: RefCell::new(None),
             downloads: RefCell::new(None),
             parsed: std::cell::Cell::new(false),
+            arriving: std::cell::Cell::new(false),
             response: std::cell::Cell::new(None),
             webview: std::cell::Cell::new(0),
             loads: RefCell::default(),
@@ -1538,6 +1547,13 @@ impl Page {
 
     /// The document is still loading and its parse hasn't finished (its own scripts haven't all run), on a
     /// WebKit that says when one has: what it shows so far is its shell.
+    /// A navigation of the main frame is on its way: started, and nothing of its document came yet. What the page
+    /// shows meanwhile is the document before it (or nothing, for a new page).
+    pub fn is_arriving(&self) -> bool {
+        // WebKit's own word too: a navigation that ended without a callback (one that became nothing) isn't on its way.
+        self.delegate.ivars().arriving.get() && self.is_loading()
+    }
+
     pub fn is_unparsed(&self) -> bool {
         PARSED_IS_TOLD.load(std::sync::atomic::Ordering::Relaxed)
             && self.is_loading()

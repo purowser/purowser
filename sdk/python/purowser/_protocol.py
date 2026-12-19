@@ -1078,6 +1078,7 @@ class TreeReadResult(TypedDict, total=False):
     outline: List[str]
     state: StateToken
     still_changing: bool
+    still_loading: Optional[str]
     text: str
 
 
@@ -1106,6 +1107,7 @@ class TreeViewResult(TypedDict, total=False):
     outline: List[str]
     state: StateToken
     still_changing: bool
+    still_loading: Optional[str]
     truncated: bool
     viewport: List[float]
 

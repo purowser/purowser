@@ -30903,6 +30903,88 @@ fn it415_a_loader_holds_the_page_until_its_content() {
     app.quit();
 }
 
+/// IT-476: a look at a page whose document hasn't arrived when its open stopped waiting waits for it (10 s at
+/// most) instead of answering the page before, or nothing; past that it says the page is still loading.
+#[test]
+#[ignore]
+fn it476_a_look_at_a_page_still_arriving_waits_for_it_or_says_so() {
+    use serde_json::json;
+    let fx = Fixtures::start();
+    let mut app = App::launch(&["--control", &fx.url("/page?title=Human")]);
+    app.wait(None, "finished", 0);
+    let mut a = Agent::connect(app.profile());
+    a.ok("hello", json!({"protocol": "0.1", "token": "it476"}));
+    let page = a.ok("page.open", json!({"url": fx.url("/page?title=Before")}))["page"].clone();
+
+    // The site answers 17 s later: the navigation stops waiting at 15 s; the read waits on and reads that page.
+    let started = Instant::now();
+    let nav = a.ok(
+        "page.navigate",
+        json!({"page": page, "url": fx.url("/slow?ms=17000")}),
+    );
+    // The navigation says what it stopped waiting for: the page itself, not its scripts.
+    assert!(
+        nav["readiness"]["waiting_for"]
+            .as_str()
+            .is_some_and(|w| w.starts_with("the page itself")),
+        "{nav}"
+    );
+    let r = a.ok("tree.read", json!({"page": page, "format": "text"}));
+    assert!(
+        r["text"].as_str().unwrap_or_default().contains("slow"),
+        "the page that came, not the one before: {r}"
+    );
+    assert!(r.get("still_loading").is_none(), "{r}");
+    assert!(
+        started.elapsed() < Duration::from_secs(26),
+        "{:?}",
+        started.elapsed()
+    );
+
+    // A navigation that becomes a download leaves no document coming: a read answers at once.
+    let _ = a.call_raw(
+        "page.navigate",
+        json!({"page": page, "url": fx.url("/download?size=1000&name=it476.bin")}),
+    );
+    let before = Instant::now();
+    let r = a.ok("tree.read", json!({"page": page, "format": "text"}));
+    assert!(
+        before.elapsed() < Duration::from_secs(3),
+        "{:?}",
+        before.elapsed()
+    );
+    assert!(r.get("still_loading").is_none(), "{r}");
+
+    // The site answers 40 s later: the read waits 10 s, then says the page itself is still on its way.
+    a.ok(
+        "page.navigate",
+        json!({"page": page, "url": fx.url("/slow?ms=40000")}),
+    );
+    let before = Instant::now();
+    let r = a.ok("tree.read", json!({"page": page, "format": "text"}));
+    let waited = before.elapsed();
+    assert!(
+        (Duration::from_secs(9)..Duration::from_secs(14)).contains(&waited),
+        "{waited:?}"
+    );
+    assert!(
+        r["still_loading"]
+            .as_str()
+            .is_some_and(|w| w.starts_with("the page itself")),
+        "{r}"
+    );
+    // With now, no wait, the same word.
+    let before = Instant::now();
+    let v = a.ok("tree.view", json!({"page": page, "now": true}));
+    assert!(
+        before.elapsed() < Duration::from_secs(3),
+        "{:?}",
+        before.elapsed()
+    );
+    assert!(v["still_loading"].is_string(), "{v}");
+    app.quit();
+}
+
 /// IT-414: a load that fails before its page comes is `nav_failed` with WebKit's reason, not an empty page handed
 /// over; a network hiccup (the connection closed with no answer) is asked for once more.
 #[test]

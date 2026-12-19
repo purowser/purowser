@@ -5249,7 +5249,11 @@ fn wait_ready_after(agent: &AgentId, page: &PageId, arrival: Arrival) -> Rpc<m::
         };
         // A document handed over still loading before its parse finished (a slow site: its own scripts took past
         // the load wait) shows its shell, however much that says: not ready by any of the above.
+        // A load whose document hasn't even come is waiting for that, rather than for its content (a dialog to answer
+        // or a page that doesn't respond is told as it is: the wait ends on a dialog).
         let waiting_for = match waiting_for {
+            Some(w) if w.starts_with("a dialog") || w == "the page to respond" => Some(w),
+            _ if arriving(agent, page) => Some(PAGE_ITSELF.to_string()),
             None if scripted && unparsed(agent, page) => {
                 Some("the document's own scripts to load".to_string())
             }
@@ -6713,6 +6717,7 @@ fn tree_view(agent: &AgentId, p: m::TreeViewParams) -> Rpc<m::TreeViewResult> {
         (None, true) => json!({ "budget": budget, "keys": true }),
         (None, false) => json!(budget),
     };
+    let still_loading = arrival(agent, &p.page, p.now);
     let still_changing = !p.now && settle_young(agent, &p.page);
     calltrace::mark("young");
     let mut view: m::TreeViewResult = helper(agent, &p.page, "view", arg)?;
@@ -6720,6 +6725,7 @@ fn tree_view(agent: &AgentId, p: m::TreeViewParams) -> Rpc<m::TreeViewResult> {
     view_into_frames(agent, &p.page, &mut view, budget, p.since.is_none());
     calltrace::mark("frames");
     view.still_changing = still_changing;
+    view.still_loading = still_loading;
     view.notes = crate::notes::list(&agent.0, Some(&page_info(agent, &p.page)?.url));
     view.challenge = open_challenge(&p.page);
     attach_note_refs(agent, &p.page, &mut view);
@@ -6843,6 +6849,35 @@ fn tree_extract(agent: &AgentId, p: m::TreeExtractParams) -> Rpc<m::TreeExtractR
     Ok(r)
 }
 
+/// A look (a read or a view) at a page whose next document is still on its way — the open or navigation that sent it
+/// there stopped waiting first, or a script moved it on — waits this long at most for it to arrive. Otherwise it
+/// answered the document before, or nothing at all, as if that were the page.
+const ARRIVAL_WAIT: Duration = Duration::from_secs(10);
+
+/// What a page whose next document hasn't come yet is waiting for.
+const PAGE_ITSELF: &str = "the page itself (the site hasn't answered yet)";
+
+/// Waits for a page's next document to arrive (`ARRIVAL_WAIT` at most; not at all with `now`); `Some` when it still
+/// hasn't come.
+fn arrival(agent: &AgentId, page: &PageId, now: bool) -> Option<String> {
+    let start = Instant::now();
+    loop {
+        if !arriving(agent, page) {
+            return None;
+        }
+        if now || start.elapsed() >= ARRIVAL_WAIT {
+            return Some(PAGE_ITSELF.to_string());
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// Whether a page's next document is still on its way (`Page::is_arriving`).
+fn arriving(agent: &AgentId, page: &PageId) -> bool {
+    let (a, p) = (agent.clone(), page.clone());
+    on_main(move |_| Ok(live_page(&a, &p)?.0.is_arriving())).unwrap_or(false)
+}
+
 fn tree_read(agent: &AgentId, p: m::TreeReadParams) -> Rpc<m::TreeReadResult> {
     #[derive(serde::Deserialize)]
     struct Read {
@@ -6852,6 +6887,7 @@ fn tree_read(agent: &AgentId, p: m::TreeReadParams) -> Rpc<m::TreeReadResult> {
         m::ReadFormat::Text => "read",
         m::ReadFormat::Markdown => "markdown",
     };
+    let still_loading = arrival(agent, &p.page, p.now);
     let still_changing = !p.now && settle_young(agent, &p.page);
     calltrace::mark("young");
     let mut text = match helper::<Read>(agent, &p.page, op, Value::Null) {
@@ -6921,6 +6957,7 @@ fn tree_read(agent: &AgentId, p: m::TreeReadParams) -> Rpc<m::TreeReadResult> {
         found,
         outline,
         still_changing,
+        still_loading,
     })
 }
 

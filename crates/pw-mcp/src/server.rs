@@ -4329,10 +4329,17 @@ const PART_BY_OPEN: &str =
 /// didn't find. `part`: how to get a part of the rest.
 fn read_text(r: &m::TreeReadResult, find: Option<&str>, part: &str) -> String {
     let mut s = read_text_of(r, find, part);
-    if r.still_changing {
+    if let Some(what) = &r.still_loading {
+        s.push_str(&still_loading(what));
+    } else if r.still_changing {
         s.push_str(STILL_CHANGING);
     }
     s
+}
+
+/// Said after a look at a page still loading: what it waits for, and that the rest is still to come.
+fn still_loading(what: &str) -> String {
+    format!("\n(the page is still loading: still waiting for {what}; look again in a few seconds)")
 }
 
 /// `PUROWSER_MCP_LOOK_NOW=1`: every view and read (the `then` of actions too) looks at once, without waiting for a
@@ -4578,10 +4585,16 @@ pub fn render_tree(t: &m::TreeViewResult) -> String {
     }
     note_needs(&shown, t.challenge.as_ref());
     if let Some(d) = &t.delta {
-        return render_delta(t, d);
+        let mut s = render_delta(t, d);
+        if let Some(what) = &t.still_loading {
+            s.push_str(&still_loading(what));
+        }
+        return s;
     }
     let mut lines = vec![format!("state {}", t.state)];
-    if t.still_changing {
+    if let Some(what) = &t.still_loading {
+        lines.push(still_loading(what).trim().to_string());
+    } else if t.still_changing {
         lines.push(STILL_CHANGING.trim().to_string());
     }
     if let Some(c) = &t.challenge {
@@ -4952,6 +4965,37 @@ fn render_node(n: &m::Node, ctx: &Ctx, place: Option<Place>, lines: &mut Vec<Str
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A look at a page whose next document hasn't come says so: a read (even an empty one), a whole view, and a view
+    /// of changes since the last one (what an action's view is).
+    #[test]
+    fn a_look_at_a_page_still_arriving_says_so() {
+        let read: m::TreeReadResult = serde_json::from_value(serde_json::json!({
+            "state": "s:1", "text": "", "still_loading": "the page itself (the site hasn't answered yet)"
+        }))
+        .unwrap();
+        let text = read_text(&read, None, PART_BY_READ);
+        assert!(
+            text.contains("still loading: still waiting for the page itself"),
+            "{text}"
+        );
+        let view = serde_json::json!({
+            "state": "s:2", "viewport": [800.0, 600.0, 0.0, 0.0], "nodes": [], "truncated": false,
+            "still_loading": "the page itself (the site hasn't answered yet)"
+        });
+        let whole: m::TreeViewResult = serde_json::from_value(view.clone()).unwrap();
+        assert!(
+            render_tree(&whole).contains("still loading"),
+            "{}",
+            render_tree(&whole)
+        );
+        let mut changes = view;
+        changes["delta"] = serde_json::json!({});
+        let changes: m::TreeViewResult = serde_json::from_value(changes).unwrap();
+        let text = render_tree(&changes);
+        assert!(text.contains("no changes since your last view"), "{text}");
+        assert!(text.contains("still loading"), "{text}");
+    }
 
     /// A form's held send after a field action: after `type`, which button sends it while text fields are empty and
     /// the whole of what would go once none is; after `fill_form`, the whole of it; with the click to confirm.

@@ -821,6 +821,10 @@ pub struct TreeViewResult {
     /// be filling in; look again for them (or give the site a `ready` note).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub still_changing: bool,
+    /// The page's next document hadn't arrived when the look ended (the look waited for it 10 s at most): what it
+    /// waits for. What the look shows is the document before, or nothing. Look again in a few seconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub still_loading: Option<String>,
     /// The caller's notes that match this page (so it doesn't have to ask).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub notes: Vec<crate::notes::Note>,
@@ -1278,6 +1282,10 @@ pub struct TreeReadResult {
     /// be filling in; look again for them (or give the site a `ready` note).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub still_changing: bool,
+    /// The page's next document hadn't arrived when the look ended (the look waited for it 10 s at most): what it
+    /// waits for. What the look shows is the document before, or nothing. Look again in a few seconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub still_loading: Option<String>,
 }
 
 /// What `tree.read {find}` found.
