@@ -422,6 +422,10 @@ pub enum Command {
         tab: u64,
         title: String,
     },
+    /// Presses a tab's close button (its ×), as a click on it would.
+    TabClose {
+        tab: u64,
+    },
     /// Opens the network panel; optionally filters it, selects an exchange, and writes a PNG of it to `screenshot`.
     NetworkPanel {
         filter: Option<String>,

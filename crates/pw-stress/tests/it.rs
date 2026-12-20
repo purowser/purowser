@@ -30048,6 +30048,96 @@ fn it424_site_panel_clears_the_sites_data() {
     app.quit();
 }
 
+/// IT-486: the top row moves only for the user's pointer. A click on "+" brings the new tab in; a tab's close button
+/// fades its tab out while the others close the gap, and a moment later nothing of it is left in the strip; a drag
+/// moves the others to their places. An agent's tabs opening and closing move nothing.
+#[test]
+#[ignore]
+fn it486_the_top_row_moves_for_the_users_pointer_only() {
+    use serde_json::json;
+    let fx = Fixtures::start();
+    let mut app = App::launch_env(
+        &["--control", &fx.url("/page?title=Alpha")],
+        &[("PUROWSER_TEST_MOTION", "1")],
+    );
+    app.wait(None, "finished", 0);
+    let mut tabs = vec![app.tabs()[0]["id"].as_u64().unwrap()];
+    for title in ["Beta", "Gamma"] {
+        let t = app.call(Command::OpenTab {
+            url: Some(fx.url(&format!("/page?title={title}"))),
+            owner: None,
+            background: Some(true),
+        });
+        let id = t["tab"].as_u64().unwrap();
+        app.wait(Some(id), "finished", 0);
+        tabs.push(id);
+    }
+    let fades = |app: &mut App| app.state()["fades"].as_u64().unwrap();
+    let count = |n: usize| {
+        move |s: &Value| {
+            s["windows"][0]["tabs"]
+                .as_array()
+                .is_some_and(|t| t.len() == n)
+        }
+    };
+    // Tabs still fading out: the strip's views but its tabs, its hairlines, "+" and its plate.
+    let leaving = |app: &mut App| {
+        let st = app.call(Command::NewTabButton { hover: None });
+        let n = |k: &str| st[k].as_u64().unwrap();
+        n("views") - n("tab_views") - n("hairline_views") - 2
+    };
+    std::thread::sleep(Duration::from_millis(300));
+
+    // An agent's tab opening and closing: nothing moves.
+    let mut agent = Agent::connect(app.profile());
+    agent.ok("hello", json!({"protocol": pw_protocol::PROTOCOL_VERSION}));
+    let before = fades(&mut app);
+    let p = agent.ok("page.open", json!({"url": fx.url("/page?title=A0")}))["page"].clone();
+    app.until("the agent's tab", count(4));
+    agent.ok("page.close", json!({"page": p}));
+    app.until("the agent's tab gone", count(3));
+    assert_eq!(fades(&mut app), before, "an agent's tabs move nothing");
+    assert_eq!(leaving(&mut app), 0);
+
+    // "+": the new tab comes in.
+    let before = fades(&mut app);
+    app.call(Command::Click {
+        control: "new_tab".into(),
+    });
+    app.until("a new tab", count(4));
+    assert!(fades(&mut app) > before, "the new tab came in");
+
+    // Beta's close button: it fades out where it stood while Gamma and the new tab slide into its place.
+    let before = fades(&mut app);
+    assert_eq!(app.call(Command::TabClose { tab: tabs[1] }), json!(true));
+    app.until("Beta closed", count(3));
+    assert!(
+        fades(&mut app) >= before + 2,
+        "Beta left and the others moved"
+    );
+    let start = Instant::now();
+    while leaving(&mut app) > 0 {
+        assert!(
+            start.elapsed() < Duration::from_secs(1),
+            "Beta is out of the strip once it faded"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+
+    // A drag of Alpha past Gamma: Gamma moves to its place.
+    let before = fades(&mut app);
+    app.call(Command::TabDrag {
+        tab: tabs[0],
+        by: 260.0,
+    });
+    let order: Vec<u64> = app.tabs().iter().filter_map(|t| t["id"].as_u64()).collect();
+    assert_eq!(order[1], tabs[0], "Alpha dropped after Gamma: {order:?}");
+    assert!(fades(&mut app) > before, "the others moved to their places");
+    std::thread::sleep(Duration::from_millis(400));
+    assert_eq!(leaving(&mut app), 0);
+    app.quit();
+}
+
 /// IT-485: the new tab page on one axis: the date, the greeting, a light field (the toolbar field's fill, 44 pt tall,
 /// a capsule, no button of its own), then the sites in rows centred under it. Nothing else is on the page: no mark,
 /// no section title. With `PW_SHOTS=<dir>`, pictures with no sites, three, eight, and eight in a narrow window.

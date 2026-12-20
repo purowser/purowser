@@ -100,8 +100,15 @@ repeats, nothing per frame on our side). Everything else snaps, agents' changes 
 - The new tab button ("+") is the same, with a round plate. On top it sits level with the tabs' icons (centred on
   the tabs' row, not on the strip above it), the gap between tabs after the last one; the active tab's foot curves
   out only at the strip's bottom edge, below the plate.
-- Nothing moves with Reduce Motion or in background mode. Test hooks count the fades started: IT-304 checks that
-  agent tab changes start none.
+- The top row, when the user's pointer opens or closes a tab or drags one: each tab that changes place slides there
+  from where it shows (0.18 s, ease-out; a slide running goes on from where it is). A tab opened with "+" comes in
+  from 18 pt before its place and from transparent, in the same time (it counts as the click's for 1 s: its page
+  takes a moment to make). A tab closed with its × or a middle click fades where it stands (0.10 s) while the others
+  close the gap, then leaves the strip (taking no clicks meanwhile). "+" and the hairlines go with the tabs; a
+  dropped tab settles into its place. Only the layers' transforms and opacity move: widths snap. An agent's tabs,
+  keys (⌘T, ⌘W), menus and the pages' own changes move nothing; neither does a column of tabs.
+- Nothing moves with Reduce Motion or in background mode. Test hooks count the fades and slides started: IT-304 and
+  IT-486 check that agents' tab changes start none.
 
 ## Tab titles
 Every tab keeps room for its close button (20 pt), shown or not, so a title never jumps when the button appears on
@@ -224,7 +231,8 @@ pt in `secondaryLabelColor`. Then `memorychip` and "<n> MB memory", or `moon.zzz
 ## Dragging tabs
 - A press on a tab selects it; moving it 4 pt makes it a drag. The tab follows the pointer along the row (or the
   column), within the strip, above its neighbours; the others take their places around the slot nearest its centre.
-  Dropped, it stays there. Pinned tabs move among the pinned, the others after them. No animation.
+  Dropped, it settles into its place. Pinned tabs move among the pinned, the others after them. In the top row the
+  others slide to their places (see Motion); a column snaps.
 - The press is followed with AppKit's tracking loop, so the moves and the release reach the strip wherever the pointer
   goes.
 

@@ -44,6 +44,21 @@ const USER_INPUT_WINDOW: std::time::Duration = std::time::Duration::from_millis(
 /// middle level with the middle of the titles' capitals and the icons).
 const HAIRLINE: f64 = 14.0;
 const HAIRLINE_TOP: f64 = 8.0;
+/// Motion of the top row (docs/design.md, "Motion"): tabs moving to their places, a tab coming in (from this far
+/// beside its place), a tab going.
+const SLIDE: f64 = 0.18;
+const COME_IN_FROM: f64 = -18.0;
+const GO: f64 = 0.10;
+/// How long after a click on "+" or a tab's close button the tab it opens or closes still counts as the user's (a new
+/// tab's page takes a moment to make).
+const ACTION_WINDOW: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// What the user's pointer just asked of the strip itself.
+#[derive(Clone, Copy, PartialEq)]
+enum UserAction {
+    Open,
+    Close(TabId),
+}
 
 pub enum TabAction {
     Select(TabId),
@@ -149,6 +164,11 @@ pub struct TabStrip {
     /// The hairlines of the top row, one per gap between two tabs, and the two tabs each one stands between.
     hairlines: RefCell<Vec<Hairline>>,
     hairline_pairs: RefCell<Vec<(TabId, TabId)>>,
+    /// A tab the user's pointer just opened or closed ("+", a tab's close button, a middle click), and when.
+    user_action: Rc<Cell<Option<(UserAction, std::time::Instant)>>>,
+    /// The next layout moves the top row, and these tabs come in (the update that brings the user's open or close
+    /// sets it; a drag moves it too).
+    motion: RefCell<Option<Vec<TabId>>>,
 }
 
 /// A hairline between two tabs: shown or not, and whether its next change fades (the user's pointer caused it).
@@ -167,8 +187,15 @@ impl TabStrip {
         view.setAccessibilityRole(Some(unsafe { objc2_app_kit::NSAccessibilityTabGroupRole }));
 
         let h = handler.clone();
+        let user_action: Rc<Cell<Option<(UserAction, std::time::Instant)>>> =
+            Rc::new(Cell::new(None));
+        let user_input: Rc<Cell<Option<std::time::Instant>>> = Rc::new(Cell::new(None));
+        let (ua, ui_in) = (user_action.clone(), user_input.clone());
         let (plus, plus_target) =
             ui::icon_button(mtm, "plus", pw_i18n::TOOLBAR_NEW_TAB(), move || {
+                let now = std::time::Instant::now();
+                ua.set(Some((UserAction::Open, now)));
+                ui_in.set(Some(now));
                 h(TabAction::New)
             });
         // No bezel of its own: a round plate behind it comes up under the pointer (as the toolbar's buttons do).
@@ -187,7 +214,7 @@ impl TabStrip {
             leading: Cell::new(metrics::TRAFFIC_LIGHTS),
             scroll: Cell::new(0.0),
             layouts: Cell::new(0),
-            user_input: Rc::new(Cell::new(None)),
+            user_input,
             vertical: Rc::new(Cell::new(false)),
             press: Cell::new(None),
             drag: RefCell::new(None),
@@ -198,6 +225,8 @@ impl TabStrip {
             handler,
             hairlines: RefCell::new(Vec::new()),
             hairline_pairs: RefCell::new(Vec::new()),
+            user_action,
+            motion: RefCell::new(None),
         });
         *strip.me.borrow_mut() = Rc::downgrade(&strip);
         // A link or text dropped on the strip opens in a new tab.
@@ -355,6 +384,10 @@ impl TabStrip {
             "strip_height": self.view.bounds().size.height,
             // The hairlines that show between quiet tabs: each one's left edge and top.
             "hairlines": self.hairlines_shown(),
+            // The strip's views: its tabs, its hairlines, "+" and its plate, and any tab still fading out.
+            "views": self.view.subviews().len(),
+            "tab_views": self.items.borrow().len(),
+            "hairline_views": self.hairlines.borrow().len(),
         })
     }
 
@@ -461,13 +494,50 @@ impl TabStrip {
         let mut items = self.items.borrow_mut();
         let wanted: Vec<TabId> = tabs.iter().map(|t| t.id).collect();
         let mut moved = *self.order.borrow() != wanted;
+        // The user's own open or close moves the top row; anything else (an agent's, a key's, the page's) snaps.
+        let asked = self
+            .user_action
+            .get()
+            .filter(|(_, at)| at.elapsed() < ACTION_WINDOW)
+            .map(|(a, _)| a);
+        // Asked only after the user's own click: an agent's changes pay nothing for it.
+        let moves = asked.is_some() && !self.vertical.get() && ui::motion_allowed();
+        let closing = match asked {
+            Some(UserAction::Close(id))
+                if moves && items.contains_key(&id) && !wanted.contains(&id) =>
+            {
+                Some(id)
+            }
+            _ => None,
+        };
+        let added: Vec<TabId> = if moves && asked == Some(UserAction::Open) {
+            wanted
+                .iter()
+                .filter(|id| !items.contains_key(id))
+                .copied()
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let opening = !added.is_empty();
         items.retain(|id, item| {
             let keep = wanted.contains(id);
             if !keep {
-                item.view.removeFromSuperview();
+                if Some(*id) == closing {
+                    // It fades where it stands while the others close the gap; it takes no clicks meanwhile.
+                    item.view.set_passthrough(true);
+                    item.view.setAccessibilityElement(false);
+                    ui::fade_out_and_remove(&item.view, GO);
+                } else {
+                    item.view.removeFromSuperview();
+                }
             }
             keep
         });
+        if opening || closing.is_some() {
+            self.user_action.set(None);
+            *self.motion.borrow_mut() = Some(if opening { added } else { Vec::new() });
+        }
         for t in tabs {
             match items.get(&t.id) {
                 Some(item) => {
@@ -573,7 +643,11 @@ impl TabStrip {
         let title = ui::label(mtm, "", 12.5);
         let h = self.handler.clone();
         let id = t.id;
+        let (ua, ui_in) = (self.user_action.clone(), self.user_input.clone());
         let close = ui::circle_button(mtm, "xmark", pw_i18n::TAB_CLOSE(), 9.0, move || {
+            let now = std::time::Instant::now();
+            ua.set(Some((UserAction::Close(id), now)));
+            ui_in.set(Some(now));
             h(TabAction::Close(id))
         });
         view.addSubview(&icon);
@@ -699,6 +773,7 @@ impl TabStrip {
         let h = self.handler.clone();
         let hv_m = hover.clone();
         let user = self.user_input.clone();
+        let ua_m = self.user_action.clone();
         let sound = muted.clone();
         let me = self.me.borrow().clone();
         let me_up = me.clone();
@@ -717,7 +792,12 @@ impl TabStrip {
                     }
                 }
             }
-            Mouse::OtherUp => h(TabAction::Close(id)),
+            Mouse::OtherUp => {
+                let now = std::time::Instant::now();
+                ua_m.set(Some((UserAction::Close(id), now)));
+                user.set(Some(now));
+                h(TabAction::Close(id))
+            }
             Mouse::Entered | Mouse::Exited => {
                 let entered = m == Mouse::Entered;
                 user.set(Some(std::time::Instant::now()));
@@ -843,10 +923,23 @@ impl TabStrip {
 
     fn layout(&self) {
         self.layouts.set(self.layouts.get() + 1);
+        let motion = self.motion.borrow_mut().take();
         if self.vertical.get() {
             self.layout_column();
             return self.show_hairlines();
         }
+        // Where the tabs and "+" stand now, when this layout is to move them: the user's open or close, or a drag.
+        let moves = (motion.is_some() || self.drag.borrow().is_some()) && ui::motion_allowed();
+        let before: HashMap<TabId, f64> = if moves {
+            self.items
+                .borrow()
+                .iter()
+                .map(|(id, item)| (*id, item.view.frame().origin.x))
+                .collect()
+        } else {
+            HashMap::new()
+        };
+        let plus_before = self.plus.frame().origin.x;
         let b = self.view.bounds();
         let order = self.order.borrow();
         let items = self.items.borrow();
@@ -952,6 +1045,51 @@ impl TabStrip {
             .collect();
         drop(items);
         self.place_hairlines(pairs, &frames);
+        if moves {
+            self.move_to_places(&before, plus_before, &motion.unwrap_or_default());
+        }
+    }
+
+    /// After a layout that moves the top row: each tab that changed place slides there from where it showed, a tab
+    /// the user opened comes in, and "+" and the hairlines go with the tabs. The frames are already final; only the
+    /// layers' transforms and opacity move (Core Animation runs it). The tab being dragged follows the pointer.
+    fn move_to_places(&self, before: &HashMap<TabId, f64>, plus_before: f64, coming: &[TabId]) {
+        let layer = |v: &NSView| -> Option<Retained<objc2::runtime::AnyObject>> {
+            unsafe { objc2::msg_send![v, layer] }
+        };
+        let dragged = self.drag.borrow().as_ref().map(|d| d.id);
+        let items = self.items.borrow();
+        let mut moved: HashMap<TabId, f64> = HashMap::new();
+        for (id, item) in items.iter() {
+            if Some(*id) == dragged || item.view.isHidden() {
+                continue;
+            }
+            let Some(l) = layer(&item.view) else { continue };
+            if coming.contains(id) {
+                ui::appear(&l, COME_IN_FROM, SLIDE);
+            } else if let Some(was) = before.get(id) {
+                let dx = was - item.view.frame().origin.x;
+                if dx.abs() >= 0.5 {
+                    ui::slide_from(&l, dx, SLIDE);
+                    moved.insert(*id, dx);
+                }
+            }
+        }
+        let dx = plus_before - self.plus.frame().origin.x;
+        if dx.abs() >= 0.5 {
+            for v in [&*self.plus as &NSView, &self.plus_plate] {
+                if let Some(l) = layer(v) {
+                    ui::slide_from(&l, dx, SLIDE);
+                }
+            }
+        }
+        // A hairline goes with the tab before it.
+        let pairs = self.hairline_pairs.borrow();
+        for (line, (left, _)) in self.hairlines.borrow().iter().zip(pairs.iter()) {
+            if let (Some(dx), Some(l)) = (moved.get(left), layer(&line.view)) {
+                ui::slide_from(&l, *dx, SLIDE);
+            }
+        }
     }
 
     /// Gives the hairlines their places (making more when there are more gaps), then shows the right ones.
@@ -1024,6 +1162,12 @@ impl TabStrip {
                 line.view.setNeedsDisplay(true);
             }
         }
+    }
+
+    /// Test hooks: a tab's close button (pressing it is a click's action).
+    #[cfg(feature = "test-hooks")]
+    pub fn close_button(&self, tab: TabId) -> Option<Retained<PwView>> {
+        self.items.borrow().get(&tab).map(|i| i._close.clone())
     }
 
     /// Test hooks: the hairlines that show, as the left edge and top of each in the strip.
@@ -1299,6 +1443,8 @@ impl TabStrip {
             drop(order);
             (self.handler)(TabAction::Move(d.id, d.target));
         }
+        // The dropped tab settles into its place from where the pointer left it.
+        *self.motion.borrow_mut() = Some(Vec::new());
         self.layout();
     }
 

@@ -400,6 +400,83 @@ pub fn drop_in(view: &NSView) {
     FADES.with(|f| f.set(f.get() + 1));
 }
 
+/// Moves `layer` from `dx` points beside its place back to it over `seconds`: its frame is already where it ends, and
+/// only its transform moves (Core Animation runs it; nothing per frame here). A slide still running goes on from
+/// where it shows, so a second change in the middle of one doesn't jump.
+pub fn slide_from(layer: &AnyObject, dx: f64, seconds: f64) {
+    let Some(slide) = basic_animation("transform.translation.x") else {
+        return;
+    };
+    let running = unsafe {
+        let shown: Option<Retained<AnyObject>> = msg_send![layer, presentationLayer];
+        shown
+            .and_then(|p| -> Option<Retained<AnyObject>> {
+                msg_send![
+                    &*p,
+                    valueForKeyPath: &*NSString::from_str("transform.translation.x")
+                ]
+            })
+            .map(|n| -> f64 { msg_send![&*n, doubleValue] })
+            .unwrap_or(0.0)
+    };
+    let from = dx + running;
+    if from.abs() < 0.5 {
+        return;
+    }
+    unsafe {
+        let _: () = msg_send![&*slide, setFromValue: &*objc2_foundation::NSNumber::new_f64(from)];
+        let _: () = msg_send![&*slide, setToValue: &*objc2_foundation::NSNumber::new_f64(0.0)];
+        let _: () = msg_send![&*slide, setDuration: seconds];
+        ease(&slide, "easeOut");
+        let _: () = msg_send![layer, addAnimation: &*slide, forKey: &*NSString::from_str("slide")];
+    }
+    FADES.with(|f| f.set(f.get() + 1));
+}
+
+/// Brings `layer` in over `seconds`: from transparent, and from `dx` points beside its place.
+pub fn appear(layer: &AnyObject, dx: f64, seconds: f64) {
+    let Some(fade) = basic_animation("opacity") else {
+        return;
+    };
+    unsafe {
+        let _: () = msg_send![&*fade, setFromValue: &*objc2_foundation::NSNumber::new_f64(0.0)];
+        let _: () = msg_send![&*fade, setToValue: &*objc2_foundation::NSNumber::new_f64(1.0)];
+        let _: () = msg_send![&*fade, setDuration: seconds];
+        ease(&fade, "easeOut");
+        let _: () = msg_send![layer, addAnimation: &*fade, forKey: &*NSString::from_str("appear")];
+    }
+    slide_from(layer, dx, seconds);
+}
+
+/// Fades `view` out over `seconds`, then takes it out of its superview. Taking it out is all the animation's end
+/// does: nothing else holds the view by then, and nothing else changes with it.
+pub fn fade_out_and_remove(view: &NSView, seconds: f64) {
+    let layer: Option<Retained<AnyObject>> = unsafe { msg_send![view, layer] };
+    let (Some(layer), Some(transaction), Some(fade)) = (
+        layer,
+        objc2::runtime::AnyClass::get(c"CATransaction"),
+        basic_animation("opacity"),
+    ) else {
+        view.removeFromSuperview();
+        return;
+    };
+    let gone: Retained<NSView> =
+        unsafe { Retained::retain(std::ptr::from_ref(view).cast_mut()) }.expect("a live view");
+    let done = block2::RcBlock::new(move || gone.removeFromSuperview());
+    unsafe {
+        let _: () = msg_send![transaction, begin];
+        let _: () = msg_send![transaction, setCompletionBlock: &*done];
+        let _: () = msg_send![&*fade, setFromValue: &*objc2_foundation::NSNumber::new_f64(1.0)];
+        let _: () = msg_send![&*fade, setToValue: &*objc2_foundation::NSNumber::new_f64(0.0)];
+        let _: () = msg_send![&*fade, setDuration: seconds];
+        ease(&fade, "easeIn");
+        view.setAlphaValue(0.0);
+        let _: () = msg_send![&*layer, addAnimation: &*fade, forKey: &*NSString::from_str("leave")];
+        let _: () = msg_send![transaction, commit];
+    }
+    FADES.with(|f| f.set(f.get() + 1));
+}
+
 /// Fades the layer out over `seconds` (its opacity stays 0 until set again).
 pub fn fade_out(layer: &AnyObject, seconds: f64) {
     let Some(fade) = basic_animation("opacity") else {

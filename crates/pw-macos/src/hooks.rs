@@ -1230,6 +1230,19 @@ fn handle(command: Command) -> Reply {
             w.hover_tab(tab.map(TabId));
             Ok(Value::Null)
         }),
+        Command::TabClose { tab } => on_main(move |mtm| {
+            // Borrow only to find the button: pressing it runs the real action, which borrows the window itself.
+            let button = {
+                let w = target_window(mtm)?;
+                let w = w.try_borrow().map_err(|_| "window busy".to_string())?;
+                w.tab_strip()
+                    .close_button(TabId(tab))
+                    .ok_or_else(|| format!("no tab {tab}"))?
+            };
+            let pressed: objc2::runtime::Bool =
+                unsafe { msg_send![&*button, accessibilityPerformPress] };
+            Ok(json!(pressed.as_bool()))
+        }),
         Command::TabMenu { tab, title } => on_main(move |mtm| {
             // Build the menu with the window borrowed, pick outside it: the item's action borrows the window.
             let menu = {
