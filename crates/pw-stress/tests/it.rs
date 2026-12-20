@@ -22444,8 +22444,8 @@ fn it489_the_usage_page() {
 
 /// IT-490: a tab clicked or dragged along the row by the pointer (events through the window, as a hand's come) is
 /// selected or moved, never the window: no point of a tab lets a press move the window, and nothing of the title bar
-/// lies over the tab row (the toolbar's glass did since macOS 26). Its close button keeps its own press and closes it.
-/// The traffic lights keep their place.
+/// lies over the tab row (the toolbar's glass did since macOS 26). Its close button keeps its own press and closes it;
+/// the "+" opens a tab. The traffic lights stay where they are with the toolbar's view shown.
 #[test]
 #[ignore]
 fn it490_dragging_a_tab_moves_the_tab_not_the_window() {
@@ -22496,14 +22496,6 @@ fn it490_dragging_a_tab_moves_the_tab_not_the_window() {
         true,
         "movable off the tabs"
     );
-    // The traffic lights where the title bar's toolbar puts them: centred on the tab row's 40 pt.
-    let lights = app.call(Command::HitTest {
-        x: x + 16.0,
-        y: mid,
-    })["lights"]
-        .clone();
-    let centre = lights[1].as_f64().unwrap() + lights[3].as_f64().unwrap() / 2.0;
-    assert!((centre - 20.0).abs() <= 0.5, "the traffic lights: {lights}");
     // A click selects it.
     app.call(Command::WindowClick {
         x: x + w / 2.0,
@@ -22604,6 +22596,17 @@ fn it490_dragging_a_tab_moves_the_tab_not_the_window() {
     app.until("a new tab from +", |s| {
         s["windows"][0]["tabs"].as_array().unwrap().len() == 3
     });
+    // The traffic lights stay where the toolbar puts them with its view hidden: the same place as with it shown
+    // (each macOS draws them its own size).
+    let lights = |app: &mut App| app.call(Command::HitTest { x: 600.0, y: mid })["lights"].clone();
+    let hidden = lights(&mut app);
+    app.call(Command::TitleBarToolbar { shown: true });
+    let shown = lights(&mut app);
+    app.call(Command::TitleBarToolbar { shown: false });
+    assert_eq!(
+        hidden, shown,
+        "the traffic lights moved with the toolbar's view hidden"
+    );
     app.quit();
 }
 

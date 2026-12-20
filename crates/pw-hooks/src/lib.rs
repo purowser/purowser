@@ -265,6 +265,10 @@ pub enum Command {
         x: f64,
         y: f64,
     },
+    /// Shows or hides the empty toolbar's own view in the title bar (the browser hides it).
+    TitleBarToolbar {
+        shown: bool,
+    },
     /// A left click at window point (`x`, `y` from the top left), sent through the window like a real one.
     WindowClick {
         x: f64,

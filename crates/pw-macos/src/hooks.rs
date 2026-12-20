@@ -768,6 +768,16 @@ fn handle(command: Command) -> Reply {
                 "subviews": hit.subviews().len(),
             }))
         }),
+        Command::TitleBarToolbar { shown } => on_main(move |mtm| {
+            let w = target_window(mtm)?;
+            let w = w.try_borrow().map_err(|_| "window busy".to_string())?;
+            if shown {
+                crate::window::show_title_bar_toolbar(w.ns_window());
+            } else {
+                crate::window::uncover_title_bar(w.ns_window());
+            }
+            Ok(Value::Null)
+        }),
         Command::WindowClick {
             x,
             y,

@@ -8223,6 +8223,23 @@ pub fn uncover_title_bar(window: &NSWindow) {
     }
 }
 
+/// Shows the toolbar's view again (test hooks: where the traffic lights are with it).
+#[cfg_attr(not(feature = "test-hooks"), allow(dead_code))]
+pub fn show_title_bar_toolbar(window: &NSWindow) {
+    fn show(v: &NSView) {
+        if v.class().name().to_bytes() == b"NSToolbarView" {
+            v.setHidden(false);
+            return;
+        }
+        for sub in v.subviews().iter() {
+            show(&sub);
+        }
+    }
+    if let Some(frame) = window.contentView().and_then(|c| unsafe { c.superview() }) {
+        show(&frame);
+    }
+}
+
 /// The rounded content container, its border overlay, and the progress line.
 fn build_content(
     mtm: MainThreadMarker,
