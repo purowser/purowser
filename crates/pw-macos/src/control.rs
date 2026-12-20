@@ -1165,6 +1165,10 @@ pub fn forget_refusals() {
 
 /// The most navigations a script may be given (`script.run` `max_navigations`; 50 unless asked).
 const MAX_SCRIPT_NAVIGATIONS: u32 = 500;
+const MAX_SCRIPT_LOG_BYTES: usize = 256 << 10;
+
+#[path = "script_calls.rs"]
+mod script_calls;
 
 /// Running scripts: id → (agent, worker pid), for `script.cancel`.
 static RUNNING_SCRIPTS: std::sync::LazyLock<Mutex<HashMap<String, (String, u32)>>> =
@@ -2225,8 +2229,7 @@ impl Ticket {
         }
     }
 
-    /// Waits for this ticket's turn; the turn passes on when the answer is dropped.
-    fn wait(mut self) -> InTurn {
+    fn wait_until_ready(&self) {
         let mut state = self.turns.state.lock().unwrap_or_else(|e| e.into_inner());
         while state.serving != self.n {
             state = self
@@ -2235,7 +2238,11 @@ impl Ticket {
                 .wait(state)
                 .unwrap_or_else(|e| e.into_inner());
         }
-        drop(state);
+    }
+
+    /// Waits for this ticket's turn; the turn passes on when the answer is dropped.
+    fn wait(mut self) -> InTurn {
+        self.wait_until_ready();
         self.used = true;
         InTurn(self)
     }
@@ -3286,7 +3293,8 @@ impl Exec {
         // guard are its worker's. An agent's own script's calls run side by side, as a client's do: calls on
         // one page keep their order (`Exec::execute`), and navigations take turns (`batches::turn`).
         let one_at_a_time = batches::serving() || IN_WORKFLOW.with(std::cell::Cell::get);
-        let mut calls: Vec<std::thread::JoinHandle<()>> = Vec::new();
+        let mut calls = Some(script_calls::Calls::new());
+        let (mut log_bytes, mut cut) = (0, false);
         let reply = |call: u64, r: Rpc<Value>| {
             let (result, error) = match r {
                 Ok(v) => (Some(v), None),
@@ -3322,8 +3330,18 @@ impl Exec {
             };
             match msg {
                 FromWorker::Log { line } => {
-                    if logs.len() < 1000 {
+                    const CUT: &str = "… script log cut";
+                    if cut {
+                        continue;
+                    }
+                    if logs.len() < 999
+                        && log_bytes + line.len() + CUT.len() <= MAX_SCRIPT_LOG_BYTES
+                    {
+                        log_bytes += line.len();
                         logs.push(line);
+                    } else {
+                        logs.push(CUT.to_owned());
+                        cut = true;
                     }
                 }
                 FromWorker::Call {
@@ -3359,21 +3377,24 @@ impl Exec {
                         last_page.clone(),
                         unjournaled.clone(),
                     );
-                    let run = std::thread::Builder::new()
-                        .name("pw-script-call".into())
-                        .spawn(move || {
-                            let r = Exec.script_perform(&agent, &id, &method, params, &last_page);
-                            if COMMIT_FAILED.with(|c| c.replace(false)) {
-                                unjournaled.store(true, Ordering::Relaxed);
-                            }
-                            send(&to_worker, &reply(call, r));
-                        });
-                    match run {
-                        Ok(handle) => calls.push(handle),
-                        Err(e) => {
-                            let e = RpcError::new(ErrorKind::EngineCrashed, e.to_string());
-                            send(&stdin, &reply(call, Err(e)));
+                    // Reserve the page turn before dispatch. A later navigation must not hold
+                    // a pacing slot while waiting for an earlier one to take its slot.
+                    let ticket = ticket_for(&agent, &method, &params);
+                    let owner = agent.0.clone();
+                    let run = calls.as_mut().unwrap().submit(&owner, move || {
+                        if let Some(t) = &ticket {
+                            t.wait_until_ready();
                         }
+                        TICKET.with(|t| *t.borrow_mut() = ticket);
+                        let r = Exec.script_perform(&agent, &id, &method, params, &last_page);
+                        drop(TICKET.with(|t| t.borrow_mut().take()));
+                        if COMMIT_FAILED.with(|c| c.replace(false)) {
+                            unjournaled.store(true, Ordering::Relaxed);
+                        }
+                        send(&to_worker, &reply(call, r));
+                    });
+                    if let Err(e) = run {
+                        send(&stdin, &reply(call, Err(e)));
                     }
                 }
                 FromWorker::Done { result } => {
@@ -3406,9 +3427,7 @@ impl Exec {
         // that failed, ran out of time or was cancelled is taken off the list before that, so its calls still under
         // way see it and stop their waits (`script_cancelled`).
         if matches!(outcome, Some(Ok(_))) {
-            for call in calls.drain(..) {
-                let _ = call.join();
-            }
+            drop(calls.take());
         }
         watchdog_done.store(true, Ordering::Relaxed);
         let _ = child.kill();
@@ -3417,9 +3436,7 @@ impl Exec {
             .lock()
             .map(|mut r| r.remove(&id).is_none())
             .unwrap_or(false);
-        for call in calls {
-            let _ = call.join();
-        }
+        drop(calls);
         if unjournaled.load(Ordering::Relaxed) {
             note_commit(false);
         }
@@ -3569,6 +3586,12 @@ impl Exec {
             // A spawned run's navigations and data requests wait their turn (its pacing), and its tabs are
             // light: read for their text, they load no images, fonts or media. Any other script's navigations take
             // turns the same way, a few tabs at a time.
+            if script_cancelled() {
+                return Err(RpcError::new(
+                    ErrorKind::ScriptFailed,
+                    "the script was cancelled",
+                ));
+            }
             batches::pace(method, &params)?;
             let _tab = batches::turn(agent, method, &params)?;
             batches::lighten(method, &mut params);

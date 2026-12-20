@@ -32215,6 +32215,51 @@ fn it494_imported_bookmarks_keep_their_place_and_can_be_undone() {
     app.quit();
 }
 
+/// IT-495: what a script's run keeps within bounds without slowing it: its log has a byte budget (the rest is cut,
+/// said once), its calls on one page run in the order it made them even when they go out together, and a long run
+/// of reads is never refused for its length.
+#[test]
+#[ignore]
+fn it495_script_work_has_bounds() {
+    use serde_json::json;
+    let fx = Fixtures::start();
+    let mut app = App::launch(&["--control", &fx.url("/page?title=Human")]);
+    app.wait(None, "finished", 0);
+    let mut a = Agent::connect(app.profile());
+    a.ok(
+        "hello",
+        json!({"protocol": pw_protocol::PROTOCOL_VERSION, "token": "bounded"}),
+    );
+    let r = a.ok(
+        "script.run",
+        json!({"source":
+        "for (let i = 0; i < 4; i++) log('x'.repeat(100000)); result('done');"}),
+    );
+    let lines = r["logs"].as_array().unwrap();
+    let bytes: usize = lines.iter().map(|v| v.as_str().unwrap().len()).sum();
+    assert!(bytes <= 256 << 10, "{bytes} log bytes");
+    assert!(lines.last().unwrap().as_str().unwrap().contains("cut"));
+    assert_eq!(r["result"], "done");
+    let r = a.ok(
+        "script.run",
+        json!({"source":
+        "const p = await browser.open(args.url);
+         await Promise.all(Array.from({length: 12}, (_, i) => p.fill('#i', String(i))));
+         result((await p.find('textbox', 'Field')).value);", "args":{"url":fx.url("/t2/act")}}),
+    );
+    assert_eq!(
+        r["result"], "11",
+        "the last fill made is the one that stays: {r}"
+    );
+    let r = a.ok(
+        "script.run",
+        json!({"source":
+        "let n = 0; for (let i = 0; i < 1100; i++) { await browser.call('page.list', {}); n++; } result(n);"}),
+    );
+    assert_eq!(r["result"], 1100, "reads aren't counted against a script");
+    app.quit();
+}
+
 /// IT-480: the address suggestions begin with what Return does with the typed text (highlighted, and not listed again
 /// as history), and list the window's open tabs ("Switch to Tab") and bookmarks that match before the history;
 /// picking a tab brings it to the front, nothing loads, and an empty new tab it was picked in goes.
