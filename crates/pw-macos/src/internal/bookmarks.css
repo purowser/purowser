@@ -3,7 +3,7 @@
 .lede-line { margin: 0 12px 10px; color: var(--soft); font-size: 13px; min-height: 18px; }
 
 .row.bm {
-  grid-template-columns: 22px minmax(0, 1fr) 30px 30px;
+  grid-template-columns: 22px minmax(0, 1fr) 30px 30px 30px;
   padding: 0 4px 0 2px;
   position: relative;
   background: Canvas;
@@ -112,3 +112,6 @@
 @media (prefers-reduced-motion: reduce) {
   .row.bm, .undo { transition: none; animation: none; }
 }
+
+/* The two parts once there are other bookmarks: the bar's, then the others. */
+.day.part:first-child { padding-top: 4px; }

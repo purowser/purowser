@@ -32027,6 +32027,194 @@ fn it481_import_from_another_browser() {
     app.quit();
 }
 
+/// IT-494: an import puts what sat right on the other browser's bar on the bar and the rest among the other
+/// bookmarks (a menu at the bar's end, and a part of their own on the bookmarks page); Undo Import takes away what
+/// it added and the user left as it was: a bookmark moved since stays, and so does a page visited since.
+#[test]
+#[ignore]
+fn it494_imported_bookmarks_keep_their_place_and_can_be_undone() {
+    use serde_json::json;
+    let fx = Fixtures::start();
+    let root = tempfile::tempdir().unwrap();
+    let profile = root.path().join("Google/Chrome/Default");
+    std::fs::create_dir_all(&profile).unwrap();
+    let url = |t: &str| fx.url(&format!("/page?title={t}"));
+    let (mine, a, b, c, d) = (
+        url("Mine"),
+        url("OnBar"),
+        url("InFolder"),
+        url("AlsoOnBar"),
+        url("Other"),
+    );
+    std::fs::write(
+        profile.join("Bookmarks"),
+        json!({"roots": {
+            "bookmark_bar": {"type": "folder", "children": [
+                {"type": "url", "name": "On Bar", "url": a},
+                {"type": "folder", "name": "Folder", "children": [{"type": "url", "name": "In Folder", "url": b}]},
+                {"type": "url", "name": "Also On Bar", "url": c}
+            ]},
+            "other": {"type": "folder", "children": [{"type": "url", "name": "Other", "url": d}]}
+        }})
+        .to_string(),
+    )
+    .unwrap();
+    let (visited, untouched) = (url("VisitedSince"), "https://untouched.test/");
+    let sql = format!(
+        "CREATE TABLE urls(id INTEGER PRIMARY KEY, url LONGVARCHAR, title LONGVARCHAR, visit_count INTEGER, \
+         typed_count INTEGER, last_visit_time INTEGER, hidden INTEGER); \
+         INSERT INTO urls VALUES(1, '{visited}', 'Visited Since', 2, 0, 13411699200000000, 0); \
+         INSERT INTO urls VALUES(2, '{untouched}', 'Untouched', 2, 0, 13411699100000000, 0);"
+    );
+    assert!(
+        std::process::Command::new("/usr/bin/sqlite3")
+            .arg(profile.join("History"))
+            .arg(&sql)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let mut app = App::launch_env(
+        &[&mine],
+        &[("PUROWSER_TEST_IMPORT_ROOT", root.path().to_str().unwrap())],
+    );
+    app.wait(None, "finished", 0);
+    app.call(Command::Click {
+        control: "bookmark_star".into(),
+    });
+    app.until("the user's own bookmark", |s| {
+        s["bookmarks"].as_array().is_some_and(|b| b.len() == 1)
+    });
+    let settings = |app: &mut App, action: &str| {
+        app.call(Command::SettingsPage {
+            action: action.into(),
+        })
+    };
+    let id = settings(&mut app, "state")["imports"][0]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert_eq!(settings(&mut app, &format!("import:{id}"))["started"], true);
+    let outcome = |app: &mut App| settings(app, "state")["imports"][0].clone();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let done = loop {
+        let o = outcome(&mut app);
+        if o["outcome"]["bookmarks"].is_number() {
+            break o;
+        }
+        assert!(Instant::now() < deadline, "the import ends: {o}");
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    assert_eq!(done["outcome"], json!({"bookmarks": 4, "pages": 2}));
+    assert_eq!(done["undoable"], true);
+    let chrome = |app: &mut App| app.state()["windows"][0]["chrome"].clone();
+    let st = app.until("the bar shows its own and the menu button", |s| {
+        s["windows"][0]["chrome"]["other_bookmarks_button"] == true
+    });
+    assert_eq!(
+        st["windows"][0]["chrome"]["bar_bookmarks"],
+        json!([mine, a, c]),
+        "only what sat right on the other bar"
+    );
+    let shown = &st["windows"][0]["chrome"];
+    assert_eq!(
+        st["windows"][0]["other_bookmarks_menu"],
+        json!(["In Folder", "Other", "", "Edit Bookmarks…"]),
+        "the others in the menu at the bar's end"
+    );
+    let f = shown["other_bookmarks_frame"].as_array().unwrap();
+    let end = f[0].as_f64().unwrap() + f[2].as_f64().unwrap();
+    let bar_w = shown["bookmarks_bar_width"].as_f64().unwrap();
+    assert!(
+        (bar_w - end - 2.0).abs() < 0.5,
+        "at the bar's right end: {f:?} in {bar_w}"
+    );
+
+    // The bookmarks page: the bar's part, then the others'.
+    app.call(Command::ShowPage {
+        page: "bookmarks".into(),
+    });
+    let parts = |app: &mut App| -> Value {
+        let got = app.eval(
+            "JSON.stringify({ heads: Array.from(document.querySelectorAll('#list .part')).map((e) => e.textContent), \
+             rows: Array.from(document.querySelectorAll('#list .row')).map((r) => [r.dataset.place, r.querySelector('.title').textContent]) })",
+        );
+        serde_json::from_str(&got).unwrap_or(Value::Null)
+    };
+    let want = json!({
+        "heads": ["Bookmarks Bar", "Other Bookmarks"],
+        "rows": [["bar", "Mine"], ["bar", "On Bar"], ["bar", "Also On Bar"], ["other", "In Folder"], ["other", "Other"]]
+    });
+    let mut got = Value::Null;
+    for _ in 0..60 {
+        got = parts(&mut app);
+        if got == want {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert_eq!(got, want);
+    // The folder button: "Other" onto the bar (moved by the user: an undo leaves it).
+    app.eval(&format!(
+        "(() => {{ document.querySelector('#list .row[data-url=\"{}\"] .act.across').click(); return 'ok'; }})()",
+        d.replace('"', "\\\"")
+    ));
+    app.until("moved onto the bar", |s| {
+        s["windows"][0]["chrome"]["bar_bookmarks"]
+            .as_array()
+            .is_some_and(|b| b.iter().any(|u| u == d.as_str()))
+    });
+    // A page the import added, visited since.
+    let s0 = app.seq();
+    app.call(Command::Navigate {
+        text: visited.clone(),
+    });
+    app.wait(None, "finished", s0);
+
+    assert_eq!(
+        settings(&mut app, &format!("import_undo:{id}"))["undone"],
+        true
+    );
+    let after = outcome(&mut app);
+    assert_eq!(
+        after["outcome"],
+        json!({"undone": true, "bookmarks": 3, "pages": 1}),
+        "{after}"
+    );
+    assert_eq!(after["undoable"], false);
+    let st = app.until("only the user's left", |s| {
+        s["bookmarks"].as_array().is_some_and(|b| b.len() == 2)
+    });
+    assert_eq!(st["bookmarks"], json!([mine, d]));
+    let shown = chrome(&mut app);
+    assert_eq!(shown["bar_bookmarks"], json!([mine, d]));
+    assert_eq!(
+        shown["other_bookmarks_button"], false,
+        "no other bookmarks left"
+    );
+    app.call(Command::TypeAddress {
+        text: "untouched".into(),
+    });
+    std::thread::sleep(Duration::from_millis(600));
+    let st = app.state();
+    assert!(
+        !st["windows"][0]["suggestions"]
+            .to_string()
+            .contains(untouched),
+        "the page the import added and nobody visited is gone: {}",
+        st["windows"][0]["suggestions"]
+    );
+    app.call(Command::TypeAddress {
+        text: "VisitedSince".into(),
+    });
+    app.until("the visited page stays", |s| {
+        s["windows"][0]["suggestions"]
+            .to_string()
+            .contains("title=VisitedSince")
+    });
+    app.quit();
+}
+
 /// IT-480: the address suggestions begin with what Return does with the typed text (highlighted, and not listed again
 /// as history), and list the window's open tabs ("Switch to Tab") and bookmarks that match before the history;
 /// picking a tab brings it to the front, nothing loads, and an empty new tab it was picked in goes.

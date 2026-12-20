@@ -18,6 +18,9 @@ pub struct Entry {
     pub visits: u32,
     /// Seconds since the Unix epoch.
     pub last_visit: u64,
+    /// The import that added this page, while the user hasn't visited it since (an older build skips the field).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub import: Option<u64>,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -59,7 +62,10 @@ impl History {
                 title: String::new(),
                 visits: 0,
                 last_visit: now,
+                import: None,
             });
+        // Visited by the user: an undone import leaves it.
+        e.import = None;
         e.visits = e.visits.saturating_add(1);
         e.last_visit = now;
         if !title.is_empty() {
@@ -72,8 +78,9 @@ impl History {
 
     /// Pages another browser visited. A page here already keeps the larger of the two visit counts and the later
     /// visit (and takes the title it lacked); a new one is added only while the history has room, the latest visited
-    /// first, so an import never pushes the user's own pages out. Only web addresses. How many were new.
-    pub fn import(&mut self, pages: &[crate::import::Visited]) -> usize {
+    /// first, so an import never pushes the user's own pages out, and is marked with `import`. Only web addresses.
+    /// How many were new.
+    pub fn import(&mut self, pages: &[crate::import::Visited], import: u64) -> usize {
         fn merge(e: &mut Entry, p: &crate::import::Visited) {
             e.visits = e.visits.max(p.visits.max(1));
             e.last_visit = e.last_visit.max(p.last_visit);
@@ -110,11 +117,24 @@ impl History {
                     title: p.title.clone(),
                     visits: p.visits.max(1),
                     last_visit: p.last_visit,
+                    import: Some(import),
                 },
             );
             added += 1;
         }
         added
+    }
+
+    /// Takes away the pages the import `import` added and the user hasn't visited since. How many went.
+    pub fn undo_import(&mut self, import: u64) -> usize {
+        let before = self.entries.len();
+        self.entries.retain(|_, e| e.import != Some(import));
+        before - self.entries.len()
+    }
+
+    /// Whether the import `import` still has pages to take away.
+    pub fn has_import(&self, import: u64) -> bool {
+        self.entries.values().any(|e| e.import == Some(import))
     }
 
     /// The title recorded for `url`, if it was visited.
@@ -386,7 +406,7 @@ mod tests {
             known,
             visited("https://elsewhere.test/b", 1, 9_000_001),
         ];
-        assert_eq!(h.import(&pages), 0);
+        assert_eq!(h.import(&pages, 1), 0);
         assert_eq!(h.len(), MAX_ENTRIES);
         assert!(
             (0..MAX_ENTRIES).all(|i| h.entries.contains_key(&format!("https://mine.test/{i}")))
@@ -412,7 +432,7 @@ mod tests {
             visited("https://elsewhere.test/middle", 2, 200),
             visited("https://elsewhere.test/new", 5, 250),
         ];
-        assert_eq!(h.import(&pages), 2);
+        assert_eq!(h.import(&pages, 1), 2);
         assert_eq!(h.len(), MAX_ENTRIES);
         assert!(!h.entries.contains_key("https://elsewhere.test/old"));
         assert!(!h.entries.contains_key("file:///etc/hosts"));
@@ -483,5 +503,30 @@ mod tests {
         let back = History::from_json(&h.to_json()).unwrap();
         assert_eq!(back.len(), h.len());
         assert!(History::from_json(b"{oops").is_err());
+    }
+
+    /// An undo takes away the pages that import added and the user hasn't visited since; pages that were here
+    /// before stay, and so do another import's.
+    #[test]
+    fn an_import_can_be_undone_but_not_what_was_visited_since() {
+        let mut h = History::default();
+        h.record("https://mine.test/", "Mine", 1_000);
+        let pages = [
+            visited("https://mine.test/", 5, 900),
+            visited("https://a.test/", 1, 800),
+            visited("https://b.test/", 1, 700),
+        ];
+        assert_eq!(h.import(&pages, 1), 2);
+        assert_eq!(h.import(&[visited("https://c.test/", 1, 600)], 2), 1);
+        h.record("https://b.test/", "B", 2_000);
+        assert!(h.has_import(1));
+        assert_eq!(h.undo_import(1), 1);
+        assert!(!h.has_import(1));
+        let mut left: Vec<&str> = h.entries.keys().map(String::as_str).collect();
+        left.sort();
+        assert_eq!(
+            left,
+            ["https://b.test/", "https://c.test/", "https://mine.test/"]
+        );
     }
 }

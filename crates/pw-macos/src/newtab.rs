@@ -42,7 +42,7 @@ const TILE_ICON: f64 = 20.0;
 /// A tile: its plate, the gap, its name.
 const TILE_H: f64 = TILE_PLATE + 9.0 + 15.0;
 const TILE_GAP: f64 = 10.0;
-const MAX_TILES: usize = 8;
+pub const MAX_TILES: usize = 8;
 
 pub struct NewTabPage {
     pub view: Retained<PwView>,

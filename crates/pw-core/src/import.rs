@@ -1,15 +1,17 @@
 //! What another browser keeps, read for importing: the bookmarks and the history of a Chromium-family browser's
 //! profile (its `Bookmarks` file, JSON; its `History`, an SQLite database read by the app) and the profiles' names
 //! (`Local State`); a Firefox profile's (its `places.sqlite`, read by the app) and its profiles (`profiles.ini`).
-//! Only web addresses come over; a folder's structure is flattened in the order it shows.
+//! Only web addresses come over; a folder's structure is flattened in the order it shows, and a bookmark right on
+//! the other browser's bar (not in a folder there) says so.
 
 use std::collections::HashMap;
 
-/// A bookmark: its title and address.
+/// A bookmark: its title and address, and whether it was right on the other browser's bookmarks bar.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Mark {
     pub title: String,
     pub url: String,
+    pub bar: bool,
 }
 
 /// A page of the history.
@@ -36,13 +38,14 @@ pub fn chromium_bookmarks(json: &[u8]) -> Result<Vec<Mark>, String> {
     let mut out = Vec::new();
     for root in ["bookmark_bar", "other", "synced"] {
         if let Some(node) = roots.get(root) {
-            walk(node, &mut out, 0);
+            walk(node, &mut out, 0, root == "bookmark_bar");
         }
     }
     Ok(out)
 }
 
-fn walk(node: &serde_json::Value, out: &mut Vec<Mark>, depth: usize) {
+/// `on_bar`: `node` is the bar's own folder (its direct bookmarks are on the bar).
+fn walk(node: &serde_json::Value, out: &mut Vec<Mark>, depth: usize, on_bar: bool) {
     if out.len() >= MAX_MARKS || depth > 64 {
         return;
     }
@@ -61,13 +64,14 @@ fn walk(node: &serde_json::Value, out: &mut Vec<Mark>, depth: usize) {
                 out.push(Mark {
                     title: title.trim().to_string(),
                     url: url.to_string(),
+                    bar: on_bar && depth == 1,
                 });
             }
         }
         _ => {
             if let Some(children) = node.get("children").and_then(serde_json::Value::as_array) {
                 for c in children {
-                    walk(c, out, depth + 1);
+                    walk(c, out, depth + 1, on_bar && depth == 0);
                 }
             }
         }
@@ -171,6 +175,12 @@ mod tests {
             ]
         );
         assert_eq!(marks[0].title, "Docs");
+        let bar: Vec<bool> = marks.iter().map(|m| m.bar).collect();
+        assert_eq!(
+            bar,
+            [true, false, false],
+            "only a bookmark right on the bar is on it"
+        );
         assert!(chromium_bookmarks(b"{}").is_err());
         assert!(chromium_bookmarks(b"not json").is_err());
     }

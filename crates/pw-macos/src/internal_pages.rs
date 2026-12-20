@@ -177,6 +177,7 @@ pub fn suggestions(typed: &str) -> Vec<pw_core::history::Entry> {
                 .to_string(),
             visits: 0,
             last_visit: 0,
+            import: None,
         })
         .collect()
 }

@@ -127,6 +127,10 @@ hover; a title too long ends in "…".
   inside that room), 24 pt high, 2 pt apart; the title in `labelColor`, 5 pt after the icon. Under the pointer a pill
   (`fill_active`, round ends) fades in behind it. An empty bar
   takes no room: it shows (when turned on) once there is a bookmark.
+- Bookmarks are on the bar or among the other bookmarks. While there are other bookmarks, the bar ends with Other
+  Bookmarks (`folder`, the bar's item look, 2 pt from the bar's right end; the bar's own items fill the room before
+  it, 6 pt clear of it): a menu of the first 300 with their icons, then Edit Bookmarks…. An import puts what sat right
+  on the other browser's bar on the bar and the rest (its folders flattened) among the other bookmarks.
 - Site icons are fetched for the user's tabs as soon as the page has a title, and saved in the profile
   (`favicons/<host>`), so the bar, the new tab page and restored tabs have them at once on the next launch. Agents'
   tabs show no icon and fetch none.
@@ -187,8 +191,10 @@ again each second; hidden, nothing is read. All of Purowser's use is on its own 
   settle on the sample's value; none of that under Reduce Motion.
 - History: days, the time, the site's icon, the title and the host; the trash or Delete removes a page; Clear
   History… opens a small sheet under it (the last hour, 24 hours, 7 days, everything) with a red Clear.
-- Bookmarks: the bar's order. A grip at a row's start (shown under the pointer) drags it: it lifts with a shadow and
-  follows the pointer while the others slide to make room. ⌥↑ / ⌥↓ move the focused row. The pencil turns the row
+- Bookmarks: the bar's order, then (once there are any) the other bookmarks, each part under a heading in the
+  history's day-heading style; the folder button on a row moves it to the other part's end. A grip at a row's start
+  (shown under the pointer) drags it within its part: it lifts with a shadow and follows the pointer while the others
+  slide to make room. ⌥↑ / ⌥↓ move the focused row. The pencil turns the row
   into Name and Address fields with Cancel and Save (Enter saves, Esc puts the row back; an address that isn't one
   is said under it). The trash (or Delete) folds the row away, and a line at the bottom says which one went, with
   Undo, for 6 s.

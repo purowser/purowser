@@ -192,11 +192,21 @@ function render() {
     } else if (o && o.failed) {
       // Replaced by a function: a reason's own `$&` or `$1` is text, never a pattern.
       hint = S.import_failed.replace('{why}', () => o.failed);
+    } else if (o && o.undone) {
+      hint = S.import_undone.replace('{bookmarks}', () => o.bookmarks).replace('{pages}', () => o.pages);
     } else if (o) {
       hint = S.import_done.replace('{bookmarks}', () => o.bookmarks).replace('{pages}', () => o.pages);
     }
     b.addEventListener('click', () => api('/api/import', { id: src.id }).catch(() => {}).then(load));
-    return row(src.label, b, hint);
+    if (!src.undoable || (o && o.running)) return row(src.label, b, hint);
+    // What its imports added and the user left as it was can be taken away again.
+    const undo = el('button', 'plain', S.import_undo);
+    undo.type = 'button';
+    undo.dataset.key = 'import-undo:' + src.id;
+    undo.addEventListener('click', () => api('/api/import_undo', { id: src.id }).catch(() => {}).then(load));
+    const both = el('span', 'buttons');
+    both.append(undo, b);
+    return row(src.label, both, hint);
   });
   const importing = section(S.import, imports.length ? imports : [row(S.import_none, null)]);
   importing.id = 'import';

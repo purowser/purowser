@@ -48,8 +48,60 @@ pub struct Source {
 #[derive(Debug, Clone)]
 pub enum Outcome {
     Running,
-    Done { bookmarks: usize, pages: usize },
+    Done {
+        bookmarks: usize,
+        pages: usize,
+    },
     Failed(String),
+    /// Undone: what was taken away.
+    Undone {
+        bookmarks: usize,
+        pages: usize,
+    },
+}
+
+/// The mark an import of the profile `id` leaves on what it adds (the same for every import of that profile, so an
+/// undo takes away what any of them added and the user left as it was): FNV-1a of the id, never 0.
+pub fn import_id(id: &str) -> u64 {
+    let mut h: u64 = 0xcbf29ce484222325;
+    for b in id.bytes() {
+        h ^= b as u64;
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    h.max(1)
+}
+
+/// Whether an import of the profile `id` added bookmarks or pages that are still here as it added them.
+pub fn undoable(id: &str) -> bool {
+    let mark = import_id(id);
+    crate::app::with_state(|s| s.bookmarks.has_import(mark) || s.history.has_import(mark))
+        .unwrap_or(false)
+}
+
+/// Takes away what imports of the profile `id` added and the user hasn't changed or visited since; the settings
+/// page hears how much. False when there was nothing to take away, or it is being imported.
+pub fn undo(id: &str) -> bool {
+    if matches!(outcome(id), Some(Outcome::Running)) || !undoable(id) {
+        return false;
+    }
+    let mark = import_id(id);
+    let mut bookmarks = 0;
+    crate::app::edit_bookmarks(|b| {
+        bookmarks = b.undo_import(mark);
+        bookmarks > 0
+    });
+    let pages = crate::app::with_state(|s| {
+        let gone = s.history.undo_import(mark);
+        s.history_dirty |= gone > 0;
+        gone
+    })
+    .unwrap_or(0);
+    OUTCOMES.with(|o| {
+        o.borrow_mut()
+            .insert(id.to_string(), Outcome::Undone { bookmarks, pages })
+    });
+    crate::internal_pages::changed("settings");
+    true
 }
 
 thread_local! {
@@ -164,7 +216,7 @@ pub fn start(id: &str) -> bool {
         let read = read(&source);
         dispatch2::DispatchQueue::main().exec_async(move || {
             let outcome = match read {
-                Ok((marks, pages)) => add(marks, pages),
+                Ok((marks, pages)) => add(marks, pages, import_id(&id)),
                 Err(why) => Outcome::Failed(why),
             };
             OUTCOMES.with(|o| o.borrow_mut().insert(id, outcome));
@@ -281,41 +333,55 @@ fn firefox_marks(db: &rusqlite::Connection) -> Result<Vec<Mark>, String> {
                UNION ALL \
                SELECT b.id, tree.key || '.' || printf('%06d', b.position), tree.depth + 1 \
                FROM moz_bookmarks b JOIN tree ON b.parent = tree.id WHERE tree.depth < 64) \
-             SELECT p.url, b.title FROM tree JOIN moz_bookmarks b ON b.id = tree.id \
+             SELECT p.url, b.title, tree.key, tree.depth FROM tree JOIN moz_bookmarks b ON b.id = tree.id \
              JOIN moz_places p ON p.id = b.fk WHERE b.type = 1 ORDER BY tree.key LIMIT ?1",
         )
         .map_err(|e| e.to_string())?;
     let rows = q
         .query_map([import::MAX_MARKS as i64], |r| {
-            Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?))
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, Option<String>>(1)?,
+                // Right on the toolbar: its own folder's key ('0') at the first level.
+                r.get::<_, String>(2)?.starts_with('0') && r.get::<_, i64>(3)? == 1,
+            ))
         })
         .map_err(|e| e.to_string())?;
     let mut out = Vec::new();
     for row in rows {
-        let (url, title) = row.map_err(|e| e.to_string())?;
+        let (url, title, bar) = row.map_err(|e| e.to_string())?;
         let lower = url.to_ascii_lowercase();
         if lower.starts_with("http://") || lower.starts_with("https://") {
             out.push(Mark {
                 title: title.unwrap_or_default().trim().to_string(),
                 url,
+                bar,
             });
         }
     }
     Ok(out)
 }
 
-/// Adds what was read to the profile (main thread): bookmarks not there yet at the end of the list, pages into the
+/// Adds what was read to the profile (main thread), marked with `mark`: bookmarks not there yet at the end of the
+/// list (on the bar what was right on the other browser's bar, the rest among the other bookmarks), pages into the
 /// history while it has room (`History::import`).
-fn add(marks: Vec<Mark>, pages: Vec<Visited>) -> Outcome {
+fn add(marks: Vec<Mark>, pages: Vec<Visited>, mark: u64) -> Outcome {
     let mut bookmarks = 0;
     if !marks.is_empty() {
         crate::app::edit_bookmarks(|b| {
-            bookmarks = b.add_missing(marks.iter().map(|m| (m.url.as_str(), m.title.as_str())));
+            bookmarks = b.add_imported(
+                marks.iter().map(|m| pw_core::bookmarks::Imported {
+                    url: &m.url,
+                    title: &m.title,
+                    bar: m.bar,
+                }),
+                mark,
+            );
             bookmarks > 0
         });
     }
     let pages = crate::app::with_state(|s| {
-        let added = s.history.import(&pages);
+        let added = s.history.import(&pages, mark);
         s.history_dirty |= added > 0 || !pages.is_empty();
         added
     })

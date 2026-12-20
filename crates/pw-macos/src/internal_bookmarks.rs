@@ -1,7 +1,9 @@
-//! `purowser://bookmarks`: the page's strings and routes. The bookmarks in the bar's order; move one, change its name
-//! and address, remove one, put a removed one back. Every change goes through `app::edit_bookmarks` (saved, the bar
+//! `purowser://bookmarks`: the page's strings and routes. The bookmarks bar's bookmarks, then the other bookmarks,
+//! each in their order; move one (within its place or into the other), change its name and address, remove one, put
+//! a removed one back. Every change goes through `app::edit_bookmarks` (saved, the bar
 //! and the star redrawn, open bookmarks pages told).
 
+use pw_core::bookmarks::Place;
 use pw_i18n as l;
 
 pub fn strings() -> serde_json::Value {
@@ -24,6 +26,12 @@ pub fn strings() -> serde_json::Value {
         "moved": l::BOOKMARKS_PAGE_MOVED(),
         "removed": l::BOOKMARKS_PAGE_REMOVED(),
         "undo": l::BOOKMARKS_PAGE_UNDO(),
+        "bar": l::BOOKMARKS_PAGE_BAR(),
+        "other": l::BOOKMARKS_OTHER(),
+        "to_bar": l::BOOKMARKS_PAGE_TO_BAR(),
+        "to_other": l::BOOKMARKS_PAGE_TO_OTHER(),
+        "moved_to_bar": l::BOOKMARKS_PAGE_MOVED_TO_BAR(),
+        "moved_to_other": l::BOOKMARKS_PAGE_MOVED_TO_OTHER(),
     })
 }
 
@@ -32,12 +40,14 @@ pub fn post(route: &str, body: &serde_json::Value) -> Option<serde_json::Value> 
     match route {
         "list" => Some(list()),
         "icons" => Some(crate::internal_pages::icons_answer(body)),
+        // `{url, to, place}`: before the `to`-th bookmark of `place` (`bar`, `other`), or past its last.
         "move" => {
             let to = body["to"].as_u64().unwrap_or(u64::MAX) as usize;
             let url = text("url");
-            Some(
-                serde_json::json!({ "moved": crate::app::edit_bookmarks(|b| b.move_to(&url, to)) }),
-            )
+            let place = place_of(body);
+            Some(serde_json::json!({
+                "moved": crate::app::edit_bookmarks(|b| b.move_to_place(&url, place, to))
+            }))
         }
         "remove" => {
             let url = text("url");
@@ -51,15 +61,31 @@ pub fn post(route: &str, body: &serde_json::Value) -> Option<serde_json::Value> 
         "edit" => Some(edit(&text("url"), &text("title"), &text("address"))),
         "add" => {
             let to = body["to"].as_u64().unwrap_or(u64::MAX) as usize;
-            Some(add(&text("url"), &text("title"), to))
+            Some(add(&text("url"), &text("title"), place_of(body), to))
         }
         _ => None,
     }
 }
 
-/// `{}` → `{"items": [{url, title, site}], "icons": {site: data address}}`, in the bar's order.
+/// A request's `place`: `other`, else the bar.
+fn place_of(body: &serde_json::Value) -> Place {
+    match body["place"].as_str() {
+        Some("other") => Place::Other,
+        _ => Place::Bar,
+    }
+}
+
+/// `{}` → `{"items": [{url, title, site, place}], "icons": {site: data address}}`: the bar's in their order, then
+/// the other bookmarks in theirs.
 fn list() -> serde_json::Value {
-    let items = crate::app::with_state(|s| s.bookmarks.items().to_vec()).unwrap_or_default();
+    let items = crate::app::with_state(|s| {
+        s.bookmarks
+            .in_place(Place::Bar)
+            .chain(s.bookmarks.in_place(Place::Other))
+            .cloned()
+            .collect::<Vec<_>>()
+    })
+    .unwrap_or_default();
     let items: Vec<serde_json::Value> = items
         .into_iter()
         .map(|b| {
@@ -67,6 +93,7 @@ fn list() -> serde_json::Value {
                 "url": b.url,
                 "title": b.title,
                 "site": crate::favicon::key(&b.url),
+                "place": if b.place == Place::Other { "other" } else { "bar" },
             })
         })
         .collect();
@@ -118,8 +145,8 @@ fn edit(url: &str, title: &str, address: &str) -> serde_json::Value {
     serde_json::json!({ "saved": saved, "url": if saved { new } else { url.to_string() } })
 }
 
-/// `{url, title, to}` → `{"added": bool}`: a removed bookmark back at its place (Undo). Not one already there.
-fn add(url: &str, title: &str, to: usize) -> serde_json::Value {
+/// `{url, title, place, to}` → `{"added": bool}`: a removed bookmark back at its place (Undo). Not one already there.
+fn add(url: &str, title: &str, place: Place, to: usize) -> serde_json::Value {
     // Only an address (the one it had), never anything else the request might carry.
     if web_address(url).is_none() {
         return serde_json::json!({ "added": false });
@@ -129,7 +156,7 @@ fn add(url: &str, title: &str, to: usize) -> serde_json::Value {
             return false;
         }
         b.toggle(url, title);
-        b.move_to(url, to);
+        b.move_to_place(url, place, to);
         true
     });
     serde_json::json!({ "added": added })

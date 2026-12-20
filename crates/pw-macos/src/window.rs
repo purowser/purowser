@@ -384,6 +384,8 @@ pub struct BrowserWindow {
     bookmarks_bar: Retained<PwView>,
     /// The bookmarks bar's buttons, rebuilt when the list changes.
     bar_buttons: Vec<BarButton>,
+    /// At the bar's end, while there are other bookmarks: their menu.
+    other_bookmarks: BarButton,
     /// The bookmarks the bar has buttons for: the list's first `BAR_MOST`.
     shown_bookmarks: Option<Vec<pw_core::bookmarks::Bookmark>>,
     /// `AppState::bookmarks_changes` when the bar was last brought up to date.
@@ -467,13 +469,95 @@ impl BrowserWindow {
     /// Which of the toolbar's own controls show (test hooks).
     #[cfg_attr(not(feature = "test-hooks"), allow(dead_code))]
     pub fn chrome_shown(&self) -> serde_json::Value {
+        let other = self.other_bookmarks.button.frame();
         serde_json::json!({
             "star": !self.star.isHidden(),
             "notes": !self.notes_button.isHidden(),
             "assistant": !self.assistant_button.isHidden(),
             "bookmarks_bar": !self.bookmarks_bar.isHidden(),
             "private_badge": !self.private_badge.isHidden(),
+            "bar_bookmarks": self
+                .shown_bookmarks
+                .as_ref()
+                .map(|l| l.iter().map(|b| b.url.clone()).collect::<Vec<_>>())
+                .unwrap_or_default(),
+            "other_bookmarks_button": !self.other_bookmarks.button.isHidden(),
+            "other_bookmarks_frame": [other.origin.x, other.origin.y, other.size.width, other.size.height],
+            "bookmarks_bar_width": self.bookmarks_bar.frame().size.width,
         })
+    }
+
+    /// The other bookmarks' menu, under its button at the bar's end: the first `OTHER_MOST` of them, then the
+    /// bookmarks page for all.
+    fn show_other_bookmarks(&mut self) {
+        let others = crate::app::with_state(|s| {
+            s.bookmarks
+                .in_place(pw_core::bookmarks::Place::Other)
+                .take(OTHER_MOST)
+                .cloned()
+                .collect()
+        })
+        .unwrap_or_default();
+        let menu = self.other_bookmarks_menu(others);
+        let b = self.other_bookmarks.button.bounds();
+        let at =
+            objc2_foundation::NSPoint::new(b.size.width - menu.size().width, b.size.height + 4.0);
+        menu.popUpMenuPositioningItem_atLocation_inView(
+            None,
+            at,
+            Some(&self.other_bookmarks.button),
+        );
+    }
+
+    /// Test hooks: the titles of the other bookmarks' menu, as it would open with `bookmarks`.
+    #[cfg(feature = "test-hooks")]
+    pub fn other_bookmarks_menu_titles(
+        &self,
+        bookmarks: &pw_core::bookmarks::Bookmarks,
+    ) -> Vec<String> {
+        let others = bookmarks
+            .in_place(pw_core::bookmarks::Place::Other)
+            .take(OTHER_MOST)
+            .cloned()
+            .collect();
+        self.other_bookmarks_menu(others)
+            .itemArray()
+            .iter()
+            .map(|i| i.title().to_string())
+            .collect()
+    }
+
+    fn other_bookmarks_menu(
+        &self,
+        others: Vec<pw_core::bookmarks::Bookmark>,
+    ) -> Retained<objc2_app_kit::NSMenu> {
+        let mtm = self.mtm;
+        let menu = objc2_app_kit::NSMenu::new(mtm);
+        for b in others {
+            let weak = self.me.clone();
+            let url = b.url.clone();
+            let item = ui::menu_item(mtm, &b.title, move || {
+                let url = url.clone();
+                let weak = weak.clone();
+                defer(move || {
+                    with(&weak, move |w| w.navigate(&url));
+                });
+            });
+            let icon = bar_icon(&b.url);
+            icon.setSize(objc2_foundation::NSSize::new(16.0, 16.0));
+            item.setImage(Some(&icon));
+            item.setToolTip(Some(&NSString::from_str(&b.url)));
+            menu.addItem(&item);
+        }
+        menu.addItem(&objc2_app_kit::NSMenuItem::separatorItem(mtm));
+        menu.addItem(&ui::menu_item(
+            mtm,
+            pw_i18n::MENU_BOOKMARKS_EDIT_ALL(),
+            move || {
+                defer(move || crate::app::show_internal_page(mtm, "purowser://bookmarks"));
+            },
+        ));
+        menu
     }
 
     /// A private window (D-43): its pages leave nothing behind.
@@ -592,6 +676,38 @@ impl BrowserWindow {
                     }
                 });
             }
+            let other_bookmarks = {
+                let weak = me.clone();
+                let target = Target::new(mtm, move || {
+                    with(&weak, |w| w.show_other_bookmarks());
+                });
+                let button = ui::inset_button(
+                    mtm,
+                    pw_i18n::BOOKMARKS_OTHER(),
+                    BAR_BUTTON_PAD,
+                    BAR_BUTTON_PAD - BAR_TITLE_MARGIN,
+                );
+                button.setContentTintColor(Some(&NSColor::labelColor()));
+                button.setFont(Some(&NSFont::systemFontOfSize(12.0)));
+                if let Some(folder) = ui::symbol("folder", pw_i18n::BOOKMARKS_OTHER()) {
+                    button.setImage(Some(&folder));
+                    button.setImagePosition(objc2_app_kit::NSCellImagePosition::ImageLeading);
+                }
+                unsafe {
+                    button.setTarget(Some(&target));
+                    button.setAction(Some(Target::selector()));
+                }
+                let plate = ui::hover_plate(mtm, &button, true);
+                bookmarks_bar.addSubview(&plate);
+                bookmarks_bar.addSubview(&button);
+                button.setHidden(true);
+                plate.setHidden(true);
+                BarButton {
+                    button,
+                    _target: target,
+                    plate,
+                }
+            };
 
             let (content, progress, progress_value, overlay) = build_content(mtm);
             let link_strip = LinkStrip::new(mtm, &content);
@@ -773,6 +889,7 @@ impl BrowserWindow {
                 plates,
                 bookmarks_bar,
                 bar_buttons: Vec::new(),
+                other_bookmarks,
                 shown_bookmarks: None,
                 shown_changes: None,
                 shown_icons: 0,
@@ -1443,15 +1560,18 @@ impl BrowserWindow {
     /// Star state, bookmarks bar, and the new tab grid from the app's bookmark list.
     pub fn refresh_bookmarks(&mut self) {
         let current = self.active_url_title();
-        // The bar's part of the list only (an import brings thousands; no bar shows more than `BAR_MOST`).
-        let (list, bar, marked, changes) = crate::app::with_state(|s| {
+        // The bar's own bookmarks only (no bar shows more than `BAR_MOST`); the others are in the menu at its end.
+        let (list, others, bar, marked, changes) = crate::app::with_state(|s| {
             (
                 s.bookmarks
-                    .items()
-                    .iter()
+                    .in_place(pw_core::bookmarks::Place::Bar)
                     .take(BAR_MOST)
                     .cloned()
                     .collect::<Vec<_>>(),
+                s.bookmarks
+                    .in_place(pw_core::bookmarks::Place::Other)
+                    .next()
+                    .is_some(),
                 s.bookmarks_bar,
                 current
                     .as_ref()
@@ -1461,7 +1581,12 @@ impl BrowserWindow {
         })
         .unwrap_or_default();
         // An empty bar takes no room: it shows (when turned on) once there is a bookmark.
-        let bar = bar && !list.is_empty();
+        let bar = bar && (!list.is_empty() || others);
+        if self.other_bookmarks.button.isHidden() == others {
+            self.other_bookmarks.button.setHidden(!others);
+            self.other_bookmarks.plate.setHidden(!others);
+            self.layout();
+        }
         let (symbol, label) = if marked {
             ("star.fill", pw_i18n::BOOKMARKS_REMOVE())
         } else {
@@ -1555,9 +1680,18 @@ impl BrowserWindow {
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_secs())
             .unwrap_or(0);
-        let (frequent, bookmarks) =
-            crate::app::with_state(|s| (s.history.top_sites(8, now), s.bookmarks.items().to_vec()))
-                .unwrap_or_default();
+        // Without frequent sites, the bar's bookmarks (not the thousands an import may have put among the others).
+        let (frequent, bookmarks) = crate::app::with_state(|s| {
+            (
+                s.history.top_sites(8, now),
+                s.bookmarks
+                    .in_place(pw_core::bookmarks::Place::Bar)
+                    .take(crate::newtab::MAX_TILES)
+                    .cloned()
+                    .collect::<Vec<_>>(),
+            )
+        })
+        .unwrap_or_default();
         let sites: Vec<crate::newtab::Site> = if frequent.is_empty() {
             bookmarks
                 .iter()
@@ -1663,6 +1797,21 @@ impl BrowserWindow {
     /// doesn't fit is hidden.
     fn place_bar_buttons(&self, bar_w: f64, bar_h: f64) {
         let h = BAR_BUTTON_HEIGHT;
+        // The other bookmarks' button at the end; the bar's own fill the room before it.
+        let mut room = bar_w;
+        let other = &self.other_bookmarks;
+        if !other.button.isHidden() {
+            let w = other
+                .button
+                .cell()
+                .map_or(h, |c| c.cellSize().width)
+                .clamp(h, 180.0);
+            let frame = ui::rect(bar_w - w - 2.0, (bar_h - h) / 2.0, w, h);
+            other.button.setFrame(frame);
+            other.plate.setFrame(frame);
+            room = bar_w - w - 8.0;
+        }
+        let bar_w = room;
         let mut x = 2.0;
         for item in &self.bar_buttons {
             let w = item
@@ -8062,6 +8211,8 @@ fn side_of(layout: TabLayout) -> Option<TabSide> {
 /// The bookmarks bar has buttons for this many bookmarks at most: no window shows more (a button is wider than
 /// 24 pt, and 256 of them are wider than any screen).
 const BAR_MOST: usize = 256;
+/// The most other bookmarks their menu lists (the bookmarks page has them all).
+const OTHER_MOST: usize = 300;
 
 /// A bookmarks bar item's image: the site's icon at 16 pt, or a globe until it is known.
 fn bar_icon(url: &str) -> Retained<objc2_app_kit::NSImage> {

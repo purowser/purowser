@@ -1,6 +1,7 @@
-// purowser://bookmarks: the bookmarks in the bookmarks bar's order. Search them, open one (click, Enter), move one
-// (drag its grip, or ⌥↑ / ⌥↓), change its name and address in place (the pencil), remove one (the trash, or Delete;
-// Undo puts it back). Names and addresses come from web pages: they are only ever set as text.
+// purowser://bookmarks: the bookmarks bar's bookmarks, then the other bookmarks (shown as two parts once there are
+// other bookmarks), each in their order. Search them, open one (click, Enter), move one within its part (drag its
+// grip, or ⌥↑ / ⌥↓) or into the other part (the folder), change its name and address in place (the pencil), remove one
+// (the trash, or Delete; Undo puts it back). Names and addresses come from web pages: they are only ever set as text.
 'use strict';
 // (After shell.js: $, S, api, el, svg, hostOf, siteIcon, keepIcons, fillIcons, loadStrings.)
 
@@ -14,6 +15,19 @@ let undoTimer = 0;
 
 const PENCIL = ['M10.6 2.9l2.5 2.5', 'M3 13l.6-3 7-7a1.4 1.4 0 0 1 2 2l-7 7z'];
 const GRIP = ['M6 3.5h.01', 'M10 3.5h.01', 'M6 8h.01', 'M10 8h.01', 'M6 12.5h.01', 'M10 12.5h.01'];
+const FOLDER = ['M2 4.5a1 1 0 0 1 1-1h3l1.5 1.5H13a1 1 0 0 1 1 1V12a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1z'];
+
+// The bookmarks of one part, in their order.
+function inPlace(place) {
+  return items.filter((b) => b.place === place);
+}
+
+// The row before or after `r` in the list, past the parts' headings.
+function sibling(r, up) {
+  let x = up ? r.previousElementSibling : r.nextElementSibling;
+  while (x && !x.querySelector('.page')) x = up ? x.previousElementSibling : x.nextElementSibling;
+  return x;
+}
 
 function say(text) {
   $('status').textContent = text;
@@ -50,6 +64,7 @@ function row(b, index) {
   r.setAttribute('role', 'listitem');
   r.dataset.url = b.url;
   r.dataset.index = String(index);
+  r.dataset.place = b.place;
   const grip = el('span', 'grip');
   grip.appendChild(svg(GRIP));
   grip.title = S.drag;
@@ -68,16 +83,20 @@ function row(b, index) {
       remove(r, b, index);
     } else if (e.altKey && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) {
       e.preventDefault();
-      if (!query) move(b.url, index + (e.key === 'ArrowUp' ? -1 : 1), true);
+      if (!query) move(b.url, index + (e.key === 'ArrowUp' ? -1 : 1), true, b.place);
     } else if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
       // Up and down walk the list.
       e.preventDefault();
-      const next = e.key === 'ArrowUp' ? r.previousElementSibling : r.nextElementSibling;
+      const next = sibling(r, e.key === 'ArrowUp');
       const link = next && next.querySelector('.page');
       if (link) link.focus();
     }
   });
   r.appendChild(a);
+  const other = b.place === 'other' ? 'bar' : 'other';
+  const across = button('act across', other === 'bar' ? S.to_bar : S.to_other, FOLDER);
+  across.addEventListener('click', () => moveAcross(b, other));
+  r.appendChild(across);
   const edit = button('act edit', S.edit, PENCIL);
   edit.addEventListener('click', () => startEdit(r, b));
   r.appendChild(edit);
@@ -96,11 +115,22 @@ function render(focusUrl) {
   $('empty').hidden = true;
   list.classList.toggle('filtered', !!query);
   let shown = 0;
-  items.forEach((b, i) => {
-    if (!matches(b)) return;
-    list.appendChild(row(b, i));
-    shown++;
-  });
+  // Two parts, each with its heading, once there are other bookmarks; else one list as before.
+  const parts = inPlace('other').length ? ['bar', 'other'] : ['bar'];
+  for (const place of parts) {
+    const mine = inPlace(place);
+    const rows = [];
+    mine.forEach((b, i) => {
+      if (matches(b)) rows.push(row(b, i));
+    });
+    if (parts.length > 1 && rows.length) {
+      const h = el('h2', 'day part', place === 'bar' ? S.bar : S.other);
+      h.setAttribute('role', 'presentation');
+      list.appendChild(h);
+    }
+    rows.forEach((r) => list.appendChild(r));
+    shown += rows.length;
+  }
   $('lede').textContent = items.length && !query ? S.lede : '';
   if (!shown) {
     const empty = $('empty');
@@ -108,7 +138,7 @@ function render(focusUrl) {
     empty.hidden = false;
   }
   if (focusUrl) {
-    const r = Array.from(list.children).find((x) => x.dataset.url === focusUrl);
+    const r = Array.from(list.querySelectorAll('.row')).find((x) => x.dataset.url === focusUrl);
     if (r) r.querySelector('.page').focus();
   }
   setTimeout(() => fillIcons(list), 700);
@@ -136,15 +166,27 @@ function done() {
   if (stale) load();
 }
 
-async function move(url, to, keyboard) {
-  if (to < 0 || to >= items.length) return;
+async function move(url, to, keyboard, place) {
+  const count = inPlace(place).length;
+  if (to < 0 || to >= count) return;
   try {
-    await api('/api/move', { url, to });
+    await api('/api/move', { url, to, place });
   } catch (e) {
     return;
   }
   await load(keyboard ? url : undefined);
-  say(S.moved.replace('{n}', String(to + 1)).replace('{count}', String(items.length)));
+  say(S.moved.replace('{n}', String(to + 1)).replace('{count}', String(count)));
+}
+
+// The folder: into the other part, at its end; the keyboard stays on it.
+async function moveAcross(b, place) {
+  try {
+    await api('/api/move', { url: b.url, to: 1e9, place });
+  } catch (e) {
+    return;
+  }
+  await load(b.url);
+  say((place === 'bar' ? S.moved_to_bar : S.moved_to_other).replace('{title}', () => b.title || b.url));
 }
 
 async function remove(r, b, index) {
@@ -191,7 +233,7 @@ function offerUndo(b, index) {
     clearTimeout(undoTimer);
     bar.hidden = true;
     try {
-      await api('/api/add', { url: b.url, title: b.title, to: index });
+      await api('/api/add', { url: b.url, title: b.title, to: index, place: b.place });
     } catch (e) {
       return;
     }
@@ -278,7 +320,8 @@ function drag(e, r, from) {
   } catch (err) {
     // A pointer the system doesn't know (a scripted one): its events come to the grip all the same.
   }
-  const rows = Array.from(list.children);
+  // Within its own part: the rows of that part only.
+  const rows = Array.from(list.querySelectorAll('.row.bm')).filter((x) => x.dataset.place === r.dataset.place);
   const step = r.getBoundingClientRect().height;
   const startY = e.clientY;
   let to = from;
@@ -314,7 +357,7 @@ function drag(e, r, from) {
     r.classList.remove('lifted');
     rows.forEach((x) => { x.style.transform = ''; });
     busy = false;
-    if (commit && moved && to !== from) move(r.dataset.url, to, false);
+    if (commit && moved && to !== from) move(r.dataset.url, to, false, r.dataset.place);
     else if (stale) load();
   };
   const onUp = () => end(true);

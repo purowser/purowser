@@ -62,6 +62,8 @@ pub fn strings() -> Value {
             ("import_running", l::SETTINGS_IMPORT_RUNNING()),
             ("import_done", l::SETTINGS_IMPORT_DONE()),
             ("import_failed", l::SETTINGS_IMPORT_FAILED()),
+            ("import_undo", l::SETTINGS_IMPORT_UNDO()),
+            ("import_undone", l::SETTINGS_IMPORT_UNDONE()),
             ("typing", l::SETTINGS_TYPING()),
             ("typing_changes", l::SETTINGS_TYPING_CHANGES()),
             ("typing_changes_hint", l::SETTINGS_TYPING_CHANGES_HINT()),
@@ -80,6 +82,10 @@ pub fn post(route: &str, body: &Value) -> Option<Value> {
         "import" => Some(
             json!({ "started": crate::import::start(body["id"].as_str().unwrap_or_default()) }),
         ),
+        // What imports of that profile added and the user left as it was, taken away.
+        "import_undo" => {
+            Some(json!({ "undone": crate::import::undo(body["id"].as_str().unwrap_or_default()) }))
+        }
         "set" => Some(set(mtm, body)),
         "passwords" => {
             crate::window::defer(move || {
@@ -189,8 +195,16 @@ fn imports() -> Vec<Value> {
                     json!({ "bookmarks": bookmarks, "pages": pages })
                 }
                 crate::import::Outcome::Failed(why) => json!({ "failed": why }),
+                crate::import::Outcome::Undone { bookmarks, pages } => {
+                    json!({ "undone": true, "bookmarks": bookmarks, "pages": pages })
+                }
             });
-            json!({ "id": s.id, "label": s.label, "outcome": outcome })
+            json!({
+                "id": s.id,
+                "label": s.label,
+                "outcome": outcome,
+                "undoable": crate::import::undoable(&s.id),
+            })
         })
         .collect()
 }

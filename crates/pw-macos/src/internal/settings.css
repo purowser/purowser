@@ -120,3 +120,6 @@
 @media (prefers-reduced-motion: reduce) {
   .switch, .switch::after { transition: none; }
 }
+
+/* Two buttons in one row (Undo Import, Import). */
+.set-control .buttons { display: inline-flex; gap: 8px; }
