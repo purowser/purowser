@@ -252,9 +252,10 @@ pub fn spinner(mtm: MainThreadMarker, size: f64, color: &NSColor) -> Retained<NS
                 animation_class,
                 animationWithKeyPath: &*NSString::from_str("transform.rotation.z")
             ];
+            // The view is flipped (y down), and so is its layer: a growing angle turns clockwise on screen.
             let (from, to) = (
                 objc2_foundation::NSNumber::new_f64(0.0),
-                objc2_foundation::NSNumber::new_f64(-2.0 * std::f64::consts::PI),
+                objc2_foundation::NSNumber::new_f64(2.0 * std::f64::consts::PI),
             );
             let _: () = msg_send![&*spin, setFromValue: &*from];
             let _: () = msg_send![&*spin, setToValue: &*to];
