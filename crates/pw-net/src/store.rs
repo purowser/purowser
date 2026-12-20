@@ -321,6 +321,12 @@ impl Store {
         inner.vault.masker(secrets).text(text)
     }
 
+    /// Every string of `v` as `mask_text` masks text (an answer, an event, a journal entry).
+    pub fn mask_json(&self, v: &mut serde_json::Value, secrets: &[String]) {
+        let inner = self.inner.lock().unwrap();
+        inner.vault.masker(secrets).json(v);
+    }
+
     /// `url` as an agent would see it: credential query values as their slot's placeholder, the rest as `mask_text`.
     pub fn mask_url(&self, url: &str, secrets: &[String]) -> String {
         let inner = self.inner.lock().unwrap();

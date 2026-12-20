@@ -260,6 +260,13 @@ impl Proxy {
         self.shared.store.mask_text(text, &secrets)
     }
 
+    /// Every string of `v` as `mask_text` masks text: what a structured answer, an event or a journal entry may
+    /// show a model. Addresses keep their query (only `mask_url` rewrites one, where an address is shown as such).
+    pub fn mask_json(&self, v: &mut serde_json::Value) {
+        let secrets = self.shared.secrets.read().unwrap().clone();
+        self.shared.store.mask_json(v, &secrets)
+    }
+
     /// `url` as `mask_text` masks text, and its credential query values (`token`, `sig`, …) as their slot's
     /// placeholder.
     pub fn mask_url(&self, url: &str) -> String {

@@ -4353,6 +4353,14 @@ drop.addEventListener('drop', (e) => { e.preventDefault(); const f = e.dataTrans
             "text/html; charset=utf-8",
             NET_SECRET_PAGE.as_bytes(),
         )),
+        // A page that shows the session's cookie value back (in a link's text and an image's alt).
+        "/net/reflected" => Some(plain(
+            200,
+            "text/html; charset=utf-8",
+            br#"<!doctype html><title>Sample</title>
+            <a href="/net/secret">sample PW_CANARY_C_123456</a>
+            <img width="300" height="200" src="/net/pic.svg" alt="sample PW_CANARY_C_123456">"#,
+        )),
         "/net/style.css" => Some(plain(200, "text/css", b"h1 { color: #333 }")),
         "/net/script.js" => Some(plain(200, "application/javascript", b"window.loaded = 1;")),
         "/net/frame" => Some(plain(200, "text/html", b"<p>frame</p>")),

@@ -547,6 +547,23 @@ impl<'a> Masker<'a> {
         mask_jwts(&out)
     }
 
+    /// Every string in `v` as [`Masker::text`] gives it (keys stay; an address is masked as text, its query left as
+    /// it is): what a structured answer may show a model. A string with nothing to mask is left untouched.
+    pub fn json(&self, v: &mut serde_json::Value) {
+        use serde_json::Value;
+        match v {
+            Value::String(s) => {
+                let masked = self.text(s);
+                if masked != *s {
+                    *s = masked;
+                }
+            }
+            Value::Array(items) => items.iter_mut().for_each(|item| self.json(item)),
+            Value::Object(map) => map.values_mut().for_each(|item| self.json(item)),
+            _ => {}
+        }
+    }
+
     /// Credential query values as their slot's placeholder; the rest of the URL through [`Masker::text`].
     pub fn url(&self, url: &str) -> String {
         let Some((origin, _)) = origin_host(url) else {
@@ -787,6 +804,39 @@ mod tests {
             "{\"t\":\"⟦pw:jwt⟧\"}"
         );
         assert_eq!(m.text("eyJ short"), "eyJ short");
+    }
+
+    /// A structured answer: each string masked as text, keys and an address's query left as they are, and an
+    /// answer with nothing to mask exactly as it was.
+    #[test]
+    fn json_masks_strings_and_leaves_the_rest() {
+        let v = Vault::default();
+        let plain = vec!["hunter2-typed".to_string()];
+        let m = v.masker(&plain);
+        let untouched = serde_json::json!({
+            "u": "https://example.test/search?token=abc123def456&q=shoes",
+            "n": 7,
+            "list": ["a", {"hunter": "x"}],
+        });
+        let mut same = untouched.clone();
+        m.json(&mut same);
+        assert_eq!(same.to_string(), untouched.to_string());
+        let mut answer = serde_json::json!({
+            "text": "pw=hunter2-typed",
+            "items": [{"alt": "hunter2-typed"}],
+            "hunter2-typed": "a key stays",
+            "u": "https://example.test/?token=abc123def456",
+        });
+        m.json(&mut answer);
+        assert_eq!(
+            answer,
+            serde_json::json!({
+                "text": "pw=⟦pw:secret⟧",
+                "items": [{"alt": "⟦pw:secret⟧"}],
+                "hunter2-typed": "a key stays",
+                "u": "https://example.test/?token=abc123def456",
+            })
+        );
     }
 
     #[test]

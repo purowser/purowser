@@ -142,6 +142,9 @@ pub fn record(
         data: if data.is_null() {
             String::new()
         } else {
+            // Kept, and read back by agents: the secrets in it masked as in an answer.
+            let mut data = data.clone();
+            crate::net::mask_json(&mut data);
             data.to_string()
         },
         request: None,

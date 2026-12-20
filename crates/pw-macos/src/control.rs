@@ -1197,9 +1197,19 @@ fn kill_script(id: &str) {
     }
 }
 
-/// Text that goes back to an agent, with the secrets it typed masked (D-39).
+/// Text that goes back to an agent (a batch item's failure reason), with the secrets it typed and those the session
+/// saw masked.
 fn masked(text: &str) -> String {
-    crate::net::mask_typed(text.to_string())
+    crate::net::mask_text(text.to_string())
+}
+
+/// An error going back to an agent: its message and details masked as an answer is (`net::mask_json`).
+fn mask_error(mut e: RpcError) -> RpcError {
+    e.message = crate::net::mask_text(e.message);
+    for v in e.data.detail.values_mut() {
+        crate::net::mask_json(v);
+    }
+    e
 }
 
 /// Stops one of the caller's running scripts (its `script.run` then fails with "cancelled").
@@ -2321,7 +2331,7 @@ impl Exec {
         ticket: Option<Ticket>,
     ) -> Rpc<Value> {
         TICKET.with(|t| *t.borrow_mut() = ticket);
-        let r = self.run(agent, name, p);
+        let r = self.run(agent, name, p).map_err(mask_error);
         // Not used (refused before its turn, or a script's own run): passed over.
         drop(TICKET.with(|t| t.borrow_mut().take()));
         r
@@ -2335,11 +2345,18 @@ impl Exec {
         }
         if name == m::ScriptRun::NAME {
             let mut r = self.script_run(agent, params(p)?).and_then(out);
+            // What the script returned and logged: a page's words it passed on, a secret among them.
+            if let Ok(v) = &mut r {
+                crate::net::mask_json(v);
+            }
             report_commit(&mut r);
             return r;
         }
         if name == m::WorkflowRun::NAME {
             let mut r = self.workflow_run(agent, params(p)?).and_then(out);
+            if let Ok(v) = &mut r {
+                crate::net::mask_json(v);
+            }
             report_commit(&mut r);
             return r;
         }
@@ -2516,6 +2533,10 @@ impl Exec {
                      if the task needs that site"
                 ),
             ));
+        }
+        // What goes back (and is kept for a repeat) has the secrets masked.
+        if let Ok(v) = &mut result {
+            crate::net::mask_json(v);
         }
         // Committed with the action's journal entry, before the response.
         let mut kept = true;
@@ -3598,6 +3619,7 @@ impl Exec {
             self.execute(agent, method, params, Some(script))
         })();
         CURRENT_SCRIPT.with(|s| *s.borrow_mut() = None);
+        let result = result.map_err(mask_error);
         batches::opened(method, &result);
         if is_action(method)
             && let Ok(v) = &result

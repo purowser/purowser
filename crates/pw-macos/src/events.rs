@@ -48,7 +48,9 @@ pub fn publish(agent: &str, page: PageId, kind: &str, data: Value) {
     push(agent, Some(page), kind, data);
 }
 
-fn push(agent: &str, page: Option<PageId>, kind: &str, data: Value) {
+fn push(agent: &str, page: Option<PageId>, kind: &str, mut data: Value) {
+    // An event an agent reads: the secrets in it masked as in an answer.
+    crate::net::mask_json(&mut data);
     let ts = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)

@@ -264,6 +264,53 @@ pub fn mask_url(url: String) -> String {
     }
 }
 
+/// Every string of `v` as `mask_text` masks text (the secrets the browser typed, those the session saw, token-shaped
+/// values), keys and addresses' queries left as they are: an answer, an event or a journal entry an agent may read.
+/// A string with nothing to mask is left untouched.
+pub fn mask_json(v: &mut serde_json::Value) {
+    {
+        let typed = TYPED.lock().unwrap_or_else(|e| e.into_inner());
+        if !typed.is_empty() {
+            mask_typed_json(v, &typed);
+        }
+    }
+    match PROXY.get() {
+        Some(p) => p.mask_json(v),
+        None => tokens_json(v),
+    }
+}
+
+fn mask_typed_json(v: &mut serde_json::Value, typed: &[String]) {
+    use serde_json::Value;
+    match v {
+        Value::String(s) => {
+            for secret in typed {
+                if !secret.is_empty() && s.contains(secret.as_str()) {
+                    *s = s.replace(secret.as_str(), "⟦pw:secret⟧");
+                }
+            }
+        }
+        Value::Array(items) => items.iter_mut().for_each(|i| mask_typed_json(i, typed)),
+        Value::Object(map) => map.values_mut().for_each(|i| mask_typed_json(i, typed)),
+        _ => {}
+    }
+}
+
+fn tokens_json(v: &mut serde_json::Value) {
+    use serde_json::Value;
+    match v {
+        Value::String(s) => {
+            let masked = pw_net::mask_tokens(s);
+            if masked != *s {
+                *s = masked;
+            }
+        }
+        Value::Array(items) => items.iter_mut().for_each(tokens_json),
+        Value::Object(map) => map.values_mut().for_each(tokens_json),
+        _ => {}
+    }
+}
+
 pub fn mask_typed(text: String) -> String {
     let typed = TYPED.lock().unwrap_or_else(|e| e.into_inner());
     if typed.is_empty() {

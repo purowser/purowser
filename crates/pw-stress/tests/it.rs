@@ -32260,6 +32260,114 @@ fn it495_script_work_has_bounds() {
     app.quit();
 }
 
+/// IT-496: a known secret (here the session's cookie value) stays masked wherever a site shows it back: a view, a
+/// read, an extract, a fetch, a script's result, log and error, a workflow's result and the journal (as kept on
+/// disk too). An answer with no known secret in it is left exactly as it was: an address keeps its query.
+#[test]
+#[ignore]
+fn it496_known_secrets_stay_masked_on_every_path() {
+    use serde_json::json;
+    let fx = Fixtures::start();
+    let host = format!("fixture.test:{}", fx.port());
+    let hosts = format!("{host}=127.0.0.1:{}", fx.port());
+    let mut app = App::launch_env(
+        &["--control", &fx.url("/page?title=Human")],
+        &[("PUROWSER_NET_HOSTS", &hosts)],
+    );
+    app.wait(None, "finished", 0);
+    let mut a = Agent::connect(app.profile());
+    a.ok(
+        "hello",
+        json!({"protocol": pw_protocol::PROTOCOL_VERSION, "token": "reader"}),
+    );
+    let url = format!("http://{host}/net/reflected");
+    a.ok(
+        "page.open",
+        json!({"url": format!("http://{host}/net/secret")}),
+    );
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        let l = a.ok("net.list", json!({"url": "/net/api/secret"}));
+        if l["exchanges"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["state"] == "done")
+        {
+            break;
+        }
+        assert!(Instant::now() < deadline, "the page's request is seen");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let p = a.ok("page.open", json!({"url": url}))["page"].clone();
+    let sample = "sample PW_CANARY_C_123456";
+    let mut reads = vec![
+        ("view", a.ok("tree.view", json!({"page": p}))),
+        ("read", a.ok("tree.read", json!({"page": p}))),
+        (
+            "extract",
+            a.ok("tree.extract", json!({"page": p, "kinds": ["images"]})),
+        ),
+        ("fetch", a.ok("net.fetch", json!({"page": p, "url": url}))),
+        (
+            "script",
+            a.ok(
+                "script.run",
+                json!({"source": "log(args.x); result(args.x);", "args": {"x": sample}}),
+            ),
+        ),
+    ];
+    assert!(
+        a.call(
+            "script.run",
+            json!({"source": "throw new Error(args.x);", "args": {"x": sample}})
+        )
+        .is_err()
+    );
+    reads.push((
+        "error",
+        serde_json::to_value(a.last_error.to_string()).unwrap(),
+    ));
+    a.ok("workflow.save", json!({"name": "reflect", "scope": {"origin": "fixture.test"}, "steps": [
+        {"kind": "open", "url": url}, {"kind": "read", "into": "words"}, {"kind": "result", "value": "{words}"}
+    ]}));
+    reads.push(("workflow", a.ok("workflow.run", json!({"name": "reflect"}))));
+    a.ok("journal.note", json!({"label": "sample", "text": sample}));
+    reads.push((
+        "journal",
+        a.ok("journal.query", json!({"kind": "agent.note"})),
+    ));
+    let mut leaks = Vec::new();
+    for (path, value) in &reads {
+        let text = value.to_string();
+        assert!(text.contains("sample "), "{path}: {text}");
+        if text.contains("PW_CANARY_C") || !text.contains("⟦pw:cookie:fixture.test:sid⟧") {
+            leaks.push(*path);
+        }
+    }
+    assert!(leaks.is_empty(), "{leaks:?}");
+    // No known secret: the answer as it was, an address's query included.
+    let plain = "https://example.test/search?token=abc123def456&q=shoes";
+    let r = a.ok(
+        "script.run",
+        json!({"source": "log(args.u); result({u: args.u, n: 7});", "args": {"u": plain}}),
+    );
+    assert_eq!(r["result"], json!({"u": plain, "n": 7}));
+    assert_eq!(r["logs"], json!([plain]));
+    let profile = app.quit_keep_profile();
+    let rows = std::process::Command::new("/usr/bin/sqlite3")
+        .arg(profile.path().join("journal.db"))
+        .arg("select data from entries where kind = 'agent.note'")
+        .output()
+        .expect("sqlite3");
+    assert!(rows.status.success());
+    let data = String::from_utf8_lossy(&rows.stdout);
+    assert!(
+        data.contains("sample ⟦pw:cookie:fixture.test:sid⟧") && !data.contains("PW_CANARY_C"),
+        "{data}"
+    );
+}
+
 /// IT-480: the address suggestions begin with what Return does with the typed text (highlighted, and not listed again
 /// as history), and list the window's open tabs ("Switch to Tab") and bookmarks that match before the history;
 /// picking a tab brings it to the front, nothing loads, and an empty new tab it was picked in goes.
