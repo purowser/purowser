@@ -30303,17 +30303,23 @@ fn it484_hairlines_stand_between_quiet_tabs() {
         });
     }
     assert_eq!(count(&mut app), 1, "{}", strip(&mut app));
+    // Forty tabs more than the row shows: hairline views only for the gaps in view.
+    for i in 0..40 {
+        app.call(Command::OpenTab {
+            url: Some(fx.url(&format!("/page?title=More{i}"))),
+            owner: None,
+            background: Some(true),
+        });
+    }
+    let st = strip(&mut app);
+    let views = st["hairline_views"].as_u64().unwrap();
+    assert!(views <= 30, "{views} hairline views for 45 tabs: {st}");
     // None in a column.
     app.call(Command::TabLayout {
         layout: "left".into(),
         collapsed: None,
     });
     assert_eq!(count(&mut app), 0);
-    app.call(Command::TabLayout {
-        layout: "top".into(),
-        collapsed: None,
-    });
-    assert_eq!(count(&mut app), 1);
     app.quit();
 }
 

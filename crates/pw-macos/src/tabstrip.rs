@@ -1034,15 +1034,21 @@ impl TabStrip {
         ));
         // A hairline in the middle of each gap between two tabs (none after the last: "+" follows it), on whole
         // pixels at 2x.
-        let gaps = order.len().saturating_sub(1);
-        let pairs: Vec<(TabId, TabId)> = order.windows(2).map(|w| (w[0], w[1])).collect();
-        let frames: Vec<objc2_foundation::NSRect> = (0..gaps)
-            .map(|i| {
-                let (px, w) = place(i);
-                let x = leading + px - offset + w + (metrics::TAB_GAP - 1.0) / 2.0;
-                ui::rect((x * 2.0).round() / 2.0, y + HAIRLINE_TOP, 1.0, HAIRLINE)
+        // Only between tabs in view: a strip of 200 tabs keeps as many hairlines as it shows gaps, not 199.
+        let shown = |id: &TabId| items.get(id).is_some_and(|i| !i.view.isHidden());
+        let (pairs, frames): (Vec<(TabId, TabId)>, Vec<objc2_foundation::NSRect>) = order
+            .windows(2)
+            .enumerate()
+            .filter(|(_, w)| shown(&w[0]) && shown(&w[1]))
+            .map(|(i, w)| {
+                let (px, width) = place(i);
+                let x = leading + px - offset + width + (metrics::TAB_GAP - 1.0) / 2.0;
+                (
+                    (w[0], w[1]),
+                    ui::rect((x * 2.0).round() / 2.0, y + HAIRLINE_TOP, 1.0, HAIRLINE),
+                )
             })
-            .collect();
+            .unzip();
         drop(items);
         self.place_hairlines(pairs, &frames);
         if moves {
