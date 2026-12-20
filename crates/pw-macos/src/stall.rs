@@ -28,6 +28,30 @@ static LAST_REPORT_US: AtomicU64 = AtomicU64::new(0);
 static EPOCH: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
 /// The last stall's frames (the first sample's), for the metrics hook.
 static LAST: Mutex<Option<Vec<String>>> = Mutex::new(None);
+/// Every stall reported since the counters were reset (test builds keep them for a stress run's report): its length
+/// and its first stack, the newest `KEPT` of them.
+static ALL: Mutex<Vec<(u64, Vec<String>)>> = Mutex::new(Vec::new());
+const KEPT: usize = 50;
+
+/// How long a run loop pass lasts before its stack is sampled (ms): 250, or in a test build what
+/// `PUROWSER_STALL_SAMPLE_MS` says (a stress run that looks into shorter stalls).
+pub fn sample_after_ms() -> u64 {
+    sample_override().unwrap_or(250)
+}
+
+/// A test build's `PUROWSER_STALL_SAMPLE_MS`: every stall past it is sampled, with no wait between reports.
+fn sample_override() -> Option<u64> {
+    if !cfg!(feature = "test-hooks") {
+        return None;
+    }
+    static MS: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
+    *MS.get_or_init(|| {
+        std::env::var("PUROWSER_STALL_SAMPLE_MS")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .filter(|ms| *ms >= 50)
+    })
+}
 
 #[allow(non_camel_case_types)]
 type mach_port_t = u32;
@@ -79,6 +103,9 @@ fn now_us() -> u64 {
 
 /// Whether a new stall may be reported (one per `EVERY`).
 pub fn may_report() -> bool {
+    if sample_override().is_some() {
+        return true;
+    }
     let last = LAST_REPORT_US.load(Ordering::SeqCst);
     last == 0 || now_us().saturating_sub(last) >= EVERY.as_micros() as u64
 }
@@ -221,6 +248,13 @@ pub fn report(samples: &Samples, ms: u64, running: bool) {
         top.join(" ← ")
     ));
     *LAST.lock().unwrap_or_else(|e| e.into_inner()) = Some(stacks[0].clone());
+    {
+        let mut all = ALL.lock().unwrap_or_else(|e| e.into_inner());
+        if all.len() == KEPT {
+            all.remove(0);
+        }
+        all.push((ms, stacks[0].clone()));
+    }
     let Some(dir) = crate::log::dir() else { return };
     let stamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -274,9 +308,16 @@ pub fn last() -> Option<Vec<String>> {
     LAST.lock().unwrap_or_else(|e| e.into_inner()).clone()
 }
 
+/// Every stall reported since the counters were reset: its length (ms) and its first stack.
+#[cfg_attr(not(feature = "test-hooks"), allow(dead_code))] // read through test hooks
+pub fn all() -> Vec<(u64, Vec<String>)> {
+    ALL.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
 /// With the counters (`ResetStalls`): the last stack goes, and the next stall may be reported at once.
 #[cfg_attr(not(feature = "test-hooks"), allow(dead_code))] // called through test hooks
 pub fn reset() {
     *LAST.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    ALL.lock().unwrap_or_else(|e| e.into_inner()).clear();
     LAST_REPORT_US.store(0, Ordering::SeqCst);
 }

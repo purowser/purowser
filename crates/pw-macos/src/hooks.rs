@@ -448,9 +448,17 @@ fn handle(command: Command) -> Reply {
                 "released": { "pages": wd.released.load(Relaxed), "most_in_a_pass": wd.released_most.load(Relaxed) },
             }))
             .map(|mut v| {
-                // The main thread's stack in the last stall over 250 ms, when there was one.
+                // The main thread's stack in the last stall over 250 ms, when there was one; and every stall's
+                // length and first frames (`PUROWSER_STALL_SAMPLE_MS` samples shorter ones too).
                 if let Some(stack) = crate::stall::last() {
                     v["stalls"]["last_stack"] = json!(stack);
+                }
+                let all = crate::stall::all();
+                if !all.is_empty() {
+                    v["stalls"]["stacks"] = json!(all
+                        .iter()
+                        .map(|(ms, frames)| json!({ "ms": ms, "frames": frames.iter().take(24).collect::<Vec<_>>() }))
+                        .collect::<Vec<_>>());
                 }
                 v
             })

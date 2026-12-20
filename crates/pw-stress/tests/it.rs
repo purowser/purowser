@@ -22681,6 +22681,44 @@ fn it491_import_from_the_file_menu() {
     app.quit();
 }
 
+/// IT-492: a stress run can look into stalls shorter than 250 ms: with `PUROWSER_STALL_SAMPLE_MS=150` every stall past
+/// 150 ms is sampled, with no wait between reports, and each one's length and stack is in the metrics. Without it a
+/// 200 ms stall is counted, not sampled.
+#[test]
+#[ignore]
+fn it492_every_stall_past_the_chosen_length_has_its_stack() {
+    let stalls = |app: &mut App, ms: u64| -> Value {
+        app.call(Command::ResetStalls);
+        for _ in 0..2 {
+            app.call(Command::StallMain { ms });
+            std::thread::sleep(Duration::from_millis(400));
+        }
+        app.call(Command::Metrics)["stalls"].clone()
+    };
+    let mut app = App::launch_env(&[], &[("PUROWSER_STALL_SAMPLE_MS", "150")]);
+    let st = stalls(&mut app, 220);
+    let stacks = st["stacks"].as_array().cloned().unwrap_or_default();
+    assert_eq!(stacks.len(), 2, "both stalls sampled: {st}");
+    for s in &stacks {
+        let ms = s["ms"].as_u64().unwrap();
+        assert!((150..600).contains(&ms), "{s}");
+        assert!(
+            s["frames"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|f| f.as_str().is_some_and(|f| f.contains("sleep"))),
+            "{s}"
+        );
+    }
+    app.quit();
+    let mut app = App::launch(&[]);
+    let st = stalls(&mut app, 220);
+    assert!(st["stacks"].is_null(), "sampled without the setting: {st}");
+    assert!(st["over_100"].as_u64().unwrap() >= 2, "{st}");
+    app.quit();
+}
+
 /// IT-307: the downloads panel. A download from the user's tab shows in it with its progress while it runs. Cancel
 /// stops it and removes the partial file. The panel's refresh timer runs only while it shows and something downloads.
 #[test]

@@ -351,9 +351,12 @@ pub fn install_watchdog() {
                     stack::report(&samples, ms, running);
                     samples = stack::Samples::new();
                 }
-                if start != 0 && start != warned_for && (wd.now_us() - start) / 1000 > 250 {
+                let after = stack::sample_after_ms();
+                if start != 0 && start != warned_for && (wd.now_us() - start) / 1000 > after {
                     warned_for = start;
-                    crate::log::log("watchdog: main thread busy for more than 250 ms");
+                    crate::log::log(format!(
+                        "watchdog: main thread busy for more than {after} ms"
+                    ));
                     if stack::may_report() {
                         samples.pass = start;
                         samples.take(&wd.busy_since_us);
