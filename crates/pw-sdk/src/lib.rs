@@ -19,6 +19,7 @@
 //! [`asynchronous`] has the same API with `async fn`s for a Tokio runtime.
 
 pub mod client;
+mod mcp;
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -28,6 +29,7 @@ use pw_protocol::methods::{ActionResult, Method, Node, PageInfo, TreeViewResult}
 use serde_json::{Value, json};
 
 pub use client::Endpoint;
+pub use mcp::{McpCommand, McpOptions, mcp_command};
 pub use pw_protocol::{self as protocol, ErrorKind};
 
 /// A protocol error: its kind (`not_actionable`, `timeout`, …), message and details.

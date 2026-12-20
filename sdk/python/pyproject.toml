@@ -1,6 +1,6 @@
 [project]
 name = "purowser"
-version = "0.1.0"
+version = "0.1.1"
 description = "Drive the Purowser browser as an agent, from Python: sync and asyncio, no dependencies"
 readme = "README.md"
 license = "Apache-2.0"

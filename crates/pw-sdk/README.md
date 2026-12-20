@@ -38,6 +38,22 @@ fn main() -> Result<(), purowser::Error> {
 
 With the `async` feature, `purowser::asynchronous` has the same API with `async fn`s.
 
+## Connect an MCP client
+
+`mcp_command` is the command that starts Purowser's MCP server on this Mac, ready for an MCP client's
+configuration (it serializes to `{"command", "args"}`); it fails when Purowser isn't installed.
+
+```rust,no_run
+fn main() -> Result<(), purowser::Error> {
+    let cmd = purowser::mcp_command(&purowser::McpOptions {
+        agent: Some("my-assistant".into()),
+        ..Default::default()
+    })?; // cmd.command, cmd.args
+    println!("{}", serde_json::json!({ "mcpServers": { "purowser": cmd } }));
+    Ok(())
+}
+```
+
 ## What a page can do
 
 - **See**: `page.view()` lists interactive elements with refs; `page.find(role, name)` picks one;

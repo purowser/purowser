@@ -21,6 +21,9 @@ The protocol's types are in ``purowser.protocol`` (generated from its schema).
     async with AsyncBrowser(agent="my-bot") as browser:
         page = await browser.open("https://duckduckgo.com")
 
+For an MCP client instead: ``mcp_command()`` is the command that starts Purowser's MCP server on this Mac, as
+``command`` and ``args``.
+
 Protocol reference: ``docs/design/protocol-v0.md`` and ``schema/protocol.json`` in the Purowser repository.
 """
 
@@ -30,13 +33,13 @@ from typing import Optional
 
 from . import _protocol as protocol
 from ._async_api import AsyncBrowser, AsyncPage
-from ._common import (PATH_FILE, PROTOCOL_VERSION, Action, Node, PurowserError, Target, agent_token,
-                      default_profile)
+from ._common import (PATH_FILE, PROTOCOL_VERSION, Action, McpCommand, Node, PurowserError, Target, agent_token,
+                      default_profile, mcp_command)
 from ._sync_api import Browser as _Browser
 from ._sync_api import Page
 
 __all__ = ["Browser", "Page", "AsyncBrowser", "AsyncPage", "Node", "Action", "PurowserError", "PROTOCOL_VERSION",
-           "protocol", "Target", "agent_token", "default_profile", "PATH_FILE"]
+           "protocol", "Target", "agent_token", "default_profile", "PATH_FILE", "mcp_command", "McpCommand"]
 
 
 class Browser(_Browser):

@@ -13,11 +13,13 @@ from pathlib import Path
 from typing import Optional
 
 from . import Browser
+from ._common import app_program
 
 
 def binary(app: Optional[str] = None) -> Path:
+    found = app_program("purowser", app)
     bundle = Path(app or os.environ.get("PUROWSER_APP", "/Applications/Purowser.app"))
-    return bundle / "Contents" / "MacOS" / "purowser"
+    return Path(found) if found else bundle / "Contents" / "MacOS" / "purowser"
 
 
 class Headless:

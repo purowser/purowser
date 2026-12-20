@@ -2,7 +2,7 @@
 # Published as `purowser`; the workspace knows it as `pw-sdk`.
 name = "purowser"
 description = "Drive the Purowser browser as an agent, from Rust: blocking, and async with the `async` feature"
-version = "0.1.0"
+version = "0.1.1"
 edition.workspace = true
 rust-version.workspace = true
 publish = true

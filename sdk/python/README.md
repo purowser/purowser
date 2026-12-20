@@ -52,6 +52,22 @@ asyncio.run(main())
 AsyncBrowser.connect(...)` gives a connected browser to close yourself. One connection carries calls side by side,
 so several calls awaited together (or made from several threads with `Browser`) run together in the browser.
 
+## Connect an MCP client
+
+`mcp_command()` is the command that starts Purowser's MCP server on this Mac, ready for an MCP client's
+configuration; it raises `PurowserError` when Purowser isn't installed.
+
+```python
+import json
+from purowser import mcp_command
+
+cmd = mcp_command(agent="my-assistant")         # cmd.command, cmd.args
+print(json.dumps({"mcpServers": {"purowser": cmd.to_dict()}}, indent=2))
+```
+
+Options left out keep the server's defaults; `profile`, `session`, `tools`, `pace` and `app` (a bundle other than
+`/Applications/Purowser.app`) are there when needed.
+
 ## What a page can do
 
 - **See**: `page.view()` lists interactive elements with refs; `page.find(role, name)` picks one;

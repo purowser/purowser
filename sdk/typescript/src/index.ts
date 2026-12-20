@@ -17,6 +17,7 @@ import { mkdirSync, openSync, readFileSync, writeSync, closeSync } from "node:fs
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 
+import { PurowserError } from "./error.ts";
 import { ConnectionClosed, Transport } from "./transport.ts";
 import type * as P from "./protocol.ts";
 import { PROTOCOL_VERSION } from "./protocol.ts";
@@ -24,6 +25,8 @@ import { PROTOCOL_VERSION } from "./protocol.ts";
 export type * as protocol from "./protocol.ts";
 export { PROTOCOL_VERSION, ERROR_CODES } from "./protocol.ts";
 export { ConnectionClosed } from "./transport.ts";
+export { PurowserError } from "./error.ts";
+export { mcpCommand, type McpCommand, type McpCommandOptions } from "./mcp.ts";
 
 const PATH_FILE = "control-socket";
 
@@ -50,20 +53,6 @@ export function agentToken(name: string): string {
   }
 }
 
-/** A failed call. `kind` is the protocol's error kind (`forbidden`, `ref_stale`, `not_actionable`…). */
-export class PurowserError extends Error {
-  readonly kind: string;
-  readonly data: Record<string, unknown>;
-  constructor(kind: string, message: string, data: Record<string, unknown> = {}) {
-    super(`${kind}: ${message}`);
-    this.name = "PurowserError";
-    this.kind = kind;
-    this.data = data;
-  }
-  get reason(): string | undefined {
-    return this.data.reason as string | undefined;
-  }
-}
 
 /** An interactive element from `Page.view()`. Pass it (or its `ref`) to actions. */
 export class Node {

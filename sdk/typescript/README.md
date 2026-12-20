@@ -36,6 +36,21 @@ browser.close();
 
 One connection carries calls side by side: `Promise.all` of several calls runs them together in the browser.
 
+## Connect an MCP client
+
+`mcpCommand()` is the command that starts Purowser's MCP server on this Mac, ready for an MCP client's
+configuration; it throws `PurowserError` when Purowser isn't installed.
+
+```ts
+import { mcpCommand } from "purowser";
+
+const { command, args } = mcpCommand({ agent: "my-assistant" });
+console.log(JSON.stringify({ mcpServers: { purowser: { command, args } } }, null, 2));
+```
+
+Options left out keep the server's defaults; `profile`, `session`, `tools`, `pace` and `app` (a bundle other than
+`/Applications/Purowser.app`) are there when needed.
+
 ## What a page can do
 
 - **See**: `page.view()` lists interactive elements with refs; `page.find(role, name)` picks one;

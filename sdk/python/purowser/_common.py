@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 from dataclasses import dataclass, field
-from typing import Optional, Union
+from typing import Iterable, Optional, Union
 
 from ._protocol import PROTOCOL_VERSION as _VERSION
 
@@ -47,6 +48,88 @@ class PurowserError(Exception):
     @property
     def reason(self) -> Optional[str]:
         return self.data.get("reason")
+
+
+def app_bundles(app: Optional[str], env_app: Optional[str], home: str, system_apps: str = "/Applications") -> list:
+    """Where to look for the app: ``app`` if given, else ``PUROWSER_APP`` if set (either one alone: a wrong path is
+    an error, never another copy), else ``/Applications`` and ``~/Applications``."""
+    if app:
+        return [os.path.abspath(os.path.expanduser(app))]
+    if env_app:
+        return [os.path.abspath(os.path.expanduser(env_app))]
+    return [os.path.join(system_apps, "Purowser.app"), os.path.join(home, "Applications", "Purowser.app")]
+
+
+def app_program(name: str, app: Optional[str] = None) -> Optional[str]:
+    """A program in the app bundle (``Contents/MacOS/<name>``) that can be run, or None."""
+    for bundle in app_bundles(app, os.environ.get("PUROWSER_APP"), os.path.expanduser("~")):
+        path = os.path.join(bundle, "Contents", "MacOS", name)
+        if os.path.isfile(path) and os.access(path, os.X_OK):
+            return path
+    return None
+
+
+@dataclass
+class McpCommand:
+    """How an MCP client starts Purowser's MCP server: run ``command`` with ``args``. ``to_dict()`` is the
+    ``{"command", "args"}`` entry MCP client configurations take."""
+
+    command: str
+    args: list = field(default_factory=list)
+
+    def to_dict(self) -> dict:
+        return {"command": self.command, "args": list(self.args)}
+
+
+def mcp_command(agent: Optional[str] = None, *, profile: Optional[str] = None, socket: Optional[str] = None,
+                session: Optional[str] = None, tools: Union[str, Iterable[str], None] = None,
+                pace: Optional[str] = None, speculative_workflows: bool = False,
+                app: Optional[str] = None) -> McpCommand:
+    """The command that starts Purowser's MCP server on this Mac (``purowser-mcp`` in the app), with the options
+    given as its arguments; the server's own defaults stand for the rest (the agent ``mcp``, the default profile).
+
+    The app is looked for in ``app``, else ``PUROWSER_APP``, else ``/Applications`` and ``~/Applications``. Raises
+    ``PurowserError`` (``unsupported``) when it isn't there, or off macOS; ``invalid_request`` for both ``profile``
+    and ``socket``."""
+    return _mcp_command(sys.platform, os.environ.get("PUROWSER_APP"), os.path.expanduser("~"), agent=agent,
+                        profile=profile, socket=socket, session=session, tools=tools, pace=pace,
+                        speculative_workflows=speculative_workflows, app=app)
+
+
+def _mcp_command(platform: str, env_app: Optional[str], home: str, *, system_apps: str = "/Applications", agent=None,
+                 profile=None, socket=None, session=None, tools=None, pace=None, speculative_workflows=False,
+                 app=None) -> McpCommand:
+    if platform != "darwin":
+        raise PurowserError("unsupported", "Purowser's MCP server runs on macOS", {"capability": "mcp"})
+    if profile and socket:
+        raise PurowserError("invalid_request", "give a profile or a socket, not both")
+    looked = []
+    command = None
+    for bundle in app_bundles(app, env_app, home, system_apps):
+        path = os.path.join(bundle, "Contents", "MacOS", "purowser-mcp")
+        looked.append(path)
+        if os.path.isfile(path) and os.access(path, os.X_OK):
+            command = path
+            break
+    if command is None:
+        raise PurowserError("unsupported", "Purowser's MCP server isn't installed: no " + " or ".join(looked),
+                            {"capability": "mcp", "looked_in": looked})
+    args = []
+    if agent:
+        args += ["--agent", agent]
+    if profile:
+        args += ["--profile", os.path.abspath(os.path.expanduser(profile))]
+    if socket:
+        args += ["--socket", os.path.abspath(os.path.expanduser(socket))]
+    if session:
+        args += ["--session", session]
+    if tools:
+        args += ["--tools", tools if isinstance(tools, str) else ",".join(tools)]
+    if pace:
+        args += ["--pace", pace]
+    if speculative_workflows:
+        args.append("--speculative-workflows")
+    return McpCommand(command, args)
 
 
 @dataclass
