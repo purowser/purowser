@@ -15,7 +15,7 @@ pw-core = { path = "../pw-core" }
 pw-i18n = { path = "../pw-i18n" }
 
 [features]
-# Test hooks: a JSON-lines control socket for integration and stress tests. Never enabled in release bundles (G1-08).
+# Test hooks: a JSON-lines control socket for integration and stress tests. Never enabled in release bundles.
 test-hooks = ["dep:pw-hooks"]
 
 [target.'cfg(target_os = "macos")'.dependencies]

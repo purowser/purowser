@@ -255,7 +255,7 @@ fn bundle(release: bool, hooks: bool) -> Result<PathBuf, String> {
 
 fn bundle_profile(release: bool, hooks: bool, optimized: bool) -> Result<PathBuf, String> {
     if release && hooks {
-        return Err("test hooks are never built into release bundles (G1-08)".into());
+        return Err("test hooks are never built into release bundles".into());
     }
     let profiling = optimized && hooks;
     // The app, the session daemon (which starts hosts from the app binary next to it), the `pw` CLI and the MCP
@@ -831,7 +831,7 @@ fn it(extra: &[String]) -> Result<(), String> {
     }
 }
 
-/// G1-02: no blocking file / network IO in the UI crate outside the modules that own it (writer threads, test
+/// No blocking file / network IO in the UI crate outside the modules that own it (writer threads, test
 /// hooks). Any other use needs an `io-ok:` comment with the reason on the line above.
 /// Regenerates `schema/protocol.json` from the `pw-protocol` types (`check` fails while it is stale).
 fn schema() -> Result<(), String> {
@@ -928,7 +928,7 @@ fn lint() -> Result<(), String> {
     }
     if !problems.is_empty() {
         return Err(format!(
-            "G1-02: file/network IO in UI code (add `// io-ok: <reason>` if it is intentional):\n{}",
+            "file/network IO in UI code (add `// io-ok: <reason>` if it is intentional):\n{}",
             problems.join("\n")
         ));
     }

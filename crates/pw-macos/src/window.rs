@@ -111,12 +111,12 @@ thread_local! {
     static EVENT_SEQ: Cell<u64> = const { Cell::new(0) };
 }
 
-#[cfg_attr(not(feature = "test-hooks"), allow(dead_code))] // used by test hooks (and the Phase 2 host)
+#[cfg_attr(not(feature = "test-hooks"), allow(dead_code))] // used by test hooks (and the engine host)
 pub fn last_event_seq() -> u64 {
     EVENT_SEQ.with(|s| s.get())
 }
 
-#[cfg_attr(not(feature = "test-hooks"), allow(dead_code))] // used by test hooks (and the Phase 2 host)
+#[cfg_attr(not(feature = "test-hooks"), allow(dead_code))] // used by test hooks (and the engine host)
 /// A page event kept for test hooks and diagnostics.
 #[derive(Debug, Clone)]
 pub struct EventRecord {
@@ -124,7 +124,7 @@ pub struct EventRecord {
     pub kind: &'static str,
 }
 
-#[cfg_attr(not(feature = "test-hooks"), allow(dead_code))] // used by test hooks (and the Phase 2 host)
+#[cfg_attr(not(feature = "test-hooks"), allow(dead_code))] // used by test hooks (and the engine host)
 /// Read-only view of a tab for test hooks and diagnostics.
 #[derive(Debug, Clone)]
 pub struct TabSnapshot {
@@ -958,7 +958,7 @@ impl BrowserWindow {
     }
 
     /// Clones a tab: same history and data store, new page; the original is untouched.
-    #[cfg_attr(not(feature = "test-hooks"), allow(dead_code))] // used by test hooks (and the Phase 2 host)
+    #[cfg_attr(not(feature = "test-hooks"), allow(dead_code))] // used by test hooks (and the engine host)
     pub fn fork_tab(&mut self, source: TabId, owner: Owner) -> Option<TabId> {
         let (state, url) = self.tab_state(source)?;
         let id = self.model.open(owner, None, Placement::End, false);
@@ -4077,7 +4077,7 @@ impl BrowserWindow {
         })
     }
 
-    #[cfg_attr(not(feature = "test-hooks"), allow(dead_code))] // used by test hooks (and the Phase 2 host)
+    #[cfg_attr(not(feature = "test-hooks"), allow(dead_code))] // used by test hooks (and the engine host)
     pub fn tab_snapshots(&self) -> Vec<TabSnapshot> {
         let active = self.model.active();
         self.model
@@ -4127,7 +4127,7 @@ impl BrowserWindow {
             .collect()
     }
 
-    #[cfg_attr(not(feature = "test-hooks"), allow(dead_code))] // used by test hooks (and the Phase 2 host)
+    #[cfg_attr(not(feature = "test-hooks"), allow(dead_code))] // used by test hooks (and the engine host)
     /// The tab whose dialog / open panel is on screen.
     #[cfg_attr(not(feature = "test-hooks"), allow(dead_code))] // used by test hooks
     pub fn sheet_tab(&self) -> Option<TabId> {
@@ -7080,7 +7080,7 @@ impl BrowserWindow {
         self.tabs.get(&tab)?.page.clone()
     }
 
-    #[cfg_attr(not(feature = "test-hooks"), allow(dead_code))] // used by test hooks (and the Phase 2 host)
+    #[cfg_attr(not(feature = "test-hooks"), allow(dead_code))] // used by test hooks (and the engine host)
     /// Chrome controls by name, for tests that click the real buttons.
     pub fn control(&self, name: &str) -> Option<Retained<NSButton>> {
         match name {
@@ -7107,7 +7107,7 @@ impl BrowserWindow {
         }
     }
 
-    #[cfg_attr(not(feature = "test-hooks"), allow(dead_code))] // used by test hooks (and the Phase 2 host)
+    #[cfg_attr(not(feature = "test-hooks"), allow(dead_code))] // used by test hooks (and the engine host)
     #[cfg_attr(not(feature = "test-hooks"), allow(dead_code))] // used by test hooks
     pub fn drag_info(&self) -> String {
         let Some(page) = self.active_page() else {

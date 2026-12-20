@@ -101,7 +101,7 @@ pub struct Policy {
 
 impl Default for Policy {
     fn default() -> Self {
-        // Initial value; tuned by measurement in 1.10 (~16 MB+ per live tab).
+        // Initial value; tuned by measurement (~16 MB+ per live tab).
         Self {
             max_live: 20,
             saver_auto: false,

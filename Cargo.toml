@@ -17,7 +17,7 @@ unsafe_op_in_unsafe_fn = "deny"
 all = { level = "warn", priority = -1 }
 
 # Release-optimized build that may include test hooks: used for stress runs and timing measurements, never shipped.
-# G1-08 (no hooks in release builds) applies to the `release` profile.
+# No test hooks in release builds: that holds for the `release` profile.
 [profile.profiling]
 inherits = "release"
 debug = "line-tables-only"

@@ -6,7 +6,7 @@ use std::collections::VecDeque;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct TabId(pub u64);
 
-/// Who owns a tab. Agent tabs are separated from human tabs visually and (in Phase 2) by permissions.
+/// Who owns a tab. Agent tabs are separated from human tabs visually and by permissions.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Owner {
     Human,

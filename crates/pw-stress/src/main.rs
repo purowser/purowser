@@ -11,7 +11,7 @@ use pw_stress::app::App;
 use pw_stress::fixtures::Fixtures;
 use serde_json::{Value, json};
 
-mod gate2;
+mod hosts;
 
 type Scenario = fn(&mut Run) -> Result<(), String>;
 
@@ -33,10 +33,10 @@ const SCENARIOS: &[(&str, &str, Scenario)] = &[
     ("SK-01", "soak: 60 min mixed loop (navigation, realistic tab churn ~200/h, scrolling), back to one tab each cycle", sk01),
     ("ST-14", "real-site corpus: 10 tabs, scroll + 3 in-site navigations each; Purowser vs Safari (median of 3)", st14),
     ("ST-13", "memory pressure cycle: warn/critical every 30 s while browsing 20 tabs", st13),
-    ("G2-02", "journal seq: 100 kill -9 at random moments under load, gapless and in order", gate2::g2_02),
-    ("G2-10", "hosts killed 10 times: the other sessions' latency", gate2::g2_10),
-    ("T2-CORE", "T2-RPC, T2-ACT, T2-EVENT, T2-JOURNAL, T2-TREE, T2-SCRIPT on one host", gate2::t2_core),
-    ("T2-DAEMON", "T2-HEADLESS-M, T2-HOT, T2-COLD through the session daemon", gate2::t2_daemon),
+    ("ST-15", "journal seq: 100 kill -9 at random moments under load, gapless and in order", hosts::st15),
+    ("ST-16", "hosts killed 10 times: the other sessions' latency", hosts::st16),
+    ("T2-CORE", "T2-RPC, T2-ACT, T2-EVENT, T2-JOURNAL, T2-TREE, T2-SCRIPT on one host", hosts::t2_core),
+    ("T2-DAEMON", "T2-HEADLESS-M, T2-HOT, T2-COLD through the session daemon", hosts::t2_daemon),
     ("T2-WORKFLOW", "learned workflow: data step alone vs the page read it replaces (30 runs each); divergence step", t2_workflow),
     ("T2-RESOURCES", "resource policies: memory and load time of 8 real sites in agent tabs, without and with images/fonts/media/trackers blocked (needs the internet)", t2_resources),
 ];

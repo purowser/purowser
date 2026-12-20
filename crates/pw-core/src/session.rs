@@ -100,7 +100,7 @@ pub enum Loaded {
     },
 }
 
-/// Reads `<dir>/session.json`. Never fails: a bad file is moved aside (G1-10).
+/// Reads `<dir>/session.json`. Never fails: a bad file is moved aside.
 pub fn load(dir: &Path) -> Loaded {
     let path = dir.join(FILE);
     let bytes = match fs::read(&path) {
@@ -125,7 +125,7 @@ fn corrupt(dir: &Path, path: &Path, reason: String) -> Loaded {
 }
 
 /// Atomic write: temp file in the same directory → fsync → rename → fsync the directory. A crash at any point
-/// leaves either the old or the new file, never a partial one (G1-04). Call off the main thread.
+/// leaves either the old or the new file, never a partial one. Call off the main thread.
 pub fn save(dir: &Path, bytes: &[u8]) -> io::Result<()> {
     write_atomic(dir, FILE, bytes)
 }

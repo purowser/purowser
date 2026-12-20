@@ -1,4 +1,4 @@
-//! A page owns one WKWebView. It knows nothing about windows or UI (the Phase 2 engine host uses this module directly).
+//! A page owns one WKWebView. It knows nothing about windows or UI (the engine host uses this module directly).
 //!
 //! WebKit callbacks (navigation/UI delegate, KVO) arrive synchronously and can fire while our own code is mutating
 //! state. Events therefore go to a `sink`; its owner (the shell) queues them and handles them at a safe point.

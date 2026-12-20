@@ -63,7 +63,7 @@ pub fn try_with_state<R>(f: impl FnOnce(&mut AppState) -> R) -> Option<R> {
 
 define_class!(
     /// The app's `NSApplication` subclass. `sendEvent:` is the single place for app-wide key handling: ⌘1–⌘9 tab
-    /// selection now, and (Phase 2) dropping keyboard events from agent windows so they never leak into the user's
+    /// selection, and dropping keyboard events from agent windows so they never leak into the user's
     /// window.
     #[unsafe(super(NSApplication, objc2_app_kit::NSResponder, NSObject))]
     #[thread_kind = MainThreadOnly]
@@ -770,7 +770,7 @@ fn show_session_notice(mtm: MainThreadMarker) {
     alert.beginSheetModalForWindow_completionHandler(w.ns_window(), None);
 }
 
-/// Reopens the saved session; tabs come back suspended and only each window's active tab loads (G1-05).
+/// Reopens the saved session; tabs come back suspended and only each window's active tab loads.
 /// Returns false when there was nothing to restore.
 fn restore_session(mtm: MainThreadMarker) -> bool {
     let Some((dir, config)) = with_state(|s| {

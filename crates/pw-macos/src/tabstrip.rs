@@ -278,7 +278,7 @@ impl TabStrip {
         strip
     }
 
-    #[cfg_attr(not(feature = "test-hooks"), allow(dead_code))] // used by test hooks (and the Phase 2 host)
+    #[cfg_attr(not(feature = "test-hooks"), allow(dead_code))] // used by test hooks (and the engine host)
     #[cfg_attr(not(feature = "test-hooks"), allow(dead_code))] // used by test hooks
     /// A tab's context menu, as a right click on it would build it.
     pub fn context_menu(&self, tab: TabId) -> Option<Retained<objc2_app_kit::NSMenu>> {

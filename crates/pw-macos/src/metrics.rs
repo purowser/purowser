@@ -209,7 +209,7 @@ pub fn sample() -> Memory {
     }
 }
 
-/// Main-thread stall counters. A stall is the busy time of one run loop pass (refined in 1.8).
+/// Main-thread stall counters. A stall is the busy time of one run loop pass.
 #[derive(Default)]
 pub struct Watchdog {
     epoch: OnceLock<Instant>,

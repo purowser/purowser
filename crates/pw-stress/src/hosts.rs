@@ -1,4 +1,4 @@
-//! scenarios: G2-02 (the journal's `seq` across random `kill -9`), G2-10 (the other sessions' latency
+//! Stress scenarios on engine hosts: ST-15 (the journal's `seq` across random `kill -9`), ST-16 (the other sessions' latency
 //! while one host is killed again and again), and the T2 thresholds measured nowhere else: T2-CORE (RPC, ACT,
 //! EVENT, JOURNAL, TREE, SCRIPT on a host) and T2-DAEMON (HOT, COLD, HEADLESS-M through the session daemon).
 
@@ -69,12 +69,12 @@ fn seq_faults(seqs: &[u64]) -> (usize, usize) {
     (gaps, disorder)
 }
 
-// ── G2-02 ───────────────────────────────────────────────────────────────────────────────────────────────────
+// ── ST-15 ───────────────────────────────────────────────────────────────────────────────────────────────────
 
-/// G2-02: an agent writes to the journal (notes, navigations) while the host is killed with `kill -9` at a
+/// ST-15: an agent writes to the journal (notes, navigations) while the host is killed with `kill -9` at a
 /// random moment, 100 times, and started again on the same profile. The journal's `seq` must stay strictly
 /// increasing and gapless, and a full read must report itself complete.
-pub(crate) fn g2_02(run: &mut Run) -> Result<(), String> {
+pub(crate) fn st15(run: &mut Run) -> Result<(), String> {
     const KILLS: usize = 100;
     if let Some(app) = run.app.take()
         && let Err(crash) = app.quit_checked()
@@ -295,13 +295,13 @@ impl Drop for Daemon {
     }
 }
 
-// ── G2-10 ───────────────────────────────────────────────────────────────────────────────────────────────────
+// ── ST-16 ───────────────────────────────────────────────────────────────────────────────────────────────────
 
-/// G2-10: agents in two sessions read their pages without pause while hosts of four other sessions are killed
+/// ST-16: agents in two sessions read their pages without pause while hosts of four other sessions are killed
 /// 10 times in turn (the daemon starts each again; it gives up on a host after 3 deaths in 10 minutes, so no host
 /// dies more than 3 times). The two agents' calls must all succeed, at a latency close to the one before the
 /// kills (p95 within 2× + 20 ms).
-pub(crate) fn g2_10(run: &mut Run) -> Result<(), String> {
+pub(crate) fn st16(run: &mut Run) -> Result<(), String> {
     if let Some(app) = run.app.take()
         && let Err(crash) = app.quit_checked()
     {

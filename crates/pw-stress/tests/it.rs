@@ -8292,7 +8292,7 @@ fn session_restore(kill: bool) {
         .filter(|p| p.starts_with("/page"))
         .cloned()
         .collect();
-    // The active tab may be served from WebKit's disk cache; background tabs must not load at all (G1-05).
+    // The active tab may be served from WebKit's disk cache; background tabs must not load at all.
     assert!(
         fetched.iter().all(|p| p == "/page?title=S2"),
         "only the active tab may hit the network: {fetched:?}"
@@ -11057,11 +11057,11 @@ fn remote_endpoints(pid: u32) -> Vec<String> {
         .collect()
 }
 
-/// G1-09: during a fixture-only run (page loads, favicon, bookmarks, session saves, suspension) neither the app's
+/// No telemetry: during a fixture-only run (page loads, favicon, bookmarks, session saves, suspension) neither the app's
 /// own process nor the web processes it owns talk to anything but loopback.
 #[test]
 #[ignore]
-fn g1_09_no_telemetry() {
+fn it_no_telemetry() {
     let fx = Fixtures::start();
     let mut app = launch_with_page(&fx, "Quiet");
     for i in 0..5 {

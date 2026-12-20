@@ -1,4 +1,4 @@
-//! Mutation fuzzing of the on-disk parsers (G1-10): a deterministic, dependency-free stand-in for `cargo fuzz`
+//! Mutation fuzzing of the on-disk parsers (a bad file never stops the app): a deterministic, dependency-free stand-in for `cargo fuzz`
 //! (which needs a nightly toolchain). Starts from valid files and corrupts them; the parsers must never panic, and
 //! anything they accept must be internally consistent and survive a round trip.
 

@@ -1,5 +1,5 @@
 //! Deterministic fixture pages over plain HTTP on 127.0.0.1 (std only). Every request path is logged so tests can
-//! assert which pages were actually fetched (e.g. G1-05: only the active tab loads on restore).
+//! assert which pages were actually fetched (e.g. that only the active tab loads on restore).
 
 use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpListener, TcpStream};

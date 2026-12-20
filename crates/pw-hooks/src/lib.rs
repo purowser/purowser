@@ -1,4 +1,4 @@
-//! Test hook protocol (test/debug builds only; never compiled into release builds — guarantee G1-08).
+//! Test hook protocol (test/debug builds only; never compiled into release builds).
 //!
 //! JSON lines over a Unix socket. Each request is `{"id": n, "cmd": "...", ...}`; each response is
 //! `{"id": n, "ok": true, "result": ...}` or `{"id": n, "ok": false, "error": "..."}`.

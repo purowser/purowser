@@ -14,7 +14,7 @@ No (possibly a separate adapter later)
 
 | Client | Distinct commands | Calls | Event kinds it gets |
 |---|---|---|---|
-| Playwright 1.65 over CDP (`connectOverCDP`) | 31 | 175 | 24 |
+| A browser automation library over CDP | 31 | 175 | 24 |
 | An agent browser CLI (A) | 21 | 112 | 23 |
 | An agent browser CLI (B) | 15 | 154 | 20 |
 | All three | 41 | | 28 |

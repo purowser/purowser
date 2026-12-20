@@ -441,7 +441,7 @@ impl AddressBar {
         Retained::into_super(Retained::into_super(self.icon.clone()))
     }
 
-    #[cfg_attr(not(feature = "test-hooks"), allow(dead_code))] // used by test hooks (and the Phase 2 host)
+    #[cfg_attr(not(feature = "test-hooks"), allow(dead_code))] // used by test hooks (and the engine host)
     pub fn field(&self) -> Retained<NSTextField> {
         self.field.clone()
     }
@@ -606,7 +606,7 @@ pub fn paste_and_go(field: &NSTextField) -> bool {
 }
 
 /// Types `text` into the address field and presses Enter through the real field editor (test hooks).
-#[cfg_attr(not(feature = "test-hooks"), allow(dead_code))] // used by test hooks (and the Phase 2 host)
+#[cfg_attr(not(feature = "test-hooks"), allow(dead_code))] // used by test hooks (and the engine host)
 pub fn submit_as_typed(field: &NSTextField, text: &str) {
     let Some(window) = field.window() else { return };
     window.makeFirstResponder(Some(field));
