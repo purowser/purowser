@@ -1824,6 +1824,7 @@ fn state(mtm: MainThreadMarker) -> Value {
             "popovers": { "site": crate::site_panel::popover_id(), "notes": crate::notes_panel::popover_id() },
             "tab_card": crate::tab_card::texts(),
             "tab_card_refreshes": crate::tab_card::refreshes(),
+            "motion_allowed": crate::ui::motion_allowed(),
             "tab_card_fits": crate::tab_card::fits(),
             "usage_samples": crate::internal_usage::samples(),
             "theme": theme_state(mtm),

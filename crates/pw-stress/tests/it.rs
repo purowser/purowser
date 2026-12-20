@@ -30494,7 +30494,8 @@ fn it424_site_panel_clears_the_sites_data() {
 
 /// IT-486: the top row moves only for the user's pointer. A click on "+" brings the new tab in; a tab's close button
 /// fades its tab out while the others close the gap, and a moment later nothing of it is left in the strip; a drag
-/// moves the others to their places. An agent's tabs opening and closing move nothing.
+/// moves the others to their places. An agent's tabs opening and closing move nothing. Where the Mac asks for reduced
+/// motion (CI machines do), nothing moves at all and a closed tab leaves at once.
 #[test]
 #[ignore]
 fn it486_the_top_row_moves_for_the_users_pointer_only() {
@@ -30549,15 +30550,22 @@ fn it486_the_top_row_moves_for_the_users_pointer_only() {
         control: "new_tab".into(),
     });
     app.until("a new tab", count(4));
-    assert!(fades(&mut app) > before, "the new tab came in");
+    // Motion as the app decides it: off where the Mac asks for reduced motion.
+    let motion = app.state()["motion_allowed"] == true;
+    assert_eq!(
+        fades(&mut app) > before,
+        motion,
+        "the new tab came in (motion {motion})"
+    );
 
     // Beta's close button: it fades out where it stood while Gamma and the new tab slide into its place.
     let before = fades(&mut app);
     assert_eq!(app.call(Command::TabClose { tab: tabs[1] }), json!(true));
     app.until("Beta closed", count(3));
-    assert!(
+    assert_eq!(
         fades(&mut app) >= before + 2,
-        "Beta left and the others moved"
+        motion,
+        "Beta left and the others moved (motion {motion})"
     );
     let start = Instant::now();
     while leaving(&mut app) > 0 {
@@ -30576,7 +30584,11 @@ fn it486_the_top_row_moves_for_the_users_pointer_only() {
     });
     let order: Vec<u64> = app.tabs().iter().filter_map(|t| t["id"].as_u64()).collect();
     assert_eq!(order[1], tabs[0], "Alpha dropped after Gamma: {order:?}");
-    assert!(fades(&mut app) > before, "the others moved to their places");
+    assert_eq!(
+        fades(&mut app) > before,
+        motion,
+        "the others moved to their places (motion {motion})"
+    );
     std::thread::sleep(Duration::from_millis(400));
     assert_eq!(leaving(&mut app), 0);
     app.quit();
