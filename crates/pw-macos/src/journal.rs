@@ -555,7 +555,10 @@ mod tests {
         queue(entry(1));
         let after = QUEUED.load(Ordering::SeqCst);
         QUEUED.store(queued, Ordering::SeqCst);
+        // Told to the writer as a gap; taken back here, or the next test's writer would count its commit as lost.
+        let overflow = OVERFLOW.swap(false, Ordering::SeqCst);
         assert_eq!(after, QUEUE);
+        assert!(overflow, "the drop is told");
         assert!(rx.try_recv().is_err(), "nothing reached the writer");
         // Below the bound it goes, and the writer's take brings the count back.
         let (tx, rx) = mpsc::channel();
