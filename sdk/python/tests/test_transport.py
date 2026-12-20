@@ -28,6 +28,8 @@ class FakeBrowser:
         self.handle = handle
         self.conn = None
         self.connections = 0
+        # Set when the client's connection ends (it closed it).
+        self.ended = threading.Event()
         threading.Thread(target=self.serve, daemon=True).start()
 
     def serve(self):
@@ -42,6 +44,7 @@ class FakeBrowser:
 
         for line in self.conn.makefile("rb"):
             threading.Thread(target=self.handle, args=(json.loads(line), send), daemon=True).start()
+        self.ended.set()
 
     def refuse_more(self):
         try:
@@ -225,6 +228,46 @@ class ConnectTests(unittest.TestCase):
         self.assertEqual(seen, ["hello"])
         self.assertEqual(fake.connections, 1)
         fake.close()
+
+    def test_async_with_the_class_connects_on_entry_and_closes_on_exit(self):
+        import purowser
+        fake, seen = self.fake()
+
+        async def run():
+            browser = purowser.AsyncBrowser(agent="t", socket_path=fake.path)
+            self.assertEqual(fake.connections, 0, "nothing connects before entering")
+            async with browser as entered:
+                self.assertIs(entered, browser)
+                self.assertEqual(browser.agent, "t")
+
+        asyncio.run(run())
+        self.assertTrue(fake.ended.wait(2), "closed on leaving")
+        self.assertEqual(seen, ["hello"])
+        self.assertEqual(fake.connections, 1)
+        fake.close()
+
+    def test_entering_a_connected_browser_does_not_connect_again(self):
+        import purowser
+        fake, seen = self.fake()
+
+        async def run():
+            async with await purowser.AsyncBrowser.connect(agent="t", socket_path=fake.path) as browser:
+                return browser.agent
+
+        self.assertEqual(asyncio.run(run()), "t")
+        self.assertTrue(fake.ended.wait(2), "closed on leaving")
+        self.assertEqual(seen, ["hello"])
+        self.assertEqual(fake.connections, 1)
+        fake.close()
+
+    def test_a_browser_not_connected_yet_says_how_to_connect(self):
+        import purowser
+        browser = purowser.AsyncBrowser(agent="t")
+        with self.assertRaises(purowser.PurowserError) as caught:
+            asyncio.run(browser.call("page.list"))
+        self.assertEqual(caught.exception.kind, "invalid_request")
+        self.assertIn("async with AsyncBrowser(", caught.exception.message)
+        asyncio.run(browser.close())  # nothing to close yet: no error
 
 
 if __name__ == "__main__":

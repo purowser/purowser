@@ -5,13 +5,15 @@ synchronous ``Browser`` and ``Page`` (``_sync_api.py``) are generated from this 
     from purowser import AsyncBrowser
 
     async def main():
-        async with await AsyncBrowser.connect(agent="my-bot") as browser:
+        async with AsyncBrowser(agent="my-bot") as browser:
             a, b = await asyncio.gather(browser.open("https://example.com"), browser.open("https://example.org"))
             print(await a.title(), await b.title())
 
     asyncio.run(main())
 
-Calls share one connection and overlap: each waits only for its own answer.
+Entering ``async with AsyncBrowser(...)`` connects and leaving it closes; ``browser = await AsyncBrowser.connect(...)``
+connects at once, for code that closes it itself (``await browser.close()``). Calls share one connection and
+overlap: each waits only for its own answer.
 """
 
 from __future__ import annotations
@@ -30,22 +32,28 @@ _sync_property = lambda f: f  # a property in the sync client
 
 class AsyncBrowser:
     """A connection to a running Purowser. ``agent`` names this agent's identity: tabs it opens belong to it and
-    survive reconnects. Make one with ``await AsyncBrowser.connect(...)``."""
+    survive reconnects. ``async with AsyncBrowser(...) as browser`` connects on entry and closes on exit;
+    ``await AsyncBrowser.connect(...)`` connects at once."""
 
-    def __init__(self) -> None:
+    def __init__(self, agent: str = "python", profile: Optional[str] = None, socket_path: Optional[str] = None,
+                 timeout: float = 150.0, secret: bool = True, session: Optional[str] = None,
+                 pace: Optional[str] = None) -> None:
+        """Where and as whom to connect (see ``_connect``); nothing connects yet."""
         self.agent = ""
         self.capabilities: dict = {}
         self.session: Any = None
         # One cursor per filter: a page-filtered poll must not skip other pages' events.
         self._cursors: dict = {}
+        self._options = (agent, profile, socket_path, timeout, secret, session, pace)
+        self._transport: Any = None
 
     @classmethod
     async def connect(cls, agent: str = "python", profile: Optional[str] = None, socket_path: Optional[str] = None,
                       timeout: float = 150.0, secret: bool = True, session: Optional[str] = None,
                       pace: Optional[str] = None) -> "AsyncBrowser":
-        """Connects to the user's browser; see ``_connect``."""
-        browser = cls()
-        await browser._connect(agent, profile, socket_path, timeout, secret, session, pace)
+        """Connects to the user's browser at once; see ``_connect``."""
+        browser = cls(agent, profile, socket_path, timeout, secret, session, pace)
+        await browser._connect(*browser._options)
         return browser
 
     async def _connect(self, agent: str = "python", profile: Optional[str] = None, socket_path: Optional[str] = None,
@@ -82,6 +90,9 @@ class AsyncBrowser:
     async def call(self, method: str, params: Optional[dict] = None) -> Any:
         """Raw protocol call; returns ``result`` or raises ``PurowserError``. Calls made at once overlap.
         ``purowser.protocol.METHODS`` lists the methods with their params and result types."""
+        if self._transport is None:
+            raise PurowserError("invalid_request", "not connected: use `async with AsyncBrowser(...) as browser` "
+                                                   "or `browser = await AsyncBrowser.connect(...)`")
         try:
             reply = await self._transport.call(method, params)
         except ConnectionClosed:
@@ -93,9 +104,14 @@ class AsyncBrowser:
         return reply["result"]
 
     async def close(self) -> None:
-        await self._transport.close()
+        """Closes the connection (nothing to close before one is made)."""
+        if self._transport is not None:
+            await self._transport.close()
 
     async def __aenter__(self) -> "AsyncBrowser":
+        # Connects unless ``connect`` did already.
+        if self._transport is None:
+            await self._connect(*self._options)
         return self
 
     async def __aexit__(self, *exc) -> None:

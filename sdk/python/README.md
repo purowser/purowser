@@ -37,7 +37,7 @@ import asyncio
 from purowser import AsyncBrowser
 
 async def main():
-    async with await AsyncBrowser.connect(agent="my-bot") as browser:
+    async with AsyncBrowser(agent="my-bot") as browser:
         pages = await asyncio.gather(*(browser.open(u) for u in ["https://example.com", "https://example.org"]))
         print(await asyncio.gather(*(p.title() for p in pages)))
 

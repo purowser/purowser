@@ -17,6 +17,10 @@ The protocol's types are in ``purowser.protocol`` (generated from its schema).
         print(page.read()[:500])
         page.close()
 
+    # The same with asyncio: the class is the context manager, entering it connects.
+    async with AsyncBrowser(agent="my-bot") as browser:
+        page = await browser.open("https://duckduckgo.com")
+
 Protocol reference: ``docs/design/protocol-v0.md`` and ``schema/protocol.json`` in the Purowser repository.
 """
 
@@ -36,7 +40,9 @@ __all__ = ["Browser", "Page", "AsyncBrowser", "AsyncPage", "Node", "Action", "Pu
 
 
 class Browser(_Browser):
-    __doc__ = _Browser.__doc__
+    """A connection to a running Purowser. ``agent`` names this agent's identity: tabs it opens belong to it and
+    survive reconnects. ``Browser(...)`` connects at once (so does ``Browser.connect(...)``); ``with Browser(...) as
+    browser`` also closes it on leaving."""
 
     def __init__(self, agent: str = "python", profile: Optional[str] = None, socket_path: Optional[str] = None,
                  timeout: float = 150.0, secret: bool = True, session: Optional[str] = None,
@@ -45,8 +51,8 @@ class Browser(_Browser):
         the daemon ``purowserd`` (``socket_path`` then names the daemon's socket). ``pace`` is how long this agent's
         input takes: ``"quick"`` (a practised hand; the browser's default), ``"person"``, or ``"instant"`` (nothing
         waits: for sites of your own and for measuring)."""
-        super().__init__()
-        self._connect(agent, profile, socket_path, timeout, secret, session, pace)
+        super().__init__(agent, profile, socket_path, timeout, secret, session, pace)
+        self._connect(*self._options)
 
     @classmethod
     def connect(cls, agent: str = "python", profile: Optional[str] = None, socket_path: Optional[str] = None,

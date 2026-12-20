@@ -18,22 +18,28 @@ from ._transport import Transport, ConnectionClosed
 
 class Browser:
     """A connection to a running Purowser. ``agent`` names this agent's identity: tabs it opens belong to it and
-    survive reconnects. Make one with ``Browser.connect(...)``."""
+    survive reconnects. ``with Browser(...) as browser`` connects on entry and closes on exit;
+    ``Browser.connect(...)`` connects at once."""
 
-    def __init__(self) -> None:
+    def __init__(self, agent: str = "python", profile: Optional[str] = None, socket_path: Optional[str] = None,
+                 timeout: float = 150.0, secret: bool = True, session: Optional[str] = None,
+                 pace: Optional[str] = None) -> None:
+        """Where and as whom to connect (see ``_connect``); nothing connects yet."""
         self.agent = ""
         self.capabilities: dict = {}
         self.session: Any = None
         # One cursor per filter: a page-filtered poll must not skip other pages' events.
         self._cursors: dict = {}
+        self._options = (agent, profile, socket_path, timeout, secret, session, pace)
+        self._transport: Any = None
 
     @classmethod
     def connect(cls, agent: str = "python", profile: Optional[str] = None, socket_path: Optional[str] = None,
                       timeout: float = 150.0, secret: bool = True, session: Optional[str] = None,
                       pace: Optional[str] = None) -> "Browser":
-        """Connects to the user's browser; see ``_connect``."""
-        browser = cls()
-        browser._connect(agent, profile, socket_path, timeout, secret, session, pace)
+        """Connects to the user's browser at once; see ``_connect``."""
+        browser = cls(agent, profile, socket_path, timeout, secret, session, pace)
+        browser._connect(*browser._options)
         return browser
 
     def _connect(self, agent: str = "python", profile: Optional[str] = None, socket_path: Optional[str] = None,
@@ -70,6 +76,9 @@ class Browser:
     def call(self, method: str, params: Optional[dict] = None) -> Any:
         """Raw protocol call; returns ``result`` or raises ``PurowserError``. Calls made at once overlap.
         ``purowser.protocol.METHODS`` lists the methods with their params and result types."""
+        if self._transport is None:
+            raise PurowserError("invalid_request", "not connected: use `with Browser(...) as browser` "
+                                                   "or `browser = Browser.connect(...)`")
         try:
             reply = self._transport.call(method, params)
         except ConnectionClosed:
@@ -81,9 +90,14 @@ class Browser:
         return reply["result"]
 
     def close(self) -> None:
-        self._transport.close()
+        """Closes the connection (nothing to close before one is made)."""
+        if self._transport is not None:
+            self._transport.close()
 
     def __enter__(self) -> "Browser":
+        # Connects unless ``connect`` did already.
+        if self._transport is None:
+            self._connect(*self._options)
         return self
 
     def __exit__(self, *exc) -> None:
