@@ -6934,11 +6934,12 @@ fn seen_as_a_person(a: &mut Agent, mode: &str, p: &Value, opened_by_agent: bool)
     for (name, kind) in seen["has"].as_object().unwrap() {
         assert_eq!(kind, "function", "{name} is there, as in Safari");
     }
-    // What the system would refuse this app when used isn't offered to pages.
+    // What the system would refuse this app when used isn't offered to pages (Apple Pay: its entitlement; Push:
+    // the system's push service).
     for (name, kind) in seen["lacks"].as_object().unwrap() {
         assert_eq!(
             kind, "undefined",
-            "{name} isn't offered without its entitlement"
+            "{name} isn't offered: it never works here"
         );
     }
     // Safari's object for messaging extensions, from WebKit itself where this macOS has the means.
@@ -32366,6 +32367,48 @@ fn it496_known_secrets_stay_masked_on_every_path() {
         data.contains("sample ⟦pw:cookie:fixture.test:sid⟧") && !data.contains("PW_CANARY_C"),
         "{data}"
     );
+}
+
+/// IT-497: Push isn't offered to pages (a page allowed to notify that subscribed was told "no connection to push
+/// daemon": the system's push service is Safari's own), while asking to notify still works; Digital Credentials is
+/// offered, and a page out of focus asking for one is told so.
+#[test]
+#[ignore]
+fn it497_push_isnt_offered_digital_credentials_are() {
+    let fx = Fixtures::start();
+    let mut app = App::launch(&["--control", &fx.url("/push-dc")]);
+    app.wait(None, "finished", 0);
+    let title = |s: &Value| {
+        s["windows"][0]["tabs"][0]["title"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string()
+    };
+    app.until("loaded", |s| title(s).starts_with("ready:"));
+    assert_eq!(
+        title(&app.state()),
+        "ready:false,true",
+        "no PushManager; DigitalCredential"
+    );
+    app.call(Command::ClickPage {
+        selector: "#ask".into(),
+        modifiers: None,
+    });
+    app.until("asked", |s| s["windows"][0]["tabs"][0]["pending"] == 1);
+    app.call(Command::Click {
+        control: "dialog_ok".into(),
+    });
+    app.until("allowed", |s| title(s) == "perm:granted");
+    app.call(Command::ClickPage {
+        selector: "#dc".into(),
+        modifiers: None,
+    });
+    let st = app.until("answered", |s| title(s).starts_with("dc:"));
+    assert_eq!(
+        title(&st),
+        "dc:err NotAllowedError The document is not focused."
+    );
+    app.quit();
 }
 
 /// IT-480: the address suggestions begin with what Return does with the typed text (highlighted, and not listed again

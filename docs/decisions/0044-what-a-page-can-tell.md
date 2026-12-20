@@ -31,8 +31,8 @@ user's screen, keyboard or pointer.**
   page is in. A parked page (an agent's, on its stage) gets the frame its own window would have around where the
   page is, so the frame and the screen points of its events agree, as they do in a window a person uses.
 - **Safari's version** in the user agent is the installed Safari's.
-- **Safari's interfaces** (Push, Digital Credentials, the media session coordinator) are switched on with WebKit's
-  own feature switches. Not Apple Pay: see below.
+- **Safari's interfaces** (Digital Credentials, the media session coordinator) are switched on with WebKit's own
+  feature switches. Not Apple Pay or Push: see below.
 - **`window.browser`**, Safari's object for a page to message an extension: WebKit provides it itself once the
   configuration has an extension controller (macOS 15.4 and later). Ours has no extension and keeps nothing on
   disk.
@@ -177,6 +177,9 @@ user's screen, keyboard or pointer.**
   gets. So a session was cancelled within a fifth of a second of its start, in the user's own tab as in an agent's:
   a site showed a button that never worked. An interface that isn't there is the lesser difference. To switch on
   again with the entitlement; whether an agent's page may then bring up the sheet is decided then.
+- **Push** is not offered either, for the same reason. Switched on, a page found `PushManager`; allowed to notify,
+  its subscription failed with "no connection to push daemon": the system's push service serves Safari, and an
+  app's web view has none, however it is signed. Asking to notify, and notifications themselves, work as before.
 - On a secure page the interfaces switched on answer as Safari's do (24 of 27 answers the same; the others are
   the platform authenticator, conditional mediation with it, and `window.safari`). Used by a person in both: Digital
   Credentials answers as Safari's does. **Push**: the permission is asked and given as in Safari, but a

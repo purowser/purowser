@@ -1908,6 +1908,43 @@ fn serve(
                    </script>"#,
             ),
         ),
+        // Push and Digital Credentials, used (IT-497; Digital Credentials by hand: it needs the window in front). The
+        // title tells what the page heard.
+        "/push-dc" => (
+            200,
+            page(
+                "PushDC",
+                r#"<button id=ask>Ask</button><button id=sub>Sub</button><button id=dc>DC</button>
+                   <script>
+                     const out = (k, v) => { document.title = k + ':' + v; };
+                     document.title = 'ready:' + ('PushManager' in window) + ',' + ('DigitalCredential' in window);
+                     document.getElementById('ask').onclick = async () => out('perm', await Notification.requestPermission());
+                     document.getElementById('sub').onclick = async () => {
+                       try {
+                         out('step', 'register');
+                         const reg = await navigator.serviceWorker.register('/store/sw.js');
+                         out('step', 'ready');
+                         // Its scope is /store/: this page isn't controlled, so wait for the registration itself.
+                         for (let i = 0; i < 100 && !reg.active; i++) await new Promise((r) => setTimeout(r, 100));
+                         out('step', 'state ' + (reg.active ? reg.active.state : 'none'));
+                         const st = await reg.pushManager.permissionState({ userVisibleOnly: true });
+                         out('step', 'subscribe ' + st);
+                         const key = 'BEl62iUYgUivxIkv69yViEuiBIa-Ib9-SkvMeAtA3LFgDzkrxZJjSgSnfckjBJuBkr3qBUYIHBQFLXYp5Nksh8U';
+                         const s = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: key });
+                         out('sub', 'ok ' + st + ' ' + String(s.endpoint).slice(0, 60));
+                       } catch (e) { out('sub', 'err ' + e.name + ' ' + e.message); }
+                     };
+                     document.getElementById('dc').onclick = async () => {
+                       try {
+                         const c = await navigator.credentials.get({ mediation: 'required', digital: { requests: [
+                           { protocol: 'org-iso-mdoc', data: { deviceRequest: 'omd2ZXJzaW9uYzEuMGtkb2NSZXF1ZXN0c4A', encryptionInfo: 'gmVkY2FwaaJlbm9uY2VYIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAcnJlY2lwaWVudFB1YmxpY0tleaA' } }
+                         ] } });
+                         out('dc', 'ok ' + (c && c.protocol));
+                       } catch (e) { out('dc', 'err ' + e.name + ' ' + e.message); }
+                     };
+                   </script>"#,
+            ),
+        ),
         // IT-331: web notifications. The title tells what the page heard.
         "/notify" => (
             200,
@@ -3329,8 +3366,8 @@ document.getElementById('r').addEventListener('click', () => {
     ua: navigator.userAgent, webdriver: navigator.webdriver, headers: [/*HEADERS*/],
     window: { innerWidth, innerHeight, outerWidth, outerHeight, screenX, screenY }, early,
     browser: Object.prototype.toString.call(window.browser),
-    has: Object.fromEntries(['PushManager', 'DigitalCredential', 'MediaSessionCoordinator'].map((n) => [n, typeof window[n]])),
-    lacks: Object.fromEntries(['ApplePaySession', 'PaymentRequest'].map((n) => [n, typeof window[n]])),
+    has: Object.fromEntries(['DigitalCredential', 'MediaSessionCoordinator'].map((n) => [n, typeof window[n]])),
+    lacks: Object.fromEntries(['ApplePaySession', 'PaymentRequest', 'PushManager'].map((n) => [n, typeof window[n]])),
     state: { text: document.getElementById('t').value, colour: document.getElementById('s').value, listTop: list.scrollTop, maxTop, maxStep, reached: document.getElementById('reached').textContent, knob: parseInt(knob.style.left || '0', 10) },
     log });
 });
