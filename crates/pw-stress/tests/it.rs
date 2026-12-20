@@ -32676,6 +32676,191 @@ fn it501_a_sign_in_goes_into_a_frame_of_its_own_site() {
     app.quit();
 }
 
+/// IT-502: a CSS selector and a wait reach into a frame of another site, on a page no view has read: the page's own
+/// document first, the one frame that matches next (two that match are refused); what goes there is the frame's
+/// site's (its saved sign-in, never the page's; no secret the user gives for the page), and a view's words find
+/// what the frame says.
+#[test]
+#[ignore]
+fn it502_selectors_and_waits_reach_into_a_frame_of_another_site() {
+    use serde_json::json;
+    let fx = Fixtures::start();
+    let mut app = App::launch(&["--control", &fx.url("/page?title=Human")]);
+    app.wait(None, "finished", 0);
+    let mut a = Agent::connect(app.profile());
+    a.ok(
+        "hello",
+        json!({"protocol": pw_protocol::PROTOCOL_VERSION, "token": "it502"}),
+    );
+    a.ok(
+        "credential.add",
+        json!({"site": "localhost", "username": "alex@example.test", "password": "frame-secret-1"}),
+    );
+    a.ok(
+        "credential.add",
+        json!({"site": "127.0.0.1", "username": "page@example.test", "password": "page-secret-22"}),
+    );
+    // Opened, never viewed: the frame is placed when a call first reaches into it.
+    let p = a.ok("page.open", json!({"url": fx.url("/frames/signin")}))["page"].clone();
+    a.ok(
+        "wait.selector",
+        json!({"page": p, "selector": "#pw", "timeout_ms": 8000}),
+    );
+    a.ok(
+        "wait.text",
+        json!({"page": p, "text": "signed:", "timeout_ms": 8000}),
+    );
+    let gone = a.call(
+        "wait.selector",
+        json!({"page": p, "selector": "#pw", "gone": true, "timeout_ms": 600}),
+    );
+    assert!(gone.is_err(), "the frame's field is there: not gone");
+    a.ok(
+        "wait.selector",
+        json!({"page": p, "selector": "#nothing-here", "gone": true, "timeout_ms": 600}),
+    );
+    // The page's own field: the page's document comes first.
+    let own = a.ok(
+        "act.fill",
+        json!({"page": p, "target": {"selector": "#outer"}, "value": "page text"}),
+    );
+    assert!(own["resolved"].is_number(), "{own}");
+    // The page's sign-in never goes into the frame's field; a secret for the page's site neither.
+    let r = a.call(
+        "act.fill_credential",
+        json!({"page": p, "target": {"selector": "#u"}, "field": "username", "site": "127.0.0.1"}),
+    );
+    assert!(
+        r.is_err() && a.last_error.to_string().contains("localhost"),
+        "{r:?} {}",
+        a.last_error
+    );
+    let r = a.call(
+        "act.fill_secret",
+        json!({"page": p, "target": {"selector": "#pw"}, "timeout_ms": 1000}),
+    );
+    assert!(
+        r.is_err() && a.last_error.to_string().contains("frame_of_another_site"),
+        "{r:?} {}",
+        a.last_error
+    );
+    // The frame's own sign-in, by selector.
+    let filled = a.ok(
+        "act.fill_credential",
+        json!({"page": p, "target": {"selector": "#u"}, "field": "username"}),
+    );
+    assert!(filled["resolved"].is_number(), "{filled}");
+    a.ok(
+        "act.fill_credential",
+        json!({"page": p, "target": {"selector": "#pw"}, "field": "password"}),
+    );
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let text = a.ok("tree.read", json!({"page": p}))["text"].to_string();
+        assert!(
+            !text.contains("frame-secret-1"),
+            "the password is never read back: {text}"
+        );
+        if text.contains("signed: user=alex@example.test pwlen=14") {
+            break;
+        }
+        assert!(Instant::now() < deadline, "the frame's fields: {text}");
+        std::thread::sleep(Duration::from_millis(150));
+    }
+    // A view's words find the frame's field, marked with its site.
+    let found = a.ok("tree.view", json!({"page": p, "find": "Email"}));
+    assert!(
+        found["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|n| n["frame"] == "localhost"
+                && n["name"].as_str().is_some_and(|s| s.starts_with("Email"))),
+        "{found}"
+    );
+    // Two frames that match: which one isn't said.
+    let two = a.ok("page.open", json!({"url": fx.url("/frames/signin-two")}))["page"].clone();
+    a.ok(
+        "wait.selector",
+        json!({"page": two, "selector": "#u", "timeout_ms": 8000}),
+    );
+    std::thread::sleep(Duration::from_millis(500));
+    let r = a.call(
+        "act.click",
+        json!({"page": two, "target": {"selector": "#u"}}),
+    );
+    assert!(
+        r.is_err() && a.last_error.to_string().contains("localhost and localhost"),
+        "{r:?} {}",
+        a.last_error
+    );
+    app.quit();
+
+    // The user's policy for the frame's site counts for what is done there by selector, as by ref.
+    let profile = tempfile::tempdir().unwrap();
+    std::fs::write(
+        profile.path().join("agent-site-policies.json"),
+        json!({ "version": 1, "sites": { "localhost": { "policy": "read-only" } } }).to_string(),
+    )
+    .unwrap();
+    let mut app = App::launch_env_in(profile, &["--control", &fx.url("/page?title=Human")], &[]);
+    app.wait(None, "finished", 0);
+    let mut a = Agent::connect(app.profile());
+    a.ok(
+        "hello",
+        json!({"protocol": pw_protocol::PROTOCOL_VERSION, "token": "it502"}),
+    );
+    a.ok(
+        "credential.add",
+        json!({"site": "localhost", "username": "alex@example.test", "password": "frame-secret-1"}),
+    );
+    let p = a.ok("page.open", json!({"url": fx.url("/frames/signin")}))["page"].clone();
+    a.ok(
+        "wait.selector",
+        json!({"page": p, "selector": "#u", "timeout_ms": 8000}),
+    );
+    let r = a.call(
+        "act.fill_credential",
+        json!({"page": p, "target": {"selector": "#u"}, "field": "username"}),
+    );
+    assert!(
+        r.is_err() && a.last_error.to_string().contains("localhost"),
+        "{r:?} {}",
+        a.last_error
+    );
+    let r = a.call(
+        "act.fill",
+        json!({"page": p, "target": {"selector": "#u"}, "value": "x"}),
+    );
+    assert!(r.is_err(), "read-only there: {r:?}");
+    // By ref from a view, the same.
+    let view = a.ok("tree.view", json!({"page": p}));
+    let user = view["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|n| {
+            n["frame"] == "localhost" && n["name"].as_str().is_some_and(|s| s.starts_with("Email"))
+        })
+        .map(|n| n["ref"].clone())
+        .expect("the frame's field in the view");
+    let r = a.call(
+        "act.fill_credential",
+        json!({"page": p, "target": {"ref": user}, "field": "username"}),
+    );
+    assert!(
+        r.is_err() && a.last_error.to_string().contains("localhost"),
+        "{r:?} {}",
+        a.last_error
+    );
+    // The page's own field is the page's site's: no policy there.
+    a.ok(
+        "act.fill",
+        json!({"page": p, "target": {"selector": "#outer"}, "value": "fine"}),
+    );
+    app.quit();
+}
+
 /// IT-480: the address suggestions begin with what Return does with the typed text (highlighted, and not listed again
 /// as history), and list the window's open tabs ("Switch to Tab") and bookmarks that match before the history;
 /// picking a tab brings it to the front, nothing loads, and an empty new tab it was picked in goes.

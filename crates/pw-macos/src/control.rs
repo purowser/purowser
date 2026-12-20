@@ -2496,7 +2496,12 @@ impl Exec {
         mark_action_start();
         // A page that didn't come back from its sleep: the call isn't made on what is left of it.
         let (woke, mut result) = match woke {
-            Ok(woke) => (woke.unwrap_or(false), self.call(agent, name, p)),
+            // An element named by a selector in a frame of another site: the call gets its ref there (after the
+            // journal and a repeat's key took the call as it came).
+            Ok(woke) => (
+                woke.unwrap_or(false),
+                selector_into_frame(agent, name, p).and_then(|p| self.call(agent, name, p)),
+            ),
             Err(e) => (false, Err(e)),
         };
         if woke && let Ok(Value::Object(o)) = &mut result {
@@ -2634,11 +2639,12 @@ impl Exec {
                     json!(p.text),
                     p.gone,
                     p.timeout_ms,
-                )?)
+                )?
+                .0)
             }
             n if n == m::WaitSelector::NAME => {
                 let p: m::WaitSelectorParams = params(p)?;
-                let mut r = wait_until(
+                let (mut r, framed) = wait_until(
                     &agent,
                     &p.page,
                     "exists",
@@ -2646,7 +2652,8 @@ impl Exec {
                     p.gone,
                     p.timeout_ms,
                 )?;
-                if !p.gone && r.waited_ms >= 300 && just_loaded(&agent, &p.page) {
+                // A page's `ready` note waits in its own document: not for what came in a frame of another site.
+                if !p.gone && !framed && r.waited_ms >= 300 && just_loaded(&agent, &p.page) {
                     r.ready_hook = ready_hook(&agent, &p.page, &p.selector);
                 }
                 out(r)
@@ -4955,6 +4962,7 @@ fn events_poll(agent: &AgentId, p: m::EventsPollParams) -> Rpc<m::EventsPollResu
 
 /// Polls a yes/no helper (`hasText`, `exists`) until it reads `!gone`, or times out. Navigations in between are
 /// fine (each poll runs in the current document).
+/// Waits until `op` says yes (or, `gone`, no); with whether it was a frame of another site that said yes.
 fn wait_until(
     agent: &AgentId,
     page: &PageId,
@@ -4962,27 +4970,49 @@ fn wait_until(
     arg: Value,
     gone: bool,
     timeout_ms: Option<u64>,
-) -> Rpc<m::WaitResult> {
+) -> Rpc<(m::WaitResult, bool)> {
     #[derive(serde::Deserialize)]
     struct Yes {
         ok: bool,
     }
     let start = Instant::now();
     let timeout = Duration::from_millis(timeout_ms.unwrap_or(10_000).min(60_000));
+    // What the page's own document hasn't got may be in a frame of another site, where it can't look: those are
+    // asked too (a selector or a text there is there; gone is gone from the page and from each of them). Listed
+    // again now and then, as such a frame often comes late (a payment form).
+    let into_frames = matches!(op, "exists" | "hasText");
+    let mut frames: Vec<u64> = Vec::new();
+    let mut listed: Option<Instant> = None;
     loop {
         // Each look gets what is left of the wait, not a helper's own 15 s: a page too busy to answer is a timeout
         // at the time asked.
         let left = timeout.saturating_sub(start.elapsed()).max(LAST_LOOK);
+        let mut in_a_frame = || {
+            if listed.is_none_or(|at| at.elapsed() >= FRAMES_LISTED_AGAIN) {
+                frames = frames_elsewhere(agent, page);
+                listed = Some(Instant::now());
+            }
+            frames.iter().any(|f| {
+                in_frame(Some(*f), || {
+                    helper_for::<Yes>(agent, page, op, arg.clone(), left)
+                })
+                .is_ok_and(|y| y.ok)
+            })
+        };
         match helper_for::<Yes>(agent, page, op, arg.clone(), left) {
-            Ok(y) if y.ok != gone => {
-                return Ok(m::WaitResult {
-                    ready_hook: None,
-                    waited_ms: start.elapsed().as_millis() as u64,
-                    state: state_of(agent, page).unwrap_or(StateToken(String::new())),
-                });
+            Ok(y) => {
+                let framed = !y.ok && into_frames && in_a_frame();
+                if (y.ok || framed) != gone {
+                    let result = m::WaitResult {
+                        ready_hook: None,
+                        waited_ms: start.elapsed().as_millis() as u64,
+                        state: state_of(agent, page).unwrap_or(StateToken(String::new())),
+                    };
+                    return Ok((result, framed));
+                }
             }
             Err(e) if is_dialog(&e) || e.kind() == ErrorKind::Forbidden => return Err(e),
-            _ => {}
+            Err(_) => {}
         }
         if script_cancelled() {
             return Err(RpcError::new(
@@ -5611,6 +5641,9 @@ const FRAME_OPS: &[&str] = &[
     "sendGuardEnd",
     "read",
     "markdown",
+    "exists",
+    "hasText",
+    "selectorRef",
 ];
 
 /// The refs handed out by frames of another site: (first, one past the last, WebKit's frame id), in rising order,
@@ -6592,8 +6625,168 @@ struct FrameBox {
 /// The most frames of other sites whose documents one view reads, the bytes they may add to it together (a quarter
 /// of the view's own budget, and this at most), and the least side of a frame worth reading.
 const FRAMES_IN_VIEW: usize = 6;
+/// How long a wait goes on with the frames it listed before it lists them again.
+const FRAMES_LISTED_AGAIN: Duration = Duration::from_millis(500);
 const FRAME_VIEW_BUDGET: u64 = 3_000;
 const FRAME_MIN_SIDE: f64 = 20.0;
+
+/// The frames right inside the page's document that are another origin's (the page walks into its own), on the
+/// web. Only frames big enough to hold something to act on: a page can have a dozen of no size at all (trackers,
+/// controllers), and asking each costs a round trip and the helpers.
+fn other_sites_frames<'a>(
+    frames: &'a [crate::page::Frame],
+    top: &'a crate::page::Frame,
+) -> impl Iterator<Item = &'a crate::page::Frame> {
+    let origin = |url: &str| url.splitn(4, '/').take(3).collect::<Vec<_>>().join("/");
+    frames.iter().filter(move |f| {
+        f.parent == Some(top.id)
+            && f.url.starts_with("http")
+            && origin(&f.url) != origin(&top.url)
+            && f.size
+                .is_none_or(|(w, h)| w >= FRAME_MIN_SIDE && h >= FRAME_MIN_SIDE)
+    })
+}
+
+/// The page's frames of another site, as WebKit's frame ids (`FRAMES_IN_VIEW` at most).
+fn frames_elsewhere(agent: &AgentId, page: &PageId) -> Vec<u64> {
+    let Ok(frames) = frames_of(agent, page) else {
+        return Vec::new();
+    };
+    let Some(top) = frames.iter().find(|f| f.parent.is_none()) else {
+        return Vec::new();
+    };
+    other_sites_frames(&frames, top)
+        .take(FRAMES_IN_VIEW)
+        .map(|f| f.id)
+        .collect()
+}
+
+/// Places the page's frames of other sites as a view does (which element holds each, whose it is), without a
+/// view of the page (nothing an agent's next view is told against): for a call that reaches into one by a
+/// selector before any view read them, or after one came.
+fn place_frames(agent: &AgentId, page: &PageId) {
+    let Ok(elements) = in_frame(None, || {
+        helper::<Vec<u32>>(agent, page, "frameElements", Value::Null)
+    }) else {
+        return;
+    };
+    let nodes: Vec<Value> = elements
+        .iter()
+        .take(FRAMES_IN_VIEW)
+        .map(|r| {
+            json!({
+                "ref": r, "role": "frame", "name": "", "box": [0.0, 0.0, 0.0, 0.0], "ops": [],
+                "state": { "enabled": true, "visible": true, "in_viewport": false, "focused": false },
+            })
+        })
+        .collect();
+    let Ok(mut view) = serde_json::from_value::<m::TreeViewResult>(
+        json!({ "state": "", "nodes": nodes, "truncated": false }),
+    ) else {
+        return;
+    };
+    view_into_frames(agent, page, &mut view, DEFAULT_TREE_BUDGET, true, None);
+}
+
+/// A call on an element by a CSS selector (its `target`, or a form's fields') that the page's own document doesn't
+/// match goes to the one frame of another site whose document does: by the ref of the element there, as if the
+/// agent had named it from a view, so every rule for such a frame holds (whose site it is, the user's policy for
+/// it, the guard on its fields). The page's own document comes first; a match in two such frames is refused, as
+/// which one is meant isn't said.
+fn selector_into_frame(agent: &AgentId, name: &str, mut p: Value) -> Rpc<Value> {
+    #[derive(serde::Deserialize)]
+    struct Yes {
+        ok: bool,
+    }
+    #[derive(serde::Deserialize)]
+    struct Found {
+        r#ref: Option<u32>,
+    }
+    if !FRAME_METHODS.contains(&name) {
+        return Ok(p);
+    }
+    let Some(page) = p
+        .get("page")
+        .and_then(Value::as_str)
+        .map(|s| PageId(s.to_string()))
+    else {
+        return Ok(p);
+    };
+    let mut at = vec!["/target".to_string()];
+    if let Some(n) = p.get("fields").and_then(Value::as_array).map(Vec::len) {
+        at.extend((0..n).map(|i| format!("/fields/{i}/target")));
+    }
+    let mut placed = false;
+    let mut changed = false;
+    for at in at {
+        let Some(selector) = p
+            .pointer(&at)
+            .and_then(|t| t.get("selector"))
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+        else {
+            continue;
+        };
+        if in_frame(None, || {
+            helper::<Yes>(agent, &page, "exists", json!(selector))
+        })
+        .is_ok_and(|y| y.ok)
+        {
+            continue;
+        }
+        // Placed now, for frames no view read yet (or that came after it).
+        if !placed {
+            place_frames(agent, &page);
+            placed = true;
+        }
+        let frames: Vec<(u64, String)> = {
+            let places = FRAME_PLACES.lock().unwrap_or_else(|e| e.into_inner());
+            places
+                .iter()
+                .flatten()
+                .filter(|((of, _), _)| *of == page)
+                .map(|((_, frame), place)| (*frame, place.site.clone()))
+                .collect()
+        };
+        let found: Vec<(u32, String)> = frames
+            .into_iter()
+            .filter_map(|(frame, site)| {
+                in_frame(Some(frame), || {
+                    helper::<Found>(agent, &page, "selectorRef", json!(selector))
+                })
+                .ok()
+                .and_then(|f| f.r#ref)
+                .map(|r| (r, site))
+            })
+            .collect();
+        match found.as_slice() {
+            [] => {}
+            [(node, _)] => {
+                if let Some(t) = p.pointer_mut(&at) {
+                    *t = json!({ "ref": node });
+                    changed = true;
+                }
+            }
+            many => {
+                let sites: Vec<&str> = many.iter().map(|(_, s)| s.as_str()).collect();
+                return Err(RpcError::new(
+                    ErrorKind::InvalidRequest,
+                    format!(
+                        "`{selector}` matches nothing in the page's own document, but an element in each of the \
+                         frames of {}: name the one meant by its ref from a view",
+                        sites.join(" and ")
+                    ),
+                )
+                .with("reason", "frame_of_another_site"));
+            }
+        }
+    }
+    // The frame's site counts now, as for a ref there (D-49).
+    if changed {
+        site_check(agent, name, &p)?;
+    }
+    Ok(p)
+}
 
 /// Puts what is inside the page's frames of other sites into its view, under each frame's node: the page's own
 /// document can't read them, the browser can (a call into each frame's document). Each frame element is told from
@@ -6605,14 +6798,25 @@ fn view_into_frames(
     view: &mut m::TreeViewResult,
     budget: u64,
     full: bool,
+    find: Option<&str>,
 ) {
-    let elements: Vec<u32> = view
-        .nodes
-        .iter()
-        .filter(|n| n.role == "frame")
-        .map(|n| n.node.0)
-        .take(FRAMES_IN_VIEW)
-        .collect();
+    // A view of what has some words (`find`) lists the frames' elements that have them too: the frame elements
+    // themselves seldom do, so they are asked of the page.
+    let elements: Vec<u32> = match find {
+        Some(_) => in_frame(None, || {
+            helper::<Vec<u32>>(agent, page, "frameElements", Value::Null)
+        })
+        .unwrap_or_default(),
+        None => view
+            .nodes
+            .iter()
+            .filter(|n| n.role == "frame")
+            .map(|n| n.node.0)
+            .collect(),
+    }
+    .into_iter()
+    .take(FRAMES_IN_VIEW)
+    .collect();
     // A frame the page's document can't see leaves no node to start from: looked for in a whole view (an agent's
     // first look at a page), not in a view of what changed since the last.
     if elements.is_empty() && !full {
@@ -6624,25 +6828,13 @@ fn view_into_frames(
     let Some(top) = frames.iter().find(|f| f.parent.is_none()) else {
         return;
     };
-    let origin = |url: &str| url.splitn(4, '/').take(3).collect::<Vec<_>>().join("/");
-    // The frames right inside the page's document that are another origin's (the page walks into its own).
     #[derive(serde::Deserialize)]
     struct Own {
         href: String,
         name: String,
         inner: [f64; 2],
     }
-    // Only frames big enough to hold something to act on are asked: a page can have a dozen of no size at all
-    // (trackers, controllers), and asking each costs a round trip and the helpers.
-    let inside: Vec<(u64, Own)> = frames
-        .iter()
-        .filter(|f| {
-            f.parent == Some(top.id)
-                && f.url.starts_with("http")
-                && origin(&f.url) != origin(&top.url)
-                && f.size
-                    .is_none_or(|(w, h)| w >= FRAME_MIN_SIDE && h >= FRAME_MIN_SIDE)
-        })
+    let inside: Vec<(u64, Own)> = other_sites_frames(&frames, top)
         .filter_map(|f| {
             in_frame(Some(f.id), || {
                 helper::<Own>(agent, page, "frameSelf", Value::Null)
@@ -6680,8 +6872,12 @@ fn view_into_frames(
                 offset
             };
             let (ox, oy) = offset.unwrap_or((0.0, 0.0));
+            let arg = match find {
+                Some(find) => json!({ "budget": each, "find": find }),
+                None => json!(each),
+            };
             let inner = in_frame(Some(frame), || {
-                helper::<m::TreeViewResult>(agent, page, "view", json!(each))
+                helper::<m::TreeViewResult>(agent, page, "view", arg)
             });
             let Ok(inner) = inner else {
                 return;
@@ -6779,7 +6975,14 @@ fn tree_view(agent: &AgentId, p: m::TreeViewParams) -> Rpc<m::TreeViewResult> {
     calltrace::mark("young");
     let mut view: m::TreeViewResult = helper(agent, &p.page, "view", arg)?;
     calltrace::mark("view");
-    view_into_frames(agent, &p.page, &mut view, budget, p.since.is_none());
+    view_into_frames(
+        agent,
+        &p.page,
+        &mut view,
+        budget,
+        p.since.is_none(),
+        p.find.as_deref(),
+    );
     calltrace::mark("frames");
     view.still_changing = still_changing;
     view.still_loading = still_loading;
@@ -11021,7 +11224,12 @@ fn apply_notes(
             struct Exists {
                 ok: bool,
             }
-            while !helper::<Exists>(agent, page, "exists", json!(selector))?.ok {
+            // The note is the page's site's: asked of the page's own document, also when the action is in a frame.
+            while !in_frame(None, || {
+                helper::<Exists>(agent, page, "exists", json!(selector))
+            })?
+            .ok
+            {
                 if Instant::now() > deadline {
                     return Err(RpcError::new(
                         ErrorKind::Timeout,

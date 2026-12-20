@@ -134,9 +134,11 @@ methods! {
     /// gets `events.lagged` and catches up from the journal.
     EventsSubscribe = "events.subscribe" (EventsSubscribeParams) -> EventsSubscribeResult;
     EventsUnsubscribe = "events.unsubscribe" (SubscriptionRef) -> Empty;
-    /// Waits until the page's visible text contains `text` (or, with `gone`, no longer does).
+    /// Waits until the page's visible text contains `text` (or, with `gone`, no longer does). The text of a frame of
+    /// another site in the page counts too.
     WaitText = "wait.text" (WaitTextParams) -> WaitResult;
-    /// Waits until an element matching `selector` exists (or, with `gone`, none does).
+    /// Waits until an element matching `selector` exists (or, with `gone`, none does), in the page or in a frame of
+    /// another site in it.
     WaitSelector = "wait.selector" (WaitSelectorParams) -> WaitResult;
     /// The caller's journal: what happened in its pages and every action it took, durable across restarts.
     JournalQuery = "journal.query" (JournalQueryParams) -> JournalQueryResult;
@@ -308,7 +310,8 @@ methods! {
     /// Saved sign-ins the caller sees (sites and usernames, never passwords): its own, the agents' shared ones, and the
     /// user's shared passwords where it may use them; each with its vault and whether the caller may use it.
     CredentialList = "credential.list" (Empty) -> CredentialListResult;
-    /// Types a saved sign-in's username or password into a field, on a page of that site. The caller never sees
+    /// Types a saved sign-in's username or password into a field, on a page of that site or in a frame of it (a
+    /// sign-in frame another site's page holds). The caller never sees
     /// the password; the first use per site asks the user (GUI) or needs `pw credential grant` (headless).
     ActFillCredential = "act.fill_credential" (ActFillCredentialParams) -> ActionResult;
 }
@@ -999,7 +1002,7 @@ pub struct ActFillCredentialParams {
     pub page: PageId,
     pub target: Target,
     pub field: CredentialField,
-    /// Default: the page's site.
+    /// Default: the site of the field's document (the page's, or the frame's it is in).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub site: Option<String>,
     /// Which saved sign-in, when the site has several.

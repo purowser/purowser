@@ -1929,6 +1929,20 @@ if (!globalThis.__pw) {
     }
   };
 
+  // The first element a CSS selector matches (shadow roots included), as a ref; none for no match or no valid CSS.
+  // Asked of a frame of another site when the page's own document matches nothing.
+  const selectorRef = (selector) => {
+    try {
+      const el = deepFirst(selector);
+      return { ref: el ? refOf(el) : null };
+    } catch (e) {
+      return { ref: null };
+    }
+  };
+
+  // The page's frame elements (shadow roots included), as refs: where frames of another site may be.
+  const frameElements = () => deepQuery('iframe, frame').map(refOf);
+
   // What a wheel turned over `el` scrolls: the nearest box around it with room left that way, else the document.
   const hasRoom = (box, dx, dy) =>
     (dy > 0 && box.scrollTop + box.clientHeight < box.scrollHeight - 1) || (dy < 0 && box.scrollTop > 0) ||
@@ -3035,5 +3049,5 @@ if (!globalThis.__pw) {
 
   // How many of the elements it gave refs to this document still keeps an entry for.
   const refsKept = () => ({ kept: els.size, roots: roots.length });
-  globalThis.__pw = { sendGuardArm, sendGuardEnd, refsKept, frameBox, frameHost, frameSelf, pointerSeen, refsFrom, contentSince, uploadPlan, setFiles, heldFiles, extract, noteTarget, noteRefs, drag, hasText, activityMark, activitySince, quietness, describe, sendsVia, stepFacts, exists, markdown, links, keyCounts, view, locate, locateMarked, focusPopsUp, hover, pointerOver, under, dragPlan, dragTold, gapless, wheelPlan, wheelLeft, wheelFinish, selectPlan, selectShown, listPick, selectedIs, fill, read, state, focused, keysMayOverlap, selectContents, scroll, scrollMark, focus, checkedOf, select, imageOf, fileOf, pasteFile, readiness, challenge, record };
+  globalThis.__pw = { sendGuardArm, sendGuardEnd, refsKept, frameBox, frameHost, frameSelf, pointerSeen, refsFrom, contentSince, uploadPlan, setFiles, heldFiles, extract, noteTarget, noteRefs, drag, hasText, activityMark, activitySince, quietness, describe, sendsVia, stepFacts, exists, selectorRef, frameElements, markdown, links, keyCounts, view, locate, locateMarked, focusPopsUp, hover, pointerOver, under, dragPlan, dragTold, gapless, wheelPlan, wheelLeft, wheelFinish, selectPlan, selectShown, listPick, selectedIs, fill, read, state, focused, keysMayOverlap, selectContents, scroll, scrollMark, focus, checkedOf, select, imageOf, fileOf, pasteFile, readiness, challenge, record };
 }

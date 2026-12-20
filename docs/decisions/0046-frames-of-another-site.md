@@ -38,9 +38,12 @@ view, and an agent could press it by a point and nothing else.
   or (one not asked of frames yet) refused; it is never asked of the page's document, which knows no such element
   and would answer as for nothing (no guard, no hold). Calls that aren't asked of frames yet are refused before
   they run (`unsupported`, reason `frame_of_another_site`).
-- **Whose site it is.** What is typed into such a frame goes to the frame's site. A saved sign-in and a secret
-  the user is asked for belong to the page's site and are not typed into a frame of another (`forbidden`, reason
-  `frame_of_another_site`). A password typed there is in no view, read or result, as in the page.
+- **Whose site it is.** What is typed into such a frame goes to the frame's site. A saved sign-in for the
+  frame's own site goes into it (a provider's sign-in frame in a shop's page): the frame's site picks the sign-in
+  and the user's leave, and its own address decides whether a password may go (https). The page's own sign-in,
+  and a secret the user is asked for "for this page's site", are not typed into a frame of another (`forbidden`,
+  reason `frame_of_another_site`). The user's policy for the frame's site counts for what is done there. A
+  password typed there is in no view, read or result, as in the page.
 - **No gesture is made up** in a frame either (D-44).
 
 ## Consequences
@@ -68,8 +71,16 @@ view, and an agent could press it by a point and nothing else.
   six frames at most; a frame with no such field (an advertisement) adds nothing.
 - A form's fields filled at once (`act.fill_form`) are all in one document: fields of the page and of a frame, or of
   two frames, in one call are refused.
-- Not yet: selectors and names that reach into such frames (`wait.*`, a selector target); frames inside frames of
-  another site; a saved sign-in for the frame's own site.
+- **By selector, by words and by waiting.** A call on an element by a CSS selector (a target, a form's fields)
+  that the page's own document doesn't match goes to the one frame of another site whose document does, by the
+  element's ref there, so everything above holds for it (whose site it is, the user's policy for it, the guard on
+  its fields). The page's own document comes first; a match in two such frames is refused, as which one is meant
+  isn't said. Such a frame is placed when a call first reaches into it, also on a page no view has read yet.
+  `wait.selector` and `wait.text` look in such frames too, listed again every half second as they often come late;
+  gone is gone from the page and from each of them. A view's words (`find`) find what such a frame says. A page's
+  `ready` note never waits for what came in a frame of another site.
+- Frames inside frames of another site are left out.
 - IT-394 holds all of the above on a form served by the same server under its other name; IT-395 a frame inside a
   closed shadow root with a border and padding, and a see-through check box; IT-436 every kind of action there, and
-  the frame's site asking before a send.
+  the frame's site asking before a send; IT-501 a saved sign-in for the frame's site; IT-502 selectors, waits and
+  words, the user's policy for the frame's site, and two frames that match.

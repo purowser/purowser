@@ -86,7 +86,7 @@ export interface ActFillCredentialParams {
    */
   request_id?: string | null;
   /**
-   * Default: the page's site.
+   * Default: the site of the field's document (the page's, or the frame's it is in).
    */
   site?: string | null;
   target: Target;
@@ -2599,7 +2599,7 @@ export interface Methods {
   "act.drag": { params: ActDragParams; result: ActionResult };
   "act.fill": { params: ActFillParams; result: ActionResult };
   /**
-   * Types a saved sign-in's username or password into a field, on a page of that site. The caller never sees the password; the first use per site asks the user (GUI) or needs `pw credential grant` (headless).
+   * Types a saved sign-in's username or password into a field, on a page of that site or in a frame of it (a sign-in frame another site's page holds). The caller never sees the password; the first use per site asks the user (GUI) or needs `pw credential grant` (headless).
    */
   "act.fill_credential": { params: ActFillCredentialParams; result: ActionResult };
   /**
@@ -2855,11 +2855,11 @@ export interface Methods {
    */
   "tree.view": { params: TreeViewParams; result: TreeViewResult };
   /**
-   * Waits until an element matching `selector` exists (or, with `gone`, none does).
+   * Waits until an element matching `selector` exists (or, with `gone`, none does), in the page or in a frame of another site in it.
    */
   "wait.selector": { params: WaitSelectorParams; result: WaitResult };
   /**
-   * Waits until the page's visible text contains `text` (or, with `gone`, no longer does).
+   * Waits until the page's visible text contains `text` (or, with `gone`, no longer does). The text of a frame of another site in the page counts too.
    */
   "wait.text": { params: WaitTextParams; result: WaitResult };
   /**

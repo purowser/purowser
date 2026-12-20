@@ -197,7 +197,7 @@
           ]
         },
         "site": {
-          "description": "Default: the page's site.",
+          "description": "Default: the site of the field's document (the page's, or the frame's it is in).",
           "type": [
             "string",
             "null"
@@ -6647,7 +6647,7 @@
       }
     },
     "act.fill_credential": {
-      "doc": "Types a saved sign-in's username or password into a field, on a page of that site. The caller never sees the password; the first use per site asks the user (GUI) or needs `pw credential grant` (headless).",
+      "doc": "Types a saved sign-in's username or password into a field, on a page of that site or in a frame of it (a sign-in frame another site's page holds). The caller never sees the password; the first use per site asks the user (GUI) or needs `pw credential grant` (headless).",
       "params": {
         "$ref": "#/$defs/ActFillCredentialParams"
       },
@@ -7304,7 +7304,7 @@
       }
     },
     "wait.selector": {
-      "doc": "Waits until an element matching `selector` exists (or, with `gone`, none does).",
+      "doc": "Waits until an element matching `selector` exists (or, with `gone`, none does), in the page or in a frame of another site in it.",
       "params": {
         "$ref": "#/$defs/WaitSelectorParams"
       },
@@ -7313,7 +7313,7 @@
       }
     },
     "wait.text": {
-      "doc": "Waits until the page's visible text contains `text` (or, with `gone`, no longer does).",
+      "doc": "Waits until the page's visible text contains `text` (or, with `gone`, no longer does). The text of a frame of another site in the page counts too.",
       "params": {
         "$ref": "#/$defs/WaitTextParams"
       },

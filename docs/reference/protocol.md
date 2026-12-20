@@ -122,7 +122,7 @@ Result: `ActionResult`
 
 #### `act.fill_credential`
 
-Types a saved sign-in's username or password into a field, on a page of that site. The caller never sees the password; the first use per site asks the user (GUI) or needs `pw credential grant` (headless).
+Types a saved sign-in's username or password into a field, on a page of that site or in a frame of it (a sign-in frame another site's page holds). The caller never sees the password; the first use per site asks the user (GUI) or needs `pw credential grant` (headless).
 
 Parameters:
 
@@ -132,7 +132,7 @@ Parameters:
 | `field` | `CredentialField` | yes |  |
 | `page` | string | yes |  |
 | `request_id` | string |  | Idempotency key. A repeat returns the cached result or reports completion after restart. |
-| `site` | string |  | Default: the page's site. |
+| `site` | string |  | Default: the site of the field's document (the page's, or the frame's it is in). |
 | `target` | `Target` | yes |  |
 | `timeout_ms` | integer |  | How long to wait for the user's leave, the first time (default and max 120 000). |
 | `username` | string |  | Which saved sign-in, when the site has several. |
@@ -1129,7 +1129,7 @@ Result: `TreeViewResult`
 
 #### `wait.selector`
 
-Waits until an element matching `selector` exists (or, with `gone`, none does).
+Waits until an element matching `selector` exists (or, with `gone`, none does), in the page or in a frame of another site in it.
 
 Parameters:
 
@@ -1144,7 +1144,7 @@ Result: `WaitResult`
 
 #### `wait.text`
 
-Waits until the page's visible text contains `text` (or, with `gone`, no longer does).
+Waits until the page's visible text contains `text` (or, with `gone`, no longer does). The text of a frame of another site in the page counts too.
 
 Parameters:
 

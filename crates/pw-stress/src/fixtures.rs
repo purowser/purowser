@@ -1551,6 +1551,17 @@ fn serve(
                    <script>document.getElementById('f').src = 'http://localhost:' + location.port + '/frames/signin-inner';</script>"#,
             ),
         ),
+        // Two sign-in frames of the same other site: a selector of theirs names an element in each.
+        "/frames/signin-two" => (
+            200,
+            page(
+                "Shop",
+                r#"<h1>Checkout</h1>
+                   <iframe id=f1 title="Sign in" style="width:420px;height:260px"></iframe>
+                   <iframe id=f2 title="Sign in again" style="width:420px;height:260px"></iframe>
+                   <script>for (const id of ['f1', 'f2']) document.getElementById(id).src = 'http://localhost:' + location.port + '/frames/signin-inner';</script>"#,
+            ),
+        ),
         "/frames/signin-inner" => (
             200,
             page(
