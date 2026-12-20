@@ -31831,6 +31831,58 @@ fn it479_view_source_addresses() {
     app.quit();
 }
 
+/// IT-487: Settings → Typing turned on with two pages open and neither holding the keys: spelling correction ends on
+/// (WebKit's setting is one for the whole app, handed to each page's process in turn), as a box in either page then
+/// shows.
+#[test]
+#[ignore]
+fn it487_typing_changes_turn_on_with_two_pages_open() {
+    let fx = Fixtures::start();
+    let mut app = App::launch(&["--control", &fx.url("/typing-changes")]);
+    app.wait(None, "finished", 0);
+    let second = app.call(Command::OpenTab {
+        url: Some(fx.url("/typing-changes")),
+        owner: None,
+        background: Some(true),
+    })["tab"]
+        .as_u64()
+        .unwrap();
+    app.wait(Some(second), "finished", 0);
+    // The keys in the address field: no page can say what WebKit does.
+    app.call(Command::Focus {
+        control: "address".into(),
+    });
+    app.call(Command::SettingsPage {
+        action: "set:typing_changes=true".into(),
+    });
+    app.call(Command::Key {
+        key: "\u{1b}".into(),
+        modifiers: String::new(),
+        key_code: Some(53),
+    });
+    // A box in the first page takes the keys: now WebKit's own menu item says it.
+    app.eval("(() => { const t = document.getElementById('t'); t.focus(); return 'ok'; })()");
+    app.call(Command::Focus {
+        control: "page".into(),
+    });
+    std::thread::sleep(Duration::from_millis(300));
+    let st = app.state();
+    let mac = std::process::Command::new("/usr/bin/defaults")
+        .args(["read", "-g", "NSAutomaticSpellingCorrectionEnabled"])
+        .output()
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim() != "0")
+        .unwrap_or(true);
+    assert_eq!(
+        st["typing_changes"]["WebAutomaticSpellingCorrectionEnabled"], mac,
+        "spelling correction as the Mac has it: {}",
+        st["typing_changes"]
+    );
+    app.call(Command::SettingsPage {
+        action: "set:typing_changes=false".into(),
+    });
+    app.quit();
+}
+
 /// IT-483: what is typed into a page stays as typed (no smart quotes, no corrections) unless Settings → Typing lets
 /// the Mac change it. On, the Mac's own Keyboard settings apply (smart quotes here, where this Mac has them on), at
 /// once in every page; an agent's typing is never changed all the same. Nothing is written to the app's defaults.
