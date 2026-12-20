@@ -163,12 +163,24 @@ again each second; hidden, nothing is read. All of Purowser's use is on its own 
   the tab back; taken over, it waits for Give Back.
 
 ## The browser's own pages
-- History (⌘Y), Workflows, Edit Bookmarks (⌥⌘B) and About open as pages in a tab (`purowser://history`, …; D-59):
-  one shell for all, in system colours and fonts. An 880 px column with 40 px sides; a sticky top with the page's
-  name (28 px bold), the search (300 px) and at most one action; a hairline under it once the list scrolls. 38 px rows
-  with 9 px corners that fill under the pointer or the keyboard; their buttons show on hover or focus, the one that
-  removes turning red under the pointer. Group headings in 13 px semibold secondary. One sentence where an empty
+- History (⌘Y), Workflows, Edit Bookmarks (⌥⌘B), About and Usage open as pages in a tab (`purowser://history`, …;
+  D-59): one shell for all, in system colours and fonts. An 880 px column with 40 px sides; a sticky top with the
+  page's name (28 px bold), the search (300 px) and at most one action; a hairline under it once the list scrolls. 38
+  px rows with 9 px corners that fill under the pointer or the keyboard; their buttons show on hover or focus, the one
+  that removes turning red under the pointer. Group headings in 13 px semibold secondary. One sentence where an empty
   list would be.
+- Usage (Purowser → Usage, `purowser://usage`): all of Purowser's memory, CPU and disk activity as three figures in a
+  row (14 px corners on the `fill`; the label 13 px semibold secondary, the number 30 px with tabular figures, what it
+  covers in 12.5 px, then the last minute as a 64 px plot: a 2 px line in the accent (over a 12 % area where it starts
+  at zero: CPU and disk; memory's spans what it did), a faint baseline; under the pointer the nearest sample is marked
+  and its value and age show above it). CPU counts as Activity Monitor does (one core is 100 %, so it can pass it);
+  disk activity is bytes read and written a second. Under them "Where it goes": Purowser itself, the pages (with their
+  processes' count), network, graphics, helpers, each with a 6 px bar of its share of the memory and its memory, CPU
+  and disk. Helpers are the programs of Purowser's bundle that run (the agents' bridge, the command line, a script
+  worker). Then "On disk": this profile's folder, its website data and caches (WebKit's store, outside the profile),
+  the app's caches and the app, with a total; measured off the main thread every 10 s. A sample a second only while
+  the page is in front; between two the numbers count and the plots slide (and rescale) in 420 ms (ease-out), and
+  settle on the sample's value; none of that under Reduce Motion.
 - History: days, the time, the site's icon, the title and the host; the trash or Delete removes a page; Clear
   History… opens a small sheet under it (the last hour, 24 hours, 7 days, everything) with a red Clear.
 - Bookmarks: the bar's order. A grip at a row's start (shown under the pointer) drags it: it lifts with a shadow and

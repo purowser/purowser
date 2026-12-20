@@ -1,7 +1,7 @@
 # D-59: The browser's own pages
 
 - Status: Decided (built: `purowser://history`, `purowser://workflows`, `purowser://bookmarks`,
-  `purowser://settings`, `purowser://passwords`, `purowser://about`, `purowser://play`)
+  `purowser://settings`, `purowser://passwords`, `purowser://about`, `purowser://usage`, `purowser://play`)
 
 ## Context
 History lived in a window of its own: it had no way to remove one page or a span of time, and it stayed on the
@@ -51,6 +51,8 @@ never from what a page says.**
 - The pages are one table (name, files, strings, what its document may ask): the handler and the guards read it, a
   page's document can't ask another page's routes, and each new page comes behind the same guards. They share one
   shell (style and helpers), so they look and behave as one thing.
+- Usage is a page (Purowser → Usage): what all of Purowser uses (memory, CPU and disk activity of each of its
+  processes, read once a second while the page is in front) and the space its files take.
 - About Purowser is a page too: the version and the commit it was built from, the engine, Safari, the system, the
   chip, whether the build updates itself (Check now), the profile's folder (Show in Finder), the licences.
 - Workflows is a page: those for the site of the tab the user came from first; inputs, Run, and what the run says

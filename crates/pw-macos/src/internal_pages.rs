@@ -107,7 +107,16 @@ static PAGES: &[PageDef] = &[
         strings: about_strings,
         post: about_post,
     },
-    // Last: where the address field has room for only some of the pages, the game is the one left out.
+    PageDef {
+        name: "usage",
+        html: include_str!("internal/usage.html"),
+        css: include_str!("internal/usage.css"),
+        js: include_str!("internal/usage.js"),
+        strings: crate::internal_usage::strings,
+        post: crate::internal_usage::post,
+    },
+    // Last: where the address field has room for only some of the pages, the last ones are left out (typing more of
+    // the name finds them).
     PageDef {
         name: "play",
         html: include_str!("internal/play.html"),

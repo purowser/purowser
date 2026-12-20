@@ -1,0 +1,101 @@
+/* Usage: three live figures (memory, CPU, disk activity), where they go, and the space on disk. */
+
+.usage .lede { margin: 2px 0 0; font-size: 14px; }
+
+/* The three figures: a number that leads, what it covers, the last minute under it. */
+.stats {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
+  gap: 14px;
+  margin: 24px 0 0;
+}
+.stat {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  padding: 16px 16px 12px;
+  border-radius: 14px;
+  background: var(--fill);
+}
+.stat .label { margin: 0; color: var(--soft); font-size: 13px; font-weight: 600; }
+.stat .value {
+  margin: 6px 0 0;
+  font-size: 30px;
+  font-weight: 650;
+  letter-spacing: -0.02em;
+  line-height: 1.1;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.stat .sub {
+  margin: 4px 0 0;
+  min-height: 18px;
+  color: var(--soft);
+  font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.plot { position: relative; height: 64px; margin: 12px 0 0; }
+.plot canvas { display: block; width: 100%; height: 100%; }
+.tip {
+  position: absolute;
+  top: -30px;
+  padding: 3px 8px;
+  border-radius: 6px;
+  background: Canvas;
+  box-shadow: 0 0 0 0.5px var(--line), 0 4px 12px color-mix(in srgb, black 14%, transparent);
+  color: var(--text);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+/* Sections under the figures */
+.section { margin: 34px 0 8px; padding: 0 12px; color: var(--soft); font-size: 13px; font-weight: 600; }
+.table { display: grid; }
+.tr {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 150px 96px 72px 96px;
+  align-items: center;
+  gap: 14px;
+  min-height: 36px;
+  padding: 0 12px;
+  border-radius: 9px;
+}
+.tr[hidden] { display: none; }
+.table .tr:not(.head) { padding-top: 6px; padding-bottom: 6px; }
+.tr:hover { background: var(--fill); }
+.tr.head { min-height: 26px; color: var(--faint); font-size: 12px; }
+.tr.head:hover { background: transparent; }
+.tr.total { font-weight: 600; }
+.tr .name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tr .num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.tr .what { color: var(--soft); font-size: 12.5px; }
+/* A part's share of the memory: a thin bar, the data end rounded. */
+.bar { height: 6px; border-radius: 3px; background: var(--fill-strong); overflow: hidden; }
+.bar > span {
+  display: block;
+  height: 100%;
+  width: 0;
+  border-radius: 3px;
+  background: var(--accent);
+  transition: width 420ms cubic-bezier(0.2, 0.7, 0.2, 1);
+}
+#space .tr { grid-template-columns: minmax(0, 1fr) 150px 96px; }
+.foot { margin: 10px 12px 0; color: var(--faint); font-size: 12px; }
+
+/* Where the page reads the accent's colour for its drawings. */
+.ink { position: absolute; width: 0; height: 0; overflow: hidden; color: var(--accent); }
+
+@media (max-width: 640px) {
+  .tr { grid-template-columns: minmax(0, 1fr) 84px 60px 84px; }
+  .tr .bar-cell { display: none; }
+  #space .tr { grid-template-columns: minmax(0, 1fr) 96px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .bar > span { transition: none; }
+}

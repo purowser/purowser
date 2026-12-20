@@ -1,0 +1,47 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<meta name="referrer" content="no-referrer">
+<meta name="pw-key" content="__PW_KEY__">
+<title></title>
+<link rel="stylesheet" href="/shell.css">
+<link rel="stylesheet" href="/usage.css">
+</head>
+<body>
+<main class="wrap usage">
+  <div class="top"><h1 id="title"></h1></div>
+  <p id="lede" class="lede"></p>
+  <section class="stats">
+    <article class="stat" id="memory">
+      <h2 class="label"></h2>
+      <p class="value"></p>
+      <p class="sub"></p>
+      <div class="plot"><canvas aria-hidden="true"></canvas><div class="tip" hidden></div></div>
+    </article>
+    <article class="stat" id="cpu">
+      <h2 class="label"></h2>
+      <p class="value"></p>
+      <p class="sub"></p>
+      <div class="plot"><canvas aria-hidden="true"></canvas><div class="tip" hidden></div></div>
+    </article>
+    <article class="stat" id="disk">
+      <h2 class="label"></h2>
+      <p class="value"></p>
+      <p class="sub"></p>
+      <div class="plot"><canvas aria-hidden="true"></canvas><div class="tip" hidden></div></div>
+    </article>
+  </section>
+  <h2 id="parts-title" class="section"></h2>
+  <div id="parts" class="table" role="table"></div>
+  <h2 id="space-title" class="section"></h2>
+  <div id="space" class="table" role="table"></div>
+  <p id="space-note" class="foot"></p>
+  <span id="ink" class="ink" aria-hidden="true"></span>
+</main>
+<script src="/shell.js"></script>
+<script src="/usage.js"></script>
+</body>
+</html>

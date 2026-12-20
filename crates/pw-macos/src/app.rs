@@ -495,6 +495,11 @@ define_class!(
             show_internal_page(self.mtm(), "purowser://about");
         }
 
+        #[unsafe(method(showUsage:))]
+        fn show_usage(&self, _sender: Option<&AnyObject>) {
+            show_internal_page(self.mtm(), "purowser://usage");
+        }
+
         #[unsafe(method(showAllHistory:))]
         fn show_all_history(&self, _sender: Option<&AnyObject>) {
             show_internal_page(self.mtm(), crate::internal_pages::HISTORY);

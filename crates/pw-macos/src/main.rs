@@ -45,6 +45,7 @@ mod internal_pages;
 mod internal_passwords;
 mod internal_play;
 mod internal_settings;
+mod internal_usage;
 mod internal_workflows;
 #[cfg(target_os = "macos")]
 mod journal;

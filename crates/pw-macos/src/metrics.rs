@@ -94,6 +94,73 @@ fn timebase() -> (u32, u32) {
     })
 }
 
+/// One of Purowser's processes and what it has used.
+pub struct ProcessUse {
+    pub pid: i32,
+    /// "app" (this one), "pages", "network", "graphics" (WebKit's), "helpers" (another WebKit process, or one this
+    /// app started from its own bundle: a script worker).
+    pub kind: &'static str,
+    /// Its memory now (`phys_footprint`).
+    pub memory: u64,
+    /// CPU time and disk bytes read and written since it started.
+    pub cpu: Duration,
+    pub read: u64,
+    pub written: u64,
+}
+
+/// Every process of Purowser's, in one walk over the Mac's processes (a few ms): this one, the WebKit processes
+/// attributed to it (`sample`'s rule), and the helpers run from its own bundle (the agents' bridge, the command line,
+/// a script worker; not another browser of the same bundle, which has its own pages).
+pub fn processes() -> Vec<ProcessUse> {
+    let me = std::process::id() as i32;
+    let launcher = unsafe { responsibility_get_pid_responsible_for_pid(me) };
+    // The bundle's programs: this one's folder, and this one (another instance of it is another browser).
+    let ours = std::env::current_exe()
+        .ok()
+        .and_then(|e| Some((e.parent()?.to_path_buf(), e)));
+    let used = |pid: i32, kind: &'static str| {
+        rusage(pid).map(|i| ProcessUse {
+            pid,
+            kind,
+            memory: i.ri_phys_footprint,
+            cpu: cpu_of(&i),
+            read: i.ri_diskio_bytesread,
+            written: i.ri_diskio_byteswritten,
+        })
+    };
+    let mut out: Vec<ProcessUse> = used(me, "app").into_iter().collect();
+    for pid in all_pids() {
+        if pid == me {
+            continue;
+        }
+        let Some(path) = pid_path(pid) else {
+            continue;
+        };
+        let name = path.rsplit('/').next().unwrap_or_default();
+        let kind = if let Some(webkit) = name.strip_prefix("com.apple.WebKit.") {
+            let resp = unsafe { responsibility_get_pid_responsible_for_pid(pid) };
+            if !(resp == me || (launcher != me && resp == launcher)) {
+                continue;
+            }
+            match webkit {
+                "WebContent" => "pages",
+                "Networking" => "network",
+                "GPU" => "graphics",
+                _ => "helpers",
+            }
+        } else if ours.as_ref().is_some_and(|(dir, exe)| {
+            let path = std::path::Path::new(&path);
+            path.parent() == Some(dir.as_path()) && path != exe.as_path()
+        }) {
+            "helpers"
+        } else {
+            continue;
+        };
+        out.extend(used(pid, kind));
+    }
+    out
+}
+
 fn all_pids() -> Vec<i32> {
     let n = unsafe { libc::proc_listallpids(std::ptr::null_mut(), 0) };
     let mut buf = vec![0 as libc::pid_t; (n.max(0) as usize) * 2 + 64];

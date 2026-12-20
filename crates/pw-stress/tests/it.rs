@@ -22268,6 +22268,180 @@ fn it488_the_tab_card_fits_in_every_language() {
     }
 }
 
+/// IT-489: Purowser → Usage opens purowser://usage: all of Purowser's memory, CPU and disk activity, read once a
+/// second while the page is in front and not at all with another tab in front; the parts they come from; the space on
+/// disk. A page kept busy raises the CPU figure; the page itself costs little. With `PW_SHOTS=<dir>`, pictures in light
+/// and dark.
+#[test]
+#[ignore]
+fn it489_the_usage_page() {
+    let fx = Fixtures::start();
+    let mut app = App::launch(&["--control", &fx.url("/page?title=Busy")]);
+    app.wait(None, "finished", 0);
+    let busy = app.state()["windows"][0]["tabs"][0]["id"].as_u64().unwrap();
+    app.call(Command::MenuAction {
+        selector: "showUsage:".into(),
+    });
+    let st = app.until("usage in a tab", |s| {
+        s["windows"][0]["tabs"].as_array().unwrap().iter().any(|t| {
+            t["active"] == true
+                && t["url"]
+                    .as_str()
+                    .is_some_and(|u| u.starts_with("purowser://usage"))
+        })
+    });
+    let usage = st["windows"][0]["tabs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["active"] == true)
+        .unwrap()["id"]
+        .as_u64()
+        .unwrap();
+    let samples = |app: &mut App| app.state()["usage_samples"].as_u64().unwrap();
+    let value = |app: &mut App, id: &str| -> Option<f64> {
+        app.eval(&format!(
+            "((document.querySelector('#{id} .value') || {{ dataset: {{}} }}).dataset.value) || ''"
+        ))
+        .parse()
+        .ok()
+    };
+
+    // Samples come once a second; memory at once, CPU and disk activity from the second.
+    let start = Instant::now();
+    while value(&mut app, "cpu").is_none() {
+        assert!(start.elapsed() < Duration::from_secs(6), "no CPU figure");
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    let before = samples(&mut app);
+    std::thread::sleep(Duration::from_millis(2600));
+    let read = samples(&mut app) - before;
+    assert!((2..=4).contains(&read), "{read} samples in 2.6 s");
+    let memory = value(&mut app, "memory").unwrap();
+    assert!(memory > 50.0 * 1024.0 * 1024.0, "{memory} bytes");
+    assert!(value(&mut app, "disk").is_some(), "no disk figure");
+    // Each figure says it on the page, whatever it eases through.
+    std::thread::sleep(Duration::from_millis(600));
+    let text = app.eval("document.querySelector('#memory .value').textContent");
+    assert!(text.ends_with(" MB") || text.ends_with(" GB"), "{text}");
+    let parts = app.eval(
+        "Array.from(document.querySelectorAll('#parts .tr:not(.head):not([hidden])')).map((r) => r.dataset.kind).join(',')",
+    );
+    // Nothing on the page is cut, in the language it runs in.
+    let cut = app.eval(
+        "Array.from(document.querySelectorAll('.stat .label, .stat .value, .stat .sub, .tr .name > div, .tr .num')).filter((e) => e.offsetParent && e.scrollWidth > e.clientWidth + 1).map((e) => e.textContent).join(' | ')",
+    );
+    assert_eq!(cut, "", "cut on the page");
+    for kind in ["app", "pages", "network"] {
+        assert!(parts.contains(kind), "{kind} not among {parts}");
+    }
+
+    // The space on disk, measured off the page's requests: there within a few seconds.
+    let start = Instant::now();
+    loop {
+        let total =
+            app.eval("(document.querySelector('#space .tr.total .num') || {}).textContent || ''");
+        if total != app.eval("S.measuring") && !total.is_empty() {
+            assert!(total.ends_with(" MB") || total.ends_with(" GB"), "{total}");
+            break;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(12),
+            "the space never came"
+        );
+        std::thread::sleep(Duration::from_millis(300));
+    }
+
+    // A page kept busy: the CPU figure rises near a core.
+    app.call(Command::Eval {
+        tab: Some(busy),
+        js: "(() => { setTimeout(() => { const end = Date.now() + 6000; while (Date.now() < end) {} }, 0); \
+             return 'ok'; })()"
+            .into(),
+    });
+    let start = Instant::now();
+    while value(&mut app, "cpu").unwrap_or(0.0) < 60.0 {
+        assert!(
+            start.elapsed() < Duration::from_secs(5),
+            "a busy page left the CPU at {:?}",
+            value(&mut app, "cpu")
+        );
+        std::thread::sleep(Duration::from_millis(200));
+    }
+
+    // The page's own cost: its process's CPU share as its tab's card reads it, the page easing once a second.
+    std::thread::sleep(Duration::from_millis(6000));
+    app.call(Command::TabHover { tab: Some(usage) });
+    app.until("the usage tab's card", |s| {
+        s["tab_card"][3]
+            .as_str()
+            .is_some_and(|d| d.ends_with(" CPU"))
+    });
+    std::thread::sleep(Duration::from_millis(2200));
+    let detail = app.state()["tab_card"][3]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    // "… · 3% CPU" or, in Turkish, "… · %3 CPU".
+    let own: u32 = detail
+        .rsplit(" · ")
+        .next()
+        .map(|p| p.chars().filter(char::is_ascii_digit).collect::<String>())
+        .and_then(|p| p.parse().ok())
+        .unwrap_or(u32::MAX);
+    eprintln!("the usage page itself: {detail}");
+    assert!(own < 25, "the usage page itself: {detail}");
+    app.call(Command::TabHover { tab: None });
+    app.until("no card", |s| s["tab_card"].is_null());
+
+    if let Some(dir) = std::env::var_os("PW_SHOTS").map(std::path::PathBuf::from) {
+        let lang = app.eval("S.lang");
+        for look in ["light", "dark"] {
+            app.call(Command::Theme {
+                appearance: Some(look.into()),
+                accent: None,
+                tint: None,
+            });
+            std::thread::sleep(Duration::from_millis(2500));
+            for (part, y) in [("top", 0), ("bottom", 100_000)] {
+                app.eval(&format!(
+                    "(() => {{ window.scrollTo(0, {y}); return 'ok'; }})()"
+                ));
+                std::thread::sleep(Duration::from_millis(400));
+                app.call(Command::Screenshot {
+                    path: dir
+                        .join(format!("usage-{lang}-{look}-{part}.png"))
+                        .display()
+                        .to_string(),
+                });
+            }
+            app.eval("(() => { window.scrollTo(0, 0); return 'ok'; })()");
+        }
+    }
+
+    // Another tab in front: nothing is read.
+    app.call(Command::SelectTab { tab: busy });
+    std::thread::sleep(Duration::from_millis(500));
+    let before = samples(&mut app);
+    std::thread::sleep(Duration::from_millis(2500));
+    assert_eq!(
+        samples(&mut app),
+        before,
+        "read while another tab is in front"
+    );
+    // Back in front: it reads again.
+    app.call(Command::SelectTab { tab: usage });
+    let start = Instant::now();
+    while samples(&mut app) < before + 2 {
+        assert!(
+            start.elapsed() < Duration::from_secs(5),
+            "no samples once back in front"
+        );
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    app.quit();
+}
+
 /// IT-307: the downloads panel. A download from the user's tab shows in it with its progress while it runs. Cancel
 /// stops it and removes the partial file. The panel's refresh timer runs only while it shows and something downloads.
 #[test]

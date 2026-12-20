@@ -1791,6 +1791,7 @@ fn state(mtm: MainThreadMarker) -> Value {
             "tab_card": crate::tab_card::texts(),
             "tab_card_refreshes": crate::tab_card::refreshes(),
             "tab_card_fits": crate::tab_card::fits(),
+            "usage_samples": crate::internal_usage::samples(),
             "theme": theme_state(mtm),
             "fades": crate::ui::fades_started(),
             "downloads": { "active": downloads.active, "last": downloads.last_finished.map(|p| p.to_string_lossy().into_owned()) },
