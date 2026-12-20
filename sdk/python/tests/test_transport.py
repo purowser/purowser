@@ -260,6 +260,27 @@ class ConnectTests(unittest.TestCase):
         self.assertEqual(fake.connections, 1)
         fake.close()
 
+    def test_a_failed_hello_closes_the_connection(self):
+        import purowser
+
+        def handle(m, send):
+            send({"jsonrpc": "2.0", "id": m["id"],
+                  "error": {"code": -32000, "message": "no", "data": {"kind": "forbidden"}}})
+
+        fake = FakeBrowser(handle)
+
+        async def run():
+            browser = purowser.AsyncBrowser(agent="t", socket_path=fake.path)
+            with self.assertRaises(purowser.PurowserError) as caught:
+                async with browser:
+                    self.fail("entered a browser that refused the hello")
+            self.assertEqual(caught.exception.kind, "forbidden")
+            self.assertIsNone(browser._transport)
+
+        asyncio.run(run())
+        self.assertTrue(fake.ended.wait(2), "the connection was closed")
+        fake.close()
+
     def test_a_browser_not_connected_yet_says_how_to_connect(self):
         import purowser
         browser = purowser.AsyncBrowser(agent="t")

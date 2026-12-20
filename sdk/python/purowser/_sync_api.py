@@ -62,14 +62,21 @@ class Browser:
             self._transport = Transport.open(socket_path, timeout)
         except OSError as e:
             raise PurowserError("engine_crashed", f"browser not reachable ({e}); turn on Purowser → Allow Agent Control")
-        if session is not None:
-            self.session = self.call("session.attach", {"session": session})
-        token = agent_token(agent) if secret else agent
-        hello = self.call("hello", {"protocol": PROTOCOL_VERSION, "token": token,
-                                          "client": {"name": "purowser-python", "version": PROTOCOL_VERSION},
-                                          **({"pace": pace} if pace else {})})
-        self.agent = hello["agent"]["id"]
-        self.capabilities = hello["capabilities"]
+        try:
+            if session is not None:
+                self.session = self.call("session.attach", {"session": session})
+            token = agent_token(agent) if secret else agent
+            hello = self.call("hello", {"protocol": PROTOCOL_VERSION, "token": token,
+                                              "client": {"name": "purowser-python", "version": PROTOCOL_VERSION},
+                                              **({"pace": pace} if pace else {})})
+            self.agent = hello["agent"]["id"]
+            self.capabilities = hello["capabilities"]
+        except BaseException:
+            # A connection that failed to say hello is closed here: nothing else would (a failed entry runs no
+            # exit, and a failed `connect` hands back no browser to close).
+            transport, self._transport = self._transport, None
+            transport.close()
+            raise
 
     # ── plumbing ─────────────────────────────────────────────────────────────────────────────────────────────
 
