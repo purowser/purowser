@@ -32544,6 +32544,59 @@ fn it498_safari_import() {
     app.quit();
 }
 
+/// IT-500: a closed page lets go of everything it had: after twenty tabs opened and closed (the loop guard on, as by
+/// default, and an agent's pages too), as many page delegates are alive as before.
+#[test]
+#[ignore]
+fn it500_a_closed_page_leaves_nothing_behind() {
+    use serde_json::json;
+    let fx = Fixtures::start();
+    let mut app = App::launch(&["--control", &fx.url("/page?title=Start")]);
+    app.wait(None, "finished", 0);
+    let alive = |app: &mut App| {
+        app.call(Command::Metrics)["page_delegates"]
+            .as_u64()
+            .unwrap()
+    };
+    std::thread::sleep(Duration::from_millis(500));
+    let before = alive(&mut app);
+    for i in 0..20 {
+        let id = app.call(Command::OpenTab {
+            url: Some(fx.url(&format!("/page?title=T{i}"))),
+            owner: None,
+            background: Some(true),
+        })["tab"]
+            .as_u64()
+            .unwrap();
+        app.wait(Some(id), "finished", 0);
+        app.call(Command::CloseTab { tab: id });
+    }
+    let mut a = Agent::connect(app.profile());
+    a.ok(
+        "hello",
+        json!({"protocol": pw_protocol::PROTOCOL_VERSION, "token": "it500"}),
+    );
+    for i in 0..5 {
+        let p = a.ok(
+            "page.open",
+            json!({"url": fx.url(&format!("/page?title=A{i}"))}),
+        )["page"]
+            .clone();
+        a.ok("page.close", json!({"page": p}));
+    }
+    let start = Instant::now();
+    let mut now = alive(&mut app);
+    while now > before && start.elapsed() < Duration::from_secs(10) {
+        std::thread::sleep(Duration::from_millis(200));
+        now = alive(&mut app);
+    }
+    assert_eq!(
+        now, before,
+        "page delegates alive: {before} before, {now} after 25 pages closed"
+    );
+    app.quit();
+}
+
 /// IT-480: the address suggestions begin with what Return does with the typed text (highlighted, and not listed again
 /// as history), and list the window's open tabs ("Switch to Tab") and bookmarks that match before the history;
 /// picking a tab brings it to the front, nothing loads, and an empty new tab it was picked in goes.

@@ -446,6 +446,7 @@ fn handle(command: Command) -> Reply {
                     "iterations": wd.iterations.load(Relaxed),
                 },
                 "released": { "pages": wd.released.load(Relaxed), "most_in_a_pass": wd.released_most.load(Relaxed) },
+                "page_delegates": crate::page::delegates_alive(),
             }))
             .map(|mut v| {
                 // The main thread's stack in the last stall over 250 ms, when there was one; and every stall's

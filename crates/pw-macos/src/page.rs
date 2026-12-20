@@ -475,6 +475,9 @@ pub struct DelegateIvars {
     agent: std::cell::Cell<bool>,
     /// The site of the last navigation stopped by a `block` policy, until the agent's next look takes it.
     blocked: RefCell<Option<String>>,
+    /// Counts the delegates alive (test hooks: a closed page's must go).
+    #[cfg(feature = "test-hooks")]
+    _alive: Alive,
 }
 
 /// A navigation that failed before its document came (`Page::load_failure`).
@@ -1316,6 +1319,8 @@ impl PageDelegate {
             downloaded: std::cell::Cell::new(None),
             agent: std::cell::Cell::new(false),
             blocked: RefCell::new(None),
+            #[cfg(feature = "test-hooks")]
+            _alive: Alive::new(),
         });
         unsafe { msg_send![super(this), init] }
     }
@@ -2112,19 +2117,7 @@ impl Page {
         let scripts = self.scripts.borrow();
         unsafe {
             let ucc = self.webview.configuration().userContentController();
-            ucc.removeAllUserScripts();
-            for channel in [
-                RECORD_CHANNEL,
-                OBSERVE_CHANNEL,
-                PASSWORD_CHANNEL,
-                ICON_CHANNEL,
-                LOOP_CHANNEL,
-            ] {
-                ucc.removeScriptMessageHandlerForName_contentWorld(
-                    &NSString::from_str(channel),
-                    &ours,
-                );
-            }
+            remove_scripts(&ucc, &ours);
             let handler = ProtocolObject::from_ref(&*self.delegate);
             let script = |source: &str,
                           world: &objc2_web_kit::WKContentWorld,
@@ -2616,6 +2609,53 @@ impl Page {
     }
 }
 
+/// Page delegates alive (test hooks): one per page, gone with its page.
+#[cfg(feature = "test-hooks")]
+static DELEGATES_ALIVE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+#[cfg(feature = "test-hooks")]
+struct Alive;
+
+#[cfg(feature = "test-hooks")]
+impl Alive {
+    fn new() -> Self {
+        DELEGATES_ALIVE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Alive
+    }
+}
+
+#[cfg(feature = "test-hooks")]
+impl Drop for Alive {
+    fn drop(&mut self) {
+        DELEGATES_ALIVE.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+/// Test hooks: how many page delegates are alive.
+#[cfg(feature = "test-hooks")]
+pub fn delegates_alive() -> usize {
+    DELEGATES_ALIVE.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Takes every script and message handler of ours off a content controller.
+fn remove_scripts(
+    ucc: &objc2_web_kit::WKUserContentController,
+    ours: &objc2_web_kit::WKContentWorld,
+) {
+    unsafe {
+        ucc.removeAllUserScripts();
+        for channel in [
+            RECORD_CHANNEL,
+            OBSERVE_CHANNEL,
+            PASSWORD_CHANNEL,
+            ICON_CHANNEL,
+            LOOP_CHANNEL,
+        ] {
+            ucc.removeScriptMessageHandlerForName_contentWorld(&NSString::from_str(channel), ours);
+        }
+    }
+}
+
 impl Drop for Page {
     fn drop(&mut self) {
         // A page dropped as the process ends finds this thread's storage gone already.
@@ -2626,9 +2666,12 @@ impl Drop for Page {
         crate::pointer::forget(&self.webview);
         crate::pinch::forget(&self.webview);
         crate::internal_pages::forget(&self.webview);
-        // The content controller keeps the message handler (the delegate) alive otherwise.
-        *self.scripts.borrow_mut() = Scripts::default();
-        self.install_scripts();
+        // The content controller keeps the message handler (the delegate) alive otherwise: everything goes, and
+        // nothing is put back (installing for no scripts still added what every page gets, the loop guard's).
+        if let Some(ours) = purowser_world(self.webview.mtm()) {
+            let ucc = unsafe { self.webview.configuration().userContentController() };
+            remove_scripts(&ucc, &ours);
+        }
         unsafe {
             for k in KVO_KEYS {
                 self.webview
