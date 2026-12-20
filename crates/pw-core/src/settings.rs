@@ -155,7 +155,9 @@ pub struct Settings {
     /// Which provider the assistant talks to (`chatgpt`, `openrouter`); `None`: whichever can be reached.
     pub assistant_provider: Option<String>,
     /// A page whose observers call each other without end is made to let go of its thread between turns, so its
-    /// memory stays flat, and what looped is kept in the profile's logs. An experiment: off by default.
+    /// memory stays flat, and what looped is kept in the profile's logs. On by default. Kept under its own key: the
+    /// old one (`loop_guard`) held the experiment's default (off), which every file wrote out; it is read no more.
+    #[serde(rename = "guard_loops")]
     pub loop_guard: bool,
     /// A trackpad pinch magnifies the user's pages, scaled by the browser (the web view's own pinch stays off). On
     /// by default; a file without the key means on.
@@ -186,7 +188,7 @@ impl Default for Settings {
             assistant_model: None,
             assistant_thinking: None,
             assistant_provider: None,
-            loop_guard: false,
+            loop_guard: true,
             pinch_zoom: true,
             language: None,
             source_wrap: true,
@@ -226,7 +228,10 @@ impl Settings {
             assistant_model: field(obj, "assistant_model"),
             assistant_thinking: field(obj, "assistant_thinking"),
             assistant_provider: field(obj, "assistant_provider"),
-            loop_guard: field(obj, "loop_guard"),
+            loop_guard: obj
+                .get("guard_loops")
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(true),
             pinch_zoom: obj
                 .get("pinch_zoom")
                 .and_then(serde_json::Value::as_bool)
@@ -267,6 +272,19 @@ mod tests {
         );
         // The pinch is on unless the file says otherwise.
         assert!(d.pinch_zoom);
+        assert!(d.loop_guard, "the loop guard is on by default");
+        // A file of the experiment's days (its default written out as `loop_guard: false`) gets the guard; one
+        // that turned it off under the key of today keeps it off.
+        assert!(
+            Settings::from_json(br#"{"loop_guard":false}"#)
+                .unwrap()
+                .loop_guard
+        );
+        assert!(
+            !Settings::from_json(br#"{"guard_loops":false}"#)
+                .unwrap()
+                .loop_guard
+        );
         assert!(
             !Settings::from_json(br#"{"pinch_zoom":false}"#)
                 .unwrap()

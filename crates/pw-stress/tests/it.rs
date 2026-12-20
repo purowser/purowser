@@ -7081,7 +7081,7 @@ fn loop_guard_profile() -> tempfile::TempDir {
     let profile = tempfile::tempdir().unwrap();
     std::fs::write(
         profile.path().join("settings.json"),
-        r#"{"loop_guard": true}"#,
+        r#"{"guard_loops": true}"#,
     )
     .unwrap();
     profile
@@ -7168,7 +7168,7 @@ fn it373_card_and_code_fields() {
 
 /// IT-372: the loop guard. A page whose observer never lets go (`/spin`) keeps answering and its web
 /// process stays small with the guard on, and what looped is kept in the profile's logs; a scheduler that queues
-/// its jobs through an observer keeps their order; the setting is off by default and Settings turns it on.
+/// its jobs through an observer keeps their order; the setting is on by default and Settings turns it off.
 #[test]
 #[ignore]
 fn it372_loop_guard() {
@@ -7241,7 +7241,7 @@ fn it372_loop_guard() {
         assert_eq!(title(&mut app), "chain,timer");
         app.quit();
     }
-    // Off by default; the checkbox turns it on and it is remembered.
+    // On by default; the checkbox turns it off and on, and it is remembered.
     let mut app = App::launch(&["--control", &fx.url("/")]);
     app.wait(None, "finished", 0);
     let settings = |app: &mut App, action: &str| {
@@ -7249,13 +7249,13 @@ fn it372_loop_guard() {
             action: action.into(),
         })
     };
-    assert_eq!(settings(&mut app, "state")["loop_guard"], false);
-    settings(&mut app, "set:loop_guard=true");
     assert_eq!(settings(&mut app, "state")["loop_guard"], true);
+    settings(&mut app, "set:loop_guard=false");
+    assert_eq!(settings(&mut app, "state")["loop_guard"], false);
     let profile = app.quit_keep_profile();
     let saved = std::fs::read_to_string(profile.path().join("settings.json")).unwrap();
     let saved: Value = serde_json::from_str(&saved).unwrap();
-    assert_eq!(saved["loop_guard"], true);
+    assert_eq!(saved["guard_loops"], false);
 }
 
 /// Probe: does the loop guard change what pages do? A scheduler that queues jobs through an observer,
