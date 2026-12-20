@@ -10,7 +10,7 @@
 //! (flipped there and back where the app's state is already the new one). WebKit then writes its keys to the app's
 //! defaults, which are put back as they were at once.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -83,6 +83,9 @@ thread_local! {
     static TYPING: RefCell<HashMap<usize, u32>> = RefCell::new(HashMap::new());
     /// WebKit's keys in the app's own defaults as they were when it opened (`None`: not there).
     static KEPT: RefCell<Vec<Kept>> = const { RefCell::new(Vec::new()) };
+    /// Whether WebKit corrects spelling, as last known (`spelling_correction`): WebKit has no getter for it, and the
+    /// menu item it validates says it only while a page has an editable selection.
+    static SPELLING: Cell<Option<bool>> = const { Cell::new(None) };
 }
 
 /// Whether `target` answers `selector`.
@@ -194,7 +197,14 @@ pub fn apply_at_launch(on: bool) {
         .collect();
     MAC.with(|m| *m.borrow_mut() = mac);
     ON.store(on, Ordering::Relaxed);
-    set_defaults(&values(on));
+    let values = values(on);
+    // WebKit reads its spelling correction from these defaults when it first needs it.
+    let spelling = values
+        .iter()
+        .find(|(k, _)| *k == Change::Spelling.web_key())
+        .map(|(_, v)| *v);
+    SPELLING.with(|s| s.set(spelling));
+    set_defaults(&values);
 }
 
 /// The setting is now `on`: the defaults, and every page's process (the pages an agent types in stay as they are
@@ -307,18 +317,27 @@ fn set_webkit(mtm: MainThreadMarker, wv: &WKWebView, change: Change, on: bool) {
             {
                 let _: () =
                     msg_send![wv, toggleAutomaticSpellingCorrection: std::ptr::null::<AnyObject>()];
+                SPELLING.with(|s| s.set(Some(on)));
             }
             _ => {}
         }
     }
 }
 
-/// Whether WebKit corrects spelling now, as it marks a menu item for its toggle.
+/// Whether WebKit corrects spelling now: as it marks a menu item for its toggle while the page lets it say (the item
+/// is enabled only with an editable selection, and then shows off whatever the setting is), else as last known: the
+/// value set at launch, and each toggle since (WebKit's setting is one for the whole app).
 fn spelling_correction(mtm: MainThreadMarker, wv: &WKWebView) -> bool {
     let item = NSMenuItem::new(mtm);
     unsafe { item.setAction(Some(sel!(toggleAutomaticSpellingCorrection:))) };
-    let _: Bool = unsafe { msg_send![wv, validateUserInterfaceItem: &*item] };
-    item.state() == NSControlStateValueOn
+    let says: Bool = unsafe { msg_send![wv, validateUserInterfaceItem: &*item] };
+    if says.as_bool() {
+        let on = item.state() == NSControlStateValueOn;
+        SPELLING.with(|s| s.set(Some(on)));
+        on
+    } else {
+        SPELLING.with(Cell::get).unwrap_or(false)
+    }
 }
 
 /// WebKit's running state, for a test build's look: each WebKit key and whether it is on.
