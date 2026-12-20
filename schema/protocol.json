@@ -38,13 +38,13 @@
               "type": "null"
             }
           ],
-          "description": "Fail with `stale_state` instead of acting if the page changed since this token (D-27)."
+          "description": "Fail with `stale_state` instead of acting if the page changed since this token."
         },
         "page": {
           "type": "string"
         },
         "request_id": {
-          "description": "Idempotency key (D-28). A repeat returns the cached result or reports completion after restart.",
+          "description": "Idempotency key. A repeat returns the cached result or reports completion after restart.",
           "type": [
             "string",
             "null"
@@ -71,13 +71,13 @@
               "type": "null"
             }
           ],
-          "description": "Fail with `stale_state` instead of acting if the page changed since this token (D-27)."
+          "description": "Fail with `stale_state` instead of acting if the page changed since this token."
         },
         "page": {
           "type": "string"
         },
         "request_id": {
-          "description": "Idempotency key (D-28). A repeat returns the cached result or reports completion after restart.",
+          "description": "Idempotency key. A repeat returns the cached result or reports completion after restart.",
           "type": [
             "string",
             "null"
@@ -144,13 +144,13 @@
               "type": "null"
             }
           ],
-          "description": "Fail with `stale_state` instead of acting if the page changed since this token (D-27)."
+          "description": "Fail with `stale_state` instead of acting if the page changed since this token."
         },
         "page": {
           "type": "string"
         },
         "request_id": {
-          "description": "Idempotency key (D-28). A repeat returns the cached result or reports completion after restart.",
+          "description": "Idempotency key. A repeat returns the cached result or reports completion after restart.",
           "type": [
             "string",
             "null"
@@ -181,7 +181,7 @@
               "type": "null"
             }
           ],
-          "description": "Fail with `stale_state` instead of acting if the page changed since this token (D-27)."
+          "description": "Fail with `stale_state` instead of acting if the page changed since this token."
         },
         "field": {
           "$ref": "#/$defs/CredentialField"
@@ -190,7 +190,7 @@
           "type": "string"
         },
         "request_id": {
-          "description": "Idempotency key (D-28). A repeat returns the cached result or reports completion after restart.",
+          "description": "Idempotency key. A repeat returns the cached result or reports completion after restart.",
           "type": [
             "string",
             "null"
@@ -241,7 +241,7 @@
               "type": "null"
             }
           ],
-          "description": "Fail with `stale_state` instead of acting if the page changed since this token (D-27)."
+          "description": "Fail with `stale_state` instead of acting if the page changed since this token."
         },
         "fields": {
           "description": "In the order they are filled.",
@@ -254,7 +254,7 @@
           "type": "string"
         },
         "request_id": {
-          "description": "Idempotency key (D-28). A repeat returns the cached result or reports completion after restart.",
+          "description": "Idempotency key. A repeat returns the cached result or reports completion after restart.",
           "type": [
             "string",
             "null"
@@ -278,13 +278,13 @@
               "type": "null"
             }
           ],
-          "description": "Fail with `stale_state` instead of acting if the page changed since this token (D-27)."
+          "description": "Fail with `stale_state` instead of acting if the page changed since this token."
         },
         "page": {
           "type": "string"
         },
         "request_id": {
-          "description": "Idempotency key (D-28). A repeat returns the cached result or reports completion after restart.",
+          "description": "Idempotency key. A repeat returns the cached result or reports completion after restart.",
           "type": [
             "string",
             "null"
@@ -315,13 +315,13 @@
               "type": "null"
             }
           ],
-          "description": "Fail with `stale_state` instead of acting if the page changed since this token (D-27)."
+          "description": "Fail with `stale_state` instead of acting if the page changed since this token."
         },
         "page": {
           "type": "string"
         },
         "request_id": {
-          "description": "Idempotency key (D-28). A repeat returns the cached result or reports completion after restart.",
+          "description": "Idempotency key. A repeat returns the cached result or reports completion after restart.",
           "type": [
             "string",
             "null"
@@ -378,13 +378,13 @@
               "type": "null"
             }
           ],
-          "description": "Fail with `stale_state` instead of acting if the page changed since this token (D-27)."
+          "description": "Fail with `stale_state` instead of acting if the page changed since this token."
         },
         "page": {
           "type": "string"
         },
         "request_id": {
-          "description": "Idempotency key (D-28). A repeat returns the cached result or reports completion after restart.",
+          "description": "Idempotency key. A repeat returns the cached result or reports completion after restart.",
           "type": [
             "string",
             "null"
@@ -425,7 +425,7 @@
               "type": "null"
             }
           ],
-          "description": "Fail with `stale_state` instead of acting if the page changed since this token (D-27)."
+          "description": "Fail with `stale_state` instead of acting if the page changed since this token."
         },
         "key": {
           "description": "Key name (`Enter`, `Tab`, `Escape`, `Backspace`, `Delete`, `ArrowUp`…, `Home`, `End`, `PageUp`, `PageDown`,\n`Space`, or one character), optionally with modifiers: `Shift+`, `Control+`, `Alt+`, `Meta+`.",
@@ -435,7 +435,7 @@
           "type": "string"
         },
         "request_id": {
-          "description": "Idempotency key (D-28). A repeat returns the cached result or reports completion after restart.",
+          "description": "Idempotency key. A repeat returns the cached result or reports completion after restart.",
           "type": [
             "string",
             "null"
@@ -479,13 +479,13 @@
               "type": "null"
             }
           ],
-          "description": "Fail with `stale_state` instead of acting if the page changed since this token (D-27)."
+          "description": "Fail with `stale_state` instead of acting if the page changed since this token."
         },
         "page": {
           "type": "string"
         },
         "request_id": {
-          "description": "Idempotency key (D-28). A repeat returns the cached result or reports completion after restart.",
+          "description": "Idempotency key. A repeat returns the cached result or reports completion after restart.",
           "type": [
             "string",
             "null"
@@ -518,7 +518,7 @@
               "type": "null"
             }
           ],
-          "description": "Fail with `stale_state` instead of acting if the page changed since this token (D-27)."
+          "description": "Fail with `stale_state` instead of acting if the page changed since this token."
         },
         "label": {
           "description": "Option text as shown.",
@@ -531,7 +531,7 @@
           "type": "string"
         },
         "request_id": {
-          "description": "Idempotency key (D-28). A repeat returns the cached result or reports completion after restart.",
+          "description": "Idempotency key. A repeat returns the cached result or reports completion after restart.",
           "type": [
             "string",
             "null"
@@ -572,13 +572,13 @@
               "type": "null"
             }
           ],
-          "description": "Fail with `stale_state` instead of acting if the page changed since this token (D-27)."
+          "description": "Fail with `stale_state` instead of acting if the page changed since this token."
         },
         "page": {
           "type": "string"
         },
         "request_id": {
-          "description": "Idempotency key (D-28). A repeat returns the cached result or reports completion after restart.",
+          "description": "Idempotency key. A repeat returns the cached result or reports completion after restart.",
           "type": [
             "string",
             "null"
@@ -609,13 +609,13 @@
               "type": "null"
             }
           ],
-          "description": "Fail with `stale_state` instead of acting if the page changed since this token (D-27)."
+          "description": "Fail with `stale_state` instead of acting if the page changed since this token."
         },
         "page": {
           "type": "string"
         },
         "request_id": {
-          "description": "Idempotency key (D-28). A repeat returns the cached result or reports completion after restart.",
+          "description": "Idempotency key. A repeat returns the cached result or reports completion after restart.",
           "type": [
             "string",
             "null"
@@ -653,7 +653,7 @@
               "type": "null"
             }
           ],
-          "description": "Fail with `stale_state` instead of acting if the page changed since this token (D-27)."
+          "description": "Fail with `stale_state` instead of acting if the page changed since this token."
         },
         "files": {
           "items": {
@@ -665,7 +665,7 @@
           "type": "string"
         },
         "request_id": {
-          "description": "Idempotency key (D-28). A repeat returns the cached result or reports completion after restart.",
+          "description": "Idempotency key. A repeat returns the cached result or reports completion after restart.",
           "type": [
             "string",
             "null"
@@ -1209,7 +1209,7 @@
       "type": "object"
     },
     "CredentialVault": {
-      "description": "Where a saved sign-in is (D-41, as amended).",
+      "description": "Where a saved sign-in is.",
       "oneOf": [
         {
           "const": "own",
@@ -1390,7 +1390,7 @@
           "type": "array"
         },
         "requests": {
-          "description": "Requests sent while the action ran, as `METHOD url status` (the first 20; `requests_more` counts the\nrest). Tagged by time window, not true causality (D-10). Details: `net.list` / `net.get`.",
+          "description": "Requests sent while the action ran, as `METHOD url status` (the first 20; `requests_more` counts the\nrest). Tagged by time window, not true causality. Details: `net.list` / `net.get`.",
           "items": {
             "type": "string"
           },
@@ -1668,7 +1668,7 @@
               "type": "null"
             }
           ],
-          "description": "The action of that page running when the request started (time window, D-10: not proof of causality)."
+          "description": "The action of that page running when the request started (time window: not proof of causality)."
         },
         "decrypted": {
           "description": "Content visible to the proxy: plain HTTP, or HTTPS while decryption is on.",
@@ -1724,7 +1724,7 @@
           ]
         },
         "request_headers": {
-          "description": "Agents see secrets as placeholders naming their slot (D-39): every cookie (`⟦pw:cookie:<host>:<name>⟧`),\n`Authorization` and other credential headers (`⟦pw:header:<origin>:<name>⟧`), credential query values\n(`⟦pw:query:<origin>:<name>⟧`), known values anywhere else (bodies too), `act.fill_secret` values\n(`⟦pw:secret⟧`) and JWTs (`⟦pw:jwt⟧`). `net.replay` sends the originals; in a `Modification` of\n`net.replay` / `net.resolve`, a placeholder in its own slot to its own site is replaced by the live value,\nand any other use is `forbidden`.",
+          "description": "Agents see secrets as placeholders naming their slot: every cookie (`⟦pw:cookie:<host>:<name>⟧`),\n`Authorization` and other credential headers (`⟦pw:header:<origin>:<name>⟧`), credential query values\n(`⟦pw:query:<origin>:<name>⟧`), known values anywhere else (bodies too), `act.fill_secret` values\n(`⟦pw:secret⟧`) and JWTs (`⟦pw:jwt⟧`). `net.replay` sends the originals; in a `Modification` of\n`net.replay` / `net.resolve`, a placeholder in its own slot to its own site is replaced by the live value,\nand any other use is `forbidden`.",
           "items": {
             "$ref": "#/$defs/Header"
           },
@@ -1847,7 +1847,7 @@
               "type": "null"
             }
           ],
-          "description": "The action of that page running when the request started (time window, D-10: not proof of causality)."
+          "description": "The action of that page running when the request started (time window: not proof of causality)."
         },
         "decrypted": {
           "description": "Content visible to the proxy: plain HTTP, or HTTPS while decryption is on.",
@@ -2736,7 +2736,7 @@
           ]
         },
         "decrypt": {
-          "description": "Decrypt HTTPS in the proxy (D-14): needed to hold or change HTTPS requests. Off by default: while on, the\nproxy's own TLS client talks to sites, and some refuse it.",
+          "description": "Decrypt HTTPS in the proxy: needed to hold or change HTTPS requests. Off by default: while on, the\nproxy's own TLS client talks to sites, and some refuse it.",
           "type": [
             "boolean",
             "null"
@@ -2817,7 +2817,7 @@
           "type": "string"
         },
         "request_id": {
-          "description": "Idempotency key (D-28). A repeat returns the cached result or reports completion after restart.\nResults over 64 KiB are never cached.",
+          "description": "Idempotency key. A repeat returns the cached result or reports completion after restart.\nResults over 64 KiB are never cached.",
           "type": [
             "string",
             "null"
@@ -2993,7 +2993,7 @@
           ]
         },
         "request_id": {
-          "description": "Idempotency key (D-28). A repeat returns the cached result or reports completion after restart.\nResults over 64 KiB are never cached.",
+          "description": "Idempotency key. A repeat returns the cached result or reports completion after restart.\nResults over 64 KiB are never cached.",
           "type": [
             "string",
             "null"
@@ -3059,7 +3059,7 @@
           "type": "string"
         },
         "request_id": {
-          "description": "Idempotency key (D-28): a repeat returns the first file instead of downloading again.",
+          "description": "Idempotency key: a repeat returns the first file instead of downloading again.",
           "type": [
             "string",
             "null"
@@ -3130,7 +3130,7 @@
           ]
         },
         "request_id": {
-          "description": "Idempotency key (D-28). A repeat returns the cached result or reports completion after restart.\nResults over 64 KiB are never cached.",
+          "description": "Idempotency key. A repeat returns the cached result or reports completion after restart.\nResults over 64 KiB are never cached.",
           "type": [
             "string",
             "null"
@@ -3330,7 +3330,7 @@
       "type": "object"
     },
     "NodeRef": {
-      "description": "A node in the latest semantic tree of a page (D-26: stable while the node lives).",
+      "description": "A node in the latest semantic tree of a page (stable while the node lives).",
       "format": "uint32",
       "minimum": 0,
       "type": "integer"
@@ -3764,7 +3764,7 @@
       "type": "object"
     },
     "Owner": {
-      "description": "Who a page belongs to (D-29).",
+      "description": "Who a page belongs to.",
       "oneOf": [
         {
           "enum": [
@@ -3909,13 +3909,13 @@
               "type": "null"
             }
           ],
-          "description": "Fail with `stale_state` instead of acting if the page changed since this token (D-27)."
+          "description": "Fail with `stale_state` instead of acting if the page changed since this token."
         },
         "page": {
           "type": "string"
         },
         "request_id": {
-          "description": "Idempotency key (D-28). A repeat returns the cached result or reports completion after restart.",
+          "description": "Idempotency key. A repeat returns the cached result or reports completion after restart.",
           "type": [
             "string",
             "null"
@@ -4993,7 +4993,7 @@
       "type": "object"
     },
     "StateToken": {
-      "description": "Opaque page-state token (D-27): changes when the page changes in a way that matters to the next action: an\nelement that can be acted on, a heading or an alert came, went or changed (its text, its attributes, or those\nof an element around it), a form value or the focus changed, the address changed. Scrolling and changes away\nfrom such elements (a ticker in a paragraph) leave it as it was.",
+      "description": "Opaque page-state token: changes when the page changes in a way that matters to the next action: an\nelement that can be acted on, a heading or an alert came, went or changed (its text, its attributes, or those\nof an element around it), a form value or the focus changed, the address changed. Scrolling and changes away\nfrom such elements (a ticker in a paragraph) leave it as it was.",
       "type": "string"
     },
     "Step": {
@@ -5113,7 +5113,7 @@
         },
         {
           "additionalProperties": false,
-          "description": "Acts on an element stored by `find`. `side_effect`: changes something outside the page (posts, buys,\nsends); a run stops before it unless the caller allowed side effects (D-38).",
+          "description": "Acts on an element stored by `find`. `side_effect`: changes something outside the page (posts, buys,\nsends); a run stops before it unless the caller allowed side effects.",
           "properties": {
             "action": {
               "$ref": "#/$defs/ActKind"
@@ -5187,7 +5187,7 @@
         },
         {
           "additionalProperties": false,
-          "description": "Fetches data with a new request through the session (`net.send`) instead of reading the page (D-35).",
+          "description": "Fetches data with a new request through the session (`net.send`) instead of reading the page.",
           "properties": {
             "body": {
               "type": [
@@ -5311,7 +5311,7 @@
         },
         {
           "additionalProperties": false,
-          "description": "Pauses the run and asks the caller (D-36): a choice among `choices` (a list variable, shown by `show`), or\nfree text. The answer goes in `into`.",
+          "description": "Pauses the run and asks the caller: a choice among `choices` (a list variable, shown by `show`), or\nfree text. The answer goes in `into`.",
           "properties": {
             "choices": {
               "type": [
@@ -6773,7 +6773,7 @@
       }
     },
     "credential.add": {
-      "doc": "Saves a sign-in for a site (D-41): into the caller's own vault (only it sees it, and using it needs no grant), or, with `shared`, into the agents' shared one (using it needs the user's leave per agent and site). The password is sealed with the profile's key, kept in the macOS Keychain. Whether the user is asked is their setting (`own-sign-ins`, `shared-sign-ins`; D-42).",
+      "doc": "Saves a sign-in for a site: into the caller's own vault (only it sees it, and using it needs no grant), or, with `shared`, into the agents' shared one (using it needs the user's leave per agent and site). The password is sealed with the profile's key, kept in the macOS Keychain. Whether the user is asked is their setting (`own-sign-ins`, `shared-sign-ins`).",
       "params": {
         "$ref": "#/$defs/CredentialAddParams"
       },
@@ -6791,7 +6791,7 @@
       }
     },
     "credential.remove": {
-      "doc": "Removes a sign-in from the caller's own vault, or, with `shared`, from the agents' shared one. Whether the user is asked is their setting (D-42).",
+      "doc": "Removes a sign-in from the caller's own vault, or, with `shared`, from the agents' shared one. Whether the user is asked is their setting.",
       "params": {
         "$ref": "#/$defs/CredentialRemoveParams"
       },
@@ -6890,7 +6890,7 @@
       }
     },
     "net.fetch": {
-      "doc": "Sends a request from one of the caller's pages, through the engine itself (its TLS, its cookies for the site), with the template's D-39 placeholders filled in. Subject to the page's CORS rules.",
+      "doc": "Sends a request from one of the caller's pages, through the engine itself (its TLS, its cookies for the site), with the template's placeholders filled in. Subject to the page's CORS rules.",
       "params": {
         "$ref": "#/$defs/NetFetchParams"
       },
@@ -7160,7 +7160,7 @@
       }
     },
     "resources.block": {
-      "doc": "Resource policy (D-25): what agents' tabs don't load (`image`, `font`, `media`, `tracker`), for speed and memory. Applies to every agent tab, open or not yet; never to the user's. No `kinds`: read it.",
+      "doc": "Resource policy: what agents' tabs don't load (`image`, `font`, `media`, `tracker`), for speed and memory. Applies to every agent tab, open or not yet; never to the user's. No `kinds`: read it.",
       "params": {
         "$ref": "#/$defs/ResourcesBlockParams"
       },

@@ -1,8 +1,8 @@
 use std::path::PathBuf;
 
-use pw_protocol::methods::{self, *};
-use pw_protocol::types::*;
-use pw_protocol::*;
+use purowser_protocol::methods::{self, *};
+use purowser_protocol::types::*;
+use purowser_protocol::*;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -26,7 +26,7 @@ fn values_round_trip() {
             version: "0.1".into(),
         }),
         token: None,
-        features: vec![pw_protocol::features::SPECULATIVE_WORKFLOWS.into()],
+        features: vec![purowser_protocol::features::SPECULATIVE_WORKFLOWS.into()],
         pace: Some("instant".into()),
     });
     round_trip(PageInfo {
@@ -35,7 +35,7 @@ fn values_round_trip() {
         url: "https://example.com/".into(),
         title: "Example".into(),
         loading: false,
-        readiness: Some(pw_protocol::methods::Readiness {
+        readiness: Some(purowser_protocol::methods::Readiness {
             ready: false,
             ms: 15_000,
             waiting_for: Some("the site's ready hook `#feed`".into()),
@@ -47,11 +47,11 @@ fn values_round_trip() {
         retry_after_s: Some(2),
         refused: Some(1),
     });
-    round_trip(pw_protocol::methods::PageSleepAfterParams {
+    round_trip(purowser_protocol::methods::PageSleepAfterParams {
         page: page(),
         secs: None,
     });
-    round_trip(pw_protocol::methods::PageAwakeResult {
+    round_trip(purowser_protocol::methods::PageAwakeResult {
         woke: true,
         state_lost: true,
     });
@@ -70,13 +70,13 @@ fn values_round_trip() {
         headings: vec!["Sign in".into()],
         truncated: true,
         outline: vec!["Request access".into()],
-        gaps: vec![pw_protocol::methods::ViewGap {
+        gaps: vec![purowser_protocol::methods::ViewGap {
             before: NodeRef(9),
             left_out: 4,
         }],
-        forms_beyond: vec![pw_protocol::methods::FormBeyond {
+        forms_beyond: vec![purowser_protocol::methods::FormBeyond {
             name: "Request access".into(),
-            fields: vec![pw_protocol::methods::FieldBeyond {
+            fields: vec![purowser_protocol::methods::FieldBeyond {
                 node: NodeRef(12),
                 role: "button".into(),
                 name: "Request access".into(),
@@ -86,7 +86,7 @@ fn values_round_trip() {
         still_loading: None,
         notes: vec![],
         delta: None,
-        challenge: Some(pw_protocol::methods::Challenge {
+        challenge: Some(purowser_protocol::methods::Challenge {
             page: PageId("p1.2".into()),
             kind: "two_factor".into(),
             provider: None,
@@ -284,11 +284,11 @@ fn committed_sdk_types_are_current() {
     for (path, fresh) in [
         (
             root.join("sdk/python/purowser/_protocol.py"),
-            pw_protocol::sdk_types::python(),
+            purowser_protocol::sdk_types::python(),
         ),
         (
             root.join("sdk/typescript/src/protocol.ts"),
-            pw_protocol::sdk_types::typescript(),
+            purowser_protocol::sdk_types::typescript(),
         ),
     ] {
         if std::env::var_os("PW_UPDATE_SCHEMA").is_some() {

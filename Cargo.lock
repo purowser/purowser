@@ -1080,12 +1080,31 @@ dependencies = [
 ]
 
 [[package]]
+name = "purowser"
+version = "0.1.0"
+dependencies = [
+ "purowser-protocol",
+ "serde",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
+name = "purowser-protocol"
+version = "0.1.0"
+dependencies = [
+ "schemars",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "pw-cli"
 version = "0.0.1"
 dependencies = [
+ "purowser-protocol",
  "pw-core",
  "pw-mcp",
- "pw-protocol",
  "serde_json",
 ]
 
@@ -1106,8 +1125,8 @@ name = "pw-daemon"
 version = "0.0.1"
 dependencies = [
  "libc",
+ "purowser-protocol",
  "pw-core",
- "pw-protocol",
  "serde",
  "serde_json",
 ]
@@ -1138,12 +1157,12 @@ dependencies = [
  "objc2-core-foundation",
  "objc2-foundation",
  "objc2-web-kit",
+ "purowser-protocol",
  "pw-core",
  "pw-hooks",
  "pw-i18n",
  "pw-mcp",
  "pw-net",
- "pw-protocol",
  "pw-script",
  "ring",
  "rusqlite",
@@ -1156,8 +1175,8 @@ dependencies = [
 name = "pw-mcp"
 version = "0.0.1"
 dependencies = [
- "pw-protocol",
- "pw-sdk",
+ "purowser",
+ "purowser-protocol",
  "schemars",
  "serde",
  "serde_json",
@@ -1175,7 +1194,7 @@ dependencies = [
  "http-body-util",
  "hyper",
  "hyper-util",
- "pw-protocol",
+ "purowser-protocol",
  "rcgen",
  "rustls",
  "rustls-platform-verifier",
@@ -1187,31 +1206,12 @@ dependencies = [
 ]
 
 [[package]]
-name = "pw-protocol"
-version = "0.0.1"
-dependencies = [
- "schemars",
- "serde",
- "serde_json",
-]
-
-[[package]]
 name = "pw-script"
 version = "0.0.1"
 dependencies = [
  "libc",
- "pw-protocol",
+ "purowser-protocol",
  "rquickjs",
- "serde",
- "serde_json",
- "tokio",
-]
-
-[[package]]
-name = "pw-sdk"
-version = "0.0.1"
-dependencies = [
- "pw-protocol",
  "serde",
  "serde_json",
  "tokio",
@@ -1223,11 +1223,11 @@ version = "0.0.1"
 dependencies = [
  "base64 0.22.1",
  "libc",
+ "purowser",
+ "purowser-protocol",
  "pw-core",
  "pw-hooks",
  "pw-mcp",
- "pw-protocol",
- "pw-sdk",
  "rcgen",
  "ring",
  "rustls",

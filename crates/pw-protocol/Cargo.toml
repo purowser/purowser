@@ -1,10 +1,18 @@
 [package]
-name = "pw-protocol"
-version.workspace = true
+# Published as the protocol's types for the Rust client (`purowser`); the workspace knows it as `pw-protocol`.
+name = "purowser-protocol"
+description = "The types of Purowser's control protocol (JSON-RPC 2.0), for its Rust client"
+version = "0.1.0"
 edition.workspace = true
 rust-version.workspace = true
-publish.workspace = true
+publish = true
 license.workspace = true
+repository = "https://github.com/purowser/purowser"
+readme = "README.md"
+keywords = ["browser", "agent", "automation", "webkit", "protocol"]
+categories = ["api-bindings", "web-programming"]
+# Its tests check the repository's committed schema, which the package doesn't carry.
+exclude = ["tests/"]
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }

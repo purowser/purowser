@@ -1,10 +1,29 @@
 [project]
 name = "purowser"
-version = "0.0.1"
-description = "Drive the Purowser browser from Python (control protocol client)"
+version = "0.1.0"
+description = "Drive the Purowser browser as an agent, from Python: sync and asyncio, no dependencies"
+readme = "README.md"
 license = "Apache-2.0"
-requires-python = ">=3.9"
+license-files = ["LICENSE"]
+requires-python = ">=3.10"
 dependencies = []
+keywords = ["browser", "agent", "automation", "webkit", "macos"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Developers",
+    "Operating System :: MacOS",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Topic :: Internet :: WWW/HTTP :: Browsers",
+    "Typing :: Typed",
+]
+
+[project.urls]
+Repository = "https://github.com/purowser/purowser"
 
 [project.entry-points.pytest11]
 # Named as the module, so `-p purowser.pytest_plugin` (as exported tests are run) finds it loaded instead of
@@ -12,8 +31,11 @@ dependencies = []
 "purowser.pytest_plugin" = "purowser.pytest_plugin"
 
 [build-system]
-requires = ["setuptools>=68"]
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [tool.setuptools]
 packages = ["purowser"]
+
+[tool.setuptools.package-data]
+purowser = ["py.typed"]

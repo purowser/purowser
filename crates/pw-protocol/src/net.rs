@@ -1,4 +1,4 @@
-//! Network capture and interception (D-14): what a session's proxy saw, and the rules that hold, change, drop
+//! Network capture and interception: what a session's proxy saw, and the rules that hold, change, drop
 //! or answer requests.
 
 use schemars::JsonSchema;
@@ -68,7 +68,7 @@ pub struct ExchangeSummary {
     /// The page that made the request, when it could be told (best effort: navigation URL, `Referer`, `Origin`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub page: Option<PageId>,
-    /// The action of that page running when the request started (time window, D-10: not proof of causality).
+    /// The action of that page running when the request started (time window: not proof of causality).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub action: Option<ActionId>,
     /// `Sec-Fetch-Dest`: `document`, `script`, `image`, `empty` (fetch / XHR), `websocket`…
@@ -96,7 +96,7 @@ pub struct WsStats {
 pub struct Exchange {
     #[serde(flatten)]
     pub summary: ExchangeSummary,
-    /// Agents see secrets as placeholders naming their slot (D-39): every cookie (`⟦pw:cookie:<host>:<name>⟧`),
+    /// Agents see secrets as placeholders naming their slot: every cookie (`⟦pw:cookie:<host>:<name>⟧`),
     /// `Authorization` and other credential headers (`⟦pw:header:<origin>:<name>⟧`), credential query values
     /// (`⟦pw:query:<origin>:<name>⟧`), known values anywhere else (bodies too), `act.fill_secret` values
     /// (`⟦pw:secret⟧`) and JWTs (`⟦pw:jwt⟧`). `net.replay` sends the originals; in a `Modification` of

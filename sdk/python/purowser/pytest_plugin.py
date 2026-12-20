@@ -1,4 +1,4 @@
-"""pytest plugin (2.11): the ``purowser_session`` fixture, a headless Purowser on a fresh profile per test, and
+"""pytest plugin: the ``purowser_session`` fixture, a headless Purowser on a fresh profile per test, and
 assertion helpers. Tests exported with ``journal.export`` (format ``pytest``) use it.
 
 Enabled when the package is installed (``pytest11`` entry point), or with ``pytest -p purowser.pytest_plugin``.

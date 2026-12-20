@@ -1,32 +1,63 @@
-# purowser (TypeScript)
+# Purowser for TypeScript
 
-Drive the Purowser browser from Node (22.6 or newer; Bun and Deno untested). No dependencies.
+Purowser is a browser for macOS built for people and their agents together. An agent works in tabs of its own, in
+the background, while the person keeps browsing; it opens pages, sees what is on them, acts on them as a person
+would (real clicks and keystrokes) and reads them. This package is the TypeScript client for Purowser's control
+protocol.
 
-Start the browser with agent control on (**Purowser → Allow Agent Control**, or `--control`), then:
+- No dependencies.
+- Every protocol method typed: params and results come from the protocol's schema.
+- Events polled or pushed.
+
+## Requirements
+
+- Purowser for macOS (14 or later, Apple silicon), running, with **Purowser → Allow Agent Control** on.
+- Node 22.6 or later.
+
+## Install
+
+```sh
+npm install purowser
+```
+
+## Quick start
 
 ```ts
 import { Browser } from "purowser";
 
 const browser = await Browser.connect({ agent: "my-bot" });
-const page = await browser.open("https://duckduckgo.com");   // a background tab owned by this agent
-for (const node of await page.view()) console.log(String(node));  // interactive elements with refs
-await page.type(await page.find("combobox"), "rust webkit", { submit: true });
-console.log((await page.read()).slice(0, 500));
+const page = await browser.open("https://en.wikipedia.org");     // a background tab owned by this agent
+for (const node of await page.view()) console.log(String(node));  // the page's interactive elements, with refs
+await page.type(await page.find("searchbox"), "WebKit", { submit: true });
+console.log((await page.read()).slice(0, 500));                    // the page's text
 await page.close();
 browser.close();
 ```
 
-- Targets: a `Node`, a ref (`number`), a CSS selector (`string`) or a viewport point (`[x, y]`).
-- Actions resolve to an `Action` (`trusted`, `navigatedTo`, `dialogs`, …); errors reject with `PurowserError`, whose
-  `kind` is the protocol's (`forbidden`, `ref_stale`, `not_actionable`, …).
-- One connection carries calls side by side: `Promise.all` of several runs them together in the browser.
-- `browser.call(method, params)` reaches every method of the protocol, typed: `params` and the result come from the
-  types in `purowser/protocol`, generated from the protocol's schema.
-- Events: `browser.events()` polls; `browser.subscribe()` then `for await (const e of browser.stream())` pushes.
-- `browser.runScript(source)` runs a task's steps in the browser in one call.
-- The same methods as the Python client, in camelCase: notes, network (`requests`, `intercept`, `replay`, `send`),
-  workflows (`learnWorkflow`, `runWorkflow`), challenges, credentials (`fillCredential`), `fillForm`, `copyImage` /
-  `paste`, `dialog`, `sleepAfter`.
+One connection carries calls side by side: `Promise.all` of several calls runs them together in the browser.
 
-Build: `npm install && npm run build` (to `dist/`). Tests without a browser: `npm test`. The protocol's reference is in
-`docs/reference/protocol.md` of the Purowser repository.
+## What a page can do
+
+- **See**: `page.view()` lists interactive elements with refs; `page.find(role, name)` picks one;
+  `page.read()` gives the page's text.
+- **Act**: `click`, `type`, `press`, `select`, `check`, `scroll`, `hover`, `drag`. A target is a `Node`, a ref
+  (`number`), a CSS selector (`string`) or a point in the viewport (`[x, y]`).
+- **Forms in one action**: `page.fillForm({ "#name": "Alex Doe", "#country": { label: "Germany" }, "#terms": true })`.
+- **Results**: actions resolve to an `Action` (`trusted`, `navigatedTo`, `dialogs`, …). JavaScript dialogs are
+  answered with `page.dialog(accept, text)`.
+- **Events**: `browser.events()` polls; `await browser.subscribe()` then `for await (const e of browser.stream())`
+  pushes.
+- **A task's steps in one call**: `browser.runScript(source)` runs them inside the browser.
+- **Everything else**: `browser.call(method, params)` reaches any method of the protocol, typed.
+
+Errors reject with `PurowserError`, whose `kind` is the protocol's (`forbidden`, `ref_stale`, `not_actionable`, …).
+
+## What an agent can't do
+
+An agent sees and acts only on its own tabs; the person's tabs stay out of its reach. Saved passwords are typed into
+the page by the browser itself: an agent can ask for a sign-in to be filled, never read the password. Steps that are
+hard to undo (sending, buying, deleting) can be set to wait for the person's yes.
+
+## License
+
+Apache-2.0.

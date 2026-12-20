@@ -1,9 +1,9 @@
-//! Learned workflows (D-34..D-38): what an agent worked out once, saved as a typed step list it can run
+//! Learned workflows: what an agent worked out once, saved as a typed step list it can run
 //! again instead of searching. The agent writes the steps; the browser checks every step against the page or the
 //! response as it runs, and stops with `diverged` where the site changed, never with a guess.
 //!
 //! Text fields are templates: `{name}` is a parameter or a variable set by an earlier step, `{name.field}` a field
-//! of it, `{name.0.field}` a field of a list's first item. Secrets never appear in a workflow: requests carry D-39 placeholders, resolved by the browser at run time.
+//! of it, `{name.0.field}` a field of a list's first item. Secrets never appear in a workflow: requests carry placeholders, resolved by the browser at run time.
 
 use std::collections::BTreeMap;
 
@@ -79,7 +79,7 @@ pub enum Step {
         scroll: u32,
     },
     /// Acts on an element stored by `find`. `side_effect`: changes something outside the page (posts, buys,
-    /// sends); a run stops before it unless the caller allowed side effects (D-38).
+    /// sends); a run stops before it unless the caller allowed side effects.
     Act {
         action: ActKind,
         /// The variable `find` stored the element in.
@@ -105,7 +105,7 @@ pub enum Step {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         url: Option<String>,
     },
-    /// Fetches data with a new request through the session (`net.send`) instead of reading the page (D-35).
+    /// Fetches data with a new request through the session (`net.send`) instead of reading the page.
     Data(Box<DataStep>),
     /// Keeps the first item of the list `from` whose `field` contains `contains` (ignoring case) in `into`. None:
     /// the run diverges.
@@ -115,7 +115,7 @@ pub enum Step {
         field: String,
         contains: String,
     },
-    /// Pauses the run and asks the caller (D-36): a choice among `choices` (a list variable, shown by `show`), or
+    /// Pauses the run and asks the caller: a choice among `choices` (a list variable, shown by `show`), or
     /// free text. The answer goes in `into`.
     Input {
         into: String,

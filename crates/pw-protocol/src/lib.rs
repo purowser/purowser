@@ -1,7 +1,7 @@
 //! Purowser control protocol: the wire types shared by the daemon, engine hosts and clients.
 //!
 //! JSON-RPC 2.0, newline-delimited, over a Unix socket (`docs/design/protocol-v0.md`). These Rust types are the
-//! single source of truth (D-07); the JSON Schema under `schema/` is generated from them.
+//! single source of truth; the JSON Schema under `schema/` is generated from them.
 
 pub mod delta;
 pub mod envelope;

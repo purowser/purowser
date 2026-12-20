@@ -22,7 +22,7 @@ test-hooks = ["dep:pw-hooks"]
 pw-hooks = { path = "../pw-hooks", optional = true }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-pw-protocol = { path = "../pw-protocol" }
+pw-protocol = { package = "purowser-protocol", path = "../pw-protocol" }
 pw-net = { path = "../pw-net" }
 pw-script = { path = "../pw-script" }
 # The built-in assistant acts with the tools outside agents get, called in the browser's own process.

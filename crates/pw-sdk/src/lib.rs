@@ -1,7 +1,7 @@
 //! Rust SDK for Purowser: drive the browser as an agent, from Rust.
 //!
 //! ```no_run
-//! use pw_sdk::Browser;
+//! use purowser::Browser;
 //!
 //! let browser = Browser::connect("my-agent")?;
 //! let page = browser.open("https://crates.io")?;
@@ -11,7 +11,7 @@
 //! page.wait_text("serde")?;
 //! println!("{}", page.read()?);
 //! page.close()?;
-//! # Ok::<(), pw_sdk::Error>(())
+//! # Ok::<(), purowser::Error>(())
 //! ```
 //!
 //! Pages are the agent's own tabs (the user's tabs stay out of reach). Every call is one request on the

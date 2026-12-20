@@ -1,36 +1,40 @@
-# purowser (Python)
+# Purowser for Python
 
-Drive the Purowser browser from Python. Standard library only, Python ≥ 3.9 (tested on 3.9–3.13); synchronous (`Browser`, `Page`)
-and `asyncio` (`AsyncBrowser`, `AsyncPage`) with the same methods.
+Purowser is a browser for macOS built for people and their agents together. An agent works in tabs of its own, in
+the background, while the person keeps browsing; it opens pages, sees what is on them, acts on them as a person
+would (real clicks and keystrokes) and reads them. This package is the Python client for Purowser's control
+protocol.
 
-Start the browser with agent control enabled (`--control`), then:
+- No dependencies: the standard library only.
+- Synchronous (`Browser`, `Page`) and `asyncio` (`AsyncBrowser`, `AsyncPage`) with the same methods.
+- Typed: every protocol method's params and result as `TypedDict`s (`purowser.protocol`).
+
+## Requirements
+
+- Purowser for macOS (14 or later, Apple silicon), running, with **Purowser → Allow Agent Control** on.
+- Python 3.10 or later.
+
+## Install
+
+```sh
+pip install purowser
+```
+
+## Quick start
 
 ```python
 from purowser import Browser
 
 with Browser(agent="my-bot") as browser:
-    page = browser.open("https://duckduckgo.com")      # a background tab owned by this agent
-    for node in page.view():                             # interactive elements with refs
+    page = browser.open("https://en.wikipedia.org")      # a background tab owned by this agent
+    for node in page.view():                              # the page's interactive elements, each with a ref
         print(node)
-    page.type(page.find("combobox"), "rust webkit", submit=True)
-    print(page.read()[:500])
+    page.type(page.find("searchbox"), "WebKit", submit=True)
+    print(page.read()[:500])                              # the page's text
     page.close()
 ```
 
-- Targets: a `Node`, a ref (`int`), a CSS selector (`str`) or a viewport point (`(x, y)`).
-- Actions return an `Action` (`trusted`, `navigated_to`, `dialogs`, …); errors raise `PurowserError` with the
-  protocol's `kind` (`forbidden`, `ref_stale`, `not_actionable`, …) and `reason`.
-- `page.fill_form({"#name": "Alex Doe", "#country": {"label": "Germany"}, "#terms": True})` fills a form as one
-  action that settles once (a `str` is typed, a `bool` sets a checkbox, `{"label"}` / `{"value"}` picks an option).
-- `page.click(..., request_id="buy-1")` is safe to retry: the same id never acts twice.
-- `browser.events(timeout=…)` / `browser.watch()` follow what happens in the agent's pages; JS dialogs show up in
-  `Action.dialogs` and are answered with `page.dialog(accept, text)`.
-
-Install locally with `pip install -e sdk/python`, or copy the `purowser/` package.
-
-## Several calls at once
-One connection carries calls side by side: each request goes out at once and waits only for its own answer. Call
-from several threads, or `await` several calls together:
+The same with `asyncio`:
 
 ```python
 import asyncio
@@ -44,10 +48,34 @@ async def main():
 asyncio.run(main())
 ```
 
-## Types
-`purowser.protocol` has every method's params and result as `TypedDict`s, generated from the protocol's schema
-(`purowser.protocol.METHODS` lists them); `browser.call(method, params)` reaches any method by name.
+`async with AsyncBrowser(...) as browser` connects on entry and closes on exit; `browser = await
+AsyncBrowser.connect(...)` gives a connected browser to close yourself. One connection carries calls side by side,
+so several calls awaited together (or made from several threads with `Browser`) run together in the browser.
 
-The async client (`purowser/_async_api.py`) is the one source of the methods: the sync client is generated from it
-(`python3 tools/unasync.py`; a test checks it is current). Tests without a browser:
-`python3 -m unittest discover -s tests -p 'test_*.py'`.
+## What a page can do
+
+- **See**: `page.view()` lists interactive elements with refs; `page.find(role, name)` picks one;
+  `page.read()` gives the page's text.
+- **Act**: `click`, `type`, `press`, `select`, `check`, `scroll`, `hover`, `drag`. A target is a `Node`, a ref
+  (`int`), a CSS selector (`str`) or a point in the viewport (`(x, y)`).
+- **Forms in one action**: `page.fill_form({"#name": "Alex Doe", "#country": {"label": "Germany"}, "#terms": True})`
+  (a `str` is typed, a `bool` sets a checkbox, `{"label"}` / `{"value"}` picks an option).
+- **Safe retries**: `page.click(..., request_id="buy-1")` never acts twice for the same id.
+- **Results**: actions return an `Action` (`trusted`, `navigated_to`, `dialogs`, …). JavaScript dialogs show up in
+  `Action.dialogs` and are answered with `page.dialog(accept, text)`.
+- **Events**: `browser.events(timeout=…)` and `browser.watch()` follow what happens in the agent's pages.
+- **Everything else**: `browser.call(method, params)` reaches any method of the protocol by name
+  (`purowser.protocol.METHODS` lists them).
+
+Errors raise `PurowserError` with the protocol's `kind` (`forbidden`, `ref_stale`, `not_actionable`, …) and a
+`reason`.
+
+## What an agent can't do
+
+An agent sees and acts only on its own tabs; the person's tabs stay out of its reach. Saved passwords are typed into
+the page by the browser itself: an agent can ask for a sign-in to be filled, never read the password. Steps that are
+hard to undo (sending, buying, deleting) can be set to wait for the person's yes.
+
+## License
+
+Apache-2.0.

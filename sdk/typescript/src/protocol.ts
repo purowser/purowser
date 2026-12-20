@@ -16,12 +16,12 @@ export interface AccessRequestParams {
 export interface ActCheckParams {
   checked?: boolean;
   /**
-   * Fail with `stale_state` instead of acting if the page changed since this token (D-27).
+   * Fail with `stale_state` instead of acting if the page changed since this token.
    */
   expect_state?: StateToken | null;
   page: string;
   /**
-   * Idempotency key (D-28). A repeat returns the cached result or reports completion after restart.
+   * Idempotency key. A repeat returns the cached result or reports completion after restart.
    */
   request_id?: string | null;
   target: Target;
@@ -29,12 +29,12 @@ export interface ActCheckParams {
 
 export interface ActCopyImageParams {
   /**
-   * Fail with `stale_state` instead of acting if the page changed since this token (D-27).
+   * Fail with `stale_state` instead of acting if the page changed since this token.
    */
   expect_state?: StateToken | null;
   page: string;
   /**
-   * Idempotency key (D-28). A repeat returns the cached result or reports completion after restart.
+   * Idempotency key. A repeat returns the cached result or reports completion after restart.
    */
   request_id?: string | null;
   /**
@@ -62,12 +62,12 @@ export interface ActCopyImageResult {
 
 export interface ActDragParams {
   /**
-   * Fail with `stale_state` instead of acting if the page changed since this token (D-27).
+   * Fail with `stale_state` instead of acting if the page changed since this token.
    */
   expect_state?: StateToken | null;
   page: string;
   /**
-   * Idempotency key (D-28). A repeat returns the cached result or reports completion after restart.
+   * Idempotency key. A repeat returns the cached result or reports completion after restart.
    */
   request_id?: string | null;
   target: Target;
@@ -76,13 +76,13 @@ export interface ActDragParams {
 
 export interface ActFillCredentialParams {
   /**
-   * Fail with `stale_state` instead of acting if the page changed since this token (D-27).
+   * Fail with `stale_state` instead of acting if the page changed since this token.
    */
   expect_state?: StateToken | null;
   field: CredentialField;
   page: string;
   /**
-   * Idempotency key (D-28). A repeat returns the cached result or reports completion after restart.
+   * Idempotency key. A repeat returns the cached result or reports completion after restart.
    */
   request_id?: string | null;
   /**
@@ -102,7 +102,7 @@ export interface ActFillCredentialParams {
 
 export interface ActFillFormParams {
   /**
-   * Fail with `stale_state` instead of acting if the page changed since this token (D-27).
+   * Fail with `stale_state` instead of acting if the page changed since this token.
    */
   expect_state?: StateToken | null;
   /**
@@ -111,19 +111,19 @@ export interface ActFillFormParams {
   fields: FormField[];
   page: string;
   /**
-   * Idempotency key (D-28). A repeat returns the cached result or reports completion after restart.
+   * Idempotency key. A repeat returns the cached result or reports completion after restart.
    */
   request_id?: string | null;
 }
 
 export interface ActFillParams {
   /**
-   * Fail with `stale_state` instead of acting if the page changed since this token (D-27).
+   * Fail with `stale_state` instead of acting if the page changed since this token.
    */
   expect_state?: StateToken | null;
   page: string;
   /**
-   * Idempotency key (D-28). A repeat returns the cached result or reports completion after restart.
+   * Idempotency key. A repeat returns the cached result or reports completion after restart.
    */
   request_id?: string | null;
   target: Target;
@@ -132,12 +132,12 @@ export interface ActFillParams {
 
 export interface ActFillSecretParams {
   /**
-   * Fail with `stale_state` instead of acting if the page changed since this token (D-27).
+   * Fail with `stale_state` instead of acting if the page changed since this token.
    */
   expect_state?: StateToken | null;
   page: string;
   /**
-   * Idempotency key (D-28). A repeat returns the cached result or reports completion after restart.
+   * Idempotency key. A repeat returns the cached result or reports completion after restart.
    */
   request_id?: string | null;
   target: Target;
@@ -157,12 +157,12 @@ export interface ActPasteParams {
    */
   clipboard?: ClipboardKind | null;
   /**
-   * Fail with `stale_state` instead of acting if the page changed since this token (D-27).
+   * Fail with `stale_state` instead of acting if the page changed since this token.
    */
   expect_state?: StateToken | null;
   page: string;
   /**
-   * Idempotency key (D-28). A repeat returns the cached result or reports completion after restart.
+   * Idempotency key. A repeat returns the cached result or reports completion after restart.
    */
   request_id?: string | null;
   /**
@@ -177,7 +177,7 @@ export interface ActPressParams {
    */
   confirm?: string | null;
   /**
-   * Fail with `stale_state` instead of acting if the page changed since this token (D-27).
+   * Fail with `stale_state` instead of acting if the page changed since this token.
    */
   expect_state?: StateToken | null;
   /**
@@ -187,7 +187,7 @@ export interface ActPressParams {
   key: string;
   page: string;
   /**
-   * Idempotency key (D-28). A repeat returns the cached result or reports completion after restart.
+   * Idempotency key. A repeat returns the cached result or reports completion after restart.
    */
   request_id?: string | null;
   target?: Target | null;
@@ -197,12 +197,12 @@ export interface ActScrollParams {
   dx?: number;
   dy?: number;
   /**
-   * Fail with `stale_state` instead of acting if the page changed since this token (D-27).
+   * Fail with `stale_state` instead of acting if the page changed since this token.
    */
   expect_state?: StateToken | null;
   page: string;
   /**
-   * Idempotency key (D-28). A repeat returns the cached result or reports completion after restart.
+   * Idempotency key. A repeat returns the cached result or reports completion after restart.
    */
   request_id?: string | null;
   target?: Target | null;
@@ -210,7 +210,7 @@ export interface ActScrollParams {
 
 export interface ActSelectParams {
   /**
-   * Fail with `stale_state` instead of acting if the page changed since this token (D-27).
+   * Fail with `stale_state` instead of acting if the page changed since this token.
    */
   expect_state?: StateToken | null;
   /**
@@ -219,7 +219,7 @@ export interface ActSelectParams {
   label?: string | null;
   page: string;
   /**
-   * Idempotency key (D-28). A repeat returns the cached result or reports completion after restart.
+   * Idempotency key. A repeat returns the cached result or reports completion after restart.
    */
   request_id?: string | null;
   target: Target;
@@ -236,12 +236,12 @@ export interface ActTargetParams {
    */
   confirm?: string | null;
   /**
-   * Fail with `stale_state` instead of acting if the page changed since this token (D-27).
+   * Fail with `stale_state` instead of acting if the page changed since this token.
    */
   expect_state?: StateToken | null;
   page: string;
   /**
-   * Idempotency key (D-28). A repeat returns the cached result or reports completion after restart.
+   * Idempotency key. A repeat returns the cached result or reports completion after restart.
    */
   request_id?: string | null;
   target: Target;
@@ -253,12 +253,12 @@ export interface ActTypeParams {
    */
   clear?: boolean;
   /**
-   * Fail with `stale_state` instead of acting if the page changed since this token (D-27).
+   * Fail with `stale_state` instead of acting if the page changed since this token.
    */
   expect_state?: StateToken | null;
   page: string;
   /**
-   * Idempotency key (D-28). A repeat returns the cached result or reports completion after restart.
+   * Idempotency key. A repeat returns the cached result or reports completion after restart.
    */
   request_id?: string | null;
   /**
@@ -270,13 +270,13 @@ export interface ActTypeParams {
 
 export interface ActUploadParams {
   /**
-   * Fail with `stale_state` instead of acting if the page changed since this token (D-27).
+   * Fail with `stale_state` instead of acting if the page changed since this token.
    */
   expect_state?: StateToken | null;
   files: string[];
   page: string;
   /**
-   * Idempotency key (D-28). A repeat returns the cached result or reports completion after restart.
+   * Idempotency key. A repeat returns the cached result or reports completion after restart.
    */
   request_id?: string | null;
   target: Target;
@@ -528,7 +528,7 @@ export interface CredentialRemoveParams {
 }
 
 /**
- * Where a saved sign-in is (D-41, as amended).
+ * Where a saved sign-in is.
  */
 export type CredentialVault = "own" | "agents" | "user";
 
@@ -613,7 +613,7 @@ export interface Effects {
   pages?: string[];
   /**
    * Requests sent while the action ran, as `METHOD url status` (the first 20; `requests_more` counts the
-   * rest). Tagged by time window, not true causality (D-10). Details: `net.list` / `net.get`.
+   * rest). Tagged by time window, not true causality. Details: `net.list` / `net.get`.
    */
   requests?: string[];
   requests_more?: number;
@@ -720,7 +720,7 @@ export interface EventsSubscribeResult {
  */
 export interface Exchange {
   /**
-   * The action of that page running when the request started (time window, D-10: not proof of causality).
+   * The action of that page running when the request started (time window: not proof of causality).
    */
   action?: ActionId | null;
   /**
@@ -744,7 +744,7 @@ export interface Exchange {
   replay_of?: number | null;
   request_body?: Body | null;
   /**
-   * Agents see secrets as placeholders naming their slot (D-39): every cookie (`⟦pw:cookie:<host>:<name>⟧`),
+   * Agents see secrets as placeholders naming their slot: every cookie (`⟦pw:cookie:<host>:<name>⟧`),
    * `Authorization` and other credential headers (`⟦pw:header:<origin>:<name>⟧`), credential query values
    * (`⟦pw:query:<origin>:<name>⟧`), known values anywhere else (bodies too), `act.fill_secret` values
    * (`⟦pw:secret⟧`) and JWTs (`⟦pw:jwt⟧`). `net.replay` sends the originals; in a `Modification` of
@@ -786,7 +786,7 @@ export type ExchangeState = "done" | "failed" | "pending" | "held";
  */
 export interface ExchangeSummary {
   /**
-   * The action of that page running when the request started (time window, D-10: not proof of causality).
+   * The action of that page running when the request started (time window: not proof of causality).
    */
   action?: ActionId | null;
   /**
@@ -1168,7 +1168,7 @@ export interface NetConfigParams {
    */
   contents?: boolean | null;
   /**
-   * Decrypt HTTPS in the proxy (D-14): needed to hold or change HTTPS requests. Off by default: while on, the
+   * Decrypt HTTPS in the proxy: needed to hold or change HTTPS requests. Off by default: while on, the
    * proxy's own TLS client talks to sites, and some refuse it.
    */
   decrypt?: boolean | null;
@@ -1206,7 +1206,7 @@ export interface NetFetchParams {
   method?: string;
   page: string;
   /**
-   * Idempotency key (D-28). A repeat returns the cached result or reports completion after restart.
+   * Idempotency key. A repeat returns the cached result or reports completion after restart.
    * Results over 64 KiB are never cached.
    */
   request_id?: string | null;
@@ -1275,7 +1275,7 @@ export interface NetReplayParams {
   id: number;
   modify?: Modification | null;
   /**
-   * Idempotency key (D-28). A repeat returns the cached result or reports completion after restart.
+   * Idempotency key. A repeat returns the cached result or reports completion after restart.
    * Results over 64 KiB are never cached.
    */
   request_id?: string | null;
@@ -1304,7 +1304,7 @@ export interface NetSaveParams {
    */
   page: string;
   /**
-   * Idempotency key (D-28): a repeat returns the first file instead of downloading again.
+   * Idempotency key: a repeat returns the first file instead of downloading again.
    */
   request_id?: string | null;
   /**
@@ -1341,7 +1341,7 @@ export interface NetSendParams {
    */
   method?: string | null;
   /**
-   * Idempotency key (D-28). A repeat returns the cached result or reports completion after restart.
+   * Idempotency key. A repeat returns the cached result or reports completion after restart.
    * Results over 64 KiB are never cached.
    */
   request_id?: string | null;
@@ -1443,7 +1443,7 @@ export interface Node {
 }
 
 /**
- * A node in the latest semantic tree of a page (D-26: stable while the node lives).
+ * A node in the latest semantic tree of a page (stable while the node lives).
  */
 export type NodeRef = number;
 
@@ -1577,7 +1577,7 @@ export interface Notification {
 }
 
 /**
- * Who a page belongs to (D-29).
+ * Who a page belongs to.
  */
 export type Owner = "human" | { agent: string };
 
@@ -1635,12 +1635,12 @@ export interface PageListResult {
 
 export interface PageNavigateParams {
   /**
-   * Fail with `stale_state` instead of acting if the page changed since this token (D-27).
+   * Fail with `stale_state` instead of acting if the page changed since this token.
    */
   expect_state?: StateToken | null;
   page: string;
   /**
-   * Idempotency key (D-28). A repeat returns the cached result or reports completion after restart.
+   * Idempotency key. A repeat returns the cached result or reports completion after restart.
    */
   request_id?: string | null;
   url: string;
@@ -2067,7 +2067,7 @@ export interface SpawnParams {
 }
 
 /**
- * Opaque page-state token (D-27): changes when the page changes in a way that matters to the next action: an
+ * Opaque page-state token: changes when the page changes in a way that matters to the next action: an
  * element that can be acted on, a heading or an alert came, went or changed (its text, its attributes, or those
  * of an element around it), a form value or the focus changed, the address changed. Scrolling and changes away
  * from such elements (a ticker in a paragraph) leave it as it was.
@@ -2652,7 +2652,7 @@ export interface Methods {
    */
   "challenge.list": { params: Empty; result: ChallengeListResult };
   /**
-   * Saves a sign-in for a site (D-41): into the caller's own vault (only it sees it, and using it needs no grant), or, with `shared`, into the agents' shared one (using it needs the user's leave per agent and site). The password is sealed with the profile's key, kept in the macOS Keychain. Whether the user is asked is their setting (`own-sign-ins`, `shared-sign-ins`; D-42).
+   * Saves a sign-in for a site: into the caller's own vault (only it sees it, and using it needs no grant), or, with `shared`, into the agents' shared one (using it needs the user's leave per agent and site). The password is sealed with the profile's key, kept in the macOS Keychain. Whether the user is asked is their setting (`own-sign-ins`, `shared-sign-ins`).
    */
   "credential.add": { params: CredentialAddParams; result: Empty };
   /**
@@ -2660,7 +2660,7 @@ export interface Methods {
    */
   "credential.list": { params: Empty; result: CredentialListResult };
   /**
-   * Removes a sign-in from the caller's own vault, or, with `shared`, from the agents' shared one. Whether the user is asked is their setting (D-42).
+   * Removes a sign-in from the caller's own vault, or, with `shared`, from the agents' shared one. Whether the user is asked is their setting.
    */
   "credential.remove": { params: CredentialRemoveParams; result: Empty };
   /**
@@ -2701,7 +2701,7 @@ export interface Methods {
    */
   "net.config": { params: NetConfigParams; result: NetConfigResult };
   /**
-   * Sends a request from one of the caller's pages, through the engine itself (its TLS, its cookies for the site), with the template's D-39 placeholders filled in. Subject to the page's CORS rules.
+   * Sends a request from one of the caller's pages, through the engine itself (its TLS, its cookies for the site), with the template's placeholders filled in. Subject to the page's CORS rules.
    */
   "net.fetch": { params: NetFetchParams; result: NetFetchResult };
   /**
@@ -2797,7 +2797,7 @@ export interface Methods {
    */
   "page.sleep_after": { params: PageSleepAfterParams; result: Empty };
   /**
-   * Resource policy (D-25): what agents' tabs don't load (`image`, `font`, `media`, `tracker`), for speed and memory. Applies to every agent tab, open or not yet; never to the user's. No `kinds`: read it.
+   * Resource policy: what agents' tabs don't load (`image`, `font`, `media`, `tracker`), for speed and memory. Applies to every agent tab, open or not yet; never to the user's. No `kinds`: read it.
    */
   "resources.block": { params: ResourcesBlockParams; result: ResourcesBlockResult };
   /**

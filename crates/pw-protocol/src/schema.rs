@@ -1,4 +1,4 @@
-//! JSON Schema of the whole protocol, generated from the Rust types (D-07) and committed as `schema/protocol.json`.
+//! JSON Schema of the whole protocol, generated from the Rust types and committed as `schema/protocol.json`.
 
 use schemars::generate::{SchemaGenerator, SchemaSettings};
 use serde_json::{Map, Value, json};

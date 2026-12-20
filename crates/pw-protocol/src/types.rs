@@ -25,21 +25,21 @@ id_type!(
     AgentId,
     /// One action's id; events it caused carry it.
     ActionId,
-    /// Opaque page-state token (D-27): changes when the page changes in a way that matters to the next action: an
+    /// Opaque page-state token: changes when the page changes in a way that matters to the next action: an
     /// element that can be acted on, a heading or an alert came, went or changed (its text, its attributes, or those
     /// of an element around it), a form value or the focus changed, the address changed. Scrolling and changes away
     /// from such elements (a ticker in a paragraph) leave it as it was.
     StateToken,
 );
 
-/// A node in the latest semantic tree of a page (D-26: stable while the node lives).
+/// A node in the latest semantic tree of a page (stable while the node lives).
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,
 )]
 #[serde(transparent)]
 pub struct NodeRef(pub u32);
 
-/// Who a page belongs to (D-29).
+/// Who a page belongs to.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Owner {
@@ -50,10 +50,10 @@ pub enum Owner {
 // Fields any mutating call may carry (flattened into its params; a doc comment here would leak into theirs).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct CallMeta {
-    /// Idempotency key (D-28). A repeat returns the cached result or reports completion after restart.
+    /// Idempotency key. A repeat returns the cached result or reports completion after restart.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub request_id: Option<String>,
-    /// Fail with `stale_state` instead of acting if the page changed since this token (D-27).
+    /// Fail with `stale_state` instead of acting if the page changed since this token.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expect_state: Option<StateToken>,
 }

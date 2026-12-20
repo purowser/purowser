@@ -1,5 +1,5 @@
 //! Agent notes: what an agent learned about a site, as typed fields only — never free text, so notes
-//! can't become a prompt-injection channel (D-32). Private to the agent that wrote them.
+//! can't become a prompt-injection channel. Private to the agent that wrote them.
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};

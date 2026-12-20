@@ -188,7 +188,7 @@ pub struct Client {
     /// A line `next_push` timed out in the middle of; completed by the next read.
     partial: String,
     /// Random per client: request ids stay unique across clients, processes and restarts (the browser keeps
-    /// them a day, D-28).
+    /// them a day).
     nonce: String,
 }
 
@@ -295,7 +295,7 @@ impl Client {
 
     /// One call. Retried on a fresh connection only if it never reached the browser (e.g. the browser
     /// restarted); an action whose answer was lost is never sent again blindly. Actions and sent requests also
-    /// carry a `request_id`, so the browser itself refuses to repeat them (D-28).
+    /// carry a `request_id`, so the browser itself refuses to repeat them.
     pub fn call_raw(&mut self, method: &str, mut params: Value) -> Result<Value, RpcError> {
         if (method.starts_with("act.")
             || matches!(method, "net.send" | "net.replay" | "net.fetch" | "net.save"))

@@ -241,7 +241,7 @@ methods! {
     /// Sends a new request through the session and waits for the response (a workflow's data step).
     NetSend = "net.send" (NetSendParams) -> crate::net::Exchange;
     /// Sends a request from one of the caller's pages, through the engine itself (its TLS, its cookies for the
-    /// site), with the template's D-39 placeholders filled in. Subject to the page's CORS rules.
+    /// site), with the template's placeholders filled in. Subject to the page's CORS rules.
     NetFetch = "net.fetch" (NetFetchParams) -> NetFetchResult;
     /// Downloads a URL with one of the caller's pages' session (its cookies, no CORS) into the caller's own
     /// folder, for `act.upload` or to hand on: an image found on a page, a document.
@@ -292,18 +292,18 @@ methods! {
     /// listeners, history and storage as `page.observed` events, from the next load on (the page is reloaded).
     /// Off by default: the hooks can be noticed by the page.
     PageObserve = "page.observe" (PageObserveParams) -> Empty;
-    /// Resource policy (D-25): what agents' tabs don't load (`image`, `font`, `media`, `tracker`), for
+    /// Resource policy: what agents' tabs don't load (`image`, `font`, `media`, `tracker`), for
     /// speed and memory. Applies to every agent tab, open or not yet; never to the user's. No `kinds`: read it.
     ResourcesBlock = "resources.block" (ResourcesBlockParams) -> ResourcesBlockResult;
     /// Open checks on pages the caller owns or handles.
     ChallengeList = "challenge.list" (Empty) -> ChallengeListResult;
-    /// Saves a sign-in for a site (D-41): into the caller's own vault (only it sees it, and using it needs no grant), or,
+    /// Saves a sign-in for a site: into the caller's own vault (only it sees it, and using it needs no grant), or,
     /// with `shared`, into the agents' shared one (using it needs the user's leave per agent and site). The password is
     /// sealed with the profile's key, kept in the macOS Keychain. Whether the user is asked is their setting
-    /// (`own-sign-ins`, `shared-sign-ins`; D-42).
+    /// (`own-sign-ins`, `shared-sign-ins`).
     CredentialAdd = "credential.add" (CredentialAddParams) -> Empty;
     /// Removes a sign-in from the caller's own vault, or, with `shared`, from the agents' shared one. Whether the user
-    /// is asked is their setting (D-42).
+    /// is asked is their setting.
     CredentialRemove = "credential.remove" (CredentialRemoveParams) -> Empty;
     /// Saved sign-ins the caller sees (sites and usernames, never passwords): its own, the agents' shared ones, and the
     /// user's shared passwords where it may use them; each with its vault and whether the caller may use it.
@@ -970,7 +970,7 @@ pub struct CredentialInfo {
     pub vault: CredentialVault,
 }
 
-/// Where a saved sign-in is (D-41, as amended).
+/// Where a saved sign-in is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum CredentialVault {
@@ -1576,7 +1576,7 @@ pub struct Effects {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub errors: Vec<String>,
     /// Requests sent while the action ran, as `METHOD url status` (the first 20; `requests_more` counts the
-    /// rest). Tagged by time window, not true causality (D-10). Details: `net.list` / `net.get`.
+    /// rest). Tagged by time window, not true causality. Details: `net.list` / `net.get`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub requests: Vec<String>,
     #[serde(default, skip_serializing_if = "is_zero")]
@@ -1648,7 +1648,7 @@ pub struct NetGetParams {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct NetConfigParams {
-    /// Decrypt HTTPS in the proxy (D-14): needed to hold or change HTTPS requests. Off by default: while on, the
+    /// Decrypt HTTPS in the proxy: needed to hold or change HTTPS requests. Off by default: while on, the
     /// proxy's own TLS client talks to sites, and some refuse it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub decrypt: Option<bool>,
@@ -1704,7 +1704,7 @@ pub struct NetReplayParams {
     /// Default 30 000.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timeout_ms: Option<u64>,
-    /// Idempotency key (D-28). A repeat returns the cached result or reports completion after restart.
+    /// Idempotency key. A repeat returns the cached result or reports completion after restart.
     /// Results over 64 KiB are never cached.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub request_id: Option<String>,
@@ -1724,7 +1724,7 @@ pub struct NetFetchParams {
     /// Default 30 000.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timeout_ms: Option<u64>,
-    /// Idempotency key (D-28). A repeat returns the cached result or reports completion after restart.
+    /// Idempotency key. A repeat returns the cached result or reports completion after restart.
     /// Results over 64 KiB are never cached.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub request_id: Option<String>,
@@ -1793,7 +1793,7 @@ pub struct NetSendParams {
     /// Default 30 000.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timeout_ms: Option<u64>,
-    /// Idempotency key (D-28). A repeat returns the cached result or reports completion after restart.
+    /// Idempotency key. A repeat returns the cached result or reports completion after restart.
     /// Results over 64 KiB are never cached.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub request_id: Option<String>,
@@ -1811,7 +1811,7 @@ pub struct NetSaveParams {
     /// Default 60 000.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timeout_ms: Option<u64>,
-    /// Idempotency key (D-28): a repeat returns the first file instead of downloading again.
+    /// Idempotency key: a repeat returns the first file instead of downloading again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub request_id: Option<String>,
 }

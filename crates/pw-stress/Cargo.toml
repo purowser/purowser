@@ -13,7 +13,7 @@ path = "src/main.rs"
 [dependencies]
 pw-core = { path = "../pw-core" }
 pw-hooks = { path = "../pw-hooks" }
-pw-protocol = { path = "../pw-protocol" }
+pw-protocol = { package = "purowser-protocol", path = "../pw-protocol" }
 pw-mcp = { path = "../pw-mcp" }
 serde_json = "1"
 libc = "0.2"
@@ -26,7 +26,7 @@ ring = "0.17"
 base64 = "0.22"
 
 [dev-dependencies]
-pw-sdk = { path = "../pw-sdk", features = ["async"] }
+pw-sdk = { package = "purowser", path = "../pw-sdk", features = ["async"] }
 tokio = { version = "1", features = ["rt", "macros"] }
 
 [lints]
