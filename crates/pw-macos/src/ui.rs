@@ -211,7 +211,10 @@ pub fn show_text_popover(anchor: &NSView, text: &str) {
 /// frame. Still when the user asked for reduced motion. It costs nothing once its view is removed.
 pub fn spinner(mtm: MainThreadMarker, size: f64, color: &NSColor) -> Retained<NSView> {
     use std::ffi::c_void;
-    let view = NSView::new(mtm);
+    // Ours, taking no presses and never saying the window moves from here (a plain view would: it isn't opaque).
+    let view = PwView::new(mtm);
+    view.set_passthrough(true);
+    let view: Retained<NSView> = Retained::into_super(view);
     view.setFrame(rect(0.0, 0.0, size, size));
     view.setWantsLayer(true);
     let (Some(shape_class), Some(animation_class)) = (
@@ -1661,6 +1664,12 @@ define_class!(
         fn hit_test(&self, _point: NSPoint) -> *mut NSView {
             std::ptr::null_mut()
         }
+
+        /// Whether a press here may move the window is the view under it's to say, as the press is.
+        #[unsafe(method(mouseDownCanMoveWindow))]
+        fn mouse_down_can_move_window(&self) -> bool {
+            unsafe { self.superview() }.is_some_and(|v| v.mouseDownCanMoveWindow())
+        }
     }
 );
 
@@ -1677,8 +1686,34 @@ define_class!(
         fn hit_test(&self, _point: NSPoint) -> *mut NSView {
             std::ptr::null_mut()
         }
+
+        /// Whether a press here may move the window is the view under it's to say, as the press is (a plain
+        /// label says yes: in a tab, its title made the window move from most of the tab).
+        #[unsafe(method(mouseDownCanMoveWindow))]
+        fn mouse_down_can_move_window(&self) -> bool {
+            unsafe { self.superview() }.is_some_and(|v| v.mouseDownCanMoveWindow())
+        }
     }
 );
+
+/// A press on an empty part of the title bar reached the app: the window server didn't move the window because it was
+/// held still (the pointer was on a tab, `TabStrip::hold_window`, and left without saying so). It moves again, and
+/// this press moves it, as the server would have.
+pub fn move_window_from(view: &NSView) {
+    let Some(window) = view.window() else {
+        return;
+    };
+    if window.isMovable() {
+        return;
+    }
+    window.setMovable(true);
+    let mtm = MainThreadMarker::from(view);
+    if let Some(event) = objc2_app_kit::NSApplication::sharedApplication(mtm).currentEvent()
+        && event.r#type() == objc2_app_kit::NSEventType::LeftMouseDown
+    {
+        window.performWindowDragWithEvent(&event);
+    }
+}
 
 /// A label (as `label`) whose clicks go to the view under it.
 pub fn passive_label(mtm: MainThreadMarker, text: &str, size: f64) -> Retained<NSTextField> {

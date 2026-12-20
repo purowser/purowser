@@ -270,10 +270,10 @@ impl TabStrip {
             true
         });
         let h = strip.handler.clone();
-        strip.view.on_mouse(move |_, m| {
-            if let Mouse::Down { clicks: 2 } = m {
-                h(TabAction::Zoom);
-            }
+        strip.view.on_mouse(move |v, m| match m {
+            Mouse::Down { clicks: 2 } => h(TabAction::Zoom),
+            Mouse::Down { .. } => ui::move_window_from(v),
+            _ => {}
         });
         strip
     }
@@ -395,6 +395,7 @@ impl TabStrip {
     /// Shows `tab` as the pointer over it would (and no other), for test hooks.
     pub fn set_hovered(&self, tab: Option<TabId>) {
         self.user_input.set(Some(std::time::Instant::now()));
+        self.hold_window(tab.is_some());
         for (id, item) in self.items.borrow().iter() {
             let hovered = Some(*id) == tab;
             if item.hover.get() != hovered {
@@ -404,6 +405,19 @@ impl TabStrip {
             }
         }
         self.show_hairlines();
+    }
+
+    /// Holds the window still while the pointer is on a tab (`on_tab`), and lets it move again off the tabs. The window
+    /// server moves a window from its title bar before the app sees the press, wherever a view there says it may
+    /// (AppKit's own views inside a label or an image do, whatever their tab says): held, the press is the tab's. Off
+    /// the tabs the server moves it as it always did (snapping, Spaces); the strip's empty part moves it by hand if
+    /// it was left held (`move_window_from`).
+    fn hold_window(&self, on_tab: bool) {
+        if let Some(window) = self.view.window()
+            && window.isMovable() == on_tab
+        {
+            window.setMovable(!on_tab);
+        }
     }
 
     /// A tab's frame on screen (the hover card goes under it).
@@ -688,7 +702,8 @@ impl TabStrip {
 
         let icon = ui::image_view(mtm, None);
         icon.setImageScaling(NSImageScaling::ScaleProportionallyDown);
-        let title = ui::label(mtm, "", 12.5);
+        // Passive: a press on it is the tab's, and so is the say on whether the window moves from there (never).
+        let title = ui::passive_label(mtm, "", 12.5);
         let h = self.handler.clone();
         let id = t.id;
         let (ua, ui_in) = (self.user_action.clone(), self.user_input.clone());
@@ -853,6 +868,7 @@ impl TabStrip {
                 v.setNeedsDisplay(true);
                 v.resizeSubviewsWithOldSize(v.bounds().size);
                 if let Some(s) = me.upgrade() {
+                    s.hold_window(entered);
                     s.show_hairlines();
                 }
                 h(TabAction::Hover(entered.then_some(id)));

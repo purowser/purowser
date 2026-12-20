@@ -22486,6 +22486,16 @@ fn it490_dragging_a_tab_moves_the_tab_not_the_window() {
             "a press at {at} lands on the tab: {hit}"
         );
     }
+    // While the pointer is on a tab the window holds still: the window server, which moves a window from its title
+    // bar before the app sees the press, leaves the press to the tab. Off the tabs it moves the window again.
+    app.call(Command::TabHover { tab: Some(beta) });
+    assert_eq!(app.state()["windows"][0]["movable"], false, "held on a tab");
+    app.call(Command::TabHover { tab: None });
+    assert_eq!(
+        app.state()["windows"][0]["movable"],
+        true,
+        "movable off the tabs"
+    );
     // The traffic lights where the title bar's toolbar puts them: centred on the tab row's 40 pt.
     let lights = app.call(Command::HitTest {
         x: x + 16.0,

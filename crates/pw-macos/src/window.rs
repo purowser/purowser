@@ -665,10 +665,10 @@ impl BrowserWindow {
             band.set_moves_window(true);
             {
                 let weak = me.clone();
-                band.on_mouse(move |_, m| {
-                    if let Mouse::Down { clicks: 2 } = m {
-                        with(&weak, |w| w.window.performZoom(None));
-                    }
+                band.on_mouse(move |v, m| match m {
+                    Mouse::Down { clicks: 2 } => with(&weak, |w| w.window.performZoom(None)),
+                    Mouse::Down { .. } => ui::move_window_from(v),
+                    _ => {}
                 });
             }
             let (layout, rail) = crate::app::tab_layout();

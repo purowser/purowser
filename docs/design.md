@@ -28,7 +28,10 @@ Principles:
 ```
 
 - Window: transparent title bar + full-size content; an empty `NSToolbar` (`unifiedCompact`) makes the title bar 38 pt so the traffic lights center on the tab row. The toolbar's own view is hidden (again after full screen): since macOS 26 it is a sheet of glass over the whole title bar that would take every press meant for the tab row.
-- A press anywhere on a tab (its title, its icon) is the tab's: a drag moves the tab, never the window.
+- A press anywhere on a tab (its title, its icon) is the tab's: a drag moves the tab, never the window. The window
+  server moves a window from its title bar before the app sees the press, wherever a view there says it may (AppKit's
+  own views inside a label or an image do), so while the pointer is on a tab the window is held still (`isMovable`
+  off) and lets go off the tabs. A press on the strip's empty part moves it by hand if it was left held.
 - Background: `NSVisualEffectView` (`underWindowBackground`, behind-window blending, follows window active state).
 - The tab row starts after the traffic lights (8 pt from the left in full screen). Dragging empty space moves the window; double-click zooms it.
 
