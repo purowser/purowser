@@ -8113,6 +8113,11 @@ fn today() -> String {
     thread_local! {
         static FORMATTER: Retained<objc2_foundation::NSDateFormatter> = {
             let f = objc2_foundation::NSDateFormatter::new();
+            // In the interface's language, as the greeting under it is (the Mac's own may be another).
+            let language = objc2_foundation::NSLocale::localeWithLocaleIdentifier(&NSString::from_str(
+                pw_i18n::language(),
+            ));
+            f.setLocale(Some(&language));
             f.setLocalizedDateFormatFromTemplate(&NSString::from_str("EEEEdMMMM"));
             f
         };

@@ -373,11 +373,13 @@ draws the same blocks.
 ## New tab page (native)
 Built the first time a window shows it (`newtab.rs`); engine hosts never build it. On one axis, a little above the
 middle of the page:
-- Today's date, 13 pt medium, `secondaryLabelColor`, in the locale's weekday-day-month form.
+- Today's date, 13 pt medium, `secondaryLabelColor`, in the weekday-day-month form of the interface's language (as
+  the greeting is), not the Mac's.
 - The greeting, 26 pt semibold, 2 pt under the date.
 - The search field, 22 pt under it: the toolbar field's sibling, in its fill (`fill_field`), with no border and no
-  shadow, a capsule 44 pt tall and up to 600 pt wide. The glass leads (16 pt from the start), the words 15 pt; it is
-  no button and there is none at the end (Return searches).
+  shadow, a capsule 44 pt tall and up to 600 pt wide. The glass leads (18 pt from the start), the words 15 pt at
+  42 pt, where the suggestions' icons and words stand in the list under it; it is no button and there is none at the
+  end (Return searches).
 - The tiles, 30 pt under the field: "Frequently visited" (hosts visited at least twice, ranked by
   recency-weighted visits), else the bookmarks, with no title over them. Up to 8, in rows centred under the field (as
   many to a row as its width takes, 10 pt apart).

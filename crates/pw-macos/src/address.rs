@@ -338,10 +338,11 @@ impl AddressBar {
                 + 2.0;
             let fy = ((b.size.height - line) / 2.0).round();
             if layout_large.get() {
-                // The glass leads, as in the toolbar's field; it is no button here (the page has no site).
+                // The glass leads, as in the toolbar's field; it is no button here (the page has no site). Glass and
+                // words stand where the suggestions' icons and words do in the list under the field.
                 info_l.setHidden(true);
-                icon_l.setFrame(ui::rect(16.0, (b.size.height - 16.0) / 2.0, 16.0, 16.0));
-                field_l.setFrame(ui::rect(42.0, fy, b.size.width - 42.0 - 16.0, line));
+                icon_l.setFrame(ui::rect(18.0, (b.size.height - 16.0) / 2.0, 16.0, 16.0));
+                field_l.setFrame(ui::rect(42.0, fy, b.size.width - 42.0 - 18.0, line));
             } else {
                 icon_l.setFrame(ui::rect(10.0, (b.size.height - 14.0) / 2.0, 14.0, 14.0));
                 field_l.setFrame(ui::rect(
