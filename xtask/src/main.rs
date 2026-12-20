@@ -1168,14 +1168,20 @@ fn clean_stores(delete: bool) -> Result<(), String> {
     if running {
         return Err("Purowser is running; quit it (and its sessions) first".into());
     }
-    for name in &left {
+    let removed = remove_left_stores(&stores, &left, &ledger_path)?;
+    println!("removed {removed} store(s) left by test runs");
+    Ok(())
+}
+
+/// Removes the stores test runs left (`left`, as `sort_stores` found them) and empties the ledger: it keeps only
+/// what is still there to remove, nothing now.
+fn remove_left_stores(stores: &Path, left: &[String], ledger_path: &Path) -> Result<usize, String> {
+    for name in left {
         let dir = stores.join(name);
         std::fs::remove_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     }
-    // The ledger keeps only what is still there to remove (nothing, now).
-    let _ = std::fs::write(&ledger_path, "");
-    println!("removed {} store(s) left by test runs", left.len());
-    Ok(())
+    let _ = std::fs::write(ledger_path, "");
+    Ok(left.len())
 }
 
 /// The stores (`names`, their folders) a test run left, by the ledger (one id a line), and the rest.
@@ -1206,6 +1212,36 @@ fn dir_size(dir: &Path) -> u64 {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    #[test]
+    fn the_delete_removes_the_noted_stores_and_nothing_else() {
+        let base = std::env::temp_dir().join(format!("xtask-stores-{}", std::process::id()));
+        let stores = base.join("WebsiteDataStore");
+        let test = "0f8a6c1e-3b2d-4e5f-9a7b-1c2d3e4f5a6b";
+        let users = "11111111-2222-3333-4444-555555555555";
+        for id in [test, users] {
+            std::fs::create_dir_all(stores.join(id).join("LocalStorage")).unwrap();
+            std::fs::write(stores.join(id).join("LocalStorage/data"), "x").unwrap();
+        }
+        let ledger = base.join("stores.txt");
+        std::fs::write(&ledger, format!("{test}\n")).unwrap();
+        let names: Vec<String> = [test, users].iter().map(|s| s.to_string()).collect();
+        let (left, kept) = sort_stores(&names, &std::fs::read_to_string(&ledger).unwrap());
+        assert_eq!(
+            (left.clone(), kept),
+            (vec![test.to_string()], vec![users.to_string()])
+        );
+        assert_eq!(remove_left_stores(&stores, &left, &ledger).unwrap(), 1);
+        assert!(!stores.join(test).exists());
+        assert!(
+            stores.join(users).join("LocalStorage/data").exists(),
+            "the user's store stays"
+        );
+        assert_eq!(std::fs::read_to_string(&ledger).unwrap(), "");
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
     #[test]
     fn clean_stores_removes_only_what_test_runs_noted() {
         let mine = "281d8d53-3379-4cdb-9f80-37e2ffe5f0e8".to_string();

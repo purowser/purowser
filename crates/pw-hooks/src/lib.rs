@@ -505,6 +505,84 @@ pub struct Response {
     pub error: Option<String>,
 }
 
+/// The ledger of the WebKit stores test runs made (`~/Library/Caches/purowser-tests/stores.txt`, one store id a
+/// line): `cargo xtask clean-stores --delete` removes the stores it names that a run left behind, and no other.
+pub fn store_ledger() -> Option<PathBuf> {
+    Some(PathBuf::from(std::env::var_os("HOME")?).join("Library/Caches/purowser-tests/stores.txt"))
+}
+
+/// A profile's WebKit store id, as `datastore.id` holds it (lowercase), when it is one.
+pub fn store_id(profile: &Path) -> Option<String> {
+    let id = std::fs::read_to_string(profile.join("datastore.id")).ok()?;
+    let id = id.trim().to_ascii_lowercase();
+    (id.len() == 36 && id.chars().all(|c| c.is_ascii_hexdigit() || c == '-')).then_some(id)
+}
+
+/// Notes a test profile's store in the ledger, once: the test build's app does it as it opens the profile (so a
+/// run killed before it could clean up still leaves the store named), and the test harness again as it removes
+/// it. Only a profile under the temporary folder is a test's: any other (a person's own) is never noted, so never
+/// removed.
+pub fn note_test_store(profile: &Path) {
+    let temp = std::env::temp_dir();
+    if let Some(ledger) = store_ledger() {
+        note_store_in(&ledger, profile, &[temp.as_path(), Path::new("/tmp")]);
+    }
+}
+
+fn note_store_in(ledger: &Path, profile: &Path, temp_roots: &[&Path]) {
+    use std::io::Write;
+    let real = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
+    let profile = real(profile);
+    if !temp_roots.iter().any(|t| profile.starts_with(real(t))) {
+        return;
+    }
+    let Some(id) = store_id(&profile) else {
+        return;
+    };
+    let known = std::fs::read_to_string(ledger).unwrap_or_default();
+    if known.lines().any(|l| l.trim() == id) {
+        return;
+    }
+    if let Some(dir) = ledger.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    if let Ok(mut file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(ledger)
+    {
+        let _ = writeln!(file, "{id}");
+    }
+}
+
+#[cfg(test)]
+mod ledger_tests {
+    use super::*;
+
+    #[test]
+    fn only_a_profile_under_a_temporary_folder_is_noted_and_once() {
+        let base = std::env::temp_dir().join(format!("pw-ledger-{}", std::process::id()));
+        let temp = base.join("tmp");
+        let mine = base.join("home/Library/Application Support/Purowser/default");
+        let test = temp.join("profile");
+        let id = "0f8a6c1e-3b2d-4e5f-9a7b-1c2d3e4f5a6b";
+        for (dir, id) in [(&mine, "11111111-2222-3333-4444-555555555555"), (&test, id)] {
+            std::fs::create_dir_all(dir).unwrap();
+            std::fs::write(dir.join("datastore.id"), id.to_uppercase()).unwrap();
+        }
+        let ledger = base.join("stores.txt");
+        note_store_in(&ledger, &mine, &[&temp]);
+        assert!(
+            !ledger.exists(),
+            "a profile outside the temporary folder isn't a test's"
+        );
+        note_store_in(&ledger, &test, &[&temp]);
+        note_store_in(&ledger, &test, &[&temp]);
+        assert_eq!(std::fs::read_to_string(&ledger).unwrap(), format!("{id}\n"));
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+}
+
 /// Short socket path for a profile directory (FNV-1a of the canonical path).
 pub fn socket_path(profile: &Path) -> PathBuf {
     let canonical = profile

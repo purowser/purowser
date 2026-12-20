@@ -330,39 +330,16 @@ impl Drop for App {
     }
 }
 
-/// The ledger of the WebKit stores test runs made: one store id a line. `cargo xtask clean-stores --delete` removes
-/// the stores it names that a run left behind (one killed before it could remove its own), and no other.
-pub fn store_ledger() -> Option<PathBuf> {
-    Some(PathBuf::from(std::env::var_os("HOME")?).join("Library/Caches/purowser-tests/stores.txt"))
-}
+pub use pw_hooks::store_ledger;
 
 /// A test profile's store id, as the browser wrote it (`datastore.id`), when it is one.
 fn store_id(profile: &Path) -> Option<String> {
-    let id = std::fs::read_to_string(profile.join("datastore.id")).ok()?;
-    let id = id.trim().to_ascii_lowercase();
-    (id.len() == 36 && id.chars().all(|c| c.is_ascii_hexdigit() || c == '-')).then_some(id)
+    pw_hooks::store_id(profile)
 }
 
-/// Notes a test profile's store in the ledger (`store_ledger`), once.
+/// Notes a test profile's store in the ledger (`store_ledger`), once (the test build's app has usually done it).
 pub fn note_store(profile: &Path) {
-    use std::io::Write;
-    let (Some(id), Some(ledger)) = (store_id(profile), store_ledger()) else {
-        return;
-    };
-    let known = std::fs::read_to_string(&ledger).unwrap_or_default();
-    if known.lines().any(|l| l.trim() == id) {
-        return;
-    }
-    if let Some(dir) = ledger.parent() {
-        let _ = std::fs::create_dir_all(dir);
-    }
-    if let Ok(mut file) = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(&ledger)
-    {
-        let _ = writeln!(file, "{id}");
-    }
+    pw_hooks::note_test_store(profile);
 }
 
 /// Test profiles are thrown away, and so is their WebKit data store, which WebKit keeps outside the profile

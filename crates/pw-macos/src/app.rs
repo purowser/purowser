@@ -1685,7 +1685,12 @@ pub fn run() -> ExitCode {
     }
 
     let profile = match Profile::open(&args.profile) {
-        Ok(p) => p,
+        Ok(p) => {
+            // A test run's store is noted as it is made: a run killed before it could remove it leaves it named.
+            #[cfg(feature = "test-hooks")]
+            pw_hooks::note_test_store(&args.profile);
+            p
+        }
         Err(ProfileError::Locked(dir)) => {
             eprintln!("purowser: profile in use: {}", dir.display());
             autoreleasepool(|_| {

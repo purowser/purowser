@@ -22720,6 +22720,29 @@ fn it492_every_stall_past_the_chosen_length_has_its_stack() {
     app.quit();
 }
 
+/// IT-493: a daemon session's store is in the test ledger as soon as its host has started, not only once the test
+/// removes it: a run killed in between still leaves it named for `cargo xtask clean-stores --delete`.
+#[test]
+#[ignore]
+fn it493_a_sessions_store_is_noted_as_it_is_made() {
+    use serde_json::json;
+    let d = TestDaemon::start();
+    let mut ctl = d.control();
+    let session = ctl.ok("session.create", json!({"name": "ledger"}))["session"].clone();
+    let mut a = d.attach(&session, "ledger");
+    a.ok("page.list", json!({}));
+    let id = std::fs::read_to_string(d.session_dir(&session).join("datastore.id"))
+        .expect("the host made its store id")
+        .trim()
+        .to_ascii_lowercase();
+    let ledger =
+        std::fs::read_to_string(pw_stress::app::store_ledger().unwrap()).unwrap_or_default();
+    assert!(
+        ledger.lines().any(|l| l.trim() == id),
+        "the session's store {id} isn't in the ledger while the test still runs"
+    );
+}
+
 /// IT-307: the downloads panel. A download from the user's tab shows in it with its progress while it runs. Cancel
 /// stops it and removes the partial file. The panel's refresh timer runs only while it shows and something downloads.
 #[test]
