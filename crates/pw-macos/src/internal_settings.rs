@@ -63,6 +63,8 @@ pub fn strings() -> Value {
             ("import_done", l::SETTINGS_IMPORT_DONE()),
             ("import_failed", l::SETTINGS_IMPORT_FAILED()),
             ("import_undo", l::SETTINGS_IMPORT_UNDO()),
+            ("import_needs_access", l::SETTINGS_IMPORT_NEEDS_ACCESS()),
+            ("import_open_privacy", l::SETTINGS_IMPORT_OPEN_PRIVACY()),
             ("import_undone", l::SETTINGS_IMPORT_UNDONE()),
             ("typing", l::SETTINGS_TYPING()),
             ("typing_changes", l::SETTINGS_TYPING_CHANGES()),
@@ -82,6 +84,11 @@ pub fn post(route: &str, body: &Value) -> Option<Value> {
         "import" => Some(
             json!({ "started": crate::import::start(body["id"].as_str().unwrap_or_default()) }),
         ),
+        // System Settings at Full Disk Access (Safari's files need it).
+        "open_privacy" => {
+            crate::import::open_full_disk_access();
+            Some(json!({ "opened": true }))
+        }
         // What imports of that profile added and the user left as it was, taken away.
         "import_undo" => {
             Some(json!({ "undone": crate::import::undo(body["id"].as_str().unwrap_or_default()) }))
@@ -195,6 +202,7 @@ fn imports() -> Vec<Value> {
                     json!({ "bookmarks": bookmarks, "pages": pages })
                 }
                 crate::import::Outcome::Failed(why) => json!({ "failed": why }),
+                crate::import::Outcome::NeedsAccess => json!({ "needs_access": true }),
                 crate::import::Outcome::Undone { bookmarks, pages } => {
                     json!({ "undone": true, "bookmarks": bookmarks, "pages": pages })
                 }

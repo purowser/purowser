@@ -1,6 +1,6 @@
 //! Settings → Import: the bookmarks and the history of another browser's profile on this Mac (the Chromium family
-//! and Firefox: each keeps them in its folder under Application Support), read off the main thread and added to the
-//! profile's.
+//! and Firefox: each keeps them in its folder under Application Support; Safari: in `~/Library/Safari`, which only
+//! an app with Full Disk Access may read), read off the main thread and added to the profile's.
 //! Nothing is taken that is here already; nothing of the other browser changes. Passwords come from an export file
 //! instead (the Passwords page): another browser's saved passwords are sealed with its own key.
 
@@ -40,8 +40,18 @@ pub struct Source {
     /// "Google Chrome — Person 1".
     pub label: String,
     dir: PathBuf,
-    /// A Firefox profile (`places.sqlite`), else a Chromium one.
-    firefox: bool,
+    kind: Kind,
+}
+
+/// Which browser's files a profile holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    /// `Bookmarks` (JSON) and `History` (SQLite).
+    Chromium,
+    /// `places.sqlite`.
+    Firefox,
+    /// `Bookmarks.plist` and `History.db`.
+    Safari,
 }
 
 /// What an import did, or why it didn't.
@@ -53,6 +63,8 @@ pub enum Outcome {
         pages: usize,
     },
     Failed(String),
+    /// The browser's files can't be read without Full Disk Access (Safari's).
+    NeedsAccess,
     /// Undone: what was taken away.
     Undone {
         bookmarks: usize,
@@ -164,7 +176,7 @@ fn find_sources() -> Vec<Source> {
                 id: format!("{folder}/{dir}"),
                 label: format!("{name} — {profile}"),
                 dir: path,
-                firefox: false,
+                kind: Kind::Chromium,
             });
         }
     }
@@ -188,12 +200,123 @@ fn find_sources() -> Vec<Source> {
                     id: format!("Firefox/{}", p.path),
                     label: format!("Firefox — {name}"),
                     dir,
-                    firefox: true,
+                    kind: Kind::Firefox,
                 });
             }
         }
     }
+    // Safari: its folder, there once Safari has run (what is in it needs Full Disk Access to read).
+    if let Some(dir) = safari_dir() {
+        // io-ok: one folder's own entry, when the settings page draws (its contents aren't read here).
+        let there = match std::fs::metadata(&dir) {
+            Ok(m) => m.is_dir(),
+            Err(e) => e.kind() == std::io::ErrorKind::PermissionDenied,
+        };
+        if there {
+            out.push(Source {
+                id: "Safari".to_string(),
+                label: "Safari".to_string(),
+                dir,
+                kind: Kind::Safari,
+            });
+        }
+    }
     out
+}
+
+/// System Settings at Privacy & Security → Full Disk Access, where the user can let Purowser read Safari's files.
+pub fn open_full_disk_access() {
+    let Some(url) = objc2_foundation::NSURL::URLWithString(&objc2_foundation::NSString::from_str(
+        "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles",
+    )) else {
+        return;
+    };
+    objc2_app_kit::NSWorkspace::sharedWorkspace().openURL(&url);
+}
+
+/// Where Safari keeps its bookmarks and history (a test build may point elsewhere: never the user's own in a test).
+fn safari_dir() -> Option<PathBuf> {
+    #[cfg(feature = "test-hooks")]
+    if let Some(r) = std::env::var_os("PUROWSER_TEST_SAFARI_DIR") {
+        return Some(PathBuf::from(r));
+    }
+    #[cfg(feature = "test-hooks")]
+    if std::env::var_os("PUROWSER_TEST_IMPORT_ROOT").is_some() {
+        // A test that points the other browsers elsewhere doesn't get the user's Safari.
+        return None;
+    }
+    std::env::var_os("HOME").map(|h| PathBuf::from(h).join("Library/Safari"))
+}
+
+/// Why reading failed is the missing Full Disk Access: the system refuses the file (`EPERM`), or its mode does.
+const NEEDS_ACCESS: &str = "needs full disk access";
+
+fn refused(e: &std::io::Error) -> bool {
+    e.kind() == std::io::ErrorKind::PermissionDenied
+}
+
+/// Safari's bookmarks and latest history pages (thread). Its files can't be read without Full Disk Access:
+/// `NEEDS_ACCESS` then.
+fn read_safari(dir: &std::path::Path) -> Result<(Vec<Mark>, Vec<Visited>), String> {
+    // io-ok: the import's own thread.
+    let marks = match std::fs::read(dir.join("Bookmarks.plist")) {
+        Ok(bytes) => import::safari_bookmarks(&plist_json(&bytes)?),
+        Err(e) if refused(&e) => return Err(NEEDS_ACCESS.to_string()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        Err(e) => return Err(e.to_string()),
+    };
+    let history = dir.join("History.db");
+    // io-ok: the import's own thread.
+    let pages = match std::fs::File::open(&history) {
+        Ok(_) => with_copy(dir, "History.db", |db| {
+            latest(db, SAFARI_PAGES, import::safari_time)
+        })?,
+        Err(e) if refused(&e) => return Err(NEEDS_ACCESS.to_string()),
+        Err(_) => Vec::new(),
+    };
+    Ok((marks, pages))
+}
+
+/// A property list (binary or XML) as JSON: dictionaries, arrays, strings, numbers; anything else (data, dates)
+/// as null.
+fn plist_json(bytes: &[u8]) -> Result<serde_json::Value, String> {
+    use objc2_foundation::{
+        NSArray, NSData, NSDictionary, NSNumber, NSPropertyListMutabilityOptions,
+        NSPropertyListSerialization, NSString,
+    };
+    fn json(o: &objc2::runtime::AnyObject) -> serde_json::Value {
+        if let Some(s) = o.downcast_ref::<NSString>() {
+            return serde_json::Value::String(s.to_string());
+        }
+        if let Some(n) = o.downcast_ref::<NSNumber>() {
+            return serde_json::json!(n.as_f64());
+        }
+        if let Some(a) = o.downcast_ref::<NSArray>() {
+            return serde_json::Value::Array(a.iter().map(|x| json(&x)).collect());
+        }
+        if let Some(d) = o.downcast_ref::<NSDictionary>() {
+            let mut map = serde_json::Map::new();
+            for k in d.allKeys().iter() {
+                if let (Some(key), Some(v)) = (k.downcast_ref::<NSString>(), d.objectForKey(&k)) {
+                    map.insert(key.to_string(), json(&v));
+                }
+            }
+            return serde_json::Value::Object(map);
+        }
+        serde_json::Value::Null
+    }
+    objc2::rc::autoreleasepool(|_| {
+        let data = NSData::with_bytes(bytes);
+        let list = unsafe {
+            NSPropertyListSerialization::propertyListWithData_options_format_error(
+                &data,
+                NSPropertyListMutabilityOptions::Immutable,
+                std::ptr::null_mut(),
+            )
+        }
+        .map_err(|e| e.localizedDescription().to_string())?;
+        Ok(json(&list))
+    })
 }
 
 /// The import of `id` as the page shows it.
@@ -217,6 +340,7 @@ pub fn start(id: &str) -> bool {
         dispatch2::DispatchQueue::main().exec_async(move || {
             let outcome = match read {
                 Ok((marks, pages)) => add(marks, pages, import_id(&id)),
+                Err(why) if why == NEEDS_ACCESS => Outcome::NeedsAccess,
                 Err(why) => Outcome::Failed(why),
             };
             OUTCOMES.with(|o| o.borrow_mut().insert(id, outcome));
@@ -228,7 +352,10 @@ pub fn start(id: &str) -> bool {
 
 /// The profile's bookmarks and its latest history pages (thread).
 fn read(source: &Source) -> Result<(Vec<Mark>, Vec<Visited>), String> {
-    if source.firefox {
+    if source.kind == Kind::Safari {
+        return read_safari(&source.dir);
+    }
+    if source.kind == Kind::Firefox {
         return with_copy(&source.dir, "places.sqlite", |db| {
             Ok((
                 firefox_marks(db)?,
@@ -255,6 +382,13 @@ fn read(source: &Source) -> Result<(Vec<Mark>, Vec<Visited>), String> {
 /// A Chromium history's latest pages, not hidden.
 const CHROMIUM_PAGES: &str = "SELECT url, title, visit_count, last_visit_time FROM urls WHERE hidden = 0 \
                               ORDER BY last_visit_time DESC LIMIT ?1";
+/// A Safari history's latest pages: each address once, with its last visit's title and time (seconds since 2001 in
+/// the database, read as microseconds).
+const SAFARI_PAGES: &str = "SELECT i.url, (SELECT title FROM history_visits WHERE history_item = i.id \
+                            ORDER BY visit_time DESC LIMIT 1), i.visit_count, \
+                            CAST(MAX(v.visit_time) * 1000000 AS INTEGER) FROM history_items i \
+                            JOIN history_visits v ON v.history_item = i.id GROUP BY i.id \
+                            ORDER BY MAX(v.visit_time) DESC LIMIT ?1";
 /// A Firefox history's latest pages, not hidden and visited.
 const FIREFOX_PAGES: &str = "SELECT url, title, visit_count, last_visit_date FROM moz_places WHERE hidden = 0 \
                              AND last_visit_date IS NOT NULL ORDER BY last_visit_date DESC LIMIT ?1";

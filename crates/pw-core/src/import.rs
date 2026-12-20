@@ -1,6 +1,7 @@
 //! What another browser keeps, read for importing: the bookmarks and the history of a Chromium-family browser's
 //! profile (its `Bookmarks` file, JSON; its `History`, an SQLite database read by the app) and the profiles' names
-//! (`Local State`); a Firefox profile's (its `places.sqlite`, read by the app) and its profiles (`profiles.ini`).
+//! (`Local State`); a Firefox profile's (its `places.sqlite`, read by the app) and its profiles (`profiles.ini`);
+//! Safari's (its `Bookmarks.plist`, read into JSON by the app, and its `History.db`).
 //! Only web addresses come over; a folder's structure is flattened in the order it shows, and a bookmark right on
 //! the other browser's bar (not in a folder there) says so.
 
@@ -76,6 +77,84 @@ fn walk(node: &serde_json::Value, out: &mut Vec<Mark>, depth: usize, on_bar: boo
             }
         }
     }
+}
+
+/// The bookmarks of Safari's `Bookmarks.plist` (read into JSON: dictionaries, arrays, strings): the bar's
+/// (`BookmarksBar`) first, then the menu's and any other folder's, each in its order, depth first; not the Reading
+/// List (pages kept to read, not bookmarks). Only `http` and `https` addresses; a bookmark right on the bar says so.
+pub fn safari_bookmarks(root: &serde_json::Value) -> Vec<Mark> {
+    fn walk(node: &serde_json::Value, out: &mut Vec<Mark>, depth: usize, on_bar: bool) {
+        if out.len() >= MAX_MARKS || depth > 64 {
+            return;
+        }
+        let kind = node
+            .get("WebBookmarkType")
+            .and_then(serde_json::Value::as_str);
+        if kind == Some("WebBookmarkTypeLeaf") {
+            let url = node
+                .get("URLString")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("");
+            let lower = url.to_ascii_lowercase();
+            if lower.starts_with("http://") || lower.starts_with("https://") {
+                let title = node
+                    .get("URIDictionary")
+                    .and_then(|d| d.get("title"))
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("");
+                out.push(Mark {
+                    title: title.trim().to_string(),
+                    url: url.to_string(),
+                    bar: on_bar,
+                });
+            }
+            return;
+        }
+        if let Some(children) = node.get("Children").and_then(serde_json::Value::as_array) {
+            for c in children {
+                walk(c, out, depth + 1, false);
+            }
+        }
+    }
+    let Some(top) = root.get("Children").and_then(serde_json::Value::as_array) else {
+        return Vec::new();
+    };
+    fn title(n: &serde_json::Value) -> &str {
+        n.get("Title")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("")
+    }
+    let mut out = Vec::new();
+    // The bar first: its own bookmarks are on it, those in its folders aren't.
+    for bar in top.iter().filter(|n| title(n) == "BookmarksBar") {
+        for c in bar
+            .get("Children")
+            .and_then(serde_json::Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            let leaf = c.get("WebBookmarkType").and_then(serde_json::Value::as_str)
+                == Some("WebBookmarkTypeLeaf");
+            walk(c, &mut out, 1, leaf);
+        }
+    }
+    for n in top
+        .iter()
+        .filter(|n| title(n) != "BookmarksBar" && title(n) != "com.apple.ReadingList")
+    {
+        walk(n, &mut out, 0, false);
+    }
+    out
+}
+
+/// A Safari history time (microseconds since 2001-01-01, UTC, as the import reads its seconds) in seconds since the
+/// Unix epoch; 0 for none.
+pub fn safari_time(micros: i64) -> u64 {
+    const EPOCH_GAP: i64 = 978_307_200;
+    if micros <= 0 {
+        return 0;
+    }
+    (micros / 1_000_000 + EPOCH_GAP).max(0) as u64
 }
 
 /// A Chromium time (microseconds since 1601-01-01, UTC) in seconds since the Unix epoch; 0 for none.
@@ -183,6 +262,43 @@ mod tests {
         );
         assert!(chromium_bookmarks(b"{}").is_err());
         assert!(chromium_bookmarks(b"not json").is_err());
+    }
+
+    #[test]
+    fn safari_bookmarks_bar_first_then_the_rest_but_not_the_reading_list() {
+        let plist = serde_json::json!({"Children": [
+            {"Title": "History", "WebBookmarkType": "WebBookmarkTypeProxy"},
+            {"Title": "BookmarksMenu", "WebBookmarkType": "WebBookmarkTypeList", "Children": [
+                {"WebBookmarkType": "WebBookmarkTypeLeaf", "URLString": "https://menu.test/", "URIDictionary": {"title": "Menu"}}
+            ]},
+            {"Title": "BookmarksBar", "WebBookmarkType": "WebBookmarkTypeList", "Children": [
+                {"WebBookmarkType": "WebBookmarkTypeLeaf", "URLString": "https://bar.test/", "URIDictionary": {"title": " Bar "}},
+                {"Title": "Folder", "WebBookmarkType": "WebBookmarkTypeList", "Children": [
+                    {"WebBookmarkType": "WebBookmarkTypeLeaf", "URLString": "https://deep.test/", "URIDictionary": {"title": "Deep"}},
+                    {"WebBookmarkType": "WebBookmarkTypeLeaf", "URLString": "file:///etc/hosts", "URIDictionary": {"title": "File"}}
+                ]}
+            ]},
+            {"Title": "com.apple.ReadingList", "WebBookmarkType": "WebBookmarkTypeList", "Children": [
+                {"WebBookmarkType": "WebBookmarkTypeLeaf", "URLString": "https://later.test/", "URIDictionary": {"title": "Later"}}
+            ]}
+        ]});
+        let marks = safari_bookmarks(&plist);
+        let got: Vec<(&str, &str, bool)> = marks
+            .iter()
+            .map(|m| (m.url.as_str(), m.title.as_str(), m.bar))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                ("https://bar.test/", "Bar", true),
+                ("https://deep.test/", "Deep", false),
+                ("https://menu.test/", "Menu", false),
+            ]
+        );
+        assert!(safari_bookmarks(&serde_json::json!({})).is_empty());
+        // 2026-01-01T00:00:00Z is 788 918 400 s after 2001-01-01.
+        assert_eq!(safari_time(788_918_400_000_000), 1_767_225_600);
+        assert_eq!(safari_time(0), 0);
     }
 
     #[test]

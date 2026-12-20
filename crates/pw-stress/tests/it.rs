@@ -32411,6 +32411,139 @@ fn it497_push_isnt_offered_digital_credentials_are() {
     app.quit();
 }
 
+/// IT-498: Safari's bookmarks and history import (a Safari folder of the test's own, never the user's): its bar's
+/// own bookmarks onto the bar, its folders' and menu's among the other bookmarks, not its Reading List; its latest
+/// pages into the history. Files it may not read (Full Disk Access missing) are said so on the row.
+#[test]
+#[ignore]
+fn it498_safari_import() {
+    use serde_json::json;
+    let fx = Fixtures::start();
+    let elsewhere = tempfile::tempdir().unwrap();
+    let safari = tempfile::tempdir().unwrap();
+    let url = |t: &str| fx.url(&format!("/page?title={t}"));
+    let (bar, deep, menu, later) = (
+        url("SafariBar"),
+        url("SafariDeep"),
+        url("SafariMenu"),
+        url("SafariLater"),
+    );
+    let leaf = |u: &str, t: &str| {
+        format!(
+            "<dict><key>WebBookmarkType</key><string>WebBookmarkTypeLeaf</string><key>URLString</key><string>{u}</string>\
+             <key>URIDictionary</key><dict><key>title</key><string>{t}</string></dict></dict>"
+        )
+    };
+    let list = |title: &str, children: &str| {
+        format!(
+            "<dict><key>Title</key><string>{title}</string><key>WebBookmarkType</key><string>WebBookmarkTypeList</string>\
+             <key>Children</key><array>{children}</array></dict>"
+        )
+    };
+    let xml = format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?><plist version=\"1.0\"><dict><key>Children</key><array>{}{}{}</array>\
+         <key>Sync</key><dict><key>Data</key><data>AAEC</data></dict></dict></plist>",
+        list(
+            "BookmarksBar",
+            &format!(
+                "{}{}",
+                leaf(&bar, "Safari Bar"),
+                list("Folder", &leaf(&deep, "Safari Deep"))
+            )
+        ),
+        list("BookmarksMenu", &leaf(&menu, "Safari Menu")),
+        list("com.apple.ReadingList", &leaf(&later, "Safari Later")),
+    );
+    let plist = safari.path().join("Bookmarks.plist");
+    std::fs::write(&plist, xml).unwrap();
+    // As Safari keeps it: binary.
+    assert!(
+        std::process::Command::new("/usr/bin/plutil")
+            .args(["-convert", "binary1"])
+            .arg(&plist)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let (seen, seen_twice) = (url("SafariSeen"), url("SafariSeenTwice"));
+    // 2026-01-01 and a day later, in seconds since 2001.
+    let sql = format!(
+        "CREATE TABLE history_items(id INTEGER PRIMARY KEY, url TEXT, visit_count INTEGER); \
+         CREATE TABLE history_visits(id INTEGER PRIMARY KEY, history_item INTEGER, visit_time REAL, title TEXT); \
+         INSERT INTO history_items VALUES(1, '{seen}', 1); INSERT INTO history_items VALUES(2, '{seen_twice}', 2); \
+         INSERT INTO history_visits VALUES(1, 1, 788918400.0, 'Seen'); \
+         INSERT INTO history_visits VALUES(2, 2, 788918400.0, 'Old Title'); \
+         INSERT INTO history_visits VALUES(3, 2, 789004800.5, 'Seen Twice');"
+    );
+    assert!(
+        std::process::Command::new("/usr/bin/sqlite3")
+            .arg(safari.path().join("History.db"))
+            .arg(&sql)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let mut app = App::launch_env(
+        &[&url("Start")],
+        &[
+            (
+                "PUROWSER_TEST_IMPORT_ROOT",
+                elsewhere.path().to_str().unwrap(),
+            ),
+            ("PUROWSER_TEST_SAFARI_DIR", safari.path().to_str().unwrap()),
+        ],
+    );
+    app.wait(None, "finished", 0);
+    let settings = |app: &mut App, action: &str| {
+        app.call(Command::SettingsPage {
+            action: action.into(),
+        })
+    };
+    let st = settings(&mut app, "state");
+    assert_eq!(st["imports"][0]["label"], "Safari", "{st}");
+    assert_eq!(
+        st["imports"].as_array().unwrap().len(),
+        1,
+        "only the test's own Safari"
+    );
+    let import = |app: &mut App| -> Value {
+        assert_eq!(settings(app, "import:Safari")["started"], true);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let o = settings(app, "state")["imports"][0]["outcome"].clone();
+            if !o.is_null() && o["running"] != true {
+                break o;
+            }
+            assert!(Instant::now() < deadline, "the import ends: {o}");
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    };
+    assert_eq!(import(&mut app), json!({"bookmarks": 3, "pages": 2}));
+    let st = app.until("the bar has Safari's own", |s| {
+        s["windows"][0]["chrome"]["other_bookmarks_button"] == true
+    });
+    assert_eq!(st["windows"][0]["chrome"]["bar_bookmarks"], json!([bar]));
+    assert_eq!(
+        st["bookmarks"],
+        json!([bar, deep, menu]),
+        "not the Reading List"
+    );
+    app.call(Command::TypeAddress {
+        text: "SafariSeenTwice".into(),
+    });
+    app.until("the page Safari visited is suggested", |s| {
+        s["windows"][0]["suggestions"]
+            .to_string()
+            .contains("title=SafariSeenTwice")
+    });
+    // Without Full Disk Access the system refuses the files: as a file's mode does here.
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&plist, std::fs::Permissions::from_mode(0o000)).unwrap();
+    assert_eq!(import(&mut app), json!({"needs_access": true}));
+    std::fs::set_permissions(&plist, std::fs::Permissions::from_mode(0o600)).unwrap();
+    app.quit();
+}
+
 /// IT-480: the address suggestions begin with what Return does with the typed text (highlighted, and not listed again
 /// as history), and list the window's open tabs ("Switch to Tab") and bookmarks that match before the history;
 /// picking a tab brings it to the front, nothing loads, and an empty new tab it was picked in goes.

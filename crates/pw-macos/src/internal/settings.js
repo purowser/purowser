@@ -189,6 +189,8 @@ function render() {
     if (o && o.running) {
       hint = S.import_running;
       b.disabled = true;
+    } else if (o && o.needs_access) {
+      hint = S.import_needs_access;
     } else if (o && o.failed) {
       // Replaced by a function: a reason's own `$&` or `$1` is text, never a pattern.
       hint = S.import_failed.replace('{why}', () => o.failed);
@@ -198,6 +200,16 @@ function render() {
       hint = S.import_done.replace('{bookmarks}', () => o.bookmarks).replace('{pages}', () => o.pages);
     }
     b.addEventListener('click', () => api('/api/import', { id: src.id }).catch(() => {}).then(load));
+    if (o && o.needs_access) {
+      // Full Disk Access first: System Settings opens there; Import tries again.
+      const open = el('button', 'plain', S.import_open_privacy);
+      open.type = 'button';
+      open.dataset.key = 'import-privacy:' + src.id;
+      open.addEventListener('click', () => api('/api/open_privacy', {}).catch(() => {}));
+      const both = el('span', 'buttons');
+      both.append(open, b);
+      return row(src.label, both, hint);
+    }
     if (!src.undoable || (o && o.running)) return row(src.label, b, hint);
     // What its imports added and the user left as it was can be taken away again.
     const undo = el('button', 'plain', S.import_undo);
