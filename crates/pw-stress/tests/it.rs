@@ -22088,8 +22088,9 @@ fn it305_panels_reuse_their_popover() {
     app.quit();
 }
 
-/// IT-306: the hover card. After the pointer rests on a tab, a card under it gives the page's title, its site and its
-/// memory. Moving to another tab while it shows updates it at once, and leaving hides it.
+/// IT-306: the hover card. After the pointer rests on a tab, a card under it gives the page's title, its site, its
+/// memory and CPU share (a busy page near 100 %). Moving to another tab while it shows updates it at once, and leaving
+/// hides it; hidden, it reads nothing.
 #[test]
 #[ignore]
 fn it306_tab_hover_card() {
@@ -22115,11 +22116,63 @@ fn it306_tab_hover_card() {
         card[1].as_str().unwrap().starts_with("127.0.0.1:"),
         "{card:?}"
     );
-    assert!(card[2].as_str().unwrap().ends_with("MB memory"), "{card:?}");
+    assert!(card[3].as_str().unwrap().contains(" MB memory"), "{card:?}");
+    assert_eq!(card[2], "", "no agent: {card:?}");
 
-    // Onto the next tab: the card follows without the rest.
+    // Onto the next tab: the card follows without the rest. Its CPU share fills in within a reading or two, near
+    // nothing for a page at rest.
     app.call(Command::TabHover { tab: Some(second) });
     app.until("the second tab's card", |s| s["tab_card"][0] == "Second");
+    let st = app.until("its CPU share", |s| {
+        s["tab_card"][0] == "Second"
+            && s["tab_card"][3]
+                .as_str()
+                .is_some_and(|d| d.ends_with("% CPU"))
+    });
+    let detail = st["tab_card"][3].as_str().unwrap().to_string();
+    let share = |detail: &str| -> u32 {
+        detail
+            .rsplit(" · ")
+            .next()
+            .and_then(|p| p.strip_suffix("% CPU"))
+            .unwrap()
+            .parse()
+            .unwrap()
+    };
+    assert!(share(&detail) < 30, "{detail}");
+
+    // A page that keeps a core busy reads near 100 %, as Activity Monitor counts.
+    app.eval(
+        "(() => { setTimeout(() => { const end = Date.now() + 5000; while (Date.now() < end) {} }, 0); \
+         return 'ok'; })()",
+    );
+    app.call(Command::TabHover { tab: Some(first) });
+    app.until("a busy page's share", |s| {
+        s["tab_card"][0] == "First"
+            && s["tab_card"][3]
+                .as_str()
+                .is_some_and(|d| d.ends_with("% CPU") && share(d) >= 60)
+    });
+    if let Ok(dir) = std::env::var("PW_SHOTS") {
+        app.call(Command::TabCardShot {
+            path: format!("{dir}/tab-card.png"),
+        });
+    }
+
+    // Hidden, the card reads nothing more.
+    app.call(Command::TabHover { tab: None });
+    app.until("no card", |s| s["tab_card"].is_null());
+    let reads = app.state()["tab_card_refreshes"].as_u64().unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(1500));
+    assert_eq!(
+        app.state()["tab_card_refreshes"].as_u64().unwrap(),
+        reads,
+        "no readings while no card shows"
+    );
+    app.call(Command::TabHover { tab: Some(second) });
+    app.until("the second tab's card again", |s| {
+        s["tab_card"][0] == "Second"
+    });
 
     // A new tab has nothing to tell: no card, and the one showing goes.
     let blank = app.call(Command::OpenTab {
@@ -22164,6 +22217,55 @@ fn it306_tab_hover_card() {
     app.call(Command::TabHover { tab: None });
     app.until("no card", |s| s["tab_card"].is_null());
     app.quit();
+}
+
+/// IT-488: the hover card's texts show whole in English and Turkish: a page's numbers with its CPU share, and an
+/// agent's tab with the agent on its own line. With `PW_SHOTS=<dir>`, a picture of each.
+#[test]
+#[ignore]
+fn it488_the_tab_card_fits_in_every_language() {
+    let shots = std::env::var_os("PW_SHOTS").map(std::path::PathBuf::from);
+    for lang in ["en", "tr"] {
+        let fx = Fixtures::start();
+        let mut app = App::launch_env(
+            &["--control", &fx.url("/page?title=Prices")],
+            &[("PUROWSER_UI_LANG", lang)],
+        );
+        app.wait(None, "finished", 0);
+        let agent = app.call(Command::OpenTab {
+            url: Some(fx.url("/page?title=Flights")),
+            owner: Some("agent:research-assistant".into()),
+            background: Some(true),
+        })["tab"]
+            .as_u64()
+            .unwrap();
+        app.wait(Some(agent), "finished", 0);
+        let first = app.state()["windows"][0]["tabs"][0]["id"].as_u64().unwrap();
+        for (tab, name) in [(first, "page"), (agent, "agent")] {
+            app.call(Command::TabHover { tab: Some(tab) });
+            let st = app.until("the card with its CPU share", |s| {
+                s["tab_card"][3].as_str().is_some_and(|d| d.contains("CPU"))
+            });
+            let card = st["tab_card"].clone();
+            assert_eq!(
+                card[2].as_str().unwrap().contains("research-assistant"),
+                name == "agent",
+                "{lang}: {card}"
+            );
+            assert_eq!(st["tab_card_fits"], true, "{lang} {name}: {card}");
+            if let Some(dir) = &shots {
+                app.call(Command::TabCardShot {
+                    path: dir
+                        .join(format!("tab-card-{name}-{lang}.png"))
+                        .display()
+                        .to_string(),
+                });
+            }
+            app.call(Command::TabHover { tab: None });
+            app.until("no card", |s| s["tab_card"].is_null());
+        }
+        app.quit();
+    }
 }
 
 /// IT-307: the downloads panel. A download from the user's tab shows in it with its progress while it runs. Cancel

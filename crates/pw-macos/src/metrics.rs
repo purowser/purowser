@@ -21,6 +21,14 @@ use objc2_core_foundation::{
 
 unsafe extern "C" {
     fn responsibility_get_pid_responsible_for_pid(pid: libc::pid_t) -> libc::pid_t;
+    fn mach_timebase_info(info: *mut Timebase) -> libc::c_int;
+}
+
+/// `mach_timebase_info_data_t`: nanoseconds per mach time unit, as a fraction.
+#[repr(C)]
+struct Timebase {
+    numer: u32,
+    denom: u32,
 }
 
 #[derive(Debug, Clone)]
@@ -43,8 +51,8 @@ impl Memory {
     }
 }
 
-/// `phys_footprint` (Activity Monitor's "Memory") of a process.
-pub fn footprint(pid: i32) -> Option<u64> {
+/// A process's resource use so far (memory now; CPU time and disk bytes since it started).
+fn rusage(pid: i32) -> Option<libc::rusage_info_v4> {
     let mut info: libc::rusage_info_v4 = unsafe { std::mem::zeroed() };
     let r = unsafe {
         libc::proc_pid_rusage(
@@ -53,7 +61,37 @@ pub fn footprint(pid: i32) -> Option<u64> {
             (&mut info as *mut libc::rusage_info_v4).cast(),
         )
     };
-    (r == 0).then_some(info.ri_phys_footprint)
+    (r == 0).then_some(info)
+}
+
+/// `phys_footprint` (Activity Monitor's "Memory") of a process.
+pub fn footprint(pid: i32) -> Option<u64> {
+    rusage(pid).map(|i| i.ri_phys_footprint)
+}
+
+/// CPU time a process has used so far, user and system.
+pub fn cpu_time(pid: i32) -> Option<Duration> {
+    rusage(pid).map(|i| cpu_of(&i))
+}
+
+fn cpu_of(info: &libc::rusage_info_v4) -> Duration {
+    // In mach time units, not nanoseconds: on Apple silicon one unit is 125/3 ns.
+    let (numer, denom) = timebase();
+    let ticks = u128::from(info.ri_user_time) + u128::from(info.ri_system_time);
+    Duration::from_nanos((ticks * u128::from(numer) / u128::from(denom)) as u64)
+}
+
+fn timebase() -> (u32, u32) {
+    static TIMEBASE: OnceLock<(u32, u32)> = OnceLock::new();
+    *TIMEBASE.get_or_init(|| {
+        let mut tb = Timebase { numer: 0, denom: 0 };
+        let r = unsafe { mach_timebase_info(&mut tb) };
+        if r == 0 && tb.numer != 0 && tb.denom != 0 {
+            (tb.numer, tb.denom)
+        } else {
+            (1, 1)
+        }
+    })
 }
 
 fn all_pids() -> Vec<i32> {

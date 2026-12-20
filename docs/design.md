@@ -130,8 +130,16 @@ hover; a title too long ends in "…".
 ## Tab hover card
 264 pt wide, under the tab and aligned to its leading edge (6 pt gap), on the `panel` surface with a 0.5 pt `border`,
 `content_radius` and the window shadow. 12 pt padding. The title is 13 pt semibold, up to two lines. The site is 11.5
-pt in `secondaryLabelColor`. Then `memorychip` and "<n> MB memory", or `moon.zzz` and "Sleeping" (prefixed with
-"Agent: <name>" for agent tabs). It appears after a 0.45 s rest and follows to the next tab without waiting.
+pt in `secondaryLabelColor`. Then rows 8 pt under the site and 4 pt apart, each a 14 pt symbol and 11.5 pt text at
+31 pt:
+- An agent's tab: `cursorarrow.rays` in the `agent` color and "Agent: <name>", or `exclamationmark.circle.fill` in the
+  `attention` color and "<name> needs you: see the bar"; up to two lines.
+- `memorychip` and "<n> MB memory · <n>% CPU", or `moon.zzz` and "Sleeping". The CPU share is the page process's,
+  one core being 100 % as in Activity Monitor, over the last second; it fills in once two readings are there (the
+  first is taken while the pointer rests).
+
+It appears after a 0.45 s rest and follows to the next tab without waiting. While it shows its numbers are read
+again each second; hidden, nothing is read. All of Purowser's use is on its own page (Purowser → Usage).
 
 ## Watching an agent's tab
 - An agent's tab the user looks at is read-only until Take Over: the agent bar above it ("<agent> is

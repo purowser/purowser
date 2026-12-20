@@ -177,6 +177,7 @@ tab.close = Sekmeyi Kapat
 tab.agent_label = Ajan sekmesi: {title}
 tab.loading = Yükleniyor
 tab_card.memory = {size} bellek
+tab_card.memory_cpu = {size} bellek · %{percent} CPU
 tab_card.sleeping = Uyuyor, bellek kullanmıyor
 tab_card.agent = Ajan: {agent}
 tab_card.needs_you = {agent} size ihtiyaç duyuyor: çubuğa bakın

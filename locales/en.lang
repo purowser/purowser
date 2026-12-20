@@ -181,6 +181,7 @@ tab.close = Close Tab
 tab.agent_label = Agent tab: {title}
 tab.loading = Loading
 tab_card.memory = {size} memory
+tab_card.memory_cpu = {size} memory · {percent}% CPU
 tab_card.sleeping = Sleeping, using no memory
 tab_card.agent = Agent: {agent}
 tab_card.needs_you = {agent} needs you: see the bar

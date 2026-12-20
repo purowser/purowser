@@ -4067,9 +4067,7 @@ impl BrowserWindow {
                 title
             },
             site: crate::favicon::key(&url).unwrap_or(url),
-            memory: page
-                .and_then(|p| p.web_process_id())
-                .and_then(crate::metrics::footprint),
+            process: page.and_then(|p| p.web_process_id()),
             sleeping: entry.suspended.is_some(),
             agent: match &tab.owner {
                 Owner::Agent(name) => Some(name.clone()),

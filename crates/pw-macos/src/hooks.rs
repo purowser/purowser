@@ -560,6 +560,12 @@ fn handle(command: Command) -> Reply {
                 let _ = tx.send(r);
             });
         }),
+        Command::TabCardShot { path } => on_main(move |_| {
+            let png = crate::tab_card::png().ok_or_else(|| "no card shows".to_string())?;
+            std::fs::write(&path, png)
+                .map(|_| Value::Null)
+                .map_err(|e| e.to_string())
+        }),
         Command::Click { control } => on_main(move |mtm| {
             // Borrow only to find the button: clicking runs the real action, which borrows the window itself.
             let button = {
@@ -1783,6 +1789,8 @@ fn state(mtm: MainThreadMarker) -> Value {
             "network_panel": crate::network_panel::state().map(|(visible, rows)| json!({"visible": visible, "rows": rows})),
             "popovers": { "site": crate::site_panel::popover_id(), "notes": crate::notes_panel::popover_id() },
             "tab_card": crate::tab_card::texts(),
+            "tab_card_refreshes": crate::tab_card::refreshes(),
+            "tab_card_fits": crate::tab_card::fits(),
             "theme": theme_state(mtm),
             "fades": crate::ui::fades_started(),
             "downloads": { "active": downloads.active, "last": downloads.last_finished.map(|p| p.to_string_lossy().into_owned()) },

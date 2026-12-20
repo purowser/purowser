@@ -166,6 +166,10 @@ pub enum Command {
     Screenshot {
         path: String,
     },
+    /// Writes a PNG of the tab hover card while it shows.
+    TabCardShot {
+        path: String,
+    },
     /// Clicks a UI control (for testing the chrome): "back", "forward", "reload", "new_tab".
     Click {
         control: String,
