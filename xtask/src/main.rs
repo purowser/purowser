@@ -388,6 +388,8 @@ const SPARKLE_VERSION: &str = "2.11.0";
 const SPARKLE_SHA256: &str = "34940e60a4f8a0b1c3bcbb8a6ecc15a0708b55d0b667e9a3bfc732df354bb89e";
 /// Where an installed copy looks for a newer one: the feed of the product's latest release.
 const FEED_URL: &str = "https://github.com/purowser/purowser/releases/latest/download/appcast.xml";
+/// The Keychain account the update signing key was made under (`generate_keys --account purowser`).
+const UPDATE_KEY_ACCOUNT: &str = "purowser";
 /// The public half of the key updates are signed with (its private half is in the maintainer's keychain).
 const UPDATE_PUBLIC_KEY: &str = "PxKXFqJuHzqbLbNx8oKuXaA6cQhco7hvQp0VZUfdzoo=";
 
@@ -507,8 +509,11 @@ fn appcast(args: &[String]) -> Result<(), String> {
     };
     let sparkle = sparkle()?;
     let mut sign = vec![dmg.as_str()];
-    if let Some(k) = &key_file {
-        sign.extend(["--ed-key-file", k.as_str()]);
+    match &key_file {
+        Some(k) => sign.extend(["--ed-key-file", k.as_str()]),
+        // The update key is kept in the login Keychain under its own account (`generate_keys --account`), not
+        // the tool's default one.
+        None => sign.extend(["--account", UPDATE_KEY_ACCOUNT]),
     }
     let attributes = tool(&sparkle.join("bin/sign_update").to_string_lossy(), &sign)?;
     let attributes = attributes.trim();
