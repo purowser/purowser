@@ -22610,6 +22610,77 @@ fn it490_dragging_a_tab_moves_the_tab_not_the_window() {
     app.quit();
 }
 
+/// IT-491: File → Import from Another Browser… opens the settings page at its import section; with the page already
+/// open in a tab (scrolled elsewhere), it brings that tab forward at the same section.
+#[test]
+#[ignore]
+fn it491_import_from_the_file_menu() {
+    let fx = Fixtures::start();
+    let mut app = App::launch(&["--control", &fx.url("/page?title=Start")]);
+    app.wait(None, "finished", 0);
+    let active_url = |app: &mut App| -> String {
+        app.tabs()
+            .iter()
+            .find(|t| t["active"] == true)
+            .and_then(|t| t["url"].as_str().map(String::from))
+            .unwrap_or_default()
+    };
+    // Where the import section's top is in the window (near the top once the page went there).
+    let section_top = |app: &mut App| -> f64 {
+        app.eval("String((document.getElementById('import') || { getBoundingClientRect: () => ({ top: 1e9 }) }).getBoundingClientRect().top)")
+            .parse()
+            .unwrap_or(1e9)
+    };
+    let menu = |app: &mut App| {
+        app.call(Command::MenuAction {
+            selector: "importFromBrowser:".into(),
+        });
+    };
+    menu(&mut app);
+    app.until("settings in front", |s| {
+        s["windows"][0]["tabs"].as_array().unwrap().iter().any(|t| {
+            t["active"] == true
+                && t["url"]
+                    .as_str()
+                    .is_some_and(|u| u.starts_with("purowser://settings"))
+        })
+    });
+    let start = Instant::now();
+    while section_top(&mut app) > 120.0 {
+        assert!(
+            start.elapsed() < Duration::from_secs(5),
+            "the import section isn't at the top"
+        );
+        std::thread::sleep(Duration::from_millis(150));
+    }
+    let tabs = app.tabs().len();
+    // Scrolled back up, another tab in front: the menu brings the same tab back at the section.
+    app.eval("(() => { window.scrollTo(0, 0); return 'ok'; })()");
+    std::thread::sleep(Duration::from_millis(200));
+    let first = app.tabs()[0]["id"].as_u64().unwrap();
+    app.call(Command::SelectTab { tab: first });
+    menu(&mut app);
+    app.until("settings in front again", |s| {
+        s["windows"][0]["tabs"].as_array().unwrap().iter().any(|t| {
+            t["active"] == true
+                && t["url"]
+                    .as_str()
+                    .is_some_and(|u| u.starts_with("purowser://settings"))
+        })
+    });
+    assert_eq!(app.tabs().len(), tabs, "the tab it had, not a new one");
+    let start = Instant::now();
+    while section_top(&mut app) > 120.0 {
+        assert!(
+            start.elapsed() < Duration::from_secs(5),
+            "the import section isn't at the top again ({})",
+            active_url(&mut app)
+        );
+        std::thread::sleep(Duration::from_millis(150));
+    }
+    app.quit();
+}
+
 /// IT-307: the downloads panel. A download from the user's tab shows in it with its progress while it runs. Cancel
 /// stops it and removes the partial file. The panel's refresh timer runs only while it shows and something downloads.
 #[test]

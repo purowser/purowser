@@ -894,7 +894,22 @@ impl BrowserWindow {
                 .then_some(t.id)
         });
         match showing {
-            Some(id) => self.select_tab(id),
+            Some(id) => {
+                self.select_tab(id);
+                // A part of the page asked for (`#import`): the page already shown goes there. (Not by its address:
+                // these pages take no navigation a script starts, a fragment's included.)
+                if let Some((_, part)) = url.split_once('#')
+                    && let Some(page) = self.page_of(id)
+                    && part.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+                {
+                    page.eval(
+                        &format!(
+                            "document.dispatchEvent(new CustomEvent('pw-show', {{ detail: '{part}' }}))"
+                        ),
+                        |_| {},
+                    );
+                }
+            }
             None => {
                 self.open_tab(Owner::Human, Some(url), true);
             }

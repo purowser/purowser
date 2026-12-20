@@ -198,7 +198,9 @@ function render() {
     b.addEventListener('click', () => api('/api/import', { id: src.id }).catch(() => {}).then(load));
     return row(src.label, b, hint);
   });
-  main.appendChild(section(S.import, imports.length ? imports : [row(S.import_none, null)]));
+  const importing = section(S.import, imports.length ? imports : [row(S.import_none, null)]);
+  importing.id = 'import';
+  main.appendChild(importing);
 
   const answers = [['ask', S.ask], ['allow', S.allow], ['refuse', S.refuse]];
   const approvals = st.approvals.map((a) => {
@@ -236,6 +238,8 @@ async function start() {
   });
   window.addEventListener('pageshow', (e) => { if (e.persisted) load(); });
   await load();
+  // File → Import from Another Browser… opens the page at its import section (`#import`).
+  if (location.hash.length > 1) showPart(location.hash.slice(1));
 }
 
 start();

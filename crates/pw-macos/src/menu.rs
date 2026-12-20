@@ -162,6 +162,7 @@ pub fn install(mtm: MainThreadMarker, app: &NSApplication) {
         Some((l::MENU_FILE_NEW_PRIVATE_WINDOW(), sel!(newPrivateWindow:), "N", CMD)),
         Some((l::MENU_FILE_OPEN_FILE(), sel!(openFile:), "o", CMD)),
         Some((l::MENU_FILE_OPEN_LOCATION(), sel!(openLocation:), "l", CMD)),
+        Some((l::MENU_FILE_IMPORT(), sel!(importFromBrowser:), "", CMD)),
         None,
         Some((l::MENU_FILE_CLOSE_TAB(), sel!(closeTab:), "w", CMD)),
         Some((l::MENU_FILE_CLOSE_WINDOW(), sel!(performClose:), "W", CMD)),

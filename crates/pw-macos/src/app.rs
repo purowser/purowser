@@ -515,6 +515,11 @@ define_class!(
             show_internal_page(self.mtm(), "purowser://settings");
         }
 
+        #[unsafe(method(importFromBrowser:))]
+        fn import_from_browser(&self, _sender: Option<&AnyObject>) {
+            show_internal_page(self.mtm(), "purowser://settings#import");
+        }
+
         #[unsafe(method(toggleSearchSuggestions:))]
         fn toggle_search_suggestions(&self, _sender: Option<&AnyObject>) {
             crate::search_suggest::toggle();

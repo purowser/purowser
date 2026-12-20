@@ -104,6 +104,13 @@ async function fillIcons(root) {
   }
 }
 
+// A part of the page in view, by its id: the browser asks for one (`pw-show`) when it brings the page forward for it.
+function showPart(id) {
+  const part = document.getElementById(id);
+  if (part) part.scrollIntoView({ block: 'start' });
+}
+document.addEventListener('pw-show', (e) => showPart(String(e.detail)));
+
 // The page's strings (the UI language's), then its title.
 async function loadStrings() {
   S = await api('/api/strings');
