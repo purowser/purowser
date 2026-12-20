@@ -109,6 +109,8 @@ impl App {
                 .as_array()
                 .is_some_and(|t| !t.is_empty())
         });
+        // Its store is made by now: noted, so a run killed before it removes it can be cleaned up by its id.
+        note_store(app.profile.path());
         app
     }
 
@@ -328,22 +330,54 @@ impl Drop for App {
     }
 }
 
+/// The ledger of the WebKit stores test runs made: one store id a line. `cargo xtask clean-stores --delete` removes
+/// the stores it names that a run left behind (one killed before it could remove its own), and no other.
+pub fn store_ledger() -> Option<PathBuf> {
+    Some(PathBuf::from(std::env::var_os("HOME")?).join("Library/Caches/purowser-tests/stores.txt"))
+}
+
+/// A test profile's store id, as the browser wrote it (`datastore.id`), when it is one.
+fn store_id(profile: &Path) -> Option<String> {
+    let id = std::fs::read_to_string(profile.join("datastore.id")).ok()?;
+    let id = id.trim().to_ascii_lowercase();
+    (id.len() == 36 && id.chars().all(|c| c.is_ascii_hexdigit() || c == '-')).then_some(id)
+}
+
+/// Notes a test profile's store in the ledger (`store_ledger`), once.
+pub fn note_store(profile: &Path) {
+    use std::io::Write;
+    let (Some(id), Some(ledger)) = (store_id(profile), store_ledger()) else {
+        return;
+    };
+    let known = std::fs::read_to_string(&ledger).unwrap_or_default();
+    if known.lines().any(|l| l.trim() == id) {
+        return;
+    }
+    if let Some(dir) = ledger.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    if let Ok(mut file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&ledger)
+    {
+        let _ = writeln!(file, "{id}");
+    }
+}
+
 /// Test profiles are thrown away, and so is their WebKit data store, which WebKit keeps outside the profile
 /// (`~/Library/WebKit/<bundle id>/WebsiteDataStore/<id>`); left alone, every test run leaves one behind.
 pub fn remove_store(profile: &Path) {
     // And the test hooks' socket, which lives outside the profile too (a browser ended at once leaves it: thousands
     // had gathered in the temporary folder).
     let _ = std::fs::remove_file(pw_hooks::socket_path(profile));
-    let Ok(id) = std::fs::read_to_string(profile.join("datastore.id")) else {
+    note_store(profile);
+    let Some(id) = store_id(profile) else {
         return;
     };
     let Some(home) = std::env::var_os("HOME") else {
         return;
     };
-    let id = id.trim().to_ascii_lowercase();
-    if id.len() != 36 || !id.chars().all(|c| c.is_ascii_hexdigit() || c == '-') {
-        return;
-    }
     let store = PathBuf::from(home)
         .join("Library/WebKit/dev.purowser.Purowser/WebsiteDataStore")
         .join(id);

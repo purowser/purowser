@@ -1123,47 +1123,36 @@ const DEBUG_ENTITLEMENTS: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 "#;
 
 /// WebKit keeps each profile's site data outside the profile, in `~/Library/WebKit/<bundle id>/WebsiteDataStore/<id>`.
-/// Stores whose profile is gone (old test runs, profiles deleted by hand) stay there for ever: this lists them, and
-/// with `--delete` removes them. Stores of profiles that exist (`datastore.id` under
-/// `~/Library/Application Support/Purowser`, sessions included) are always kept. Refuses while Purowser runs.
+/// Test runs note each store they make in a ledger (`~/Library/Caches/purowser-tests/stores.txt`) and remove it when
+/// they end; a run that was killed leaves its store behind. This lists the stores, and with `--delete` removes those
+/// the ledger names, and only those: a store no test run noted (the user's own profiles, wherever they are kept) is
+/// never touched, only counted. Refuses while Purowser runs.
 fn clean_stores(delete: bool) -> Result<(), String> {
     let home = PathBuf::from(std::env::var_os("HOME").ok_or("HOME is not set")?);
     let stores = home.join(format!("Library/WebKit/{BUNDLE_ID}/WebsiteDataStore"));
-    let support = home.join("Library/Application Support/Purowser");
-    let mut keep = std::collections::HashSet::new();
-    let mut dirs = vec![support.clone()];
-    while let Some(dir) = dirs.pop() {
-        for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
-            let path = entry.path();
-            if path.is_dir() {
-                dirs.push(path);
-            } else if path.file_name().is_some_and(|n| n == "datastore.id")
-                && let Ok(id) = std::fs::read_to_string(&path)
-            {
-                keep.insert(id.trim().to_ascii_lowercase());
-            }
-        }
-    }
-    let mut orphans = Vec::new();
-    let mut bytes = 0u64;
-    for entry in std::fs::read_dir(&stores).into_iter().flatten().flatten() {
-        let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
-        if keep.contains(&name) {
-            continue;
-        }
-        bytes += dir_size(&entry.path());
-        orphans.push(entry.path());
-    }
+    let ledger_path = home.join("Library/Caches/purowser-tests/stores.txt");
+    let ledger = std::fs::read_to_string(&ledger_path).unwrap_or_default();
+    let names: Vec<String> = std::fs::read_dir(&stores)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().to_string())
+        .collect();
+    let (left, kept) = sort_stores(&names, &ledger);
+    let size = |names: &[String]| -> f64 {
+        names.iter().map(|n| dir_size(&stores.join(n))).sum::<u64>() as f64 / 1e6
+    };
     println!(
-        "{} store(s) in use (kept), {} orphaned ({:.1} MB) in {}",
-        keep.len(),
-        orphans.len(),
-        bytes as f64 / 1e6,
+        "{} store(s) no test run made (kept, never touched; {:.1} MB), {} left by test runs ({:.1} MB) in {}",
+        kept.len(),
+        size(&kept),
+        left.len(),
+        size(&left),
         stores.display()
     );
     if !delete {
         println!(
-            "nothing deleted; run `cargo xtask clean-stores --delete` to remove the orphaned ones"
+            "nothing deleted; `cargo xtask clean-stores --delete` removes the ones test runs left"
         );
         return Ok(());
     }
@@ -1174,11 +1163,27 @@ fn clean_stores(delete: bool) -> Result<(), String> {
     if running {
         return Err("Purowser is running; quit it (and its sessions) first".into());
     }
-    for dir in &orphans {
-        std::fs::remove_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    for name in &left {
+        let dir = stores.join(name);
+        std::fs::remove_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     }
-    println!("removed {} orphaned store(s)", orphans.len());
+    // The ledger keeps only what is still there to remove (nothing, now).
+    let _ = std::fs::write(&ledger_path, "");
+    println!("removed {} store(s) left by test runs", left.len());
     Ok(())
+}
+
+/// The stores (`names`, their folders) a test run left, by the ledger (one id a line), and the rest.
+fn sort_stores(names: &[String], ledger: &str) -> (Vec<String>, Vec<String>) {
+    let noted: std::collections::HashSet<String> = ledger
+        .lines()
+        .map(|l| l.trim().to_ascii_lowercase())
+        .filter(|l| l.len() == 36 && l.chars().all(|c| c.is_ascii_hexdigit() || c == '-'))
+        .collect();
+    names
+        .iter()
+        .cloned()
+        .partition(|n| noted.contains(&n.to_ascii_lowercase()))
 }
 
 fn dir_size(dir: &Path) -> u64 {
@@ -1192,4 +1197,23 @@ fn dir_size(dir: &Path) -> u64 {
         };
     }
     total
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn clean_stores_removes_only_what_test_runs_noted() {
+        let mine = "281d8d53-3379-4cdb-9f80-37e2ffe5f0e8".to_string();
+        let test = "2D7D93EF-A9D3-4DED-B6F0-D1062CA0AE68".to_string();
+        let names = vec![mine.clone(), test.clone(), "not-a-store".to_string()];
+        // The ledger names the test store (in either case), a gone one, and a line that is no id.
+        let ledger = "2d7d93ef-a9d3-4ded-b6f0-d1062ca0ae68\nffffffff-ffff-ffff-ffff-ffffffffffff\nrm -rf /\n";
+        let (left, kept) = super::sort_stores(&names, ledger);
+        assert_eq!(left, vec![test]);
+        assert_eq!(kept, vec![mine, "not-a-store".to_string()]);
+        // No ledger: nothing is a test run's.
+        let (left, kept) = super::sort_stores(&names, "");
+        assert!(left.is_empty());
+        assert_eq!(kept.len(), 3);
+    }
 }
