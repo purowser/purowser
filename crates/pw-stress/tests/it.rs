@@ -34951,10 +34951,11 @@ fn it443_a_request_answered_not_modified_has_ended() {
     app.wait(None, "finished", 0);
     let mut a = Agent::connect(app.profile());
     a.ok("hello", json!({"protocol": "0.1", "token": "it443"}));
-    for visit in 1..=3 {
+    // Also a page that adds `Pragma: no-cache` to its request itself: still asked whether the kept copy holds.
+    for (visit, asks) in [(1, ""), (2, ""), (3, ""), (4, "headers"), (5, "headers")] {
         let opened = a.ok(
             "page.open",
-            json!({"url": fx.url(&format!("/ready/kept-data?visit={visit}"))}),
+            json!({"url": fx.url(&format!("/ready/kept-data?visit={visit}&asks={asks}"))}),
         );
         assert_eq!(
             opened["readiness"]["ready"], true,
@@ -34990,10 +34991,15 @@ fn it499_a_kept_copys_answer_is_not_the_requests() {
     app.wait(None, "finished", 0);
     let mut a = Agent::connect(app.profile());
     a.ok("hello", json!({"protocol": "0.1", "token": "it499"}));
-    for run in 1..=3 {
+    for (run, past) in [
+        (1, "no-store"),
+        (2, "no-store"),
+        (3, "reload"),
+        (4, "reload"),
+    ] {
         let opened = a.ok(
             "page.open",
-            json!({"url": fx.url(&format!("/ready/cache-data?run={run}"))}),
+            json!({"url": fx.url(&format!("/ready/cache-data?run={run}&past={past}"))}),
         );
         let page = opened["page"].clone();
         let read = |a: &mut Agent| {
@@ -35024,7 +35030,7 @@ fn it499_a_kept_copys_answer_is_not_the_requests() {
         .iter()
         .filter(|r| r.starts_with("GET /net/cached/"))
         .count();
-    assert!(fresh >= 6, "{:?}", fx.net_requests());
+    assert!(fresh >= 8, "{:?}", fx.net_requests());
     app.quit();
 }
 

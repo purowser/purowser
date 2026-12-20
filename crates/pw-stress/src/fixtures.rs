@@ -3044,9 +3044,10 @@ window.report = () => JSON.stringify({visibility: document.visibilityState,
             ),
         ),
         // Refresh asks its data twice at once: from the browser's kept copy (an answer that never goes out) and past
-        // it (`cache: 'no-store'`), answered late; each adds its part.
+        // it (`cache: 'no-store'`, or `'reload'` with `past=reload`), answered late; each adds its part.
         "/ready/cache-data" => {
             let run = param("run").unwrap_or_default();
+            let past = if param("past").as_deref() == Some("reload") { "reload" } else { "no-store" };
             (
                 200,
                 page(
@@ -3058,22 +3059,32 @@ window.report = () => JSON.stringify({visibility: document.visibilityState,
                          document.getElementById('out').append(how + ' arrived. '); }}); \
                          ask('First'); \
                          document.getElementById('refresh').onclick = () => {{ \
-                         ask('Kept'); ask('Fresh', {{ cache: 'no-store' }}); }};</script>"
+                         ask('Kept'); ask('Fresh', {{ cache: '{past}' }}); }};</script>"
                     ),
                 ),
             )
         }
         // Its data is kept by the browser and asked about again on each visit (`/net/kept`): the second visit's
-        // request is answered "not modified".
-        "/ready/kept-data" => (
-            200,
-            page(
-                "Kept",
-                "<main><h1>Report</h1><div id=out></div></main>\
-                 <script>fetch('/net/kept').then((r) => r.json()).then((d) => { \
-                 document.getElementById('out').textContent = 'Data ' + d.state; });</script>",
-            ),
-        ),
+        // request is answered "not modified". `asks=headers`: the page adds `Pragma` and `Cache-Control: no-cache`
+        // to its request itself, as some do; the browser still asks whether its kept copy holds.
+        "/ready/kept-data" => {
+            let init = if param("asks").as_deref() == Some("headers") {
+                "{ headers: { 'Pragma': 'no-cache', 'Cache-Control': 'no-cache' } }"
+            } else {
+                "{}"
+            };
+            (
+                200,
+                page(
+                    "Kept",
+                    &format!(
+                        "<main><h1>Report</h1><div id=out></div></main>\
+                         <script>fetch('/net/kept', {init}).then((r) => r.json()).then((d) => {{ \
+                         document.getElementById('out').textContent = 'Data ' + d.state; }});</script>"
+                    ),
+                ),
+            )
+        }
         // One address asked for twice a moment apart (`/net/pair/<how>/<run>`), one answer quick and one late; each
         // answer adds its part to the page. `how=get`: the quick one first; `how=post`: the same, sent with POST;
         // `how=swapped`: the late one first, the quick one right behind it; `how=kept`: both answered "not

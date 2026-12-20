@@ -584,8 +584,10 @@ struct Load {
     url: Option<String>,
     /// Not a GET (a POST may bring content too: a GraphQL query).
     sends: bool,
-    /// Sent past the browser's kept copy (`Pragma: no-cache`, as a page's `cache: 'no-store'` or `'reload'` asks):
-    /// never answered "not modified", so its end is always told.
+    /// Sent past the browser's kept copy (`Pragma: no-cache` and nothing to ask "modified since?" with, as a page's
+    /// `cache: 'no-store'` or `'reload'` sends it): never answered "not modified", so its end is always told. A
+    /// request that carries `If-None-Match` or `If-Modified-Since` may be, whatever else it says (a page that adds
+    /// `Pragma: no-cache` itself is still asked whether the kept copy holds).
     past_kept_copy: bool,
 }
 
@@ -708,9 +710,12 @@ define_class!(
                 let sends = request
                     .HTTPMethod()
                     .is_some_and(|m| m.to_string() != "GET");
-                let past_kept_copy = request
-                    .valueForHTTPHeaderField(&NSString::from_str("Pragma"))
-                    .is_some_and(|v| v.to_string().to_ascii_lowercase().contains("no-cache"));
+                let header =
+                    |name: &str| request.valueForHTTPHeaderField(&NSString::from_str(name));
+                let past_kept_copy = header("Pragma")
+                    .is_some_and(|v| v.to_string().to_ascii_lowercase().contains("no-cache"))
+                    && header("If-None-Match").is_none()
+                    && header("If-Modified-Since").is_none();
                 loads.age();
                 loads.open.insert(
                     id,
