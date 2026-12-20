@@ -24080,9 +24080,23 @@ fn it379_private_window_leaves_nothing() {
     let st = app.state();
     assert_eq!(st["windows"][0]["private"], false, "{st}");
     // No notes, bookmarks or assistant there; its mark instead.
+    let chrome = &st["windows"][1]["chrome"];
+    let shown: Value = [
+        "star",
+        "notes",
+        "assistant",
+        "bookmarks_bar",
+        "other_bookmarks_button",
+        "private_badge",
+    ]
+    .iter()
+    .map(|k| (k.to_string(), chrome[*k].clone()))
+    .collect::<serde_json::Map<_, _>>()
+    .into();
     assert_eq!(
-        st["windows"][1]["chrome"],
-        json!({"star": false, "notes": false, "assistant": false, "bookmarks_bar": false, "private_badge": true}),
+        shown,
+        json!({"star": false, "notes": false, "assistant": false, "bookmarks_bar": false,
+               "other_bookmarks_button": false, "private_badge": true}),
         "{st}"
     );
     assert_eq!(st["windows"][0]["chrome"]["star"], true, "{st}");
