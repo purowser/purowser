@@ -30048,6 +30048,116 @@ fn it424_site_panel_clears_the_sites_data() {
     app.quit();
 }
 
+/// IT-485: the new tab page on one axis: the date, the greeting, a light field (the toolbar field's fill, 44 pt tall,
+/// a capsule, no button of its own), then the sites in rows centred under it. Nothing else is on the page: no mark,
+/// no section title. With `PW_SHOTS=<dir>`, pictures with no sites, three, eight, and eight in a narrow window.
+#[test]
+#[ignore]
+fn it485_the_new_tab_page_is_one_light_column() {
+    let fx = Fixtures::start();
+    let mut app = launch_with_page(&fx, "Alpha");
+    let shots = std::env::var_os("PW_SHOTS").map(std::path::PathBuf::from);
+    let shot = |app: &mut App, name: &str| {
+        if let Some(dir) = &shots {
+            std::thread::sleep(Duration::from_millis(400));
+            app.call(Command::Screenshot {
+                path: dir
+                    .join(format!("new-tab-page-{name}.png"))
+                    .display()
+                    .to_string(),
+            });
+        }
+    };
+    // Opens a new tab and checks its page: `tiles` sites, in rows centred under the field.
+    let page = |app: &mut App, tiles: usize, wide: bool| -> u64 {
+        let tab = app.call(Command::OpenTab {
+            url: None,
+            owner: None,
+            background: Some(false),
+        })["tab"]
+            .as_u64()
+            .unwrap();
+        let st = app.until("the new tab page", |s| {
+            s["windows"][0]["new_tab_page"]["tiles"]
+                .as_array()
+                .is_some_and(|t| t.len() == tiles)
+        })["windows"][0]["new_tab_page"]
+            .clone();
+        let f = |k: &str, i: usize| st[k][i].as_f64().unwrap();
+        let middle = f("page", 2) / 2.0;
+        if wide {
+            assert_eq!((f("field", 2), f("field", 3)), (600.0, 44.0), "{st}");
+        }
+        assert_eq!(f("field", 3), 44.0, "{st}");
+        assert_eq!(st["field_radius"], 22.0, "a capsule: {st}");
+        assert!(
+            (f("field", 0) + f("field", 2) / 2.0 - middle).abs() <= 0.5,
+            "the field centred: {st}"
+        );
+        assert!(
+            f("date", 1) < f("greeting", 1) && f("greeting", 1) < f("field", 1),
+            "date, greeting, field: {st}"
+        );
+        assert_eq!(st["parts"], 4, "date, greeting, field, sites: {st}");
+        assert!(!st["greeting_text"].as_str().unwrap_or("").is_empty());
+        // Each row centred under the field, below it.
+        let tiles: Vec<[f64; 4]> = serde_json::from_value(st["tiles"].clone()).unwrap();
+        let mut rows: Vec<Vec<[f64; 4]>> = Vec::new();
+        for t in tiles {
+            assert!(t[1] > f("field", 1) + 44.0, "under the field: {st}");
+            match rows.last_mut() {
+                Some(row) if row[0][1] == t[1] => row.push(t),
+                _ => rows.push(vec![t]),
+            }
+        }
+        for row in &rows {
+            let (l, r) = (row[0][0], row[row.len() - 1][0] + row[row.len() - 1][2]);
+            assert!(((l + r) / 2.0 - middle).abs() <= 1.0, "a row centred: {st}");
+        }
+        tab
+    };
+    // A fresh profile: no site visited twice, no bookmarks.
+    let tab = page(&mut app, 0, true);
+    shot(&mut app, "empty");
+    app.call(Command::CloseTab { tab });
+    // Sites visited twice each become tiles.
+    let visit = |app: &mut App, fx: &Fixtures, times: usize| {
+        for i in 0..times {
+            let t = app.call(Command::OpenTab {
+                url: Some(fx.url(&format!("/page?title=Visit{i}"))),
+                owner: None,
+                background: Some(true),
+            });
+            let id = t["tab"].as_u64().unwrap();
+            app.wait(Some(id), "finished", 0);
+            app.call(Command::CloseTab { tab: id });
+        }
+    };
+    visit(&mut app, &fx, 1);
+    let others: Vec<Fixtures> = (0..7).map(|_| Fixtures::start()).collect();
+    for other in &others[..2] {
+        visit(&mut app, other, 2);
+    }
+    let tab = page(&mut app, 3, true);
+    shot(&mut app, "three");
+    app.call(Command::CloseTab { tab });
+    for other in &others[2..] {
+        visit(&mut app, other, 2);
+    }
+    let tab = page(&mut app, 8, true);
+    shot(&mut app, "eight");
+    app.call(Command::CloseTab { tab });
+    // A narrow window: two rows, each centred.
+    app.call(Command::WindowSize {
+        w: 560.0,
+        h: 640.0,
+        steps: None,
+    });
+    page(&mut app, 8, false);
+    shot(&mut app, "narrow");
+    app.quit();
+}
+
 /// IT-484: hairlines between quiet top tabs. One stands in the middle of the gap between two tabs that are neither
 /// active nor under the pointer, level with the tabs' icons. None before an agent's tab (its bar divides already),
 /// none between two pinned tabs, none in a column; the pointer over a tab takes away the ones beside it.

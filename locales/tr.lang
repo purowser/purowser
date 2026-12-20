@@ -185,8 +185,6 @@ newtab.morning = Günaydın
 newtab.afternoon = İyi günler
 newtab.evening = İyi akşamlar
 newtab.search_placeholder = Arayın veya adres girin
-newtab.frequent = Sık ziyaret edilenler
-newtab.bookmarks = Yer işaretleri
 
 page.error.title = Bu sayfa açılamıyor
 page.error.retry = Yeniden Dene
@@ -259,7 +257,6 @@ memory.notice.ok = Tamam
 menu.edit.spelling = Yazım ve Dilbilgisi Denetimi
 menu.edit.spelling.check_while_typing = Yazarken Yazım Denetimi Yap
 
-address.search = Ara
 
 tab.menu.new_tab_right = Sağa Yeni Sekme
 tab.menu.reload = Yeniden Yükle

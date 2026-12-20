@@ -189,8 +189,6 @@ newtab.morning = Good morning
 newtab.afternoon = Good afternoon
 newtab.evening = Good evening
 newtab.search_placeholder = Search or enter address
-newtab.frequent = Frequently visited
-newtab.bookmarks = Bookmarks
 
 page.error.title = Can't open this page
 page.error.retry = Try Again
@@ -263,7 +261,6 @@ memory.notice.ok = OK
 menu.edit.spelling = Spelling and Grammar
 menu.edit.spelling.check_while_typing = Check Spelling While Typing
 
-address.search = Search
 
 tab.menu.new_tab_right = New Tab to the Right
 tab.menu.reload = Reload

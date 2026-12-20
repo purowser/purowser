@@ -1492,6 +1492,15 @@ impl BrowserWindow {
         }
     }
 
+    /// Test hooks: the new tab page's parts, while it shows.
+    #[cfg(feature = "test-hooks")]
+    pub fn new_tab_page_state(&self) -> serde_json::Value {
+        self.newtab
+            .as_ref()
+            .filter(|p| !p.view.isHidden())
+            .map_or(serde_json::Value::Null, |p| p.state())
+    }
+
     /// Builds the new tab page the first time it is needed (never in windows that don't show one).
     fn ensure_newtab(&mut self) {
         if self.newtab.is_some() {
@@ -1534,34 +1543,28 @@ impl BrowserWindow {
         let (frequent, bookmarks) =
             crate::app::with_state(|s| (s.history.top_sites(8, now), s.bookmarks.items().to_vec()))
                 .unwrap_or_default();
-        let (sites, is_frequent): (Vec<crate::newtab::Site>, bool) = if frequent.is_empty() {
-            (
-                bookmarks
-                    .iter()
-                    .map(|b| crate::newtab::Site {
-                        url: b.url.clone(),
-                        title: b.title.clone(),
-                    })
-                    .collect(),
-                false,
-            )
+        let sites: Vec<crate::newtab::Site> = if frequent.is_empty() {
+            bookmarks
+                .iter()
+                .map(|b| crate::newtab::Site {
+                    url: b.url.clone(),
+                    title: b.title.clone(),
+                })
+                .collect()
         } else {
-            (
-                frequent
-                    .iter()
-                    .map(|e| crate::newtab::Site {
-                        url: e.url.clone(),
-                        title: if e.title.is_empty() {
-                            e.url.clone()
-                        } else {
-                            e.title.clone()
-                        },
-                    })
-                    .collect(),
-                true,
-            )
+            frequent
+                .iter()
+                .map(|e| crate::newtab::Site {
+                    url: e.url.clone(),
+                    title: if e.title.is_empty() {
+                        e.url.clone()
+                    } else {
+                        e.title.clone()
+                    },
+                })
+                .collect()
         };
-        page.set_sites(self.mtm, sites, is_frequent, self.newtab_opener());
+        page.set_sites(self.mtm, sites, self.newtab_opener());
     }
 
     /// What a new tab page tile does: open its site here.

@@ -357,24 +357,27 @@ draws the same blocks.
 ## Typography
 - Tab title: system 12.5 pt regular; medium on the selected tab.
 - Address bar: system 13 pt; when not editing, the host is primary and the path secondary.
-- New tab greeting: system 28 pt semibold.
+- New tab greeting: system 26 pt semibold.
 
 ## Icons (SF Symbols)
 `chevron.left`, `chevron.right`, `arrow.clockwise`, `xmark`, `plus`, `lock.fill`, `magnifyingglass`, `star` / `star.fill`, `pawprint` (a tab with no favicon of its own; `globe` elsewhere), `exclamationmark.triangle` (errors), **`cpu`** (agent tab); in the site panel `lock.fill` / `exclamationmark.triangle.fill` (connection), `video.fill`, `mic.fill`, `hand.raised` (permissions).
 
 ## New tab page (native)
-Built the first time a window shows it (`newtab.rs`); engine hosts never build it. From the top:
-- The paw: the app icon's own shape (`icon.svg`) as one shape layer, 44 pt, in `labelColor`, on no plate.
+Built the first time a window shows it (`newtab.rs`); engine hosts never build it. On one axis, a little above the
+middle of the page:
 - Today's date, 13 pt medium, `secondaryLabelColor`, in the locale's weekday-day-month form.
-- The greeting, 40 pt bold.
-- The search field, the page's only raised surface: a plate in `card` with a 0.5 pt `border`, radius 26, a shadow
-  along its own path (opacity 0.10 in light, 0.45 in dark, 4 pt down). It is a capsule: 52 pt tall and up to 680 pt
-  wide. The field draws nothing of its own.
-- The tiles: "Frequently visited" (hosts visited at least twice, ranked by recency-weighted visits), else
-  "Bookmarks". Up to 8, left-aligned to the search field under a 12 pt semibold label; the columns follow the width.
-  - Each tile is a 56 pt plate (radius 14) holding the site's icon (never scaled up past its size) or a monogram,
-    and its short name under it ("ycombinator"). The page title is in the tooltip.
-- No fill of its own (a flat background; an accent glow was tried and not kept); layer properties and a few labels.
+- The greeting, 26 pt semibold, 2 pt under the date.
+- The search field, 22 pt under it: the toolbar field's sibling, in its fill (`fill_field`), with no border and no
+  shadow, a capsule 44 pt tall and up to 600 pt wide. The glass leads (16 pt from the start), the words 15 pt; it is
+  no button and there is none at the end (Return searches).
+- The tiles, 30 pt under the field: "Frequently visited" (hosts visited at least twice, ranked by
+  recency-weighted visits), else the bookmarks, with no title over them. Up to 8, in rows centred under the field (as
+  many to a row as its width takes, 10 pt apart).
+  - Each tile is 66 pt wide: a 44 pt plate (radius 12, `fill_field`, `fill_active` under the pointer) holding the
+    site's icon at 20 pt (never scaled up past its size) or a monogram, and its short name under it, 11 pt
+    ("ycombinator"). The page title is in the tooltip.
+- No mark, no fill of its own (a flat background; an accent glow was tried and not kept), layer properties and a few
+  labels.
 
 ## App icon
 A plain black paw (`#111111`) on a white rounded square, nothing else. Source: `crates/pw-macos/resources/icon.svg`

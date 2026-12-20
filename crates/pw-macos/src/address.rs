@@ -16,9 +16,9 @@ use objc2_foundation::{NSNotification, NSObject, NSString};
 
 use crate::ui::{self, PwView, colors, metrics};
 
-/// The new tab page's search field corners (its plate in `newtab` has the same).
-/// Half the new tab page's field height: a capsule.
-pub const LARGE_RADIUS: f64 = 26.0;
+/// The new tab page's search field: as tall as this, and a capsule (half its height for corners).
+pub const LARGE_HEIGHT: f64 = 44.0;
+pub const LARGE_RADIUS: f64 = LARGE_HEIGHT / 2.0;
 
 pub enum AddressEvent {
     Submit(String),
@@ -230,7 +230,6 @@ pub struct AddressBar {
     large: Rc<Cell<bool>>,
     /// Room kept free at the field's end for what the window puts there (the bookmark star).
     trailing: Rc<Cell<f64>>,
-    submit: Retained<PwView>,
     suggestions: Rc<crate::suggest::SuggestPopup>,
     field: Retained<NSTextField>,
     icon: Retained<NSImageView>,
@@ -289,15 +288,15 @@ impl AddressBar {
         let trailing = Rc::new(Cell::new(0.0));
         let layout_trailing = trailing.clone();
         let paint_large = large.clone();
-        // The field's own fill; no ring when it has the keys (the caret and the selection show that).
+        // The field's own fill, the new tab page's too; no ring when it has the keys (the caret and the selection show
+        // that).
         container.on_paint(move |view, _| {
-            if !paint_large.get() {
-                ui::fill_rounded(
-                    view.bounds(),
-                    metrics::ADDRESS_RADIUS,
-                    &colors::fill_field(),
-                );
-            }
+            let radius = if paint_large.get() {
+                LARGE_RADIUS
+            } else {
+                metrics::ADDRESS_RADIUS
+            };
+            ui::fill_rounded(view.bounds(), radius, &colors::fill_field());
         });
 
         let icon = ui::image_view(
@@ -327,27 +326,8 @@ impl AddressBar {
                 | objc2_app_kit::NSAutoresizingMaskOptions::ViewHeightSizable,
         );
         icon.addSubview(&info);
-        let (icon_l, field_l) = (icon.clone(), field.clone());
-        // Large mode: a clickable search button on the right instead of the leading icon.
-        let submit_handler = handler.clone();
-        let submit_field = field.clone();
-        let submit = ui::circle_button(
-            mtm,
-            "magnifyingglass",
-            pw_i18n::ADDRESS_SEARCH(),
-            15.0,
-            move || {
-                let text = submit_field.stringValue().to_string();
-                if !text.trim().is_empty() {
-                    submit_handler(AddressEvent::Submit(text));
-                }
-            },
-        );
-        submit.setHidden(true);
-        container.addSubview(&submit);
-
+        let (icon_l, field_l, info_l) = (icon.clone(), field.clone(), info.clone());
         let layout_large = large.clone();
-        let submit_l = submit.clone();
         container.on_layout(move |view| {
             let b = view.bounds();
             // Single-line field exactly as tall as its font's line, centered vertically.
@@ -358,16 +338,10 @@ impl AddressBar {
                 + 2.0;
             let fy = ((b.size.height - line) / 2.0).round();
             if layout_large.get() {
-                icon_l.setHidden(true);
-                let bs = 32.0;
-                submit_l.setFrame(ui::rect(
-                    b.size.width - bs - 8.0,
-                    (b.size.height - bs) / 2.0,
-                    bs,
-                    bs,
-                ));
-                submit_l.relayout();
-                field_l.setFrame(ui::rect(22.0, fy, b.size.width - 22.0 - bs - 16.0, line));
+                // The glass leads, as in the toolbar's field; it is no button here (the page has no site).
+                info_l.setHidden(true);
+                icon_l.setFrame(ui::rect(16.0, (b.size.height - 16.0) / 2.0, 16.0, 16.0));
+                field_l.setFrame(ui::rect(42.0, fy, b.size.width - 42.0 - 16.0, line));
             } else {
                 icon_l.setFrame(ui::rect(10.0, (b.size.height - 14.0) / 2.0, 14.0, 14.0));
                 field_l.setFrame(ui::rect(
@@ -384,7 +358,6 @@ impl AddressBar {
             suggestions,
             large,
             trailing,
-            submit,
             field,
             icon,
             _info_target: info_target,
@@ -472,13 +445,22 @@ impl AddressBar {
         self.field.clone()
     }
 
-    /// The new tab page's search field: bigger type, pill shape, hairline border.
+    /// The new tab page's search field: bigger type, a taller capsule in the same fill, the glass leading.
     pub fn set_large(&self) {
         self.large.set(true);
-        self.field.setFont(Some(&NSFont::systemFontOfSize(17.0)));
-        self.submit.setHidden(false);
+        self.field.setFont(Some(&NSFont::systemFontOfSize(15.0)));
         self.container.relayout();
         self.container.setNeedsDisplay(true);
+    }
+
+    /// Test hooks: the corner radius the field is filled with.
+    #[cfg(feature = "test-hooks")]
+    pub fn large_radius(&self) -> f64 {
+        if self.large.get() {
+            LARGE_RADIUS
+        } else {
+            metrics::ADDRESS_RADIUS
+        }
     }
 
     /// Clears the text (new tab page after a search).
