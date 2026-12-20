@@ -34847,6 +34847,55 @@ fn it443_a_request_answered_not_modified_has_ended() {
     app.quit();
 }
 
+/// IT-499: an answer from the browser's kept copy (it never goes out) says nothing of a request to the same address
+/// that does: a press that asks for both waits for the late one.
+#[test]
+#[ignore]
+fn it499_a_kept_copys_answer_is_not_the_requests() {
+    use serde_json::json;
+    let fx = Fixtures::start();
+    let mut app = App::launch(&["--control", &fx.url("/page?title=Human")]);
+    app.wait(None, "finished", 0);
+    let mut a = Agent::connect(app.profile());
+    a.ok("hello", json!({"protocol": "0.1", "token": "it499"}));
+    for run in 1..=3 {
+        let opened = a.ok(
+            "page.open",
+            json!({"url": fx.url(&format!("/ready/cache-data?run={run}"))}),
+        );
+        let page = opened["page"].clone();
+        let read = |a: &mut Agent| {
+            a.ok("tree.read", json!({"page": page}))["text"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string()
+        };
+        assert!(
+            read(&mut a).contains("First arrived"),
+            "run {run}: {opened}"
+        );
+        let started = Instant::now();
+        let pressed = a.ok(
+            "act.click",
+            json!({"page": page, "target": {"selector": "#refresh"}}),
+        );
+        let took = started.elapsed();
+        let text = read(&mut a);
+        assert!(
+            text.contains("Kept arrived") && text.contains("Fresh arrived"),
+            "run {run}: handed back after {took:?} without the late answer: {text:?} {pressed}"
+        );
+    }
+    // The late ones did reach the server.
+    let fresh = fx
+        .net_requests()
+        .iter()
+        .filter(|r| r.starts_with("GET /net/cached/"))
+        .count();
+    assert!(fresh >= 6, "{:?}", fx.net_requests());
+    app.quit();
+}
+
 /// IT-445: a request that has ended says nothing of another one to the same address. A page asks one address twice
 /// a moment apart and one answer comes late: the page is handed over with what the late one brought, whichever of
 /// the two is late, sent with GET or POST, answered in full or "not modified", and when the late one is asked for

@@ -581,6 +581,9 @@ struct Load {
     url: Option<String>,
     /// Not a GET (a POST may bring content too: a GraphQL query).
     sends: bool,
+    /// Sent past the browser's kept copy (`Pragma: no-cache`, as a page's `cache: 'no-store'` or `'reload'` asks):
+    /// never answered "not modified", so its end is always told.
+    past_kept_copy: bool,
 }
 
 /// The longest address of a request that is kept to ask the page about.
@@ -702,6 +705,9 @@ define_class!(
                 let sends = request
                     .HTTPMethod()
                     .is_some_and(|m| m.to_string() != "GET");
+                let past_kept_copy = request
+                    .valueForHTTPHeaderField(&NSString::from_str("Pragma"))
+                    .is_some_and(|v| v.to_string().to_ascii_lowercase().contains("no-cache"));
                 loads.age();
                 loads.open.insert(
                     id,
@@ -711,6 +717,7 @@ define_class!(
                         host,
                         url,
                         sends,
+                        past_kept_copy,
                     },
                 );
                 loads.last = Some(started);
@@ -1779,7 +1786,8 @@ impl Page {
         // The oldest `IN_FLIGHT_ASKED` (lowest ids) that fit, kept as they come: no list of all of them first.
         let mut asked: Vec<(u64, String, u64)> = Vec::with_capacity(IN_FLIGHT_ASKED + 1);
         for (id, l) in loads.open.iter() {
-            if l.sends || l.started.elapsed() < after {
+            // Only a request that can be answered "not modified" goes unannounced at its end.
+            if l.sends || l.past_kept_copy || l.started.elapsed() < after {
                 continue;
             }
             if asked.len() == IN_FLIGHT_ASKED && asked.last().is_some_and(|a| a.0 < *id) {
@@ -2939,6 +2947,7 @@ mod tests {
             host: "site.test".into(),
             url: None,
             sends: false,
+            past_kept_copy: false,
         }
     }
 

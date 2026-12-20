@@ -3017,6 +3017,26 @@ window.report = () => JSON.stringify({visibility: document.visibilityState,
                 ),
             ),
         ),
+        // Refresh asks its data twice at once: from the browser's kept copy (an answer that never goes out) and past
+        // it (`cache: 'no-store'`), answered late; each adds its part.
+        "/ready/cache-data" => {
+            let run = param("run").unwrap_or_default();
+            (
+                200,
+                page(
+                    "Cached",
+                    &format!(
+                        "<main><h1>Report</h1><button id=refresh>Refresh</button><div id=out></div></main>\
+                         <script>const at = '/net/cached/{run}'; \
+                         const ask = (how, init) => fetch(at, init).then((r) => r.json()).then(() => {{ \
+                         document.getElementById('out').append(how + ' arrived. '); }}); \
+                         ask('First'); \
+                         document.getElementById('refresh').onclick = () => {{ \
+                         ask('Kept'); ask('Fresh', {{ cache: 'no-store' }}); }};</script>"
+                    ),
+                ),
+            )
+        }
         // Its data is kept by the browser and asked about again on each visit (`/net/kept`): the second visit's
         // request is answered "not modified".
         "/ready/kept-data" => (
@@ -4283,6 +4303,25 @@ fn net_route(
             } else {
                 plain(200, "application/json", b"{\"state\": \"arrived\"}")
             })
+        }
+        // `/net/cached/<run>`: data the browser may keep ten minutes. The first request is answered at once, every
+        // later one that reaches the server (a page that asks past its kept copy) 1.5 s late.
+        p if p.starts_with("/net/cached/") => {
+            let nth = net
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|l| l.split_whitespace().nth(1) == Some(p))
+                .count();
+            if nth >= 2 {
+                std::thread::sleep(std::time::Duration::from_millis(1500));
+            }
+            Some(with_headers(
+                200,
+                "application/json",
+                format!("{{\"n\": {nth}}}").as_bytes(),
+                &[("Cache-Control", "max-age=600")],
+            ))
         }
         // Data the browser keeps and asks about again on each use (`no-cache` with an entity tag): from the second
         // request on the answer is "not modified", and the kept copy is what the page gets.
