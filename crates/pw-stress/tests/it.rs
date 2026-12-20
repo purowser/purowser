@@ -32597,6 +32597,85 @@ fn it500_a_closed_page_leaves_nothing_behind() {
     app.quit();
 }
 
+/// IT-501: a saved sign-in for a frame's own site goes into that frame (a sign-in provider's frame in a shop's
+/// page): username and password by ref, the password never read back; one for the page's site isn't typed there.
+#[test]
+#[ignore]
+fn it501_a_sign_in_goes_into_a_frame_of_its_own_site() {
+    use serde_json::json;
+    let fx = Fixtures::start();
+    let mut app = App::launch(&["--control", &fx.url("/page?title=Human")]);
+    app.wait(None, "finished", 0);
+    let mut a = Agent::connect(app.profile());
+    a.ok(
+        "hello",
+        json!({"protocol": pw_protocol::PROTOCOL_VERSION, "token": "it501"}),
+    );
+    // The agent's own sign-ins: the frame's site's and the page's.
+    a.ok(
+        "credential.add",
+        json!({"site": "localhost", "username": "alex@example.test", "password": "frame-secret-1"}),
+    );
+    a.ok(
+        "credential.add",
+        json!({"site": "127.0.0.1", "username": "page@example.test", "password": "page-secret-22"}),
+    );
+    let p = a.ok("page.open", json!({"url": fx.url("/frames/signin")}))["page"].clone();
+    let field = |a: &mut Agent, name: &str| -> Value {
+        let deadline = Instant::now() + Duration::from_secs(8);
+        loop {
+            let view = a.ok("tree.view", json!({"page": p}));
+            if let Some(n) = view["nodes"].as_array().unwrap().iter().find(|n| {
+                n["name"].as_str().is_some_and(|s| s.starts_with(name)) && !n["frame"].is_null()
+            }) {
+                return n["ref"].clone();
+            }
+            assert!(
+                Instant::now() < deadline,
+                "no “{name}” in the frame: {view}"
+            );
+            std::thread::sleep(Duration::from_millis(150));
+        }
+    };
+    let user = field(&mut a, "Email");
+    let pass = field(&mut a, "Password");
+    let r = a.call(
+        "act.fill_credential",
+        json!({"page": p, "target": {"ref": user}, "field": "username", "site": "127.0.0.1"}),
+    );
+    assert!(
+        r.is_err(),
+        "the page's sign-in isn't typed into the frame's field"
+    );
+    assert!(
+        a.last_error.to_string().contains("localhost"),
+        "{}",
+        a.last_error
+    );
+    a.ok(
+        "act.fill_credential",
+        json!({"page": p, "target": {"ref": user}, "field": "username"}),
+    );
+    a.ok(
+        "act.fill_credential",
+        json!({"page": p, "target": {"ref": pass}, "field": "password"}),
+    );
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let text = a.ok("tree.read", json!({"page": p}))["text"].to_string();
+        assert!(
+            !text.contains("frame-secret-1"),
+            "the password is never read back: {text}"
+        );
+        if text.contains("signed: user=alex@example.test pwlen=14") {
+            break;
+        }
+        assert!(Instant::now() < deadline, "the frame's fields: {text}");
+        std::thread::sleep(Duration::from_millis(150));
+    }
+    app.quit();
+}
+
 /// IT-480: the address suggestions begin with what Return does with the typed text (highlighted, and not listed again
 /// as history), and list the window's open tabs ("Switch to Tab") and bookmarks that match before the history;
 /// picking a tab brings it to the front, nothing loads, and an empty new tab it was picked in goes.

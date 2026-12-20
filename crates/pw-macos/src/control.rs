@@ -5968,6 +5968,18 @@ fn not_into_a_frame(page: &PageId, target: &Target, what: &str) -> Rpc<()> {
     }
 }
 
+/// The address of the document in a frame of another site, as it says itself.
+fn frame_address(agent: &AgentId, page: &PageId, frame: u64) -> Rpc<String> {
+    #[derive(serde::Deserialize)]
+    struct Own {
+        href: String,
+    }
+    in_frame(Some(frame), || {
+        helper::<Own>(agent, page, "frameSelf", Value::Null)
+    })
+    .map(|o| o.href)
+}
+
 fn frame_place(page: &PageId, frame: u64) -> Option<FramePlace> {
     let places = FRAME_PLACES.lock().unwrap_or_else(|e| e.into_inner());
     places.as_ref()?.get(&(page.clone(), frame)).cloned()
@@ -12151,8 +12163,15 @@ fn credential_add(agent: &AgentId, p: m::CredentialAddParams) -> Rpc<m::Empty> {
 /// agent the user allowed there. The password never reaches the agent, the journal or the page's own scripts'
 /// view of the request: it is typed like the user would.
 fn act_fill_credential(agent: &AgentId, p: m::ActFillCredentialParams) -> Rpc<m::ActionResult> {
-    not_into_a_frame(&p.page, &p.target, "a saved sign-in")?;
-    let url = page_info(agent, &p.page)?.url;
+    // A field in a frame of another site (a sign-in frame): the sign-in that goes there is the frame's site's, and
+    // the frame's own address decides whether it is secure; the page's site has no say in it.
+    let url = match &p.target {
+        Target::Ref(node) => match frame_of_ref(&p.page, node.0) {
+            Some(frame) => frame_address(agent, &p.page, frame)?,
+            None => page_info(agent, &p.page)?.url,
+        },
+        _ => page_info(agent, &p.page)?.url,
+    };
     let page_site = pw_core::site_notes::site_of(&url)
         .ok_or_else(|| RpcError::new(ErrorKind::InvalidRequest, "this page isn't on a web site"))?;
     let site = match &p.site {

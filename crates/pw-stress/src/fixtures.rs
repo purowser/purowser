@@ -1540,6 +1540,32 @@ fn serve(
         }
         // IT-436: every kind of action in a frame of another site (this server under its other name); the frame's
         // document writes what it heard, and whether the browser made it (`isTrusted`), into its report.
+        // A sign-in in a frame of another site (`localhost` in a page of `127.0.0.1`), as payment and sign-in
+        // providers embed theirs: its log says what reached the fields.
+        "/frames/signin" => (
+            200,
+            page(
+                "Shop",
+                r#"<h1>Checkout</h1><p><input id=outer aria-label="Page field"></p>
+                   <iframe id=f title="Sign in" style="width:420px;height:260px;border:1px solid #888"></iframe>
+                   <script>document.getElementById('f').src = 'http://localhost:' + location.port + '/frames/signin-inner';</script>"#,
+            ),
+        ),
+        "/frames/signin-inner" => (
+            200,
+            page(
+                "Provider",
+                r#"<p id=log role=alert>signed:</p>
+                   <label>Email <input id=u name=username autocomplete=username></label>
+                   <label>Password <input id=pw type=password name=password autocomplete=current-password></label>
+                   <script>
+                   const say = () => { document.getElementById('log').textContent = 'signed: user=' +
+                     document.getElementById('u').value + ' pwlen=' + document.getElementById('pw').value.length; };
+                   document.getElementById('u').addEventListener('input', say);
+                   document.getElementById('pw').addEventListener('input', say);
+                   </script>"#,
+            ),
+        ),
         "/frames/kit" => (
             200,
             page(
