@@ -373,6 +373,8 @@ draws the same blocks.
 ## New tab page (native)
 Built the first time a window shows it (`newtab.rs`); engine hosts never build it. On one axis, a little above the
 middle of the page:
+- The paw: the app icon's own shape (`icon.svg`) as one shape layer, 28 pt, in `labelColor`, on no plate; 14 pt
+  above the date.
 - Today's date, 13 pt medium, `secondaryLabelColor`, in the weekday-day-month form of the interface's language (as
   the greeting is), not the Mac's.
 - The greeting, 26 pt semibold, 2 pt under the date.
@@ -386,8 +388,7 @@ middle of the page:
   - Each tile is 66 pt wide: a 44 pt plate (radius 12, `fill_field`, `fill_active` under the pointer) holding the
     site's icon at 20 pt (never scaled up past its size) or a monogram, and its short name under it, 11 pt
     ("ycombinator"). The page title is in the tooltip.
-- No mark, no fill of its own (a flat background; an accent glow was tried and not kept), layer properties and a few
-  labels.
+- No fill of its own (a flat background; an accent glow was tried and not kept), layer properties and a few labels.
 
 ## App icon
 A plain black paw (`#111111`) on a white rounded square, nothing else. Source: `crates/pw-macos/resources/icon.svg`

@@ -30138,9 +30138,10 @@ fn it486_the_top_row_moves_for_the_users_pointer_only() {
     app.quit();
 }
 
-/// IT-485: the new tab page on one axis: the date, the greeting, a light field (the toolbar field's fill, 44 pt tall,
-/// a capsule, no button of its own), then the sites in rows centred under it. Nothing else is on the page: no mark,
-/// no section title. With `PW_SHOTS=<dir>`, pictures with no sites, three, eight, and eight in a narrow window.
+/// IT-485: the new tab page on one axis: the paw (28 pt), the date, the greeting, a light field (the toolbar field's
+/// fill, 44 pt tall, a capsule, no button of its own), then the sites in rows centred under it. Nothing else is on
+/// the page (no section title). With `PW_SHOTS=<dir>`, pictures with no sites, three, eight, and eight in a narrow
+/// window.
 #[test]
 #[ignore]
 fn it485_the_new_tab_page_is_one_light_column() {
@@ -30185,10 +30186,20 @@ fn it485_the_new_tab_page_is_one_light_column() {
             "the field centred: {st}"
         );
         assert!(
-            f("date", 1) < f("greeting", 1) && f("greeting", 1) < f("field", 1),
-            "date, greeting, field: {st}"
+            f("mark", 1) + f("mark", 3) < f("date", 1)
+                && f("date", 1) < f("greeting", 1)
+                && f("greeting", 1) < f("field", 1),
+            "the paw, date, greeting, field: {st}"
         );
-        assert_eq!(st["parts"], 4, "date, greeting, field, sites: {st}");
+        assert_eq!((f("mark", 2), f("mark", 3)), (28.0, 28.0), "{st}");
+        assert!(
+            (f("mark", 0) + f("mark", 2) / 2.0 - middle).abs() <= 0.5,
+            "the paw centred: {st}"
+        );
+        assert_eq!(
+            st["parts"], 5,
+            "the paw, date, greeting, field, sites: {st}"
+        );
         assert!(!st["greeting_text"].as_str().unwrap_or("").is_empty());
         // Each row centred under the field, below it.
         let tiles: Vec<[f64; 4]> = serde_json::from_value(st["tiles"].clone()).unwrap();

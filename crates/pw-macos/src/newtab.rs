@@ -1,17 +1,21 @@
 //! The new tab page. It's native, never a web page (that would cost a WebContent process), and built the first
 //! time a window shows it, so windows that never show one (agent hosts) never pay for it.
 //!
-//! On one axis, from the top: today's date, the greeting, a light search field in the toolbar field's own fill (no
-//! border, no shadow), then the sites visited most (or the bookmarks) as small tiles under it. Everything is layer
-//! properties and a few labels; nothing draws per frame. docs/design.md, "New tab page".
+//! On one axis, from the top: the paw (the app icon's own shape, at a modest size), today's date, the greeting, a light
+//! search field in the toolbar field's own fill (no border, no shadow), then the sites visited most (or the bookmarks)
+//! as small tiles under it. Everything is layer properties and a few labels; nothing draws per frame.
+//! docs/design.md, "New tab page".
 
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use objc2::MainThreadMarker;
 use objc2::rc::Retained;
-use objc2_app_kit::{NSColor, NSFont, NSImageScaling, NSTextAlignment, NSTextField, NSView};
-use objc2_foundation::NSString;
+use objc2::runtime::{AnyObject, Sel};
+use objc2::{MainThreadMarker, msg_send, sel};
+use objc2_app_kit::{
+    NSBezierPath, NSColor, NSFont, NSImageScaling, NSTextAlignment, NSTextField, NSView,
+};
+use objc2_foundation::{NSAffineTransform, NSPoint, NSRect, NSString};
 
 use crate::address::{AddressBar, AddressEvent};
 use crate::ui::{self, Mouse, PwView, colors};
@@ -24,6 +28,9 @@ pub struct Site {
 }
 
 /// Page metrics (docs/design.md, "New tab page").
+const MARK: f64 = 28.0;
+/// From the paw's box to the date.
+const MARK_GAP: f64 = 14.0;
 const DATE_H: f64 = 16.0;
 const GREETING: f64 = 26.0;
 const GREETING_H: f64 = 32.0;
@@ -39,6 +46,7 @@ const MAX_TILES: usize = 8;
 
 pub struct NewTabPage {
     pub view: Retained<PwView>,
+    mark: Retained<PwView>,
     date: Retained<NSTextField>,
     greeting: Retained<NSTextField>,
     pub search: AddressBar,
@@ -52,6 +60,24 @@ impl NewTabPage {
     pub fn new(mtm: MainThreadMarker, search: impl Fn(AddressEvent) + 'static) -> Self {
         let view = PwView::new(mtm);
         view.setWantsLayer(true);
+
+        let mark = PwView::new(mtm);
+        let paw = paw_layer(MARK);
+        mark.setWantsLayer(true);
+        if let Some(paw) = &paw {
+            let layer: Option<Retained<AnyObject>> = unsafe { msg_send![&*mark, layer] };
+            if let Some(layer) = layer {
+                let _: () = unsafe { msg_send![&*layer, addSublayer: &**paw] };
+            }
+        }
+        // The paw's fill follows the appearance (set where colors resolve for the view).
+        let paw_fill = paw.clone();
+        mark.on_layer(move |_, _| {
+            if let Some(paw) = &paw_fill {
+                let fill = NSColor::labelColor().CGColor();
+                let _: () = unsafe { msg_send![&**paw, setFillColor: &*fill] };
+            }
+        });
 
         let date = ui::label(mtm, "", 13.0);
         date.setFont(Some(&NSFont::systemFontOfSize_weight(13.0, unsafe {
@@ -69,11 +95,18 @@ impl NewTabPage {
         search.set_large();
         let grid = PwView::new(mtm);
 
-        for v in [&*date as &NSView, &greeting, &search.container, &grid] {
+        for v in [
+            &*mark as &NSView,
+            &date,
+            &greeting,
+            &search.container,
+            &grid,
+        ] {
             view.addSubview(v);
         }
         Self {
             view,
+            mark,
             date,
             greeting,
             search,
@@ -139,11 +172,14 @@ impl NewTabPage {
         } else {
             30.0 + rows as f64 * TILE_H + (rows - 1) as f64 * TILE_GAP
         };
-        let hero_h = DATE_H + 2.0 + GREETING_H + 22.0 + SEARCH_HEIGHT;
+        let hero_h = MARK + MARK_GAP + DATE_H + 2.0 + GREETING_H + 22.0 + SEARCH_HEIGHT;
         let top = ((h - hero_h - grid_h) / 2.0 - 20.0).max(24.0).round();
         let left = (cx - sw / 2.0).round();
-        self.date.setFrame(ui::rect(left, top, sw, DATE_H));
-        let mut y = top + DATE_H + 2.0;
+        self.mark
+            .setFrame(ui::rect((cx - MARK / 2.0).round(), top, MARK, MARK));
+        let mut y = top + MARK + MARK_GAP;
+        self.date.setFrame(ui::rect(left, y, sw, DATE_H));
+        y += DATE_H + 2.0;
         self.greeting.setFrame(ui::rect(left, y, sw, GREETING_H));
         y += GREETING_H + 22.0;
         self.search
@@ -179,6 +215,7 @@ impl NewTabPage {
         };
         let grid = self.grid.frame();
         serde_json::json!({
+            "mark": frame(&self.mark),
             "date": frame(&self.date),
             "greeting": frame(&self.greeting),
             "greeting_text": self.greeting.stringValue().to_string(),
@@ -189,7 +226,7 @@ impl NewTabPage {
                 let f = t.frame();
                 [grid.origin.x + f.origin.x, grid.origin.y + f.origin.y, f.size.width, f.size.height]
             }).collect::<Vec<_>>(),
-            // Nothing else is on the page: no mark, no section title.
+            // Nothing else is on the page (no section title).
             "parts": self.view.subviews().len(),
         })
     }
@@ -268,6 +305,85 @@ fn tile(mtm: MainThreadMarker, site: &Site, open: Rc<dyn Fn(String)>) -> Retaine
         &site.title,
     );
     view
+}
+
+/// The app icon's paw (crates/pw-macos/resources/icon.svg) as one shape layer `size` points tall. The view it goes in
+/// is flipped, like the SVG, so the SVG's coordinates map straight across.
+fn paw_layer(size: f64) -> Option<Retained<AnyObject>> {
+    let class = objc2::runtime::AnyClass::get(c"CAShapeLayer")?;
+    let path = NSBezierPath::bezierPath();
+    // The toes: (cx, cy, rx, ry, degrees), the icon's group shifted up by 46.
+    for (cx, cy, rx, ry, deg) in [
+        (334.0, 476.0, 56.0, 72.0, -28.0),
+        (443.0, 362.0, 60.0, 80.0, -10.0),
+        (581.0, 362.0, 60.0, 80.0, 10.0),
+        (690.0, 476.0, 56.0, 72.0, 28.0),
+    ] {
+        let toe = NSBezierPath::bezierPathWithOvalInRect(NSRect::new(
+            NSPoint::new(cx - rx, cy - ry),
+            objc2_foundation::NSSize::new(2.0 * rx, 2.0 * ry),
+        ));
+        let t = NSAffineTransform::transform();
+        t.translateXBy_yBy(cx, cy);
+        t.rotateByDegrees(deg);
+        t.translateXBy_yBy(-cx, -cy);
+        toe.transformUsingAffineTransform(&t);
+        path.appendBezierPath(&toe);
+    }
+    let pad: [(f64, f64); 25] = [
+        (512.0, 506.0),
+        (584.0, 506.0),
+        (622.0, 558.0),
+        (650.0, 600.0),
+        (678.0, 640.0),
+        (706.0, 660.0),
+        (706.0, 706.0),
+        (706.0, 752.0),
+        (664.0, 772.0),
+        (624.0, 764.0),
+        (588.0, 757.0),
+        (562.0, 746.0),
+        (512.0, 746.0),
+        (462.0, 746.0),
+        (436.0, 757.0),
+        (400.0, 764.0),
+        (360.0, 772.0),
+        (318.0, 752.0),
+        (318.0, 706.0),
+        (318.0, 660.0),
+        (346.0, 640.0),
+        (374.0, 600.0),
+        (402.0, 558.0),
+        (440.0, 506.0),
+        (512.0, 506.0),
+    ];
+    path.moveToPoint(NSPoint::new(pad[0].0, pad[0].1));
+    for c in pad[1..].chunks(3) {
+        path.curveToPoint_controlPoint1_controlPoint2(
+            NSPoint::new(c[2].0, c[2].1),
+            NSPoint::new(c[0].0, c[0].1),
+            NSPoint::new(c[1].0, c[1].1),
+        );
+    }
+    path.closePath();
+    // The paw spans x 274–750 and y 282–770 in the SVG: centre it in `size` × `size`.
+    let scale = size / 488.0;
+    let t = NSAffineTransform::transform();
+    t.translateXBy_yBy(size / 2.0, size / 2.0);
+    t.scaleBy(scale);
+    t.translateXBy_yBy(-512.0, -526.0);
+    path.transformUsingAffineTransform(&t);
+    unsafe {
+        let shape: Retained<AnyObject> = msg_send![class, layer];
+        let get: unsafe extern "C" fn(*const std::ffi::c_void, Sel) -> *const std::ffi::c_void =
+            std::mem::transmute(objc2::ffi::objc_msgSend as *const ());
+        let set: unsafe extern "C" fn(*const std::ffi::c_void, Sel, *const std::ffi::c_void) =
+            std::mem::transmute(objc2::ffi::objc_msgSend as *const ());
+        let cg = get(Retained::as_ptr(&path).cast(), sel!(CGPath)); // NSBezierPath.CGPath: macOS 14
+        set(Retained::as_ptr(&shape).cast(), sel!(setPath:), cg);
+        let _: () = msg_send![&*shape, setFrame: ui::rect(0.0, 0.0, size, size)];
+        Some(shape)
+    }
 }
 
 /// A site's short name for its tile: the registrable label ("news.ycombinator.com" → "ycombinator", "bbc.co.uk" →
