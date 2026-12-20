@@ -7169,6 +7169,12 @@ impl BrowserWindow {
         self.strip.simulate_drag(TabId(tab), by);
     }
 
+    /// Where a tab is in the window (test hooks).
+    #[cfg_attr(not(feature = "test-hooks"), allow(dead_code))]
+    pub fn tab_frame(&self, tab: u64) -> Option<[f64; 4]> {
+        self.strip.tab_frame(TabId(tab))
+    }
+
     /// A tab's speaker icon, if it shows (test hooks).
     #[cfg_attr(not(feature = "test-hooks"), allow(dead_code))]
     pub fn sound_icon(&self, tab: u64) -> Option<(&'static str, [f64; 4])> {
@@ -8175,6 +8181,7 @@ fn make_window(mtm: MainThreadMarker) -> Retained<NSWindow> {
     );
     window.setToolbar(Some(&toolbar));
     window.setToolbarStyle(NSWindowToolbarStyle::UnifiedCompact);
+    uncover_title_bar(&window);
 
     let effect = NSVisualEffectView::new(mtm);
     effect.setMaterial(NSVisualEffectMaterial::UnderWindowBackground);
@@ -8182,6 +8189,26 @@ fn make_window(mtm: MainThreadMarker) -> Retained<NSWindow> {
     effect.setState(NSVisualEffectState::FollowsWindowActiveState);
     window.setContentView(Some(&effect));
     window
+}
+
+/// Hides the empty toolbar's own view, keeping the height it gives the title bar. Since macOS 26 that view is a sheet
+/// of glass over the whole title bar: every press there hit it, so a tab's click never reached the tab and a drag on a
+/// tab moved the window. Hidden, the tab row under it takes the presses, and its views say where the window may be
+/// moved from (`mouseDownCanMoveWindow`). The traffic lights stay where the toolbar put them. Again after full screen,
+/// which shows the toolbar anew.
+pub fn uncover_title_bar(window: &NSWindow) {
+    fn hide(v: &NSView) {
+        if v.class().name().to_bytes() == b"NSToolbarView" {
+            v.setHidden(true);
+            return;
+        }
+        for sub in v.subviews().iter() {
+            hide(&sub);
+        }
+    }
+    if let Some(frame) = window.contentView().and_then(|c| unsafe { c.superview() }) {
+        hide(&frame);
+    }
 }
 
 /// The rounded content container, its border overlay, and the progress line.
@@ -9291,7 +9318,10 @@ define_class!(
         }
 
         #[unsafe(method(windowDidExitFullScreen:))]
-        fn did_exit_full_screen(&self, _n: &NSNotification) {
+        fn did_exit_full_screen(&self, n: &NSNotification) {
+            if let Some(w) = n.object().and_then(|o| o.downcast::<NSWindow>().ok()) {
+                uncover_title_bar(&w);
+            }
             with(&self.ivars().window, |w| w.layout());
         }
     }

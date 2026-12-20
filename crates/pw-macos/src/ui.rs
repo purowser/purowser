@@ -756,6 +756,8 @@ pub struct PwViewIvars {
     drag_from: std::cell::Cell<Option<(f64, f64)>>,
     /// Pass mouse events through to the view below (e.g. an overlay that only draws a border).
     passthrough: std::cell::Cell<bool>,
+    /// Presses on its texts and pictures are its own (`set_owns_presses`).
+    owns_presses: std::cell::Cell<bool>,
     /// Dragging empty space moves the window (tab row background).
     moves_window: std::cell::Cell<bool>,
     tracking: RefCell<Option<Retained<NSTrackingArea>>>,
@@ -827,7 +829,16 @@ define_class!(
             if self.ivars().passthrough.get() {
                 return std::ptr::null_mut();
             }
-            unsafe { msg_send![super(self), hitTest: point] }
+            let hit: *mut NSView = unsafe { msg_send![super(self), hitTest: point] };
+            if self.ivars().owns_presses.get() && !hit.is_null() {
+                // A label or an image in it is the view's: it takes the press (and says the window doesn't move
+                // from there); a view of ours inside it (a button) keeps its own.
+                let inner = unsafe { &*hit };
+                if inner.downcast_ref::<PwView>().is_none() {
+                    return self as *const Self as *mut NSView;
+                }
+            }
+            hit
         }
 
         #[unsafe(method(mouseDownCanMoveWindow))]
@@ -1186,6 +1197,13 @@ impl PwView {
 
     pub fn set_passthrough(&self, v: bool) -> &Self {
         self.ivars().passthrough.set(v);
+        self
+    }
+
+    /// Presses on its texts and pictures go to the view itself (a tab: a press on its title is the tab's, and the
+    /// window never moves from there); views of ours inside it keep theirs.
+    pub fn set_owns_presses(&self, v: bool) -> &Self {
+        self.ivars().owns_presses.set(v);
         self
     }
 

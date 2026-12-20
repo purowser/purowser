@@ -22442,6 +22442,98 @@ fn it489_the_usage_page() {
     app.quit();
 }
 
+/// IT-490: a tab clicked or dragged along the row by the pointer (events through the window, as a hand's come) is
+/// selected or moved, never the window: no point of a tab lets a press move the window, and nothing of the title bar
+/// lies over the tab row (the toolbar's glass did since macOS 26). The traffic lights keep their place.
+#[test]
+#[ignore]
+fn it490_dragging_a_tab_moves_the_tab_not_the_window() {
+    let fx = Fixtures::start();
+    let mut app = App::launch(&["--control", &fx.url("/page?title=Alpha")]);
+    app.wait(None, "finished", 0);
+    for title in ["Beta", "Gamma"] {
+        let tab = app.call(Command::OpenTab {
+            url: Some(fx.url(&format!("/page?title={title}"))),
+            owner: None,
+            background: Some(true),
+        })["tab"]
+            .as_u64()
+            .unwrap();
+        app.wait(Some(tab), "finished", 0);
+    }
+    std::thread::sleep(Duration::from_millis(400));
+    let st = app.state();
+    let tabs = st["windows"][0]["tabs"].as_array().unwrap().clone();
+    let beta = tabs[1]["id"].as_u64().unwrap();
+    let f: Vec<f64> = tabs[1]["frame"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_f64().unwrap())
+        .collect();
+    let (x, y, w, h) = (f[0], f[1], f[2], f[3]);
+    let mid = y + h / 2.0;
+    // Its icon, its title, its middle, near its end: each is the tab's, none moves the window.
+    for at in [x + 16.0, x + 44.0, x + w / 2.0, x + w - 40.0] {
+        let hit = app.call(Command::HitTest { x: at, y: mid });
+        assert_eq!(
+            hit["moves_window"], false,
+            "a press at {at} on a tab: {hit}"
+        );
+        assert_eq!(
+            hit["class"], "PWView",
+            "a press at {at} lands on the tab: {hit}"
+        );
+    }
+    // The traffic lights where the title bar's toolbar puts them: centred on the tab row's 40 pt.
+    let lights = app.call(Command::HitTest {
+        x: x + 16.0,
+        y: mid,
+    })["lights"]
+        .clone();
+    let centre = lights[1].as_f64().unwrap() + lights[3].as_f64().unwrap() / 2.0;
+    assert!((centre - 20.0).abs() <= 0.5, "the traffic lights: {lights}");
+    // A click selects it.
+    app.call(Command::WindowClick {
+        x: x + w / 2.0,
+        y: mid,
+        clicks: None,
+        drag_to: None,
+        drag_to_y: None,
+        hold_ms: None,
+    });
+    app.until("Beta selected", |s| {
+        s["windows"][0]["tabs"][1]["active"] == true
+    });
+    let origin = |app: &mut App| {
+        let s = app.state();
+        (
+            s["windows"][0]["frame"]["x"].as_f64().unwrap(),
+            s["windows"][0]["frame"]["y"].as_f64().unwrap(),
+        )
+    };
+    let before = origin(&mut app);
+    app.call(Command::WindowClick {
+        x: x + w / 2.0,
+        y: mid,
+        clicks: None,
+        drag_to: Some(x + w / 2.0 + w * 1.6),
+        drag_to_y: Some(mid),
+        hold_ms: Some(150),
+    });
+    app.until("Beta after Gamma", |s| {
+        let ids: Vec<u64> = s["windows"][0]["tabs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["id"].as_u64().unwrap())
+            .collect();
+        ids.last() == Some(&beta)
+    });
+    assert_eq!(origin(&mut app), before, "the window moved");
+    app.quit();
+}
+
 /// IT-307: the downloads panel. A download from the user's tab shows in it with its progress while it runs. Cancel
 /// stops it and removes the partial file. The panel's refresh timer runs only while it shows and something downloads.
 #[test]

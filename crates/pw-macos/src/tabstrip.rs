@@ -426,6 +426,22 @@ impl TabStrip {
     /// A tab's speaker while it shows: "playing" or "muted", and its frame in the window (x, y from the top left, w,
     /// h) (test hooks).
     #[cfg_attr(not(feature = "test-hooks"), allow(dead_code))]
+    /// Where `tab` is in its window: x, y from the content's top, width, height (test hooks).
+    #[cfg_attr(not(feature = "test-hooks"), allow(dead_code))]
+    pub fn tab_frame(&self, tab: TabId) -> Option<[f64; 4]> {
+        let items = self.items.borrow();
+        let item = items.get(&tab)?;
+        let window = item.view.window()?;
+        let r = item.view.convertRect_toView(item.view.bounds(), None);
+        let h = window.contentView()?.bounds().size.height;
+        Some([
+            r.origin.x,
+            h - r.origin.y - r.size.height,
+            r.size.width,
+            r.size.height,
+        ])
+    }
+
     pub fn sound_icon(&self, tab: TabId) -> Option<(&'static str, [f64; 4])> {
         let items = self.items.borrow();
         let item = items.get(&tab)?;
@@ -576,6 +592,8 @@ impl TabStrip {
         let state = Rc::new(RefCell::new(t.clone()));
         let hover = Rc::new(Cell::new(false));
         let view = PwView::new(mtm);
+        // A press anywhere on it (its title, its icon) is the tab's: a drag moves the tab, never the window.
+        view.set_owns_presses(true);
 
         // The fill is the layer's color, not drawing: a tab holds no bitmap of its size. A change the user's pointer
         // just caused (hover, a click) fades in; everything else, agents' changes included, snaps.
