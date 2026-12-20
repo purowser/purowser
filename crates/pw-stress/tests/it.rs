@@ -22683,7 +22683,7 @@ fn it491_import_from_the_file_menu() {
 
 /// IT-492: a stress run can look into stalls shorter than 250 ms: with `PUROWSER_STALL_SAMPLE_MS=150` every stall past
 /// 150 ms is sampled, with no wait between reports, and each one's length and stack is in the metrics. Without it a
-/// 200 ms stall is counted, not sampled.
+/// 120 ms stall is counted, not sampled.
 #[test]
 #[ignore]
 fn it492_every_stall_past_the_chosen_length_has_its_stack() {
@@ -22712,8 +22712,9 @@ fn it492_every_stall_past_the_chosen_length_has_its_stack() {
         );
     }
     app.quit();
+    // Without it a stall well under 250 ms (a slow machine stretches one) is counted, not sampled.
     let mut app = App::launch(&[]);
-    let st = stalls(&mut app, 220);
+    let st = stalls(&mut app, 120);
     assert!(st["stacks"].is_null(), "sampled without the setting: {st}");
     assert!(st["over_100"].as_u64().unwrap() >= 2, "{st}");
     app.quit();

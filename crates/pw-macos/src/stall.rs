@@ -247,23 +247,27 @@ pub fn report(samples: &Samples, ms: u64, running: bool) {
         "watchdog: main thread stalled {length}; top frames: {}",
         top.join(" ← ")
     ));
-    *LAST.lock().unwrap_or_else(|e| e.into_inner()) = Some(stacks[0].clone());
-    {
-        let mut all = ALL.lock().unwrap_or_else(|e| e.into_inner());
-        if all.len() == KEPT {
-            all.remove(0);
-        }
-        all.push((ms, stacks[0].clone()));
+    // The report file first: once the metrics show this stack, its report is on disk.
+    if let Some(dir) = crate::log::dir() {
+        write_report(dir, &stacks, &length, samples.len);
     }
-    let Some(dir) = crate::log::dir() else { return };
+    *LAST.lock().unwrap_or_else(|e| e.into_inner()) = Some(stacks[0].clone());
+    let mut all = ALL.lock().unwrap_or_else(|e| e.into_inner());
+    if all.len() == KEPT {
+        all.remove(0);
+    }
+    all.push((ms, stacks[0].clone()));
+}
+
+/// The stall's report in the log folder, and the oldest ones pruned.
+fn write_report(dir: &std::path::Path, stacks: &[Vec<String>], length: &str, samples: usize) {
     let stamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis())
         .unwrap_or(0);
     let mut text = format!(
-        "Purowser {} main thread stalled {length}, {} samples 100 ms apart\n",
+        "Purowser {} main thread stalled {length}, {samples} samples 100 ms apart\n",
         env!("CARGO_PKG_VERSION"),
-        samples.len
     );
     for (i, stack) in stacks.iter().enumerate() {
         text.push_str(&format!("\nsample {}\n", i + 1));
