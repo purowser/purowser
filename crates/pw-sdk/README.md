@@ -41,7 +41,8 @@ With the `async` feature, `purowser::asynchronous` has the same API with `async 
 ## Connect an MCP client
 
 `mcp_command` is the command that starts Purowser's MCP server on this Mac, ready for an MCP client's
-configuration (it serializes to `{"command", "args"}`); it fails when Purowser isn't installed.
+configuration (it serializes to `{"command", "args"}`); it fails when Purowser isn't installed. The example prints
+the configuration with `serde_json`.
 
 ```rust,no_run
 fn main() -> Result<(), purowser::Error> {

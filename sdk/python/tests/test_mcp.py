@@ -41,6 +41,7 @@ class McpCommandTest(unittest.TestCase):
         cmd = _mcp_command("darwin", None, self.home)
         self.assertEqual(cmd, McpCommand(os.path.join(app, "Contents", "MacOS", "purowser-mcp"), []))
         self.assertEqual(cmd.to_dict(), {"command": cmd.command, "args": []})
+        self.assertEqual(_mcp_command("darwin", "", self.home), cmd, "an empty PUROWSER_APP is unset")
 
     def test_every_option_becomes_its_argument(self):
         app = bundle(self.home, "Elsewhere.app")

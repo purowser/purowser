@@ -50,14 +50,14 @@ pub struct McpOptions {
 /// ```
 pub fn mcp_command(options: &McpOptions) -> Result<McpCommand> {
     let home = std::env::var_os("HOME")
-        .map(PathBuf::from)
-        .unwrap_or_default();
+        .filter(|h| !h.is_empty())
+        .map(PathBuf::from);
     let env_app = std::env::var_os("PUROWSER_APP").map(PathBuf::from);
     mcp_command_in(
         &Lookup {
             macos: cfg!(target_os = "macos"),
             env_app: env_app.as_deref(),
-            home: &home,
+            home: home.as_deref(),
             system_apps: Path::new("/Applications"),
         },
         options,
@@ -67,8 +67,10 @@ pub fn mcp_command(options: &McpOptions) -> Result<McpCommand> {
 /// Where the lookup happens (tests give their own).
 struct Lookup<'a> {
     macos: bool,
+    /// `PUROWSER_APP` (empty counts as unset).
     env_app: Option<&'a Path>,
-    home: &'a Path,
+    /// The user's home; without one, only the system's Applications folder is looked in.
+    home: Option<&'a Path>,
     system_apps: &'a Path,
 }
 
@@ -87,12 +89,12 @@ fn mcp_command_in(at: &Lookup, options: &McpOptions) -> Result<McpCommand> {
         ));
     }
     // A given app (or PUROWSER_APP) alone: a wrong path is an error, never another copy.
-    let bundles = match options.app.as_deref().or(at.env_app) {
+    let env_app = at.env_app.filter(|p| !p.as_os_str().is_empty());
+    let bundles: Vec<PathBuf> = match options.app.as_deref().or(env_app) {
         Some(app) => vec![absolute(app, at.home)],
-        None => vec![
-            at.system_apps.join("Purowser.app"),
-            at.home.join("Applications/Purowser.app"),
-        ],
+        None => std::iter::once(at.system_apps.join("Purowser.app"))
+            .chain(at.home.map(|h| h.join("Applications/Purowser.app")))
+            .collect(),
     };
     let looked: Vec<PathBuf> = bundles
         .iter()
@@ -142,10 +144,10 @@ fn mcp_command_in(at: &Lookup, options: &McpOptions) -> Result<McpCommand> {
     })
 }
 
-fn absolute(path: &Path, home: &Path) -> PathBuf {
-    let path = match path.strip_prefix("~") {
-        Ok(rest) => home.join(rest),
-        Err(_) => path.to_path_buf(),
+fn absolute(path: &Path, home: Option<&Path>) -> PathBuf {
+    let path = match (path.strip_prefix("~"), home) {
+        (Ok(rest), Some(home)) => home.join(rest),
+        _ => path.to_path_buf(),
     };
     std::path::absolute(&path).unwrap_or(path)
 }
@@ -207,11 +209,36 @@ mod tests {
             &Lookup {
                 macos,
                 env_app,
-                home: &home.0,
+                home: Some(&home.0),
                 system_apps: &system,
             },
             options,
         )
+    }
+
+    #[test]
+    fn an_empty_purowser_app_is_unset_and_no_home_looks_only_in_the_system_folder() {
+        let h = Home::new();
+        let app = h.bundle("System Applications", true);
+        let cmd = run(&h, Some(Path::new("")), true, &McpOptions::default()).unwrap();
+        assert_eq!(cmd.command, text(&app.join("Contents/MacOS/purowser-mcp")));
+        let system = h.0.join("Elsewhere");
+        let e = mcp_command_in(
+            &Lookup {
+                macos: true,
+                env_app: None,
+                home: None,
+                system_apps: &system,
+            },
+            &McpOptions::default(),
+        )
+        .unwrap_err();
+        assert_eq!(
+            e.data.detail["looked_in"],
+            serde_json::json!([text(
+                &system.join("Purowser.app/Contents/MacOS/purowser-mcp")
+            )])
+        );
     }
 
     #[test]

@@ -44,6 +44,7 @@ test("the user's Applications folder, and only the options given", () => {
   const h = home();
   const app = bundle(join(h, "Applications"));
   assert.deepEqual(mcpCommandIn(at(h)), { command: join(app, "Contents", "MacOS", "purowser-mcp"), args: [] });
+  assert.deepEqual(mcpCommandIn(at(h, "")).command, join(app, "Contents", "MacOS", "purowser-mcp"), "an empty PUROWSER_APP is unset");
 });
 
 test("every option becomes its argument", () => {
