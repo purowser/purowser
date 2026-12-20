@@ -22444,7 +22444,8 @@ fn it489_the_usage_page() {
 
 /// IT-490: a tab clicked or dragged along the row by the pointer (events through the window, as a hand's come) is
 /// selected or moved, never the window: no point of a tab lets a press move the window, and nothing of the title bar
-/// lies over the tab row (the toolbar's glass did since macOS 26). The traffic lights keep their place.
+/// lies over the tab row (the toolbar's glass did since macOS 26). Its close button keeps its own press and closes it.
+/// The traffic lights keep their place.
 #[test]
 #[ignore]
 fn it490_dragging_a_tab_moves_the_tab_not_the_window() {
@@ -22505,6 +22506,19 @@ fn it490_dragging_a_tab_moves_the_tab_not_the_window() {
     app.until("Beta selected", |s| {
         s["windows"][0]["tabs"][1]["active"] == true
     });
+    // Its close button keeps its own press, its symbol too (it shows on the active tab).
+    let close: Vec<f64> = app.state()["windows"][0]["tabs"][1]["close_frame"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_f64().unwrap())
+        .collect();
+    let (cx, cy) = (close[0] + close[2] / 2.0, close[1] + close[3] / 2.0);
+    let hit = app.call(Command::HitTest { x: cx, y: cy });
+    assert!(
+        hit["frame"][2].as_f64().unwrap() < w / 2.0,
+        "the close button, not the tab: {hit}"
+    );
     let origin = |app: &mut App| {
         let s = app.state();
         (
@@ -22531,6 +22545,55 @@ fn it490_dragging_a_tab_moves_the_tab_not_the_window() {
         ids.last() == Some(&beta)
     });
     assert_eq!(origin(&mut app), before, "the window moved");
+    // A click on its close button (where the tab now is) closes it.
+    let st = app.state();
+    let tab = st["windows"][0]["tabs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["id"].as_u64() == Some(beta))
+        .unwrap()
+        .clone();
+    let close: Vec<f64> = tab["close_frame"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_f64().unwrap())
+        .collect();
+    app.call(Command::WindowClick {
+        x: close[0] + close[2] / 2.0,
+        y: close[1] + close[3] / 2.0,
+        clicks: None,
+        drag_to: None,
+        drag_to_y: None,
+        hold_ms: None,
+    });
+    app.until("Beta closed", |s| {
+        s["windows"][0]["tabs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|t| t["id"].as_u64() != Some(beta))
+    });
+    assert_eq!(origin(&mut app), before, "the window moved");
+    // The "+" opens a tab.
+    let plus: Vec<f64> = app.state()["windows"][0]["plus_frame"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_f64().unwrap())
+        .collect();
+    app.call(Command::WindowClick {
+        x: plus[0] + plus[2] / 2.0,
+        y: plus[1] + plus[3] / 2.0,
+        clicks: None,
+        drag_to: None,
+        drag_to_y: None,
+        hold_ms: None,
+    });
+    app.until("a new tab from +", |s| {
+        s["windows"][0]["tabs"].as_array().unwrap().len() == 3
+    });
     app.quit();
 }
 

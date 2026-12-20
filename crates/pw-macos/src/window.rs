@@ -7169,6 +7169,18 @@ impl BrowserWindow {
         self.strip.simulate_drag(TabId(tab), by);
     }
 
+    /// Where the strip's "+" is in the window (test hooks).
+    #[cfg_attr(not(feature = "test-hooks"), allow(dead_code))]
+    pub fn plus_frame(&self) -> Option<[f64; 4]> {
+        self.strip.plus_frame()
+    }
+
+    /// Where a tab's close button is in the window (test hooks).
+    #[cfg_attr(not(feature = "test-hooks"), allow(dead_code))]
+    pub fn close_frame(&self, tab: u64) -> Option<[f64; 4]> {
+        self.strip.close_frame(TabId(tab))
+    }
+
     /// Where a tab is in the window (test hooks).
     #[cfg_attr(not(feature = "test-hooks"), allow(dead_code))]
     pub fn tab_frame(&self, tab: u64) -> Option<[f64; 4]> {

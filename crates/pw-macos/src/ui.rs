@@ -832,11 +832,20 @@ define_class!(
             let hit: *mut NSView = unsafe { msg_send![super(self), hitTest: point] };
             if self.ivars().owns_presses.get() && !hit.is_null() {
                 // A label or an image in it is the view's: it takes the press (and says the window doesn't move
-                // from there); a view of ours inside it (a button) keeps its own.
-                let inner = unsafe { &*hit };
-                if inner.downcast_ref::<PwView>().is_none() {
-                    return self as *const Self as *mut NSView;
+                // from there). A view of ours inside it (a button, with its symbol in it) keeps its own: the nearest
+                // one above what was hit.
+                let me = self as *const Self as *const NSView;
+                let mut at: Option<Retained<NSView>> = Some(unsafe { Retained::retain(hit) }.unwrap());
+                while let Some(v) = at {
+                    if std::ptr::eq(&*v, me) {
+                        break;
+                    }
+                    if v.downcast_ref::<PwView>().is_some() {
+                        return Retained::as_ptr(&v) as *mut NSView;
+                    }
+                    at = unsafe { v.superview() };
                 }
+                return me as *mut NSView;
             }
             hit
         }
