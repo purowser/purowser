@@ -7,7 +7,7 @@ blocking, and async (Tokio) with the `async` feature.
 
 ## Requirements
 
-- Purowser for macOS (14 or later, Apple silicon), running, with **Purowser → Allow Agent Control** on.
+- Purowser for macOS (14 or later), running, with **Purowser → Allow Agent Control** on.
 - Rust 1.95 or later.
 
 ## Install

@@ -484,7 +484,47 @@ static SITE_POLICIES: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec:
 /// `--speculative-workflows` (`pw_protocol::features`), passed on to each host: its connections have the feature.
 static SPECULATIVE: std::sync::Mutex<bool> = std::sync::Mutex::new(false);
 
+/// Whether this process is an Intel program running on Apple silicon (translated by Rosetta).
+#[cfg(target_os = "macos")]
+fn translated() -> bool {
+    let mut value: i32 = 0;
+    let mut size = size_of::<i32>();
+    // An Intel Mac doesn't know the name: the call fails.
+    let asked = unsafe {
+        libc::sysctlbyname(
+            c"sysctl.proc_translated".as_ptr(),
+            (&raw mut value).cast(),
+            &mut size,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    asked == 0 && value == 1
+}
+
+/// What an Intel program starts on Apple silicon runs translated as well: a daemon started by one would run every
+/// session's browser that way, slower. So it starts over as a program of this Mac's own kind, once (a build for Intel
+/// alone stays as it is).
+#[cfg(target_os = "macos")]
+fn start_over_natively() {
+    const TRIED: &str = "PUROWSER_NATIVE_TRIED";
+    if std::env::var_os(TRIED).is_some() || !translated() {
+        return;
+    }
+    if let Ok(me) = std::env::current_exe() {
+        // Doesn't return unless it failed.
+        let _ = Command::new("/usr/bin/arch")
+            .args(["-arm64", "-x86_64"])
+            .arg(me)
+            .args(std::env::args_os().skip(1))
+            .env(TRIED, "1")
+            .exec();
+    }
+}
+
 fn main() -> ExitCode {
+    #[cfg(target_os = "macos")]
+    start_over_natively();
     let mut root = default_root();
     let mut socket = default_socket();
     // In the app bundle, the host is the app binary next to this one.

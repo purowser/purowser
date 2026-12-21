@@ -11,7 +11,7 @@ protocol.
 
 ## Requirements
 
-- Purowser for macOS (14 or later, Apple silicon), running, with **Purowser → Allow Agent Control** on.
+- Purowser for macOS (14 or later), running, with **Purowser → Allow Agent Control** on.
 - Node 22.6 or later.
 
 ## Install

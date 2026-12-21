@@ -247,6 +247,31 @@ fn sdk_tests() -> Result<(), String> {
 
 const BUNDLE_ID: &str = "dev.purowser.Purowser";
 
+/// The build of the bundle's programs: the app, the session daemon (which starts hosts from the app binary next to
+/// it), the `pw` CLI and the MCP server (both start the daemon next to them when needed), and the script worker the
+/// app starts.
+const BUILD_PROGRAMS: [&str; 11] = [
+    "build",
+    "-p",
+    "pw-macos",
+    "-p",
+    "pw-daemon",
+    "-p",
+    "pw-cli",
+    "-p",
+    "pw-mcp",
+    "-p",
+    "pw-script",
+];
+/// The files it makes.
+const PROGRAMS: [&str; 5] = [
+    "purowser",
+    "purowserd",
+    "pw",
+    "purowser-mcp",
+    "purowser-script",
+];
+
 /// Builds `target/<profile>/Purowser.app` (always develop through the bundle).
 /// `optimized` + `hooks` builds the `profiling` profile (release optimizations, test hooks; never shipped).
 fn bundle(release: bool, hooks: bool) -> Result<PathBuf, String> {
@@ -258,21 +283,7 @@ fn bundle_profile(release: bool, hooks: bool, optimized: bool) -> Result<PathBuf
         return Err("test hooks are never built into release bundles".into());
     }
     let profiling = optimized && hooks;
-    // The app, the session daemon (which starts hosts from the app binary next to it), the `pw` CLI and the MCP
-    // server (both start the daemon next to them when needed), and the script worker the app starts.
-    let mut args = vec![
-        "build",
-        "-p",
-        "pw-macos",
-        "-p",
-        "pw-daemon",
-        "-p",
-        "pw-cli",
-        "-p",
-        "pw-mcp",
-        "-p",
-        "pw-script",
-    ];
+    let mut args = BUILD_PROGRAMS.to_vec();
     if release {
         args.push("--release");
     }
@@ -298,13 +309,7 @@ fn bundle_profile(release: bool, hooks: bool, optimized: bool) -> Result<PathBuf
     // Only a `dist` build carries the updater: one left by an earlier `dist` in this folder goes.
     let _ = std::fs::remove_dir_all(app.join("Contents/Frameworks"));
     let _ = std::fs::remove_file(app.join("Contents/Resources/Sparkle-LICENSE.txt"));
-    for bin in [
-        "purowser",
-        "purowserd",
-        "pw",
-        "purowser-mcp",
-        "purowser-script",
-    ] {
+    for bin in PROGRAMS {
         // A new file, not the old one overwritten in place: macOS caches a binary's code signature by file, and a
         // signed binary rewritten where it was is killed at launch (SIGKILL) until the file is replaced.
         let to = macos.join(bin);
@@ -338,6 +343,39 @@ fn bundle_profile(release: bool, hooks: bool, optimized: bool) -> Result<PathBuf
         return Err("codesign failed".into());
     }
     Ok(app)
+}
+
+/// The other kind of Mac: Intel, seen from Apple silicon.
+const OTHER_MAC: &str = if cfg!(target_arch = "aarch64") {
+    "x86_64-apple-darwin"
+} else {
+    "aarch64-apple-darwin"
+};
+
+/// Makes the bundle run on both kinds of Mac: its programs are built for the other kind too, and each pair is joined
+/// in one file. Before signing, which then covers both.
+fn add_other_mac(app: &Path) -> Result<(), String> {
+    let mut args = BUILD_PROGRAMS.to_vec();
+    args.extend(["--release", "--target", OTHER_MAC]);
+    sweep::cargo_recorded(&format!("bundle-release-{OTHER_MAC}"), &args)
+        .map_err(|e| format!("{e}\n(the target: rustup target add {OTHER_MAC})"))?;
+    let built = root().join("target").join(OTHER_MAC).join("release");
+    for bin in PROGRAMS {
+        let ours = app.join("Contents/MacOS").join(bin);
+        let both = app.join("Contents/MacOS").join(format!("{bin}.both"));
+        tool(
+            "lipo",
+            &[
+                "-create",
+                &ours.to_string_lossy(),
+                &built.join(bin).to_string_lossy(),
+                "-output",
+                &both.to_string_lossy(),
+            ],
+        )?;
+        std::fs::rename(&both, &ours).map_err(|e| e.to_string())?;
+    }
+    Ok(())
 }
 
 /// What the distributed app may do under the hardened runtime: the camera and the microphone, for the sites the user
@@ -588,9 +626,10 @@ fn tool(program: &str, args: &[&str]) -> Result<String, String> {
     }
 }
 
-/// The app as it is given to people: the release bundle signed with the Developer ID (inside out, hardened runtime,
-/// a secure timestamp), in a signed DMG with a link to Applications, notarized by Apple and stapled, then checked as
-/// Gatekeeper would. `--local`: signed with this Mac's own identity and not notarized (to try the packaging).
+/// The app as it is given to people: the release bundle, for Apple silicon and Intel in one, signed with the
+/// Developer ID (inside out, hardened runtime, a secure timestamp), in a signed DMG with a link to Applications,
+/// notarized by Apple and stapled, then checked as Gatekeeper would. `--local`: signed with this Mac's own identity
+/// and not notarized (to try the packaging).
 fn dist(local: bool) -> Result<(), String> {
     let identity = if local {
         local_signing_identity().ok_or("no local signing identity on this Mac")?
@@ -601,6 +640,7 @@ fn dist(local: bool) -> Result<(), String> {
         )?
     };
     let app = bundle(true, false)?;
+    add_other_mac(&app)?;
     let release = app.parent().ok_or("no release folder")?.to_path_buf();
     let ent = release.join("purowser-dist.entitlements");
     // Passkeys: the profile goes inside the app, and its entitlements with the team's identifiers join ours.
