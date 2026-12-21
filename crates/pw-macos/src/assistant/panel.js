@@ -653,7 +653,9 @@
     const labels = (spec.labels || []).map(String).slice(0, 200);
     const series = (spec.series || []).slice(0, 8).map((s) => ({ name: String(s.name || ''), values: (s.values || []).slice(0, 200).map(Number) }));
     if (!series.length || !series[0].values.length) throw new Error('A chart needs at least one series with values.');
-    const W = 340, H = 220, L = 44, R = 10, T = 12, B = 38;
+    // (The value axis' own words stand above its top mark.)
+    const named = !!spec.y_label && type !== 'pie';
+    const W = 340, H = named ? 234 : 220, L = 44, R = 10, T = named ? 26 : 12, B = 38;
     const figure = el('figure', 'chart');
     if (spec.title) figure.append(el('figcaption', null, String(spec.title).slice(0, 120)));
     const root = svg('svg', { viewBox: `0 0 ${W} ${H}`, role: 'img', 'aria-label': String(spec.title || type) });
@@ -675,12 +677,19 @@
       const all = series.flatMap((s) => s.values).filter((v) => isFinite(v));
       let lo = Math.min(0, ...all), hi = Math.max(...all);
       if (hi === lo) hi = lo + 1;
+      // The axis runs between round numbers, a round step apart.
+      const raw = (hi - lo) / 4;
+      const ten = 10 ** Math.floor(Math.log10(raw));
+      const step = [1, 2, 2.5, 5, 10].map((m) => m * ten).find((v) => v >= raw * 0.999);
+      lo = Math.floor(lo / step + 1e-9) * step;
+      hi = Math.ceil(hi / step - 1e-9) * step;
+      const marks = Math.round((hi - lo) / step);
       const n = Math.max(...series.map((s) => s.values.length));
       const pw = W - L - R, ph = H - T - B;
       const y = (v) => T + ph - ((v - lo) / (hi - lo)) * ph;
       const x = (i) => L + (type === 'bar' ? (i + 0.5) * (pw / n) : n === 1 ? pw / 2 : (i / (n - 1)) * pw);
-      for (let k = 0; k <= 4; k++) {
-        const v = lo + ((hi - lo) * k) / 4;
+      for (let k = 0; k <= marks; k++) {
+        const v = lo + k * step;
         root.append(svg('line', { x1: L, x2: W - R, y1: y(v), y2: y(v), class: 'grid' }));
         root.append(svg('text', { x: L - 6, y: y(v) + 3, 'text-anchor': 'end', class: 'tick' }, short(v)));
       }
@@ -704,7 +713,7 @@
         root.append(svg('rect', { x: L + si * 80, y: H - 14, width: 10, height: 10, rx: 2, fill: PALETTE[si % PALETTE.length] }));
         root.append(svg('text', { x: L + si * 80 + 14, y: H - 5, class: 'legend' }, s.name.slice(0, 12)));
       });
-      if (spec.y_label) root.append(svg('text', { x: 4, y: T + 4, class: 'axis' }, String(spec.y_label).slice(0, 30)));
+      if (named) root.append(svg('text', { x: 4, y: 10, class: 'axis' }, String(spec.y_label).slice(0, 30)));
     }
     figure.append(root);
     const was = atBottom();

@@ -5829,6 +5829,14 @@ fn it366_assistant_runs_code_and_draws_charts() {
         json!([{ "caption": "Kettles <img src=x onerror=alert(1)>", "bars": 3, "lines": 0, "images": 0 }]),
         "{first}"
     );
+    // Its axis runs between round numbers (3, 5 and 2 sold).
+    assert_eq!(
+        ask(
+            &mut app,
+            "return [...document.querySelectorAll('.talk .chart text.tick[text-anchor=end]')].slice(0, 9).map((t) => t.textContent).join(' ');"
+        ),
+        "0 2 4 6"
+    );
     let transcript: Value =
         serde_json::from_str(&ask(&mut app, "return window.pwAssistant.transcript();")).unwrap();
     let result = transcript
