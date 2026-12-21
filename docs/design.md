@@ -157,6 +157,9 @@ again each second; hidden, nothing is read. All of Purowser's use is on its own 
   reads "<agent> is working here. Take Over to use this page." and Take Over flashes twice (its pressed look, 120 ms
   apart).
 - Take Over gives the page the keyboard; Give Back locks it again.
+- Once Paw has answered, the bar over a tab it worked in reads "Paw is done here. Take Over to use this page.",
+  without Stop (Stop closes the tab, and with it what Paw did there). Its next call on the tab brings the working bar
+  back. For other agents the bar stays as it is: between two calls nobody can tell that they are done.
 - The watched page is drawn by the agent stage, placed exactly over the page area as a child window. Its
   bottom corners take the content area's radius and its edge the content's 1 pt border, so it looks like any page.
 - An agent that waits for the user's answer (a request in the bar) marks its tabs: a 9 pt `systemOrangeColor` dot,

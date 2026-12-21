@@ -4900,7 +4900,7 @@ fn it361_assistant_acts_as_far_as_the_mode_lets_it() {
 
 /// IT-362: what the user sees while Paw acts. Each browser tool call is a line in the chat in the user's words
 /// ("Opening 127.0.0.1…", then "Opening 127.0.0.1"); the mode can't change while Paw is at work; a question waits in
-/// the chat, and Stop withdraws it as a no: the step doesn't happen.
+/// the chat, and Stop withdraws it as a no: the step doesn't happen. The bar over Paw's tab says when it is done there.
 #[test]
 #[ignore]
 fn it362_assistant_shows_what_it_does() {
@@ -5021,10 +5021,26 @@ fn it362_assistant_shows_what_it_does() {
             .any(|t| t["owner"] == "agent:paw" && t["live"] == false)
     });
     assert_eq!(paws(&mut app).len(), 1, "kept, asleep");
+    // The bar over it says Paw is done, without Stop (which would close it), until Paw calls on it again.
+    let done = |s: &Value| {
+        s["windows"][0]["agent_bar"] == "Paw is done here. Take Over to use this page."
+            && s["windows"][0]["agent_bar_buttons"] == json!(["Take Over"])
+    };
+    let tab = tab_id(&paws(&mut app)[0]);
+    app.call(Command::SelectTab { tab });
+    app.until("Paw is done here", &done);
 
     // A step that waits for the user, while Paw is at work: the modes are off, the question is in the chat.
     ask(&mut app, &say("Post an empty comment."));
     let waiting = until(&mut app, "the question", &|v| v["asks"] == 1);
+    let s = app.state();
+    assert!(
+        s["windows"][0]["agent_bar"]
+            .as_str()
+            .is_some_and(|b| b.starts_with("Paw is working in this tab"))
+            && s["windows"][0]["agent_bar_buttons"] == json!(["Take Over", "Stop"]),
+        "at work again: {s}"
+    );
     assert_eq!(
         (waiting["running"].clone(), waiting["modesOff"].clone()),
         (json!(true), json!(true)),
@@ -5045,6 +5061,7 @@ fn it362_assistant_shows_what_it_does() {
     );
     assert!(notes.contains(&"Stopped.".to_string()), "{stopped}");
     std::thread::sleep(Duration::from_millis(400));
+    app.until("done here once stopped", &done);
     let s = app.state();
     let tab = s["windows"][0]["tabs"]
         .as_array()

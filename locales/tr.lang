@@ -300,6 +300,7 @@ menu.edit.find.previous = Öncekini Bul
 menu.edit.find.selection = Bul İçin Seçimi Kullan
 agent.bar.working = {agent} bu sekmede çalışıyor
 agent.bar.locked = {agent} burada çalışıyor. Bu sayfayı kullanmak için Devral'a basın.
+agent.bar.done = {agent} burada işini bitirdi. Bu sayfayı kullanmak için Devral'a basın.
 agent.bar.paused = Denetim sizde. {agent} duraklatıldı.
 agent.bar.take_over = Devral
 agent.bar.give_back = Ajana Geri Ver

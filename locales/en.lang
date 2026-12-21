@@ -304,6 +304,7 @@ menu.edit.find.previous = Find Previous
 menu.edit.find.selection = Use Selection for Find
 agent.bar.working = {agent} is working in this tab
 agent.bar.locked = {agent} is working here. Take Over to use this page.
+agent.bar.done = {agent} is done here. Take Over to use this page.
 agent.bar.paused = You have control. {agent} is paused.
 agent.bar.take_over = Take Over
 agent.bar.give_back = Give Back to Agent

@@ -228,6 +228,9 @@ struct TabEntry {
     drop_types: Option<(usize, Retained<objc2_foundation::NSArray<NSString>>)>,
     /// Agent tab only: the agent's last action, for the agent bar.
     last_action: Option<String>,
+    /// Paw's tab only: its answer has ended and it hasn't called on the tab since. The bar says so, without Stop
+    /// (nothing runs, and Stop would close the tab with what Paw did there).
+    paw_done: bool,
     /// The user's tab only: an agent may work in it until then (`page.access_request`).
     grant: Option<Grant>,
     /// What the user did while recording, kept after recording stops for the export.
@@ -287,6 +290,7 @@ impl TabEntry {
             taken_over: false,
             drop_types: None,
             last_action: None,
+            paw_done: false,
             grant: None,
             recording: None,
         }
@@ -3705,11 +3709,26 @@ impl BrowserWindow {
         self.tabs.get(&id).is_some_and(|e| e.suspended.is_some())
     }
 
-    /// An agent called on this tab: its sleep timer starts again.
+    /// An agent called on this tab: its sleep timer starts again, and Paw is at work here again.
     pub fn touch_tab(&mut self, id: TabId) {
-        if let Some(e) = self.tabs.get_mut(&id) {
-            e.last_call = Instant::now();
+        let Some(e) = self.tabs.get_mut(&id) else {
+            return;
+        };
+        e.last_call = Instant::now();
+        if std::mem::take(&mut e.paw_done) && self.model.active() == Some(id) {
+            self.refresh_agent_bar();
         }
+    }
+
+    /// Paw's answer ended, or its panel closed: it is done in every tab of its until it calls on one again.
+    fn paw_is_done(&mut self) {
+        let paws = Owner::Agent(crate::control::ASSISTANT_AGENT.into());
+        for t in self.model.tabs().iter().filter(|t| t.owner == paws) {
+            if let Some(e) = self.tabs.get_mut(&t.id) {
+                e.paw_done = true;
+            }
+        }
+        self.refresh_agent_bar();
     }
 
     /// How long an agent's tab may go without a call before it sleeps; `None` never on a timer.
@@ -4700,7 +4719,13 @@ impl BrowserWindow {
                         .and_then(|id| self.tabs.get(&id))
                         .and_then(|e| e.last_action.clone());
                     let hint = !taken && self.hint_until.is_some_and(|t| t > Instant::now());
+                    let done = !taken
+                        && active
+                            .and_then(|id| self.tabs.get(&id))
+                            .is_some_and(|e| e.paw_done);
+                    bar.secondary.setHidden(done);
                     let text = match last {
+                        _ if done => pw_i18n::fill(pw_i18n::AGENT_BAR_DONE(), &[("agent", name)]),
                         _ if hint => pw_i18n::fill(pw_i18n::AGENT_BAR_LOCKED(), &[("agent", name)]),
                         Some(action) if !taken => pw_i18n::fill(
                             pw_i18n::AGENT_BAR_WORKING_LAST(),
@@ -5532,6 +5557,7 @@ impl BrowserWindow {
             crate::assistant::answer_ask(id, crate::assistant::Choice::Refuse);
         }
         crate::control::assistant_closed();
+        self.paw_is_done();
         panel.view().removeFromSuperview();
         // Released outside the current callback; its page's process exits once the view is gone.
         defer(move || drop(panel));
@@ -5586,6 +5612,7 @@ impl BrowserWindow {
             // Never one the sleep policy keeps awake (loading, media, a dialog, a check, the user's help asked), one
             // whose sleep would lose a video's place, or one Paw typed into (a checkout left for the user's card).
             crate::assistant::Event::TurnEnded => {
+                self.paw_is_done();
                 let facts = self.sleep_facts();
                 let left: Vec<TabId> = self
                     .model
