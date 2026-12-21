@@ -56,6 +56,9 @@ pub fn strings() -> Value {
         "others": l::WORKFLOWS_PAGE_OTHERS(),
         "steps": l::WORKFLOWS_PAGE_STEPS(),
         "inputs": l::WORKFLOWS_PAGE_INPUTS(),
+        "runs": l::WORKFLOWS_PAGE_RUNS(),
+        "more": l::WORKFLOWS_PAGE_MORE(),
+        "less": l::WORKFLOWS_PAGE_LESS(),
         "no_params": l::WORKFLOWS_WINDOW_NO_PARAMS(),
         "run": l::WORKFLOWS_WINDOW_RUN(),
         "running": l::WORKFLOWS_WINDOW_RUNNING(),
@@ -94,7 +97,7 @@ pub fn post(route: &str, body: &Value) -> Option<Value> {
     }
 }
 
-/// `{"query"}` → `{"rows": [{agent, name, description, site, params, steps, here}], "here": site}`: those for the
+/// `{"query"}` → `{"rows": [{agent, name, description, site, params, steps, runs, here}], "here": site}`: those for the
 /// site of the tab the user came from first, then by name.
 fn list(body: &Value) -> Value {
     let query = body["query"].as_str().unwrap_or_default().to_lowercase();
@@ -120,6 +123,7 @@ fn list(body: &Value) -> Value {
                 "site": site_of(w),
                 "params": w.spec.params,
                 "steps": serde_json::to_value(&w.spec.steps).unwrap_or_default(),
+                "runs": crate::workflows::runs_of(agent, &w.spec.name),
                 "here": at_here(w),
             })
         })

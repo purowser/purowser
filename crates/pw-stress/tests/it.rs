@@ -35605,3 +35605,93 @@ fn it503_settings_keep_focus_on_its_own_control() {
     );
     app.quit();
 }
+
+/// IT-504: a workflow on the workflows page shows its steps, inputs and finished runs at a glance (a run from the
+/// page counts once it ends), and a long description shows its first lines with More, which stays open while the page
+/// is drawn again; a short one has no More.
+#[test]
+#[ignore]
+fn it504_workflow_facts_and_a_folded_description() {
+    use serde_json::json;
+    let fx = Fixtures::start();
+    let mut app = App::launch(&["--control", &fx.url("/page?title=Human")]);
+    app.wait(None, "finished", 0);
+    let mut a = Agent::connect(app.profile());
+    a.ok("hello", json!({"protocol": "0.1", "token": "maker"}));
+    let long = "Opens the team's tracker for the given city, reads the open items of the week, groups them by owner \
+        and writes a short summary with the three oldest items first. Items without an owner go to the end under their \
+        own heading. When the tracker asks for a date range it uses the last seven days, and when the list is longer \
+        than one page it goes through every page before writing anything. The summary is returned as text.";
+    a.ok(
+        "workflow.save",
+        json!({"name": "report", "description": long, "scope": {"origin": "127.0.0.1"}, "params": ["city", "week"],
+            "steps": [
+                {"kind": "open", "url": fx.url("/page?title={city}")},
+                {"kind": "transform", "inputs": {"c": "{city}", "w": "{week}"}, "code": "return inputs.c + ' ' + inputs.w;", "into": "line"},
+                {"kind": "result", "value": "{line}"}]}),
+    );
+    a.ok(
+        "workflow.save",
+        json!({"name": "short", "description": "Says hi.", "scope": {"origin": "127.0.0.1"}, "steps": [
+            {"kind": "open", "url": fx.url("/page?title=Hi")},
+            {"kind": "result", "value": "hi"}]}),
+    );
+    a.ok(
+        "workflow.run",
+        json!({"name": "report", "params": {"city": "Lisbon", "week": "51"}}),
+    );
+
+    app.call(Command::MenuAction {
+        selector: "showWorkflows:".into(),
+    });
+    app.until_eval(
+        None,
+        "document.querySelectorAll('.wf-row').length === 2",
+        "the list",
+    );
+    let choose = |app: &mut App, name: &str| {
+        app.eval(&format!(
+            "(() => {{ Array.from(document.querySelectorAll('.wf-row')).find((b) => b.querySelector('.name').textContent === {}).click(); return 'ok'; }})()",
+            json!(name)
+        ));
+    };
+    let facts = |app: &mut App| {
+        app.eval("Array.from(document.querySelectorAll('.wf-detail .fact')).map((f) => f.querySelector('.fact-label').textContent + ' ' + f.querySelector('.fact-n').textContent).join(' | ')")
+    };
+    let fold = |app: &mut App| {
+        app.eval("(() => { const p = document.querySelector('.about'); const m = document.querySelector('.more'); return (p.classList.contains('folded') ? 'folded' : 'open') + ' ' + (m.hidden ? 'no-more' : m.textContent + ':' + m.getAttribute('aria-expanded')); })()")
+    };
+
+    choose(&mut app, "report");
+    assert_eq!(facts(&mut app), "Steps 3 | Inputs 2 | Runs 1");
+    assert_eq!(fold(&mut app), "folded More:false");
+    app.eval("document.querySelector('.more').click(); 'ok'");
+    assert_eq!(fold(&mut app), "open Less:true");
+    // Drawn again (a search that keeps it): still open.
+    app.eval("(() => { const q = document.getElementById('q'); q.value = 'r'; q.dispatchEvent(new Event('input')); return 'ok'; })()");
+    std::thread::sleep(Duration::from_millis(600));
+    assert_eq!(fold(&mut app), "open Less:true");
+
+    // A run from the page counts once it ends.
+    app.eval("(() => { for (const i of document.querySelectorAll('.inputs input')) i.value = i.name === 'city' ? 'Porto' : '52'; document.querySelector('.run-bar .go').click(); return 'ok'; })()");
+    app.until_eval(
+        None,
+        "!!document.querySelector('.card .text') && document.querySelector('.card .text').textContent === 'Porto 52'",
+        "the run's result",
+    );
+    app.until_eval(
+        None,
+        "Array.from(document.querySelectorAll('.wf-detail .fact-n')).map((n) => n.textContent).join(',') === '3,2,2'",
+        "the run counted",
+    );
+
+    choose(&mut app, "short");
+    assert_eq!(facts(&mut app), "Steps 2 | Inputs 0 | Runs 0");
+    // It fits in the fold: nothing cut, no More.
+    assert_eq!(fold(&mut app), "folded no-more");
+    assert_eq!(
+        app.eval("(() => { const p = document.querySelector('.about'); return String(p.scrollHeight <= p.clientHeight + 1); })()"),
+        "true"
+    );
+    app.quit();
+}

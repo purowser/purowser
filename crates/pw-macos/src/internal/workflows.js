@@ -10,6 +10,8 @@ let here = '';
 let chosen = null; // { agent, name }
 let values = {};   // inputs typed, by workflow, by input
 let runs = {};     // run id by workflow
+let opened = new Set(); // workflows whose whole description is shown
+let counted = null; // the run whose end the list was read again for (its count of runs)
 let searchTimer = 0;
 let pollTimer = 0;
 
@@ -97,6 +99,36 @@ function keepValues() {
   for (const input of $('detail').querySelectorAll('.inputs input')) kept[input.name] = input.value;
 }
 
+// The description, its first three lines at first; More shows the rest (kept open across redraws).
+function about(w) {
+  const box = el('div', 'about-box');
+  const p = el('p', 'about', w.description);
+  const more = el('button', 'more');
+  more.type = 'button';
+  const show = () => {
+    const open = opened.has(keyOf(w));
+    p.classList.toggle('folded', !open);
+    more.textContent = open ? S.less : S.more;
+    more.setAttribute('aria-expanded', String(open));
+  };
+  more.addEventListener('click', () => {
+    if (!opened.delete(keyOf(w))) opened.add(keyOf(w));
+    show();
+  });
+  show();
+  box.append(p, more);
+  return box;
+}
+
+// More only for a text longer than the fold (measured where it is drawn, at its width).
+function fold(box) {
+  const p = box.querySelector('.about');
+  const open = !p.classList.contains('folded');
+  p.classList.add('folded');
+  box.querySelector('.more').hidden = p.scrollHeight <= p.clientHeight + 1;
+  p.classList.toggle('folded', !open);
+}
+
 function drawDetail(run) {
   const d = $('detail');
   const w = current();
@@ -107,7 +139,19 @@ function drawDetail(run) {
   }
   d.appendChild(el('h2', '', w.name));
   d.appendChild(el('p', 'by', fill(S.by, { agent: w.agent, site: w.site })));
-  if (w.description) d.appendChild(el('p', 'about', w.description));
+  // What it is at a glance: its steps, its inputs, how many times it ran.
+  const facts = el('div', 'facts');
+  for (const [label, n] of [[S.steps, w.steps.length], [S.inputs, w.params.length], [S.runs, w.runs || 0]]) {
+    const f = el('span', 'fact');
+    f.append(el('span', 'fact-label', label), el('span', 'fact-n', String(n)));
+    facts.appendChild(f);
+  }
+  d.appendChild(facts);
+  if (w.description) {
+    const box = about(w);
+    d.appendChild(box);
+    fold(box);
+  }
 
   d.appendChild(el('h3', '', S.inputs));
   const kept = values[keyOf(w)] || {};
@@ -267,6 +311,24 @@ async function poll() {
   drawDetail(run);
   drawList();
   if (run.status === 'running' || run.status === 'confirming') pollTimer = setTimeout(poll, 400);
+  else if ((run.status === 'done' || run.status === 'stopped') && counted !== id) recount(id, run);
+}
+
+// A run that ended counts: the list read again once for it, so its workflow says how many times it ran.
+async function recount(id, run) {
+  counted = id;
+  let answer;
+  try {
+    answer = await api('/api/list', { query: $('q').value.trim() });
+  } catch (e) {
+    return;
+  }
+  rows = answer.rows;
+  here = answer.here;
+  keepValues();
+  drawList();
+  const w = current();
+  if (w && runs[keyOf(w)] === id) drawDetail(run);
 }
 
 async function load() {
@@ -300,6 +362,10 @@ async function startPage() {
   }, { passive: true });
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'visible') load();
+  });
+  window.addEventListener('resize', () => {
+    const box = document.querySelector('.about-box');
+    if (box) fold(box);
   });
   await load();
 }

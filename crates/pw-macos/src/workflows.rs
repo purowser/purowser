@@ -251,6 +251,19 @@ pub fn all() -> Vec<(String, Workflow)> {
     .unwrap_or_default()
 }
 
+/// Finished runs of `agent`'s `name`, its kept versions' together (a version learned again starts its own count).
+pub fn runs_of(agent: &str, name: &str) -> u32 {
+    with(|s| {
+        s.data
+            .workflows
+            .iter()
+            .filter(|(a, w)| a == agent && w.spec.name == name)
+            .map(|(_, w)| w.runs)
+            .sum()
+    })
+    .unwrap_or_default()
+}
+
 pub fn list(agent: &str, url: Option<&str>) -> Vec<Workflow> {
     with(|s| {
         let mut out: Vec<Workflow> = vec![];

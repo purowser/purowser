@@ -35,7 +35,25 @@
 .wf-detail .none { color: var(--soft); margin: 12px 0; }
 .wf-detail h2 { margin: 0; font-size: 22px; font-weight: 700; letter-spacing: -0.01em; overflow-wrap: anywhere; }
 .wf-detail .by { margin: 4px 0 0; color: var(--soft); }
+/* Its steps, inputs and runs at a glance, under its name. */
+.wf-detail .facts { display: flex; flex-wrap: wrap; gap: 8px; margin: 14px 0 0; }
+.fact {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 7px;
+  padding: 4px 10px;
+  border-radius: 7px;
+  background: var(--fill);
+  font-size: 13px;
+}
+.fact-label { color: var(--soft); }
+.fact-n { font-weight: 600; font-variant-numeric: tabular-nums; }
+
 .wf-detail .about { margin: 14px 0 0; max-width: 60ch; line-height: 1.5; overflow-wrap: anywhere; }
+/* Three lines until More. */
+.wf-detail .about.folded { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; }
+.more { margin: 4px 0 0; padding: 0; border: 0; background: none; color: var(--accent); font: inherit; font-size: 13px; }
+.more:hover { text-decoration: underline; }
 
 .wf-detail h3 { margin: 26px 0 8px; font-size: 13px; font-weight: 600; color: var(--soft); }
 
