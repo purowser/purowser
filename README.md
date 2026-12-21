@@ -123,7 +123,8 @@ What an agent can and can't do through the protocol:
 
 What it can't protect against: a program that runs as your macOS user without a sandbox can read the profile's files
 directly (history, the journal, the engine's cookie store). Saved passwords are sealed with a key in your Keychain.
-Run agents you don't trust in a sandbox that keeps them out of `~/Library`.
+Run agents you don't trust in a sandbox that keeps them out of `~/Library`. The whole picture:
+[docs/guides/security.md](docs/guides/security.md).
 
 ## Questions
 - **<a id="why-webkit"></a>Why WebKit and not Chromium?** The system's engine is already on every Mac, kept up to date
