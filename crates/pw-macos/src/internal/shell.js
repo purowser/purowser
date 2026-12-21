@@ -107,7 +107,11 @@ async function fillIcons(root) {
 // A part of the page in view, by its id: the browser asks for one (`pw-show`) when it brings the page forward for it.
 function showPart(id) {
   const part = document.getElementById(id);
-  if (part) part.scrollIntoView({ block: 'start' });
+  if (!part) return;
+  // Below the page's sticky top, not under it (its heading and first row would be hidden there).
+  const top = document.querySelector('.top');
+  part.style.scrollMarginTop = (top ? Math.ceil(top.getBoundingClientRect().height) + 8 : 0) + 'px';
+  part.scrollIntoView({ block: 'start' });
 }
 document.addEventListener('pw-show', (e) => showPart(String(e.detail)));
 

@@ -22626,12 +22626,17 @@ fn it491_import_from_the_file_menu() {
             .and_then(|t| t["url"].as_str().map(String::from))
             .unwrap_or_default()
     };
-    // Where the import section's top is in the window (near the top once the page went there).
+    // Where the import section's top is against the bottom of the page's sticky top: just below it once the page
+    // went there (under it, its heading and first row are hidden).
     let section_top = |app: &mut App| -> f64 {
-        app.eval("String((document.getElementById('import') || { getBoundingClientRect: () => ({ top: 1e9 }) }).getBoundingClientRect().top)")
-            .parse()
-            .unwrap_or(1e9)
+        app.eval(
+            "String((() => { const s = document.getElementById('import'), t = document.querySelector('.top'); \
+             return s && t ? s.getBoundingClientRect().top - t.getBoundingClientRect().bottom : 1e9; })())",
+        )
+        .parse()
+        .unwrap_or(1e9)
     };
+    let shown = |gap: f64| (0.0..=40.0).contains(&gap);
     let menu = |app: &mut App| {
         app.call(Command::MenuAction {
             selector: "importFromBrowser:".into(),
@@ -22647,10 +22652,11 @@ fn it491_import_from_the_file_menu() {
         })
     });
     let start = Instant::now();
-    while section_top(&mut app) > 120.0 {
+    while !shown(section_top(&mut app)) {
         assert!(
             start.elapsed() < Duration::from_secs(5),
-            "the import section isn't at the top"
+            "the import section isn't just below the page's top: {}",
+            section_top(&mut app)
         );
         std::thread::sleep(Duration::from_millis(150));
     }
@@ -22671,10 +22677,10 @@ fn it491_import_from_the_file_menu() {
     });
     assert_eq!(app.tabs().len(), tabs, "the tab it had, not a new one");
     let start = Instant::now();
-    while section_top(&mut app) > 120.0 {
+    while !shown(section_top(&mut app)) {
         assert!(
             start.elapsed() < Duration::from_secs(5),
-            "the import section isn't at the top again ({})",
+            "the import section isn't just below the page's top again ({})",
             active_url(&mut app)
         );
         std::thread::sleep(Duration::from_millis(150));
