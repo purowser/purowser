@@ -20,6 +20,8 @@ pub fn strings() -> Value {
         "appearance_dark": l::SETTINGS_APPEARANCE_DARK(),
         "accent": l::SETTINGS_ACCENT(),
         "tint": l::SETTINGS_TINT(),
+        "accent_hint": l::SETTINGS_ACCENT_HINT(),
+        "tint_hint": l::SETTINGS_TINT_HINT(),
         "swatch_system": l::SETTINGS_SWATCH_SYSTEM(),
         "swatch_none": l::SETTINGS_SWATCH_NONE(),
         "swatch_custom": l::SETTINGS_SWATCH_CUSTOM(),

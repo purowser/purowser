@@ -35590,6 +35590,11 @@ fn it503_settings_keep_focus_on_its_own_control() {
     let probe = "(() => { const a = document.activeElement; const g = a && a.closest('[role=radiogroup]'); return (a ? a.getAttribute('aria-label') : '') + ' in ' + (g ? g.getAttribute('aria-label') : ''); })()";
     let focused = app.eval("(() => { const b = document.querySelectorAll('.swatches')[1].querySelectorAll('button.swatch')[1]; b.focus(); return b.getAttribute('aria-label') + ' in ' + b.closest('[role=radiogroup]').getAttribute('aria-label'); })()");
     assert!(focused.ends_with(" in Window tint"), "{focused}");
+    // Told apart at a glance: the tint's swatches are drawn as windows, and each row says what it colors.
+    assert_eq!(
+        app.eval("Array.from(document.querySelectorAll('.swatches')).map((b) => b.getAttribute('aria-label') + ':' + b.classList.contains('frames') + ':' + !!b.closest('.set-row').querySelector('.set-hint')).join(',')"),
+        "Accent color:false:true,Window tint:true:true"
+    );
     assert_eq!(app.eval(probe), focused);
     app.eval("document.dispatchEvent(new Event('pw-changed')); 'ok'");
     std::thread::sleep(Duration::from_millis(600));

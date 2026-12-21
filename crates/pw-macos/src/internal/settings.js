@@ -102,7 +102,8 @@ function select(options, value, onChange, label) {
 // A row of colour swatches: the first is the system's (or none), then the browser's, then one of the user's own
 // (the system's colour picker; its middle shows the colour while it is in force).
 function swatches(key, current, firstValue, firstLabel, firstCss) {
-  const box = el('div', 'swatches');
+  // The tint's are drawn as small windows (a frame of that color round a page), the accent's as dots.
+  const box = el('div', 'swatches' + (key === 'tint' ? ' frames' : ''));
   box.setAttribute('role', 'radiogroup');
   box.setAttribute('aria-label', key === 'accent' ? S.accent : S.tint);
   const chosen = current || firstValue;
@@ -155,8 +156,8 @@ function render() {
   main.appendChild(section(S.appearance, [
     row(S.mode, segmented('appearance', st.appearance, [
       ['system', S.appearance_system], ['light', S.appearance_light], ['dark', S.appearance_dark]])),
-    row(S.accent, swatches('accent', st.accent, 'system', S.swatch_system, st.system_accent), null, 'tall'),
-    row(S.tint, swatches('tint', st.tint, 'none', S.swatch_none, null), null, 'tall'),
+    row(S.accent, swatches('accent', st.accent, 'system', S.swatch_system, st.system_accent), S.accent_hint, 'tall'),
+    row(S.tint, swatches('tint', st.tint, 'none', S.swatch_none, null), S.tint_hint, 'tall'),
     toggle(S.translucent, 'translucent', st.translucent),
   ]));
 

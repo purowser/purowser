@@ -117,6 +117,20 @@
 .swatch.own input { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: default; }
 .swatch-name { color: var(--soft); font-size: 12px; }
 
+/* The window tint's swatches: small windows, a frame of that color round a white or dark page, as the tint shows. */
+.swatches.frames .swatch {
+  --page: linear-gradient(Canvas, Canvas) 3px 8px / calc(100% - 6px) calc(100% - 11px) no-repeat;
+  width: 30px;
+  border-radius: 5px;
+  background: var(--page), color-mix(in srgb, var(--c, var(--accent)) 60%, Canvas);
+}
+.swatches.frames .swatch.none { background: var(--page), var(--fill-strong); box-shadow: inset 0 0 0 0.5px var(--line); overflow: visible; }
+.swatches.frames .swatch.none::after { content: none; }
+.swatches.frames .swatch.none[aria-checked="true"] { box-shadow: 0 0 0 2px Canvas, 0 0 0 4px color-mix(in srgb, CanvasText 35%, transparent); }
+.swatches.frames .swatch.own { background: var(--page), conic-gradient(#f43, #fb0, #4c4, #2bd, #36f, #b4e, #f43); }
+.swatches.frames .swatch.own[aria-checked="true"] { background: var(--page), color-mix(in srgb, var(--c) 60%, Canvas); }
+.swatches.frames .swatch.own::after { content: none; }
+
 @media (prefers-reduced-motion: reduce) {
   .switch, .switch::after { transition: none; }
 }
