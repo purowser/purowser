@@ -301,7 +301,8 @@ export interface ActionResult {
   applied_notes?: AppliedNote[];
   effects: Effects;
   /**
-   * The ref a `point` / `selector` target resolved to.
+   * The ref a `point` / `selector` target resolved to; for typing, the field that took the target's place as it got
+   * the focus.
    */
   resolved?: NodeRef | null;
   /**

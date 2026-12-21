@@ -1569,6 +1569,23 @@ if (!globalThis.__pw) {
     const el = activeElement();
     return { ref: el && el !== pageDoc.body ? refOf(el) : 0 };
   };
+  // The field that took the place of `ref` as it got the focus (a search box that swaps itself for its full version, a
+  // line that opens into an editor): `ref` is gone from the page or no longer shows, and the focus is in a field of its
+  // kind at the point pressed (x, y). 0: none.
+  const standIn = ({ ref, x, y }) => {
+    const weak = els.get(ref);
+    const old = weak && weak.deref();
+    const el = activeElement();
+    if (!old || (connectedOf(old) && visible(old, rectOf(old))) || !el || !editable(el)) return { ref: 0 };
+    const kind = (e) => {
+      const t = tagOf(e) === 'INPUT' ? (e.type || '').toLowerCase() : 'text';
+      return t === 'search' ? 'text' : t;
+    };
+    const r = rectOf(el);
+    const [ox, oy] = frameOffset(el);
+    const there = x >= r.left + ox && x <= r.right + ox && y >= r.top + oy && y <= r.bottom + oy;
+    return { ref: there && kind(el) === kind(old) ? refOf(el) : 0 };
+  };
   // Whether keys typed into the focused field may overlap (the next going down before the last comes up, as under a
   // quick hand): not into a field that takes a character or few (a code's boxes move on as a key comes up).
   const keysMayOverlap = () => {
@@ -3049,5 +3066,5 @@ if (!globalThis.__pw) {
 
   // How many of the elements it gave refs to this document still keeps an entry for.
   const refsKept = () => ({ kept: els.size, roots: roots.length });
-  globalThis.__pw = { sendGuardArm, sendGuardEnd, refsKept, frameBox, frameHost, frameSelf, pointerSeen, refsFrom, contentSince, uploadPlan, setFiles, heldFiles, extract, noteTarget, noteRefs, drag, hasText, activityMark, activitySince, quietness, describe, sendsVia, stepFacts, exists, selectorRef, frameElements, markdown, links, keyCounts, view, locate, locateMarked, focusPopsUp, hover, pointerOver, under, dragPlan, dragTold, gapless, wheelPlan, wheelLeft, wheelFinish, selectPlan, selectShown, listPick, selectedIs, fill, read, state, focused, keysMayOverlap, selectContents, scroll, scrollMark, focus, checkedOf, select, imageOf, fileOf, pasteFile, readiness, challenge, record };
+  globalThis.__pw = { sendGuardArm, sendGuardEnd, refsKept, frameBox, frameHost, frameSelf, pointerSeen, refsFrom, contentSince, uploadPlan, setFiles, heldFiles, extract, noteTarget, noteRefs, drag, hasText, activityMark, activitySince, quietness, describe, sendsVia, stepFacts, exists, selectorRef, frameElements, markdown, links, keyCounts, view, locate, locateMarked, focusPopsUp, hover, pointerOver, under, dragPlan, dragTold, gapless, wheelPlan, wheelLeft, wheelFinish, selectPlan, selectShown, listPick, selectedIs, fill, read, state, focused, standIn, keysMayOverlap, selectContents, scroll, scrollMark, focus, checkedOf, select, imageOf, fileOf, pasteFile, readiness, challenge, record };
 }

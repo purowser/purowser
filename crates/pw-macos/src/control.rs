@@ -3727,12 +3727,13 @@ fn is_document_went(e: &RpcError) -> bool {
 }
 
 /// Helper questions that only read the page: asked again of a new document that came while they were asked.
-const READ_ONLY_OPS: [&str; 34] = [
+const READ_ONLY_OPS: [&str; 35] = [
     "locate",
     "locateMarked",
     "selectedIs",
     "keyCounts",
     "focused",
+    "standIn",
     "keysMayOverlap",
     "view",
     "read",
@@ -13738,13 +13739,36 @@ fn type_strokes(
         let at = located(agent, page, "locate", target)?;
         // Already where the keys go (typed into last): a person goes on typing. A second click would move the caret,
         // onto a box's first line or into the middle of its text.
-        let at = if helper::<Filled>(agent, page, "focused", Value::Null)?.node == at.node {
-            at
+        let node = if helper::<Filled>(agent, page, "focused", Value::Null)?.node == at.node {
+            at.node
         } else {
             let at = pressed(agent, page, target, at, CLICK)?;
+            // Enter goes into the field asked for, or nowhere: what it would send was looked up there.
+            let has_enter = strokes
+                .iter()
+                .any(|s| matches!(s, crate::keys::Stroke::Key(k) if matches!(k.code, 36 | 76)));
             // The click travels in the mouse event queue; poll until focus moves (or clearly won't).
             let deadline = Instant::now() + Duration::from_secs(1);
-            while helper::<Filled>(agent, page, "focused", Value::Null)?.node != at.node {
+            loop {
+                if helper::<Filled>(agent, page, "focused", Value::Null)?.node == at.node {
+                    break at.node;
+                }
+                // A field that swaps itself for another as it gets the focus: a person's keys go into that one. It
+                // passes the same check of what kind of field it is.
+                if !has_enter {
+                    let other = helper::<Filled>(
+                        agent,
+                        page,
+                        "standIn",
+                        json!({ "ref": at.node, "x": at.x, "y": at.y }),
+                    )?
+                    .node;
+                    if other != 0 {
+                        let other = pw_protocol::types::NodeRef(other);
+                        field_guard(agent, page, Some(&Target::Ref(other)))?;
+                        break other.0;
+                    }
+                }
                 if Instant::now() > deadline {
                     return Err(RpcError::new(
                         ErrorKind::NotActionable,
@@ -13754,9 +13778,8 @@ fn type_strokes(
                 }
                 std::thread::sleep(Duration::from_millis(20));
             }
-            at
         };
-        resolved = Some(pw_protocol::types::NodeRef(at.node));
+        resolved = Some(pw_protocol::types::NodeRef(node));
     }
     if clear {
         #[derive(serde::Deserialize)]

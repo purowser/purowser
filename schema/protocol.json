@@ -714,7 +714,7 @@
               "type": "null"
             }
           ],
-          "description": "The ref a `point` / `selector` target resolved to."
+          "description": "The ref a `point` / `selector` target resolved to; for typing, the field that took the target's place as it got\nthe focus."
         },
         "settled_ms": {
           "description": "Time until the page settled after the action (with the wait for the page it led to, see `Effects.nav`).",

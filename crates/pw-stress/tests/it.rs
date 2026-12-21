@@ -35984,3 +35984,73 @@ fn it506_a_send_lists_only_what_is_chosen() {
     );
     app.quit();
 }
+
+/// IT-507: typing into a field that swaps itself for another as it gets the focus goes on into the new one, as a
+/// person's keys do: a search box that loads its full version, a line that opens into an editor. The answer names the
+/// new field. Not when it became a password or card field, or the focus went elsewhere on the page.
+#[test]
+#[ignore]
+fn it507_typing_follows_a_field_that_swaps_itself() {
+    use serde_json::json;
+    let fx = Fixtures::start();
+    let mut app = App::launch(&["--control", &fx.url("/page?title=Human")]);
+    app.wait(None, "finished", 0);
+    let mut a = Agent::connect(app.profile());
+    a.ok("hello", json!({"protocol": "0.1", "token": "typist"}));
+    let p = a.ok("page.open", json!({"url": fx.url("/swapped")}))["page"].clone();
+    let field = |a: &mut Agent, name: &str| -> Value {
+        a.ok("tree.view", json!({"page": p, "budget_bytes": 0}))["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|n| n["name"] == name)
+            .cloned()
+            .unwrap_or_default()
+    };
+    for (id, now, text) in [
+        ("#a", "Search all", "WebKit"),
+        ("#b", "Editor", "Looks good"),
+    ] {
+        let typed = a.ok(
+            "act.type",
+            json!({"page": p, "target": {"selector": id}, "text": text}),
+        );
+        let it = field(&mut a, now);
+        assert_eq!(it["value"], text, "{now}: {it}");
+        assert_eq!(typed["resolved"], it["ref"], "the answer names it: {typed}");
+    }
+    // In a form filled in one call too: a page of its own, the first having swapped its fields.
+    a.ok(
+        "page.navigate",
+        json!({"page": p, "url": fx.url("/swapped?again")}),
+    );
+    a.ok(
+        "act.fill_form",
+        json!({"page": p, "fields": [
+            {"target": {"selector": "#a"}, "text": "Rust"},
+            {"target": {"selector": "#far"}, "text": "there"}]}),
+    );
+    assert_eq!(field(&mut a, "Search all")["value"], "Rust");
+    assert_eq!(field(&mut a, "Far")["value"], "there");
+    for (id, now, error) in [
+        ("#c", "Secret", "not_actionable"),
+        ("#d", "Card", "forbidden"),
+        ("#e", "Far", "not_actionable"),
+    ] {
+        assert_eq!(
+            a.call_raw(
+                "act.type",
+                json!({"page": p, "target": {"selector": id}, "text": "4242"}),
+            ),
+            Err(error.into()),
+            "{id}: {}",
+            a.last_error
+        );
+        let it = field(&mut a, now);
+        assert!(
+            !it["value"].as_str().unwrap_or_default().contains("4242"),
+            "nothing went into {now}: {it}"
+        );
+    }
+    app.quit();
+}

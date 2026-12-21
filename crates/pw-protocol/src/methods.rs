@@ -1543,7 +1543,8 @@ pub struct ActionResult {
     pub settled_ms: u64,
     /// Whether the input arrived as trusted user input.
     pub trusted: bool,
-    /// The ref a `point` / `selector` target resolved to.
+    /// The ref a `point` / `selector` target resolved to; for typing, the field that took the target's place as it got
+    /// the focus.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resolved: Option<NodeRef>,
     /// The page was as asked already (`act.select` of the option its list shows): nothing was sent to it, so it

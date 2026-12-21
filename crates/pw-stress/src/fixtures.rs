@@ -3307,6 +3307,29 @@ window.report = () => JSON.stringify({visibility: document.visibilityState,
                  <button id=go>Place order</button></form>",
             ),
         ),
+        // IT-507: fields that swap themselves for another as they get the focus: for a fuller search box, an editor, a
+        // password field, a card field, and one elsewhere on the page.
+        "/swapped" => (
+            200,
+            page(
+                "Swapped",
+                "<p><input id=a type=search aria-label=Search></p>\
+                 <p><input id=b aria-label=Comment></p>\
+                 <p><input id=c aria-label=Name></p>\
+                 <p><input id=d aria-label=Number></p>\
+                 <p><input id=e aria-label=City></p>\
+                 <p style='margin-top:300px'><input id=far aria-label=Far></p>\
+                 <script>const swap = (id, html) => { const el = document.getElementById(id); \
+                 el.addEventListener('focus', () => { let to = document.getElementById(html); \
+                 if (!to) { const t = document.createElement('template'); t.innerHTML = html; to = t.content.firstElementChild; \
+                 el.replaceWith(to); } else { el.remove(); } to.focus(); }); }; \
+                 swap('a', '<input type=search role=combobox aria-label=\"Search all\">'); \
+                 swap('b', '<div contenteditable role=textbox aria-label=Editor style=\"width:300px;min-height:60px\"></div>'); \
+                 swap('c', '<input type=password aria-label=Secret>'); \
+                 swap('d', '<input autocomplete=cc-number aria-label=Card>'); \
+                 swap('e', 'far');</script>",
+            ),
+        ),
         // IT-435: a message box that isn't in a form, and its Post button.
         "/composer" => (
             200,
