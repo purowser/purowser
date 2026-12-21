@@ -35571,3 +35571,32 @@ fn it460_external_upload_asks() {
     }
     app.quit();
 }
+
+/// IT-503: the Settings page drawn again (a change made elsewhere) keeps the keyboard on the control it was on, not on
+/// another with the same name: the window tint's swatches are named as the accent's are.
+#[test]
+#[ignore]
+fn it503_settings_keep_focus_on_its_own_control() {
+    let fx = Fixtures::start();
+    let mut app = launch_with_page(&fx, "Alpha");
+    app.call(Command::ShowPage {
+        page: "settings".into(),
+    });
+    app.until_eval(
+        None,
+        "document.querySelectorAll('.swatches').length === 2",
+        "two rows of swatches",
+    );
+    let probe = "(() => { const a = document.activeElement; const g = a && a.closest('[role=radiogroup]'); return (a ? a.getAttribute('aria-label') : '') + ' in ' + (g ? g.getAttribute('aria-label') : ''); })()";
+    let focused = app.eval("(() => { const b = document.querySelectorAll('.swatches')[1].querySelectorAll('button.swatch')[1]; b.focus(); return b.getAttribute('aria-label') + ' in ' + b.closest('[role=radiogroup]').getAttribute('aria-label'); })()");
+    assert!(focused.ends_with(" in Window tint"), "{focused}");
+    assert_eq!(app.eval(probe), focused);
+    app.eval("document.dispatchEvent(new Event('pw-changed')); 'ok'");
+    std::thread::sleep(Duration::from_millis(600));
+    assert_eq!(
+        app.eval(probe),
+        focused,
+        "the keyboard moved to another control"
+    );
+    app.quit();
+}

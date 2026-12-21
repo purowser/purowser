@@ -79,6 +79,7 @@ function segmented(key, value, options) {
     b.setAttribute('role', 'radio');
     b.setAttribute('aria-checked', String(v === value));
     b.dataset.value = v;
+    b.dataset.key = key + ':' + v;
     b.addEventListener('click', () => { if (v !== value) set(key, v); });
     g.appendChild(b);
   }
@@ -112,6 +113,8 @@ function swatches(key, current, firstValue, firstLabel, firstCss) {
     b.setAttribute('aria-label', label);
     b.setAttribute('role', 'radio');
     b.setAttribute('aria-checked', String(value === chosen));
+    // Its own key: the accent's and the tint's swatches have the same names.
+    b.dataset.key = key + ':' + value;
     if (cssColor) b.style.setProperty('--c', cssColor);
     b.addEventListener('click', () => { if (value !== chosen) set(key, value); });
     box.appendChild(b);
@@ -128,6 +131,7 @@ function swatches(key, current, firstValue, firstLabel, firstCss) {
   picker.type = 'color';
   picker.value = own || '#3478f6';
   picker.setAttribute('aria-label', S.swatch_custom);
+  picker.dataset.key = key + ':own';
   picker.addEventListener('change', () => set(key, picker.value));
   wrap.appendChild(picker);
   box.appendChild(wrap);
@@ -143,7 +147,7 @@ function render() {
   if (!state) return;
   const st = state;
   const main = $('sections');
-  // The keyboard stays on the control it was on.
+  // The keyboard stays on the control it was on (each has a key of its own: a name can be on two).
   const focused = document.activeElement;
   const focusKey = focused && (focused.dataset.key || focused.dataset.value || focused.getAttribute('aria-label'));
   main.replaceChildren();
