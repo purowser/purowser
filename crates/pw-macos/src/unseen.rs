@@ -486,7 +486,23 @@ mod mute {
     /// Where the flag word is; 0: not found (or not looked for yet).
     static FLAGS: AtomicUsize = AtomicUsize::new(0);
 
+    /// `mov rax, [rip + offset]` · `test al, 1` near the start of `NSBeep`: the word it tests.
+    #[cfg(target_arch = "x86_64")]
+    fn find() -> Option<usize> {
+        let code = NSBeep as *const u8;
+        (0..48).find_map(|i| {
+            // SAFETY: the first bytes of a function of at least 96.
+            let bytes: [u8; 9] = std::array::from_fn(|k| unsafe { *code.add(i + k) });
+            let [0x48, 0x8b, 0x05, a, b, c, d, 0xa8, 0x01] = bytes else {
+                return None;
+            };
+            let offset = i32::from_le_bytes([a, b, c, d]) as isize;
+            Some((code as usize + i + 7).wrapping_add_signed(offset))
+        })
+    }
+
     /// `adrp xN, page` · `ldr x8, [xN, #offset]` · `tbz w8, #0, …` near the start of `NSBeep`: the word it tests.
+    #[cfg(not(target_arch = "x86_64"))]
     fn find() -> Option<usize> {
         let code = NSBeep as *const u32;
         (0..16).find_map(|i| {
