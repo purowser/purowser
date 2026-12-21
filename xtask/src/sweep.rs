@@ -5,9 +5,10 @@
 //! integration tests, the stress runner, xtask itself) is built with cargo's JSON messages, and the units it used (the
 //! hashes in the file names cargo reports, fresh units included) are recorded in its profile folder (`.xtask-used`),
 //! in place of that configuration's earlier set. A unit goes when no set recorded in the last 30 days has it and it
-//! was last compiled more than 7 days ago (so a build made outside xtask keeps its units for a week); an incremental
-//! cache goes when nothing was compiled into it for 7 days. A folder is swept on its own only once its sets have been
-//! kept for 7 days (every configuration had a week to be recorded).
+//! was last compiled more than 7 days ago (so a build made outside xtask keeps its units for a week). A folder's units
+//! are swept on their own only once its sets have been kept for 7 days (every configuration had a week to be recorded).
+//! An incremental cache goes when nothing was compiled into it for 6 hours: a program's is half a gigabyte, a changed
+//! dependency or feature starts another beside it, and all one saves is the next compile's time.
 //!
 //! Most of what piles up is under units still in use: every compile of an incremental program links its object files
 //! into `deps` again under new names, and the old names, and the objects recompiled since, stay. The ones the
@@ -16,10 +17,10 @@
 //!
 //! Nothing else is touched: only entries named the way cargo names them, in `.fingerprint`, `deps`, `build`,
 //! `examples` and `incremental` of a profile folder in `<repo>/target` (cargo's: `CACHEDIR.TAG`); never a link, the
-//! profile folder's own files (app bundles, disk images) or other folders. Nothing goes while another build or test
-//! run is alive, after a build whose units couldn't be read, from a folder with no recorded set, or when more than
-//! half of a folder's units would go: that waits for `cargo xtask sweep --delete`, after `cargo xtask sweep` has shown
-//! what it would remove.
+//! profile folder's own files (app bundles, disk images) or other folders. Nothing goes while another build of this
+//! repository or a test run is alive, after a build whose units couldn't be read, or from a folder with no recorded
+//! set. More than half of a folder's units don't go on their own: that waits for `cargo xtask sweep --delete`, after
+//! `cargo xtask sweep` has shown what it would remove.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
@@ -33,6 +34,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// A unit no recorded set has goes once it was last compiled this long ago.
 const UNUSED: Duration = Duration::from_secs(7 * 86_400);
+/// An incremental cache goes once nothing was compiled into it for this long.
+const CACHE_IDLE: Duration = Duration::from_secs(6 * 3600);
 /// A configuration's recorded set counts for this long after the configuration last ran.
 const SET_KEPT: Duration = Duration::from_secs(30 * 86_400);
 /// The file in a profile folder with its configurations' recorded sets.
@@ -433,11 +436,12 @@ struct Plan {
     units: usize,
     /// The units no recorded set has, last compiled more than the age limit ago.
     gone: BTreeSet<String>,
-    /// Its incremental caches, and the ones nothing was compiled into for that long.
+    /// The size of the units that would go.
+    bytes: u64,
+    /// Its incremental caches, the ones nothing was compiled into for `CACHE_IDLE`, and the size of those.
     caches: usize,
     idle_caches: Vec<PathBuf>,
-    /// The size of the units and caches that would go.
-    bytes: u64,
+    cache_bytes: u64,
     /// Object files programs no longer use (`leftover_objects`), and the bytes their removal frees.
     objects: Vec<PathBuf>,
     object_bytes: u64,
@@ -463,8 +467,8 @@ fn plan(profile: &Path, now: SystemTime, unused: Duration) -> Option<Plan> {
     if live.is_empty() {
         return None;
     }
-    let idle = |path: &Path| {
-        newest(path).is_some_and(|t| now.duration_since(t).is_ok_and(|age| age > unused))
+    let idle = |path: &Path, limit: Duration| {
+        newest(path).is_some_and(|t| now.duration_since(t).is_ok_and(|age| age > limit))
     };
     let mut plan = Plan {
         new: secs(now).saturating_sub(ledger.since) < unused.as_secs(),
@@ -475,7 +479,7 @@ fn plan(profile: &Path, now: SystemTime, unused: Duration) -> Option<Plan> {
             continue;
         };
         plan.units += 1;
-        if !live.contains(hash) && idle(&path) {
+        if !live.contains(hash) && idle(&path, unused) {
             plan.gone.insert(hash.to_string());
         }
     }
@@ -491,8 +495,8 @@ fn plan(profile: &Path, now: SystemTime, unused: Duration) -> Option<Plan> {
             continue;
         }
         plan.caches += 1;
-        if idle(&path) {
-            plan.bytes += size(&path);
+        if idle(&path, CACHE_IDLE) {
+            plan.cache_bytes += size(&path);
             plan.idle_caches.push(path);
         }
     }
@@ -688,8 +692,7 @@ fn remove(path: &Path) {
     };
 }
 
-/// Removes the units and caches `plan` found: a unit's fingerprint first (cargo then builds it again whatever is left
-/// of it).
+/// Removes the units `plan` found: a unit's fingerprint first (cargo then builds it again whatever is left of it).
 fn remove_units(profile: &Path, plan: &Plan) {
     for folder in UNIT_FOLDERS {
         for (path, name) in entries(&profile.join(folder)) {
@@ -697,9 +700,6 @@ fn remove_units(profile: &Path, plan: &Plan) {
                 remove(&path);
             }
         }
-    }
-    for cache in &plan.idle_caches {
-        remove(cache);
     }
 }
 
@@ -765,11 +765,11 @@ fn sweep(
             }
             continue;
         };
-        let has_units = !plan.gone.is_empty() || !plan.idle_caches.is_empty();
-        // Units and caches go on their own only after a week of recording, and never more than half of the units at
-        // once; leftover objects always.
+        let has_units = !plan.gone.is_empty();
+        // Units go on their own only after a week of recording, and never more than half of them at once; idle caches
+        // and leftover objects always.
         let units_now = has_units && (dry || all || !(plan.new || plan.too_much()));
-        if !units_now && plan.objects.is_empty() {
+        if !units_now && plan.idle_caches.is_empty() && plan.objects.is_empty() {
             if !quiet {
                 eprintln!("xtask sweep: {name}: nothing unused for {days} days");
             }
@@ -782,14 +782,14 @@ fn sweep(
                 if units_now {
                     remove_units(&profile, &plan);
                 }
-                for object in &plan.objects {
-                    remove(object);
+                for left in plan.idle_caches.iter().chain(&plan.objects) {
+                    remove(left);
                 }
             }
         }
         if has_units && plan.new && !all && !quiet {
             eprintln!(
-                "xtask sweep: {name}: recorded for less than {days} days: its builds and caches go on their own \
+                "xtask sweep: {name}: recorded for less than {days} days: its builds go on their own \
                  after that (`--delete` removes them now)"
             );
         } else if has_units && !plan.new && plan.too_much() && !all && !dry {
@@ -805,22 +805,26 @@ fn sweep(
     Ok(())
 }
 
-/// "37 of 812 builds and 2 of 14 incremental caches unused for 7 days and 1,034 object files programs no longer use
-/// (3.1 GB)": the units and caches only `with_units`.
+/// "37 of 812 builds unused for 7 days, 2 of 14 incremental caches unused for 6 hours, 1,034 object files programs no
+/// longer use (3.1 GB)": the units only `with_units`.
 fn describe(plan: &Plan, days: u64, with_units: bool) -> String {
     let mut parts = Vec::new();
-    let mut bytes = plan.object_bytes;
-    if with_units {
+    let mut bytes = plan.object_bytes + plan.cache_bytes;
+    if with_units && !plan.gone.is_empty() {
         bytes += plan.bytes;
-        if !plan.gone.is_empty() || !plan.idle_caches.is_empty() {
-            parts.push(format!(
-                "{} of {} builds and {} of {} incremental caches unused for {days} days",
-                plan.gone.len(),
-                plan.units,
-                plan.idle_caches.len(),
-                plan.caches
-            ));
-        }
+        parts.push(format!(
+            "{} of {} builds unused for {days} days",
+            plan.gone.len(),
+            plan.units
+        ));
+    }
+    if !plan.idle_caches.is_empty() {
+        parts.push(format!(
+            "{} of {} incremental caches unused for {} hours",
+            plan.idle_caches.len(),
+            plan.caches,
+            CACHE_IDLE.as_secs() / 3600
+        ));
     }
     if !plan.objects.is_empty() {
         parts.push(format!(
@@ -828,15 +832,44 @@ fn describe(plan: &Plan, days: u64, with_units: bool) -> String {
             plan.objects.len()
         ));
     }
-    format!("{} ({})", parts.join(" and "), gb(bytes))
+    format!("{} ({})", parts.join(", "), gb(bytes))
 }
 
 fn gb(bytes: u64) -> String {
     format!("{:.1} GB", bytes as f64 / 1e9)
 }
 
-/// Whether the target folder is somewhere else (`CARGO_TARGET_DIR`), or another build or test run is alive (a cargo, a
-/// stress runner, an app started from `target/`): then nothing is swept. The reason, when so.
+/// The working folder `lsof -Fn` tells of.
+fn folder_told(lsof: &str) -> Option<&Path> {
+    lsof.lines()
+        .find_map(|l| l.strip_prefix('n'))
+        .map(Path::new)
+}
+
+/// Whether a cargo is at work in this repository: another project's builds don't hold this one's folder. One whose
+/// working folder can't be read counts.
+fn cargo_here() -> bool {
+    let Ok(found) = Command::new("pgrep").args(["-x", "cargo"]).output() else {
+        return true;
+    };
+    let root = crate::root();
+    let root = root.canonicalize().unwrap_or(root);
+    String::from_utf8_lossy(&found.stdout)
+        .split_whitespace()
+        .any(|pid| {
+            Command::new("lsof")
+                .args(["-a", "-p", pid, "-d", "cwd", "-Fn"])
+                .output()
+                .ok()
+                .and_then(|o| {
+                    folder_told(&String::from_utf8_lossy(&o.stdout)).map(|f| f.starts_with(&root))
+                })
+                .unwrap_or(true)
+        })
+}
+
+/// Whether the target folder is somewhere else (`CARGO_TARGET_DIR`), or another build of this repository or a test run
+/// is alive (a cargo, a stress runner, an app started from `target/`): then nothing is swept. The reason, when so.
 fn not_now() -> Option<&'static str> {
     if std::env::var_os("CARGO_TARGET_DIR").is_some()
         || std::env::var_os("CARGO_BUILD_TARGET_DIR").is_some()
@@ -851,7 +884,7 @@ fn not_now() -> Option<&'static str> {
             .status()
             .is_ok_and(|s| s.success())
     };
-    if running(&["-x", "cargo"])
+    if cargo_here()
         || running(&["-x", "pw-stress"])
         || running(&["-f", "/target/[^/]+/Purowser\\.app/Contents/MacOS/"])
     {
@@ -878,8 +911,8 @@ fn record_xtask(now: SystemTime) {
     }
 }
 
-/// After a command that built: removes what no configuration used for 7 days, unless that is more than half of a
-/// folder. Never fails the command.
+/// After a command that built: removes idle incremental caches, and what no configuration used for 7 days unless that
+/// is more than half of a folder. Never fails the command.
 pub fn after_command() {
     if UNSURE.load(Ordering::Relaxed) {
         return;
@@ -943,6 +976,15 @@ mod tests {
     const OLD: &str = "2222222222222222";
     const NEW: &str = "3333333333333333";
     const DAY: u64 = 86_400;
+
+    #[test]
+    fn a_cargo_of_another_project_is_told_by_its_folder() {
+        assert_eq!(
+            folder_told("p812\nfcwd\nn/tmp/other project\n"),
+            Some(Path::new("/tmp/other project"))
+        );
+        assert_eq!(folder_told(""), None);
+    }
 
     /// A made-up target folder in a temporary folder (never the real one).
     struct Tree(PathBuf);
@@ -1147,7 +1189,11 @@ mod tests {
             "a dry run removes nothing"
         );
 
+        // An incremental cache goes by hours, not days: this one was last compiled into yesterday.
+        tree.file("debug/incremental/idle_crate-3ghi/s-idle/dep-graph.bin", 1);
+        age(&profile.join("incremental/idle_crate-3ghi/s-idle"), 1);
         sweep_now(&tree, false, false).unwrap();
+        assert!(!profile.join("incremental/idle_crate-3ghi").exists());
         assert!(
             unit_files(&profile, LIVE).iter().all(|e| *e),
             "recorded: stays"
@@ -1178,10 +1224,16 @@ mod tests {
             SystemTime::now() - Duration::from_secs(6 * DAY),
         )
         .unwrap();
+        tree.file("debug/incremental/idle_crate-3ghi/s-idle/dep-graph.bin", 1);
+        age(&profile.join("incremental/idle_crate-3ghi/s-idle"), 1);
         sweep_now(&tree, false, false).unwrap();
         assert!(
             unit_files(&profile, OLD).iter().all(|e| *e),
             "recorded for 6 days: not yet"
+        );
+        assert!(
+            !profile.join("incremental/idle_crate-3ghi").exists(),
+            "an idle cache doesn't wait for the week"
         );
         sweep_now(&tree, false, true).unwrap();
         assert!(
