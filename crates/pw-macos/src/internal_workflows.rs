@@ -70,18 +70,34 @@ pub fn strings() -> Value {
         "cancel": l::HISTORY_CANCEL(),
         "outside": l::WORKFLOWS_PAGE_OUTSIDE(),
         "confirming": l::WORKFLOWS_PAGE_CONFIRMING(),
-        "step_open": l::WORKFLOWS_STEP_OPEN(),
-        "step_navigate": l::WORKFLOWS_STEP_NAVIGATE(),
-        "step_wait": l::WORKFLOWS_STEP_WAIT(),
-        "step_find": l::WORKFLOWS_STEP_FIND(),
-        "step_act": l::WORKFLOWS_STEP_ACT(),
-        "step_read": l::WORKFLOWS_STEP_READ(),
-        "step_data": l::WORKFLOWS_STEP_DATA(),
-        "step_pick": l::WORKFLOWS_STEP_PICK(),
-        "step_input": l::WORKFLOWS_STEP_INPUT(),
-        "step_transform": l::WORKFLOWS_STEP_TRANSFORM(),
-        "step_result": l::WORKFLOWS_STEP_RESULT(),
-        "step_other": l::WORKFLOWS_STEP_OTHER(),
+        "step": step_words(),
+    })
+}
+
+/// The words of each kind of step, and of each action.
+fn step_words() -> Value {
+    use pw_i18n as l;
+    json!({
+        "open": l::WORKFLOWS_STEP_OPEN(),
+        "navigate": l::WORKFLOWS_STEP_NAVIGATE(),
+        "wait": l::WORKFLOWS_STEP_WAIT(),
+        "find": l::WORKFLOWS_STEP_FIND(),
+        "act": l::WORKFLOWS_STEP_ACT(),
+        "click": l::WORKFLOWS_STEP_CLICK(),
+        "type": l::WORKFLOWS_STEP_TYPE(),
+        "press": l::WORKFLOWS_STEP_PRESS(),
+        "check": l::WORKFLOWS_STEP_CHECK(),
+        "select": l::WORKFLOWS_STEP_SELECT(),
+        "read": l::WORKFLOWS_STEP_READ(),
+        "data": l::WORKFLOWS_STEP_DATA(),
+        "pick": l::WORKFLOWS_STEP_PICK(),
+        "input": l::WORKFLOWS_STEP_INPUT(),
+        "transform": l::WORKFLOWS_STEP_TRANSFORM(),
+        "match": l::WORKFLOWS_STEP_MATCH(),
+        "extract": l::WORKFLOWS_STEP_EXTRACT(),
+        "run": l::WORKFLOWS_STEP_RUN(),
+        "result": l::WORKFLOWS_STEP_RESULT(),
+        "other": l::WORKFLOWS_STEP_OTHER(),
     })
 }
 

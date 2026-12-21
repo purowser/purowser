@@ -23871,6 +23871,23 @@ fn it377_workflows_page() {
             {"kind": "input", "into": "color", "question": "Which color?"},
             {"kind": "result", "value": "{color}"}]}),
     );
+    // One only looked at: each kind of step that acts or takes something, and a result with fields.
+    a.ok(
+        "workflow.save",
+        json!({"name": "book", "scope": {"origin": "127.0.0.1"}, "steps": [
+            {"kind": "open", "url": fx.url("/page?title=Book")},
+            {"kind": "find", "into": "city_box", "role": "textbox", "name": "City"},
+            {"kind": "act", "action": "type", "target": "city_box", "text": "Lisboa"},
+            {"kind": "act", "action": "press", "target": "city_box", "key": "Enter"},
+            {"kind": "find", "into": "room", "role": "combobox", "name": "Room"},
+            {"kind": "act", "action": "select", "target": "room", "text": "Double"},
+            {"kind": "find", "into": "terms", "role": "checkbox", "name": "Terms"},
+            {"kind": "act", "action": "check", "target": "terms"},
+            {"kind": "extract", "into": "page"},
+            {"kind": "read", "into": "words"},
+            {"kind": "match", "into": "price", "from": "words", "pattern": "€(\\d+)"},
+            {"kind": "result", "value": {"price": "{price}", "page": "{page}"}}]}),
+    );
     let agent_tabs = |s: &Value| {
         s["windows"][0]["tabs"]
             .as_array()
@@ -23895,7 +23912,7 @@ fn it377_workflows_page() {
         app.eval("JSON.stringify(Array.from(document.querySelectorAll('.wf-row .name')).map((e) => e.textContent))")
     };
     let start = Instant::now();
-    while names(&mut app) != r#"["ask-color","shout"]"# {
+    while names(&mut app) != r#"["ask-color","book","shout"]"# {
         assert!(
             start.elapsed() < Duration::from_secs(10),
             "the list: {}",
@@ -23927,6 +23944,15 @@ fn it377_workflows_page() {
             json!(name)
         ));
     };
+
+    choose(&mut app, "book");
+    assert_eq!(
+        app.eval("Array.from(document.querySelectorAll('.steps li')).slice(1).map((li) => li.textContent.trim()).join(' | ')"),
+        "Finds the textbox “City” | Types “Lisboa” into “City” | Presses Enter | Finds the combobox “Room” \
+         | Chooses “Double” in “Room” | Finds the checkbox “Terms” | Checks “Terms” | Takes the page's data \
+         | Reads the page | Takes what it needs from words | Gives back page, price",
+        "each step in words"
+    );
 
     choose(&mut app, "shout");
     assert_eq!(
@@ -23987,6 +24013,11 @@ fn it377_workflows_page() {
     assert!(
         app.eval("document.querySelector('.steps .outside') ? 'yes' : 'no'") == "yes",
         "the step that changes something is marked"
+    );
+    assert_eq!(
+        app.eval("Array.from(document.querySelectorAll('.steps li')).slice(1).map((li) => li.firstChild.firstChild.textContent).join(' | ')"),
+        "Finds the button “Continue” | Clicks “Continue” | Gives back clicked",
+        "a step that acts names the element, not the variable it is kept in"
     );
     js(
         &mut app,

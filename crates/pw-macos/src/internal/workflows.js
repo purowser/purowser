@@ -21,24 +21,37 @@ function fill(template, words) {
   return template.replace(/\{(\w+)\}/g, (m, k) => (k in words ? String(words[k]) : m));
 }
 
-// A step in the user's words.
-function stepLine(step) {
+// What a run gives back, in a line: a text as it is, of an object its fields.
+function given(value) {
+  if (typeof value === 'string') return value;
+  return value && !Array.isArray(value) && typeof value === 'object' ? Object.keys(value).join(', ') : JSON.stringify(value);
+}
+
+// A step in the user's words. `found`: the names of the elements the steps before it stored, by variable.
+function stepLine(step, found) {
   const li = el('li');
   const span = el('span');
   let text;
   switch (step.kind) {
-    case 'open': text = fill(S.step_open, { url: step.url }); break;
-    case 'navigate': text = fill(S.step_navigate, { url: step.url }); break;
-    case 'wait': text = fill(S.step_wait, { text: step.text }); break;
-    case 'find': text = fill(S.step_find, { role: step.role, name: step.name || step.url_contains || '' }); break;
-    case 'act': text = fill(S.step_act, { action: step.action, target: step.target, text: step.text || step.key || '' }); break;
-    case 'read': text = fill(S.step_read, { url: step.url || '' }); break;
-    case 'data': text = S.step_data; break;
-    case 'pick': text = fill(S.step_pick, { from: step.from, contains: step.contains }); break;
-    case 'input': text = fill(S.step_input, { question: step.question }); break;
-    case 'transform': text = fill(S.step_transform, { into: step.into }); break;
-    case 'result': text = fill(S.step_result, { value: step.value }); break;
-    default: text = fill(S.step_other, { kind: step.kind });
+    case 'open': text = fill(S.step.open, { url: step.url }); break;
+    case 'navigate': text = fill(S.step.navigate, { url: step.url }); break;
+    case 'wait': text = fill(S.step.wait, { text: step.text }); break;
+    case 'find': text = fill(S.step.find, { role: step.role, name: step.name || step.url_contains || '' }); break;
+    case 'act':
+      text = fill(S.step[step.action] || S.step.act, {
+        action: step.action, target: found.get(step.target) || step.target, text: step.text || '', key: step.key || '',
+      });
+      break;
+    case 'read': text = fill(S.step.read, { url: step.url || '' }); break;
+    case 'data': text = S.step.data; break;
+    case 'pick': text = fill(S.step.pick, { from: step.from, contains: step.contains }); break;
+    case 'input': text = fill(S.step.input, { question: step.question }); break;
+    case 'transform': text = fill(S.step.transform, { into: step.into }); break;
+    case 'match': text = fill(S.step.match, { from: step.from }); break;
+    case 'extract': text = S.step.extract; break;
+    case 'run': text = fill(S.step.run, { workflow: step.workflow }); break;
+    case 'result': text = fill(S.step.result, { value: given(step.value) }); break;
+    default: text = fill(S.step.other, { kind: step.kind });
   }
   span.textContent = text;
   if (step.kind === 'act' && step.side_effect) span.appendChild(el('span', 'outside', S.outside));
@@ -190,7 +203,11 @@ function drawDetail(run) {
 
   d.appendChild(el('h3', '', S.steps));
   const steps = el('ol', 'steps');
-  for (const step of w.steps) steps.appendChild(stepLine(step));
+  const found = new Map();
+  for (const step of w.steps) {
+    steps.appendChild(stepLine(step, found));
+    if (step.kind === 'find') found.set(step.into, step.name);
+  }
   d.appendChild(steps);
 }
 
