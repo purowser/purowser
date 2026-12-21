@@ -3292,6 +3292,21 @@ window.report = () => JSON.stringify({visibility: document.visibilityState,
                  <button id=s hidden>Send</button></form>",
             ),
         ),
+        // IT-506: an order with options, some chosen and some not.
+        "/order/options" => (
+            200,
+            page(
+                "Order options",
+                "<form id=f onsubmit=\"event.preventDefault(); document.body.insertAdjacentHTML('beforeend', \
+                 '<p>ordered ' + new URLSearchParams(new FormData(f)) + '</p>')\">\
+                 <label>Name <input name=name value=Sam></label>\
+                 <label><input type=radio name=way value=standard checked> Standard</label>\
+                 <label><input type=radio name=way value=express id=express> Express</label>\
+                 <label><input type=checkbox name=wrap value=yes> Gift wrap</label>\
+                 <label><input type=checkbox name=news value=yes checked> Tell me when it ships</label>\
+                 <button id=go>Place order</button></form>",
+            ),
+        ),
         // IT-435: a message box that isn't in a form, and its Post button.
         "/composer" => (
             200,

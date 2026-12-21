@@ -35791,3 +35791,89 @@ fn it505_a_redirected_link_opens_one_tab() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     app.quit();
 }
+
+/// IT-506: what a held send lists is what goes: of radio buttons and check boxes, the chosen ones alone, for the agent
+/// that confirms and for the user the bar asks. A choice changed after the hold is a new question.
+#[test]
+#[ignore]
+fn it506_a_send_lists_only_what_is_chosen() {
+    use serde_json::json;
+    let fx = Fixtures::start();
+    let mut app = App::launch(&[
+        "--control",
+        "--approval",
+        "sends=ask",
+        &fx.url("/page?title=Human"),
+    ]);
+    app.wait(None, "finished", 0);
+    let mut a = Agent::connect(app.profile());
+    a.ok("hello", json!({"protocol": "0.1", "token": "buyer"}));
+    let p = a.ok("page.open", json!({"url": fx.url("/order/options")}))["page"].clone();
+    let go = json!({"page": p, "target": {"selector": "#go"}, "timeout_ms": 15000});
+    let held = |a: &mut Agent, params: &Value| -> (String, Value) {
+        assert_eq!(
+            a.call_raw("act.click", params.clone()),
+            Err("needs_confirmation".into()),
+            "{}",
+            a.last_error
+        );
+        (
+            a.last_error.to_string(),
+            a.last_error["data"]["confirm"].clone(),
+        )
+    };
+    let (said, key) = held(&mut a, &go);
+    for goes in ["Sam", "Standard", "Tell me when it ships"] {
+        assert!(said.contains(goes), "{goes} goes: {said}");
+    }
+    for stays in ["Express", "Gift wrap"] {
+        assert!(!said.contains(stays), "{stays} doesn't go: {said}");
+    }
+    // Another choice after the hold: the key was for the first one.
+    a.ok(
+        "act.check",
+        json!({"page": p, "target": {"selector": "#express"}, "checked": true}),
+    );
+    let mut stale = go.clone();
+    stale["confirm"] = key.clone();
+    let (said, now) = held(&mut a, &stale);
+    assert!(
+        said.contains("Express") && !said.contains("Standard"),
+        "{said}"
+    );
+    assert_ne!(now, key);
+    // The bar says the same to the user.
+    let profile = app.profile().to_path_buf();
+    let asked = std::thread::spawn(move || {
+        let mut x = Agent::connect(&profile);
+        x.ok("hello", json!({"protocol": "0.1", "token": "buyer"}));
+        let mut sure = go;
+        sure["confirm"] = now;
+        x.call_raw("act.click", sure).map(|_| ())
+    });
+    let bar = app.until("the send's question", |s| {
+        s["windows"][0]["agent_bar"]
+            .as_str()
+            .is_some_and(|b| b.contains("wants to press"))
+    })["windows"][0]["agent_bar"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(
+        bar.contains("Express")
+            && bar.contains("Tell me when it ships")
+            && !bar.contains("Standard")
+            && !bar.contains("Gift wrap"),
+        "{bar}"
+    );
+    app.call(Command::Click {
+        control: "agent_bar".into(),
+    });
+    assert_eq!(asked.join().unwrap(), Ok(()));
+    let text = a.ok("tree.read", json!({"page": p}))["text"].to_string();
+    assert!(
+        text.contains("ordered name=Sam&way=express&news=yes"),
+        "{text}"
+    );
+    app.quit();
+}

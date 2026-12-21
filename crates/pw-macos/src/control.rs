@@ -11560,14 +11560,24 @@ fn hold_for(agent: &AgentId, page: &PageId, what: MaySend) -> Rpc<Option<Hold>> 
         .or(described.map(|d| d.name))
         .unwrap_or_default();
     let (id, form) = button.map_or((0, None), |b| (b.node.0, b.form.clone()));
+    // Of radio buttons and check boxes the chosen ones alone: the others don't go, and a choice changed after the hold
+    // changes the key.
+    let option = |n: &m::Node| matches!(n.role.as_str(), "radio" | "checkbox" | "switch");
     let in_form: Vec<&m::Node> = all
         .iter()
         .filter(|n| form.is_some() && n.form == form && n.node.0 != id)
+        .filter(|n| !option(n) || n.state.checked == Some(true))
         .copied()
         .collect();
     let shown: Vec<String> = in_form
         .iter()
-        .map(|n| format!("“{}”: {}", n.name, n.value.as_deref().unwrap_or("")))
+        .map(|n| {
+            if option(n) {
+                format!("“{}” ✓", n.name)
+            } else {
+                format!("“{}”: {}", n.name, n.value.as_deref().unwrap_or(""))
+            }
+        })
         .collect();
     let fields: Vec<String> = in_form
         .iter()
