@@ -40,7 +40,7 @@ says whether it asks.**
   subdomains (a policy that restricts holds for them), and in a frame of another site, for the frame's site while the
   page's own policy doesn't ask first. A send in a frame of another site (D-46) goes to the frame's
   site: its policy asks too, and the question names it.
-- **The assistant** asks in its own panel, as before; it is not asked twice.
+- **The assistant** asks in its own panel, as before, with the same list as the bar; it is not asked twice.
 - **With no one to ask** (headless, or no dialogs), `ask` refuses: an unattended agent never sends by default. The
   user lets unattended sessions send in one of three places, which agents can't reach: `purowserd --approval
   sends=allow` for every session a daemon starts, `pw approval sends allow` for a profile (with or without the

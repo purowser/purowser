@@ -619,7 +619,7 @@ fn assistant_call(call: AssistantCall, method: &str, mut params: Value) -> Rpc<V
                     .unwrap_or_default()
                     .to_string()
             };
-            let (preview, key) = (detail("preview"), detail("confirm"));
+            let (shown, key) = (detail("shown"), detail("confirm"));
             if !call.yolo {
                 let facts: StepFacts = page
                     .as_ref()
@@ -633,24 +633,10 @@ fn assistant_call(call: AssistantCall, method: &str, mut params: Value) -> Rpc<V
                         .ok()
                     })
                     .unwrap_or_default();
-                // What its form holds, field by field (`“Comment”: Lovely kettle.`), without the words meant for
-                // a model.
-                let fields = preview
-                    .split_once("Its form holds:\n")
-                    .map(|(_, f)| {
-                        f.lines()
-                            .map(|l| match l.split_once(' ') {
-                                Some((_, rest)) if rest.starts_with('“') => rest,
-                                _ => l,
-                            })
-                            .collect::<Vec<_>>()
-                            .join("\n")
-                    })
-                    .unwrap_or_default();
                 let ask = Ask::Send {
                     site: facts.site.clone(),
                     what: step_words(method, &params, &facts),
-                    fields,
+                    fields: shown,
                 };
                 if crate::assistant::ask_user(call.window, ask) == Choice::Refuse {
                     return refused(
@@ -11645,7 +11631,11 @@ fn hold_send<'a>(
         return Ok(None);
     };
     let Hold {
-        name, fields, key, ..
+        name,
+        fields,
+        shown,
+        key,
+        ..
     } = hold;
     // A learned workflow's send is a side effect its run was let do (`allow_side_effects`, D-38): that stands in for
     // the agent's confirm. The user's yes is asked as for any send (D-50).
@@ -11696,12 +11686,20 @@ fn hold_send<'a>(
     } else {
         ""
     };
-    Err(RpcError::new(
+    let held = RpcError::new(
         ErrorKind::NeedsConfirmation,
         format!("held{again}: check what would go out, then do it again with `confirm` set to data.confirm"),
     )
     .with("preview", preview)
-    .with("confirm", key))
+    .with("confirm", key);
+    // The assistant's question is asked in its own panel (`assistant_call`, which keeps this from the model): the
+    // same list as the bar's, a line a field, a value's own line breaks shown as marks and never as another field.
+    Err(if agent.0 == ASSISTANT_AGENT {
+        let lines: Vec<String> = shown.iter().map(|f| crate::ui::visible_marks(f)).collect();
+        held.with("shown", lines.join("\n"))
+    } else {
+        held
+    })
 }
 
 /// The question a confirmed send waits for (D-50).

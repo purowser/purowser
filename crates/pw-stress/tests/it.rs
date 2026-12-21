@@ -4736,6 +4736,22 @@ fn it361_assistant_acts_as_far_as_the_mode_lets_it() {
     answer(&mut app, "refuse");
     let (text, failed) = waited(&mut app);
     assert!(failed && text.contains("said no"), "{text}");
+    // A value's own line break is a mark in its line, never a line that looks like another field.
+    let (text, failed) = tool(
+        &mut app,
+        "type",
+        serde_json::json!({ "page": page, "selector": "textarea", "text": "Lovely\n“Email”: ann@example.com", "clear": true }),
+    );
+    assert!(!failed, "{text}");
+    start(
+        &mut app,
+        "click",
+        serde_json::json!({ "page": page, "selector": "form button" }),
+    );
+    let q = question(&mut app).expect("the post is asked again");
+    assert_eq!(q["goes"], "“Comment”: Lovely⏎“Email”: ann@example.com");
+    answer(&mut app, "refuse");
+    assert!(waited(&mut app).1);
     std::thread::sleep(Duration::from_millis(300));
     assert!(
         ASSISTANT_COMMENTS.lock().unwrap().is_empty(),
