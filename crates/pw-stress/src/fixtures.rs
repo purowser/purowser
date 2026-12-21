@@ -1172,6 +1172,18 @@ fn serve(
                    <script>window.addEventListener('message', e => { document.title = 'Got:' + e.data })</script>"#,
             ),
         ),
+        // Links that a server redirect takes on: to a page of this site, and to one of another (IT-505).
+        "/links/hops" => (
+            200,
+            page(
+                "Hops",
+                r#"<a id=same>same</a><br><a id=other>other</a><br><a id=blank target="_blank">blank</a>
+                   <script>const to = (host) => '/wf/hop?to=http://' + host + ':' + location.port + '/links';
+                   document.getElementById('same').href = to(location.hostname);
+                   document.getElementById('other').href = to('localhost');
+                   document.getElementById('blank').href = to('localhost');</script>"#,
+            ),
+        ),
         // Same-named links told apart only by their table row (IT-282); a layout table's links are not in a row.
         "/jobs" => (
             200,

@@ -35695,3 +35695,94 @@ fn it504_workflow_facts_and_a_folded_description() {
     );
     app.quit();
 }
+
+/// IT-505: a link whose site redirects it opens once, where it was sent: in one new tab ("Open Link in New Tab", a
+/// ⌘-click, a `target=_blank` link), or here ("Open Link"). The redirect asks again with the click that started it,
+/// and isn't a click of its own.
+#[test]
+#[ignore]
+fn it505_a_redirected_link_opens_one_tab() {
+    let fx = Fixtures::start();
+    let mut app = launch_with_page(&fx, "First");
+    let s = app.seq();
+    app.call(Command::Navigate {
+        text: fx.url("/links/hops"),
+    });
+    app.wait(None, "finished", s);
+    let opener = tab_id(&app.active_tab());
+    let mut wrong = Vec::new();
+    // What the tabs are once a link has been opened and nothing more comes: how many, and the titles.
+    let settled = |app: &mut App, at_least: usize| -> Vec<String> {
+        let titles = |app: &mut App| -> Vec<String> {
+            app.tabs()
+                .iter()
+                .map(|t| t["title"].as_str().unwrap_or_default().to_string())
+                .collect()
+        };
+        let start = Instant::now();
+        while titles(app).iter().filter(|t| *t == "Links").count() < 1
+            || titles(app).len() < at_least
+        {
+            if start.elapsed() > Duration::from_secs(5) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        std::thread::sleep(Duration::from_millis(700));
+        titles(app)
+    };
+    for (link, how) in [
+        ("same", "menu"),
+        ("other", "menu"),
+        ("blank", "menu"),
+        ("same", "cmd"),
+        ("other", "cmd"),
+        ("blank", "click"),
+    ] {
+        match how {
+            "menu" => {
+                let at = app.eval(&format!("(() => {{ const r = document.getElementById('{link}').getBoundingClientRect(); return JSON.stringify([r.x + r.width / 2, r.y + r.height / 2]); }})()"));
+                let at: Vec<f64> = serde_json::from_str(&at).unwrap();
+                app.call(Command::PageMenu {
+                    x: at[0],
+                    y: at[1],
+                    title: "Open Link in New Tab".into(),
+                });
+            }
+            _ => {
+                app.call(Command::ClickPage {
+                    selector: format!("#{link}"),
+                    modifiers: (how == "cmd").then(|| "cmd".into()),
+                });
+            }
+        }
+        let titles = settled(&mut app, 2);
+        if titles != ["Hops", "Links"] {
+            wrong.push(format!("{link} by {how}: {titles:?}"));
+        }
+        // Back to the one page.
+        for t in app.tabs() {
+            if tab_id(&t) != opener {
+                app.call(Command::CloseTab { tab: tab_id(&t) });
+            }
+        }
+        app.call(Command::SelectTab { tab: opener });
+        app.until("one tab again", |s| {
+            s["windows"][0]["tabs"].as_array().unwrap().len() == 1
+        });
+    }
+    // "Open Link": here, redirect and all.
+    let at = app.eval("(() => { const r = document.getElementById('other').getBoundingClientRect(); return JSON.stringify([r.x + r.width / 2, r.y + r.height / 2]); })()");
+    let at: Vec<f64> = serde_json::from_str(&at).unwrap();
+    app.call(Command::PageMenu {
+        x: at[0],
+        y: at[1],
+        title: "Open Link".into(),
+    });
+    let titles = settled(&mut app, 1);
+    if titles != ["Links"] {
+        wrong.push(format!("Open Link: {titles:?}"));
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    app.quit();
+}

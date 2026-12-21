@@ -405,6 +405,12 @@ const WEB_SCHEMES: &[&str] = &[
     "view-source",
 ];
 
+/// Whether WebKit says this navigation is a server redirect of one it already asked about.
+fn is_redirect(action: &WKNavigationAction) -> bool {
+    let known: bool = unsafe { msg_send![action, respondsToSelector: objc2::sel!(_isRedirect)] };
+    known && unsafe { msg_send![action, _isRedirect] }
+}
+
 /// Whether a navigation is a link clicked with ⌘ or the middle button, which opens in a new tab (`Some`: behind the
 /// current one, unless ⇧ was down too) instead of here.
 fn link_to_new_tab(wv: &WKWebView, action: &WKNavigationAction) -> Option<bool> {
@@ -419,6 +425,9 @@ fn link_to_new_tab(wv: &WKWebView, action: &WKNavigationAction) -> Option<bool> 
     // Tab" gets the link's navigation with the click that started it. Opening it elsewhere again left this tab blank
     // and opened a second one.
     let fresh = unsafe { wv.URL().is_none() && !wv.canGoBack() };
+    // A server redirect asks again with the click that started it: the link was already sent where it goes. Taken
+    // for a click of its own, it stopped the new tab halfway (blank, with the site's icon) and opened a second one.
+    let fresh = fresh || is_redirect(action);
     // "Open Link" from the page's menu: WebKit's navigation for it comes as a middle click's, which opened the link
     // in a new tab behind instead of here. The menu said where (`take_popup_here`).
     let menu_here = is_link && middle && crate::webview::take_popup_here(wv);
