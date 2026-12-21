@@ -267,7 +267,7 @@ fn write_report(dir: &std::path::Path, stacks: &[Vec<String>], length: &str, sam
         .unwrap_or(0);
     let mut text = format!(
         "Purowser {} main thread stalled {length}, {samples} samples 100 ms apart\n",
-        env!("CARGO_PKG_VERSION"),
+        pw_version::VERSION,
     );
     for (i, stack) in stacks.iter().enumerate() {
         text.push_str(&format!("\nsample {}\n", i + 1));

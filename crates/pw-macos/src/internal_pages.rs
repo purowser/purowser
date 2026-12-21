@@ -556,9 +556,9 @@ fn about_post(route: &str, _body: &serde_json::Value) -> Option<serde_json::Valu
                     .encode(include_str!("../resources/icon.svg"))
             );
             Some(serde_json::json!({
-                "version": env!("CARGO_PKG_VERSION"),
-                "commit": env!("PUROWSER_COMMIT"),
-                "date": env!("PUROWSER_COMMIT_DATE"),
+                "version": pw_version::VERSION,
+                "commit": pw_version::COMMIT,
+                "date": pw_version::COMMIT_DATE,
                 "engine": format!("WebKit {}", bundle_version("com.apple.WebKit").unwrap_or_default()),
                 "safari": crate::page::installed_safari_version().unwrap_or_default(),
                 "system": format!("macOS {}", system.trim_start_matches("Version ")),

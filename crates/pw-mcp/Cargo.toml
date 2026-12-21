@@ -13,6 +13,7 @@ path = "src/main.rs"
 [dependencies]
 pw-protocol = { package = "purowser-protocol", path = "../pw-protocol" }
 pw-sdk = { package = "purowser", path = "../pw-sdk" }
+pw-version = { path = "../pw-version" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 schemars = "1"

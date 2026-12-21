@@ -13302,6 +13302,31 @@ fn it469_nothing_outside_reaches_the_history_page() {
             .contains("WebKit"),
         "about shows the engine"
     );
+    // The version About shows is the bundle's: the core and the commit's day; the build number the updater compares
+    // has a dot for the hyphen.
+    let plist = pw_stress::app::bundle_path()
+        .expect("PUROWSER_APP")
+        .join("Contents/Info.plist");
+    let key = |name: &str| {
+        let out = std::process::Command::new("/usr/libexec/PlistBuddy")
+            .args(["-c", &format!("Print :{name}"), &plist.to_string_lossy()])
+            .output()
+            .expect("PlistBuddy");
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    };
+    let short = key("CFBundleShortVersionString");
+    assert_eq!(
+        app.eval("document.getElementById('version').textContent"),
+        format!("Version {short}")
+    );
+    let (core, day) = short.split_once('-').expect("the commit's day");
+    assert!(
+        core.split('.').filter(|p| p.parse::<u32>().is_ok()).count() == 3
+            && day.len() == 8
+            && day.bytes().all(|b| b.is_ascii_digit()),
+        "{short}"
+    );
+    assert_eq!(key("CFBundleVersion"), format!("{core}.{day}"));
     app.eval("(() => { window.x = 'waiting'; fetch('purowser://history/api/list', { method: 'POST', body: JSON.stringify({ key: KEY, query: '' }) }).then((r) => r.text()).then(() => { window.x = 'read'; }, () => { window.x = 'refused'; }); return 'ok'; })()");
     std::thread::sleep(Duration::from_millis(500));
     assert_eq!(

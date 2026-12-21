@@ -1164,6 +1164,7 @@ dependencies = [
  "pw-mcp",
  "pw-net",
  "pw-script",
+ "pw-version",
  "ring",
  "rusqlite",
  "security-framework",
@@ -1177,6 +1178,7 @@ version = "0.0.1"
 dependencies = [
  "purowser",
  "purowser-protocol",
+ "pw-version",
  "schemars",
  "serde",
  "serde_json",
@@ -1236,6 +1238,10 @@ dependencies = [
  "tempfile",
  "tokio",
 ]
+
+[[package]]
+name = "pw-version"
+version = "0.0.1"
 
 [[package]]
 name = "quick-error"
@@ -2139,6 +2145,9 @@ dependencies = [
 [[package]]
 name = "xtask"
 version = "0.0.1"
+dependencies = [
+ "pw-version",
+]
 
 [[package]]
 name = "yasna"

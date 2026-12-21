@@ -82,11 +82,13 @@ cargo xtask dist --local        # the same packaging, signed with this Mac's ide
 `dist` needs a Developer ID Application certificate in the keychain and notarization credentials stored as
 `purowser-notary` (`xcrun notarytool store-credentials purowser-notary --apple-id … --team-id …`).
 A `dist` build carries the updater (Sparkle 2, fetched once and checked against its pinned checksum): it checks the
-feed of the product's latest release (`appcast.xml` next to the DMG) and installs an update the user agrees to. A
-release: bump the version in `Cargo.toml`, `cargo xtask dist`, then `cargo xtask appcast target/release/Purowser-<version>.dmg
---url <the DMG's address in the release>` (signs it with the update key in the keychain), and attach the DMG and
-`appcast.xml` to the release. Only a build signed with the Developer ID loads the updater (the hardened runtime
-refuses a framework of another team); a `--local` build has none.
+feed of the product's latest release (`appcast.xml` next to the DMG) and installs an update the user agrees to.
+A version is the core number in `Cargo.toml` and the day of the commit built, `0.1.0-20261221`; a release's tag and
+title are `v0.1.0-20261221`. A release, all from the same commit: `cargo xtask dist`, then `cargo xtask appcast
+target/release/Purowser-<version>.dmg --url <the DMG's address in the release>` (signs it with the update key in the
+keychain), tag the commit `v<version>`, and attach the DMG and `appcast.xml` to the release. The updater compares
+core and day (`0.1.0.20261221`): a second release on the same day bumps the core. Only a build signed with the
+Developer ID loads the updater (the hardened runtime refuses a framework of another team); a `--local` build has none.
 The default profile lives in `~/Library/Application Support/Purowser/default` (session, bookmarks, logs). One app instance per profile.
 
 Interface language: **Settings → Language** (System follows the Mac's language when there is a pack for it; the choice takes effect when Purowser opens again). Every pack in `locales/` is built in: English (`en.lang`, the reference) and Turkish (`tr.lang`). `PUROWSER_UI_LANG=<code>` overrides it for one run (test runs use English). What macOS itself adds (some menu items, the page menu's engine items, the camera and microphone prompts) stays in English, and pages keep the Mac's language.
@@ -148,6 +150,7 @@ The commands that build remove such leftovers on their own afterwards (never mor
 crates/pw-core      platform-independent model: tabs, address resolution, suspension policy, session, bookmarks
 crates/pw-macos     the macOS app (AppKit + WKWebView via objc2)
 crates/pw-i18n      build-time language packs
+crates/pw-version   the version and the commit a build is made from
 crates/pw-hooks     test hook protocol (never compiled into release builds)
 crates/pw-protocol  control protocol types (JSON-RPC 2.0); source of schema/protocol.json
 crates/pw-mcp       MCP server (`purowser-mcp`) bridging MCP clients to the control socket

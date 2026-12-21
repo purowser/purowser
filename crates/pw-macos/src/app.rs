@@ -1747,7 +1747,7 @@ pub fn run() -> ExitCode {
     crate::control::log_timing_overrides();
     crate::log::log(format!(
         "start {} pid {}",
-        env!("CARGO_PKG_VERSION"),
+        pw_version::VERSION,
         std::process::id()
     ));
 

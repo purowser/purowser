@@ -13,6 +13,7 @@ path = "src/main.rs"
 [dependencies]
 pw-core = { path = "../pw-core" }
 pw-i18n = { path = "../pw-i18n" }
+pw-version = { path = "../pw-version" }
 
 [features]
 # Test hooks: a JSON-lines control socket for integration and stress tests. Never enabled in release bundles.

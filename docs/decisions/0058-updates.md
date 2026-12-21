@@ -26,7 +26,10 @@ it runs, relaunching it and surviving a broken download: the parts an establishe
   place; one with a wrong signature was refused ("improperly signed") and the installed copy stayed as it was.
 - Only a build signed with the Developer ID loads the framework: the hardened runtime refuses one signed by another
   team, so a locally signed build has no updater.
-- The build number (`CFBundleVersion`) is the package version: a release means a version bump.
+- A version is the core number in `Cargo.toml` and the day of the commit built (`0.1.0-20261221`, the bundle's short
+  version). The build number (`CFBundleVersion`), which the updater compares, is the same with a dot for the hyphen
+  (`0.1.0.20261221`): its comparison ignores what follows a hyphen, so two days of one core would read as one
+  version. A second release on the same day bumps the core.
 - The feed answers nothing while the repository is private; installed copies find their first update once it is
   public.
 - Installing quits the app and opens the new version: agents connected to it reconnect.

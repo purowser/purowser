@@ -469,7 +469,7 @@ fn add_updater(app: &Path) -> Result<PathBuf, String> {
         .join("Contents/Info.plist")
         .to_string_lossy()
         .into_owned();
-    let build = env("PUROWSER_BUILD_VERSION", env!("CARGO_PKG_VERSION"));
+    let build = env("PUROWSER_BUILD_VERSION", pw_version::BUILD);
     for command in [
         format!("Set :CFBundleVersion {build}"),
         format!(
@@ -523,8 +523,8 @@ fn appcast(args: &[String]) -> Result<(), String> {
     let build = std::env::var("PUROWSER_BUILD_VERSION")
         .ok()
         .filter(|v| !v.is_empty())
-        .unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_string());
-    let short = env!("CARGO_PKG_VERSION");
+        .unwrap_or_else(|| pw_version::BUILD.to_string());
+    let short = pw_version::VERSION;
     let date = tool("date", &["-u", "+%a, %d %b %Y %H:%M:%S +0000"])?;
     let xml = format!(
         r#"<?xml version="1.0" encoding="utf-8"?>
@@ -661,7 +661,7 @@ fn dist(local: bool) -> Result<(), String> {
     println!("signed {} with {identity}", app.display());
 
     // The DMG: the app and a link to Applications.
-    let version = env!("CARGO_PKG_VERSION");
+    let version = pw_version::VERSION;
     let staging = release.join("dmg");
     let _ = std::fs::remove_dir_all(&staging);
     std::fs::create_dir_all(&staging).map_err(|e| e.to_string())?;
@@ -1070,7 +1070,8 @@ fn localized(key: &str) -> String {
 }
 
 fn info_plist() -> String {
-    let version = env!("CARGO_PKG_VERSION");
+    let version = pw_version::VERSION;
+    let build = pw_version::BUILD;
     let camera = localized("permission.camera_usage");
     let microphone = localized("permission.microphone_usage");
     format!(
@@ -1085,7 +1086,7 @@ fn info_plist() -> String {
     <key>CFBundleIconFile</key><string>Purowser</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleShortVersionString</key><string>{version}</string>
-    <key>CFBundleVersion</key><string>1</string>
+    <key>CFBundleVersion</key><string>{build}</string>
     <key>CFBundleDevelopmentRegion</key><string>en</string>
     <key>LSMinimumSystemVersion</key><string>14.0</string>
     <key>LSApplicationCategoryType</key><string>public.app-category.productivity</string>

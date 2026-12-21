@@ -427,7 +427,7 @@ fn initialize(params: &Value, speculative: bool) -> Value {
     json!({
         "protocolVersion": version,
         "capabilities": { "tools": { "listChanged": true } },
-        "serverInfo": { "name": "purowser", "version": env!("CARGO_PKG_VERSION") },
+        "serverInfo": { "name": "purowser", "version": pw_version::VERSION },
         "instructions": if speculative {
             INSTRUCTIONS.replace(READ_ONLY_PAGES, &format!("{READ_ONLY_PAGES}{SPECULATIVE_PAGES}"))
         } else {

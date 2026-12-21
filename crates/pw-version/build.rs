@@ -1,5 +1,6 @@
-//! The commit a build is made from, for About Purowser: `PUROWSER_COMMIT` (its short id) and `PUROWSER_COMMIT_DATE`
-//! (its day). Empty outside a git checkout.
+//! The version and the commit a build is made from: `PUROWSER_VERSION` (`0.1.0-20261221`), `PUROWSER_BUILD`
+//! (`0.1.0.20261221`), `PUROWSER_COMMIT` (the commit's short id) and `PUROWSER_COMMIT_DATE` (its day). Outside a git
+//! checkout the commit and its day are empty and both versions are the core alone.
 
 use std::process::Command;
 
@@ -28,7 +29,17 @@ fn main() {
     }
     println!("cargo:rerun-if-changed=build.rs");
     let commit = git(&["rev-parse", "--short=7", "HEAD"]);
+    // The commit's day in its own time zone: the same commit always gives the same version.
     let date = git(&["log", "-1", "--format=%cs"]);
+    let core = std::env::var("CARGO_PKG_VERSION").unwrap_or_default();
+    let day = date.replace('-', "");
+    let (version, build) = if day.is_empty() {
+        (core.clone(), core)
+    } else {
+        (format!("{core}-{day}"), format!("{core}.{day}"))
+    };
+    println!("cargo:rustc-env=PUROWSER_VERSION={version}");
+    println!("cargo:rustc-env=PUROWSER_BUILD={build}");
     println!("cargo:rustc-env=PUROWSER_COMMIT={commit}");
     println!("cargo:rustc-env=PUROWSER_COMMIT_DATE={date}");
 }
