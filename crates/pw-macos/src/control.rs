@@ -13743,10 +13743,13 @@ fn type_strokes(
             at.node
         } else {
             let at = pressed(agent, page, target, at, CLICK)?;
-            // Enter goes into the field asked for, or nowhere: what it would send was looked up there.
-            let has_enter = strokes
-                .iter()
-                .any(|s| matches!(s, crate::keys::Stroke::Key(k) if matches!(k.code, 36 | 76)));
+            // Whether the keys may go on into a field that took the target's place. Enter goes into the field asked
+            // for, or nowhere: what it would send was looked up there. Nor in a frame of another site, whose document
+            // isn't the one asked.
+            let may_follow = ACT_FRAME.with(|f| f.get()).is_none()
+                && !strokes
+                    .iter()
+                    .any(|s| matches!(s, crate::keys::Stroke::Key(k) if matches!(k.code, 36 | 76)));
             // The click travels in the mouse event queue; poll until focus moves (or clearly won't).
             let deadline = Instant::now() + Duration::from_secs(1);
             loop {
@@ -13755,7 +13758,7 @@ fn type_strokes(
                 }
                 // A field that swaps itself for another as it gets the focus: a person's keys go into that one. It
                 // passes the same check of what kind of field it is.
-                if !has_enter {
+                if may_follow {
                     let other = helper::<Filled>(
                         agent,
                         page,

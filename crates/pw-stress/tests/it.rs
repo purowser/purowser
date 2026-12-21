@@ -35987,7 +35987,8 @@ fn it506_a_send_lists_only_what_is_chosen() {
 
 /// IT-507: typing into a field that swaps itself for another as it gets the focus goes on into the new one, as a
 /// person's keys do: a search box that loads its full version, a line that opens into an editor. The answer names the
-/// new field. Not when it became a password or card field, or the focus went elsewhere on the page.
+/// new field. Not text with a line break (Enter), nor when it became a password or card field or the focus went
+/// elsewhere on the page.
 #[test]
 #[ignore]
 fn it507_typing_follows_a_field_that_swaps_itself() {
@@ -36032,15 +36033,21 @@ fn it507_typing_follows_a_field_that_swaps_itself() {
     );
     assert_eq!(field(&mut a, "Search all")["value"], "Rust");
     assert_eq!(field(&mut a, "Far")["value"], "there");
-    for (id, now, error) in [
-        ("#c", "Secret", "not_actionable"),
-        ("#d", "Card", "forbidden"),
-        ("#e", "Far", "not_actionable"),
+    // Text with a line break stays with the field asked for: Enter could send something there.
+    a.ok(
+        "page.navigate",
+        json!({"page": p, "url": fx.url("/swapped?enter")}),
+    );
+    for (id, now, text, error) in [
+        ("#a", "Search all", "4242\n", "not_actionable"),
+        ("#c", "Secret", "4242", "not_actionable"),
+        ("#d", "Card", "4242", "forbidden"),
+        ("#e", "Far", "4242", "not_actionable"),
     ] {
         assert_eq!(
             a.call_raw(
                 "act.type",
-                json!({"page": p, "target": {"selector": id}, "text": "4242"}),
+                json!({"page": p, "target": {"selector": id}, "text": text}),
             ),
             Err(error.into()),
             "{id}: {}",
