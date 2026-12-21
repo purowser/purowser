@@ -33,7 +33,12 @@ fn open_passwords_page(app: &mut App) {
                     .is_some_and(|u| u.starts_with("purowser://passwords"))
         })
     });
-    std::thread::sleep(Duration::from_millis(400));
+    // Its list comes from the browser a moment after the page is in front: a busy Mac took longer than a fixed wait.
+    app.until_eval(
+        None,
+        "!!document.querySelector('#list .row, #empty:not([hidden])')",
+        "the passwords page's list",
+    );
 }
 
 /// The passwords page's rows as it shows them: `[site, username, the shown password's length or null, why it
