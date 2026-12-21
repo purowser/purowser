@@ -1100,7 +1100,7 @@ dependencies = [
 
 [[package]]
 name = "pw-cli"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "purowser-protocol",
  "pw-core",
@@ -1110,7 +1110,7 @@ dependencies = [
 
 [[package]]
 name = "pw-core"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
  "proptest",
@@ -1122,7 +1122,7 @@ dependencies = [
 
 [[package]]
 name = "pw-daemon"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "libc",
  "purowser-protocol",
@@ -1133,7 +1133,7 @@ dependencies = [
 
 [[package]]
 name = "pw-hooks"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -1141,11 +1141,11 @@ dependencies = [
 
 [[package]]
 name = "pw-i18n"
-version = "0.0.1"
+version = "0.1.0"
 
 [[package]]
 name = "pw-macos"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
  "block2",
@@ -1174,7 +1174,7 @@ dependencies = [
 
 [[package]]
 name = "pw-mcp"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "purowser",
  "purowser-protocol",
@@ -1186,7 +1186,7 @@ dependencies = [
 
 [[package]]
 name = "pw-net"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "base64 0.23.1",
  "brotli-decompressor",
@@ -1209,7 +1209,7 @@ dependencies = [
 
 [[package]]
 name = "pw-script"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "libc",
  "purowser-protocol",
@@ -1221,7 +1221,7 @@ dependencies = [
 
 [[package]]
 name = "pw-stress"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
  "libc",
@@ -1241,7 +1241,7 @@ dependencies = [
 
 [[package]]
 name = "pw-version"
-version = "0.0.1"
+version = "0.1.0"
 
 [[package]]
 name = "quick-error"
@@ -2144,7 +2144,7 @@ dependencies = [
 
 [[package]]
 name = "xtask"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "pw-version",
 ]
