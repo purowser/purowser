@@ -5,8 +5,8 @@
 # Purowser
 
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
-[![macOS 14+](https://img.shields.io/badge/macOS-14%2B-black?logo=apple)](#requirements)
-[![Apple silicon](https://img.shields.io/badge/Apple%20silicon-arm64-lightgrey)](#requirements)
+[![macOS 14+](https://img.shields.io/badge/macOS-14%2B-black?logo=apple)](#install)
+[![Apple silicon and Intel](https://img.shields.io/badge/Mac-Apple%20silicon%20%7C%20Intel-lightgrey)](#install)
 [![Engine: WebKit](https://img.shields.io/badge/engine-WebKit-orange)](#why-webkit)
 [![Status: alpha](https://img.shields.io/badge/status-alpha-yellow)](#)
 [![Python SDK](https://img.shields.io/badge/SDK-Python-3776AB?logo=python&logoColor=white)](sdk/python)
@@ -15,6 +15,16 @@
 
 A native, minimal browser that people browse with and agents can drive, side by side. Built in Rust on the system's
 WebKit (no Chromium): macOS today, Linux (WebKitGTK / WPE) planned.
+
+<picture>
+  <source media="(prefers-reduced-motion: reduce) and (prefers-color-scheme: dark)" srcset="docs/images/demo-still-dark.webp">
+  <source media="(prefers-reduced-motion: reduce)" srcset="docs/images/demo-still-light.webp">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/demo-dark.webp">
+  <img src="docs/images/demo-light.webp" width="900" alt="Paw, the built-in assistant, is asked to order the coffee a note describes. It works in a tab of its own, fills in the delivery form, and shows what would be sent before it presses Place order. After a yes, the order is placed.">
+</picture>
+
+*Paw orders coffee from a note. It works in its own tab, and waits for a yes before it sends the order. (A practice
+shop: nothing is sold there.)*
 
 - **One browser, two kinds of tabs.** Your tabs stay yours; an agent works in its own background tabs with your
   sign-ins, without taking your keyboard, your pointer or your screen. You can watch any of them, or lend one of
@@ -32,6 +42,11 @@ WebKit (no Chromium): macOS today, Linux (WebKitGTK / WPE) planned.
 
 Design language: [docs/design.md](docs/design.md) · Decisions: [docs/decisions/](docs/decisions/) ·
 Guides: [docs/guides/](docs/guides/) · Protocol: [docs/reference/](docs/reference/)
+
+## Install
+[Download Purowser](https://github.com/purowser/purowser/releases/latest/download/Purowser.dmg), open the file and drag
+Purowser to Applications. It needs macOS 14 or newer, on Apple silicon or Intel. This is an alpha: young, used every
+day, and changing fast. It says when there is a new version, and installs it when you agree.
 
 ## Quick start for agents
 Turn on **Purowser → Allow Agent Control**. Then, from any of these:
@@ -63,30 +78,30 @@ console.log((await page.read()).slice(0, 500));
 browser.close();
 ```
 
-Rust: [`pw-sdk`](docs/guides/rust-sdk.md). Every client speaks the same JSON-RPC protocol over a local socket;
+Rust: [`purowser`](docs/guides/rust-sdk.md). Every client speaks the same JSON-RPC protocol over a local socket;
 several calls can be in flight on one connection.
 
-## Requirements
-- macOS 14 or newer, Xcode command line tools
-- Rust (pinned in `rust-toolchain.toml`), `cargo-deny`
-
 ## Build and run
+Building it needs macOS 14 or newer with the Xcode command line tools, Rust (pinned in `rust-toolchain.toml`) and
+`cargo-deny`.
 ```sh
 cargo xtask run                 # debug bundle, opens a window
 cargo xtask run --release       # optimized bundle
 cargo xtask run -- https://example.com --profile /tmp/pw-profile
 cargo xtask bundle --release    # target/release/Purowser.app
-cargo xtask dist                # signed with the Developer ID, notarized DMG in target/release
+cargo xtask dist                # for Apple silicon and Intel, signed with the Developer ID, notarized DMG in target/release
 cargo xtask dist --local        # the same packaging, signed with this Mac's identity, not notarized
 ```
-`dist` needs a Developer ID Application certificate in the keychain and notarization credentials stored as
-`purowser-notary` (`xcrun notarytool store-credentials purowser-notary --apple-id … --team-id …`).
+`dist` needs both kinds of Mac as Rust targets (`rustup target add x86_64-apple-darwin` on Apple silicon), a
+Developer ID Application certificate in the keychain and notarization credentials stored as `purowser-notary`
+(`xcrun notarytool store-credentials purowser-notary --apple-id … --team-id …`).
 A `dist` build carries the updater (Sparkle 2, fetched once and checked against its pinned checksum): it checks the
 feed of the product's latest release (`appcast.xml` next to the DMG) and installs an update the user agrees to.
 A version is the core number in `Cargo.toml` and the day of the commit built, `0.1.0-20261221`; a release's tag and
 title are `v0.1.0-20261221`. A release, all from the same commit: `cargo xtask dist`, then `cargo xtask appcast
 target/release/Purowser-<version>.dmg --url <the DMG's address in the release>` (signs it with the update key in the
-keychain), tag the commit `v<version>`, and attach the DMG and `appcast.xml` to the release. The updater compares
+keychain), tag the commit `v<version>`, and attach `appcast.xml` and the DMG, renamed `Purowser.dmg` (the download
+link asks the latest release for that name), to the release. The updater compares
 core and day (`0.1.0.20261221`): a second release on the same day bumps the core. Only a build signed with the
 Developer ID loads the updater (the hardened runtime refuses a framework of another team); a `--local` build has none.
 The default profile lives in `~/Library/Application Support/Purowser/default` (session, bookmarks, logs). One app instance per profile.
@@ -134,7 +149,8 @@ Run agents you don't trust in a sandbox that keeps them out of `~/Library`. The 
   protocol, MCP, the CLI and the SDKs are the ways in.
 - **Why not an extension for an existing browser?** An agent needs its own tabs that don't take your focus, input a
   page can't tell from a person's, and approvals and a journal in the browser itself: things an extension can't do.
-- **Intel Macs?** Apple silicon for now. Write to hello@purowser.com if you need an Intel build.
+- **Intel Macs?** Yes: one download runs on both kinds. It is tested on Apple silicon, the Intel half through
+  Rosetta; if something is off on an Intel Mac, please open an issue.
 
 ## Tests
 ```sh
