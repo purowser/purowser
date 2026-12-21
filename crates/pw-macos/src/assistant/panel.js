@@ -879,6 +879,12 @@
   const follow = (was) => {
     if (was) talk.scrollTop = talk.scrollHeight;
   };
+  // A talk read at its end stays at its end when the room for it changes (a smaller window, a longer question).
+  // (A scroll told of once the size has changed says where the old end is, not where it was read.)
+  let ended = true, size = '';
+  const sized = () => talk.clientWidth + 'x' + talk.clientHeight;
+  talk.addEventListener('scroll', () => { if (sized() === size) ended = atBottom(); }, { passive: true });
+  new ResizeObserver(() => { size = sized(); follow(ended); }).observe(talk);
   // What the model calls of one question cost: summed from each answer's usage (the library reports input without
   // what came from the provider's cache, the cache's reads and writes apart).
   let spent = null;

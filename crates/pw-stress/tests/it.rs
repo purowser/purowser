@@ -5971,6 +5971,39 @@ fn it366_assistant_runs_code_and_draws_charts() {
             && found.contains(r#""inHead":"Kettle-shop""#),
         "page.find: {found}"
     );
+    // A smaller window: a talk read at its end still shows its end, one read further up stays where it was.
+    let from_end = "const t = document.querySelector('.talk'); return JSON.stringify([Math.round(t.scrollHeight - t.scrollTop - t.clientHeight), Math.round(t.scrollTop), t.clientHeight]);";
+    let place =
+        |app: &mut App| -> (i64, i64, i64) { serde_json::from_str(&ask(app, from_end)).unwrap() };
+    let (left, top, tall) = place(&mut app);
+    assert!(left < 2 && top > 0, "at its end: {left} left, {top} above");
+    app.call(Command::WindowSize {
+        w: 1000.0,
+        h: 460.0,
+        steps: Some(1),
+    });
+    let started = Instant::now();
+    let mut now = place(&mut app);
+    while (now.2 >= tall || now.0 >= 2) && started.elapsed() < Duration::from_secs(5) {
+        std::thread::sleep(Duration::from_millis(50));
+        now = place(&mut app);
+    }
+    assert!(
+        now.2 < tall && now.0 < 2,
+        "still at its end: {now:?} (was {tall} tall)"
+    );
+    ask(
+        &mut app,
+        "document.querySelector('.talk').scrollTop = 40; return 'up';",
+    );
+    std::thread::sleep(Duration::from_millis(200));
+    app.call(Command::WindowSize {
+        w: 1000.0,
+        h: 400.0,
+        steps: Some(1),
+    });
+    std::thread::sleep(Duration::from_millis(400));
+    assert_eq!(place(&mut app).1, 40, "read further up: not moved");
     // Paw's own tools are in the browser's journal, as Paw's: the code that ran, the one that didn't (its message
     // only as a length), the chart.
     let profile = app.quit_keep_profile();
