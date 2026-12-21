@@ -4436,7 +4436,7 @@ impl BrowserWindow {
                 pw_i18n::fill(
                     pw_i18n::AGENT_REQUEST_SECRET(),
                     &[
-                        ("agent", &req.agent),
+                        ("agent", crate::control::agent_name(&req.agent)),
                         ("field", &req.field),
                         ("site", &req.site),
                     ],
@@ -4473,75 +4473,105 @@ impl BrowserWindow {
                 .is_some_and(|e| e.page.is_some());
             let (text, button) = match &req.kind {
                 RequestKind::Copy => (
-                    pw_i18n::fill(pw_i18n::AGENT_REQUEST_FORK(), &[("agent", &req.agent)]),
+                    pw_i18n::fill(
+                        pw_i18n::AGENT_REQUEST_FORK(),
+                        &[("agent", crate::control::agent_name(&req.agent))],
+                    ),
                     pw_i18n::AGENT_REQUEST_SHARE(),
                 ),
                 RequestKind::Access(d) => (
                     pw_i18n::fill(
                         pw_i18n::AGENT_REQUEST_ACCESS(),
                         &[
-                            ("agent", &req.agent),
+                            ("agent", crate::control::agent_name(&req.agent)),
                             ("minutes", &(d.as_secs() / 60).to_string()),
                         ],
                     ),
                     pw_i18n::AGENT_REQUEST_ALLOW(),
                 ),
                 RequestKind::Decrypt => (
-                    pw_i18n::fill(pw_i18n::AGENT_REQUEST_DECRYPT(), &[("agent", &req.agent)]),
+                    pw_i18n::fill(
+                        pw_i18n::AGENT_REQUEST_DECRYPT(),
+                        &[("agent", crate::control::agent_name(&req.agent))],
+                    ),
                     pw_i18n::AGENT_REQUEST_ALLOW(),
                 ),
                 RequestKind::Contents => (
-                    pw_i18n::fill(pw_i18n::AGENT_REQUEST_CONTENTS(), &[("agent", &req.agent)]),
+                    pw_i18n::fill(
+                        pw_i18n::AGENT_REQUEST_CONTENTS(),
+                        &[("agent", crate::control::agent_name(&req.agent))],
+                    ),
                     pw_i18n::AGENT_REQUEST_ALLOW(),
                 ),
                 RequestKind::SignIn(site) => (
                     pw_i18n::fill(
                         pw_i18n::AGENT_REQUEST_SIGN_IN(),
-                        &[("agent", &req.agent), ("site", site)],
+                        &[
+                            ("agent", crate::control::agent_name(&req.agent)),
+                            ("site", site),
+                        ],
                     ),
                     pw_i18n::AGENT_REQUEST_ALLOW(),
                 ),
                 RequestKind::SaveSignIn(site) => (
                     pw_i18n::fill(
                         pw_i18n::AGENT_REQUEST_SAVE_SIGN_IN(),
-                        &[("agent", &req.agent), ("site", site)],
+                        &[
+                            ("agent", crate::control::agent_name(&req.agent)),
+                            ("site", site),
+                        ],
                     ),
                     pw_i18n::AGENT_REQUEST_ALLOW(),
                 ),
                 RequestKind::SaveSharedSignIn(site) => (
                     pw_i18n::fill(
                         pw_i18n::AGENT_REQUEST_SAVE_SHARED_SIGN_IN(),
-                        &[("agent", &req.agent), ("site", site)],
+                        &[
+                            ("agent", crate::control::agent_name(&req.agent)),
+                            ("site", site),
+                        ],
                     ),
                     pw_i18n::AGENT_REQUEST_ALLOW(),
                 ),
                 RequestKind::RemoveSignIn(site) => (
                     pw_i18n::fill(
                         pw_i18n::AGENT_REQUEST_REMOVE_SIGN_IN(),
-                        &[("agent", &req.agent), ("site", site)],
+                        &[
+                            ("agent", crate::control::agent_name(&req.agent)),
+                            ("site", site),
+                        ],
                     ),
                     pw_i18n::AGENT_REQUEST_ALLOW(),
                 ),
                 RequestKind::RemoveSharedSignIn(site) => (
                     pw_i18n::fill(
                         pw_i18n::AGENT_REQUEST_REMOVE_SHARED_SIGN_IN(),
-                        &[("agent", &req.agent), ("site", site)],
+                        &[
+                            ("agent", crate::control::agent_name(&req.agent)),
+                            ("site", site),
+                        ],
                     ),
                     pw_i18n::AGENT_REQUEST_ALLOW(),
                 ),
                 RequestKind::ExportData => (
-                    pw_i18n::fill(pw_i18n::AGENT_REQUEST_EXPORT(), &[("agent", &req.agent)]),
+                    pw_i18n::fill(
+                        pw_i18n::AGENT_REQUEST_EXPORT(),
+                        &[("agent", crate::control::agent_name(&req.agent))],
+                    ),
                     pw_i18n::AGENT_REQUEST_ALLOW(),
                 ),
                 RequestKind::ImportData => (
-                    pw_i18n::fill(pw_i18n::AGENT_REQUEST_IMPORT(), &[("agent", &req.agent)]),
+                    pw_i18n::fill(
+                        pw_i18n::AGENT_REQUEST_IMPORT(),
+                        &[("agent", crate::control::agent_name(&req.agent))],
+                    ),
                     pw_i18n::AGENT_REQUEST_ALLOW(),
                 ),
                 RequestKind::Act { site, method } => (
                     pw_i18n::fill(
                         pw_i18n::AGENT_REQUEST_ACT(),
                         &[
-                            ("agent", &req.agent),
+                            ("agent", crate::control::agent_name(&req.agent)),
                             ("site", site),
                             ("action", act_words(method)),
                         ],
@@ -4585,7 +4615,7 @@ impl BrowserWindow {
             let here = active == Some(req.tab);
             let taken = here && self.is_taken_over(req.tab);
             let words = [
-                ("agent", req.agent.as_str()),
+                ("agent", crate::control::agent_name(&req.agent)),
                 ("reason", req.reason.as_str()),
             ];
             let (text, button) = if taken {
@@ -4644,7 +4674,7 @@ impl BrowserWindow {
                     let text = pw_i18n::fill(
                         pw_i18n::AGENT_BAR_GRANTED(),
                         &[
-                            ("agent", &holder),
+                            ("agent", crate::control::agent_name(&holder)),
                             ("minutes", &left.unwrap_or(0).to_string()),
                         ],
                     );
@@ -4657,6 +4687,7 @@ impl BrowserWindow {
                 }
                 None => bar.view.setHidden(true),
                 Some(agent) => {
+                    let name = crate::control::agent_name(&agent);
                     let taken = active
                         .and_then(|id| self.tabs.get(&id))
                         .is_some_and(|e| e.taken_over);
@@ -4670,14 +4701,12 @@ impl BrowserWindow {
                         .and_then(|e| e.last_action.clone());
                     let hint = !taken && self.hint_until.is_some_and(|t| t > Instant::now());
                     let text = match last {
-                        _ if hint => {
-                            pw_i18n::fill(pw_i18n::AGENT_BAR_LOCKED(), &[("agent", &agent)])
-                        }
+                        _ if hint => pw_i18n::fill(pw_i18n::AGENT_BAR_LOCKED(), &[("agent", name)]),
                         Some(action) if !taken => pw_i18n::fill(
                             pw_i18n::AGENT_BAR_WORKING_LAST(),
-                            &[("agent", &agent), ("action", &action)],
+                            &[("agent", name), ("action", &action)],
                         ),
-                        _ => pw_i18n::fill(text, &[("agent", &agent)]),
+                        _ => pw_i18n::fill(text, &[("agent", name)]),
                     };
                     bar.label
                         .setStringValue(&NSString::from_str(&ui::one_line(&text)));
@@ -5941,7 +5970,7 @@ impl BrowserWindow {
     /// What the agent last did in a tab, as shown in the agent bar ("clicked “Send”").
     pub fn set_last_action(&mut self, tab: TabId, text: String) {
         if let Some(entry) = self.tabs.get_mut(&tab) {
-            entry.last_action = Some(text);
+            entry.last_action = (!text.is_empty()).then_some(text);
         }
         if self.model.active() == Some(tab) {
             self.refresh_agent_bar();
@@ -5998,7 +6027,10 @@ impl BrowserWindow {
         };
         let title = pw_i18n::fill(
             pw_i18n::AGENT_REQUEST_SEND_MORE_TITLE(),
-            &[("agent", &req.agent), ("site", site)],
+            &[
+                ("agent", crate::control::agent_name(&req.agent)),
+                ("site", site),
+            ],
         );
         let text = format!("{}\n\n{}", ui::one_line(&title), send_all(fields));
         self.send_shown_all = Some(text.clone());

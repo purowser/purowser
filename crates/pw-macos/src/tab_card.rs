@@ -308,13 +308,19 @@ fn show(mtm: MainThreadMarker, parent: &NSWindow, anchor: NSRect, place: Place, 
                 (
                     "exclamationmark.circle.fill",
                     crate::ui::colors::attention(),
-                    pw_i18n::fill(pw_i18n::TAB_CARD_NEEDS_YOU(), &[("agent", agent)]),
+                    pw_i18n::fill(
+                        pw_i18n::TAB_CARD_NEEDS_YOU(),
+                        &[("agent", crate::control::agent_name(agent))],
+                    ),
                 )
             } else {
                 (
                     "cursorarrow.rays",
                     crate::ui::colors::agent(),
-                    pw_i18n::fill(pw_i18n::TAB_CARD_AGENT(), &[("agent", agent)]),
+                    pw_i18n::fill(
+                        pw_i18n::TAB_CARD_AGENT(),
+                        &[("agent", crate::control::agent_name(agent))],
+                    ),
                 )
             }
         });

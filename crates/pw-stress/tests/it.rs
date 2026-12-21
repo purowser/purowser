@@ -4675,6 +4675,25 @@ fn it361_assistant_acts_as_far_as_the_mode_lets_it() {
         text_of(&shot)
     );
 
+    // In Paw's own tab the bar calls it by its name, and by what it did only when that has a name.
+    let tab = app
+        .tabs()
+        .iter()
+        .find(|t| t["owner"] == "agent:paw")
+        .map(tab_id)
+        .expect("a tab of Paw's");
+    let before = tab_id(&app.active_tab());
+    app.call(Command::SelectTab { tab });
+    let bar = app.until("the bar", |s| s["windows"][0]["agent_bar"].is_string())["windows"][0]["agent_bar"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(
+        bar.starts_with("Paw is working in this tab") && (!bar.contains('—') || bar.contains('“')),
+        "{bar}"
+    );
+    app.call(Command::SelectTab { tab: before });
+
     // A password field: never, typed or filled in a form, and without a question.
     let (text, failed) = tool(
         &mut app,

@@ -52,6 +52,15 @@ const ASSISTANT_PAGE_BYTES: usize = 48_000;
 /// The built-in assistant's agent id: its tabs are its own, as any agent's. No connection may take it.
 pub const ASSISTANT_AGENT: &str = "paw";
 
+/// How the browser's own words name an agent: the built-in assistant by its name, any other by the name it gave.
+pub fn agent_name(agent: &str) -> &str {
+    if agent == ASSISTANT_AGENT {
+        pw_i18n::ASSISTANT_TITLE()
+    } else {
+        agent
+    }
+}
+
 /// The tools the assistant acts with in Agent mode: every tool outside agents get (the MCP server's, by name, called
 /// in this process), but runs in the background, which have no window to ask in, and asking for the user's tab: Paw
 /// opens the page beside it in a tab of its own (asked for, the user's tab came with a question outside the panel,
@@ -2089,12 +2098,13 @@ fn show_last_action(
             }),
         _ => named,
     };
-    let target = target
-        .map(|t| format!("“{}”", t.chars().take(40).collect::<String>()))
+    // Nothing to name it by: the bar says the agent is working, not that it "clicked" something it can't say.
+    let text = target
+        .map(|t| {
+            let target = format!("“{}”", t.chars().take(40).collect::<String>());
+            pw_i18n::fill(template, &[("target", &target)])
+        })
         .unwrap_or_default();
-    let text = pw_i18n::fill(template, &[("target", &target)])
-        .trim()
-        .to_string();
     let page = page.clone();
     // The agent bar's line isn't part of the answer: the response doesn't wait for it.
     dispatch2::DispatchQueue::main().exec_async(move || {
