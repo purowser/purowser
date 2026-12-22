@@ -1,4 +1,5 @@
-//! `purowser://settings`: the page's strings and routes. Appearance (theme, accent, tint, the frame), tabs, language,
+//! `purowser://settings`: the page's strings and routes. Appearance (theme, accent, tint, the frame), tabs (where
+//! they are, how tall the bars at the window's top are), language,
 //! passwords, what Purowser does when an agent asks (D-42), and the experiments. A change applies at once, except
 //! one that widens what agents may do (sharing saved passwords, an approval set to Allow): that waits for the
 //! browser's own confirmation, a sheet on the window (`internal_pages::confirm`). Routes take the value wanted,
@@ -6,7 +7,7 @@
 
 use objc2::MainThreadMarker;
 use pw_core::approvals::{Answer, Approval};
-use pw_core::settings::{Appearance, Swatch, TabLayout};
+use pw_core::settings::{Appearance, BarSize, Swatch, TabLayout};
 use pw_i18n as l;
 use serde_json::{Value, json};
 
@@ -71,6 +72,10 @@ pub fn strings() -> Value {
             ("typing", l::SETTINGS_TYPING()),
             ("typing_changes", l::SETTINGS_TYPING_CHANGES()),
             ("typing_changes_hint", l::SETTINGS_TYPING_CHANGES_HINT()),
+            ("bars", l::SETTINGS_BARS()),
+            ("bars_hint", l::SETTINGS_BARS_HINT()),
+            ("bars_compact", l::SETTINGS_BARS_COMPACT()),
+            ("bars_roomy", l::SETTINGS_BARS_ROOMY()),
         ] {
             o.insert(k.into(), v.into());
         }
@@ -179,6 +184,7 @@ pub fn state() -> Value {
         "translucent": s.translucent,
         "tabs": name_of(layout),
         "collapsed": collapsed,
+        "bars": name_of(s.bars),
         "language": s.language,
         "language_system": pw_i18n::fill(l::SETTINGS_LANGUAGE_SYSTEM(), &[("language", system_language)]),
         "languages": languages,
@@ -278,6 +284,13 @@ pub fn set(mtm: MainThreadMarker, body: &Value) -> Value {
             crate::app::set_tab_layout(crate::app::tab_layout().0, b);
             applied(true)
         }
+        ("bars", Some(v), _) => match pw_core::settings::parse::<BarSize>(v) {
+            Some(size) => {
+                crate::app::set_bars(size);
+                applied(true)
+            }
+            None => applied(false),
+        },
         ("language", Some(v), _) => {
             let choice = if v == "system" {
                 None

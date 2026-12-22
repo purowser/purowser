@@ -17,14 +17,60 @@ use objc2_foundation::{NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize, NSSt
 
 /// Metrics (docs/design.md).
 pub mod metrics {
-    pub const TAB_ROW: f64 = 38.0;
-    pub const TOOLBAR: f64 = 40.0;
+    use std::cell::Cell;
+
+    /// The bars at the window's top while the tabs are on top.
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    pub struct Bars {
+        /// The tab row's height.
+        pub tab_row: f64,
+        pub toolbar: f64,
+        /// A tab in the top row: it stands on the sheet (the toolbar and the page), so the active one can run into it.
+        pub tab_joined: f64,
+        /// The address field, a capsule: its ends' radius is half of this.
+        pub address_height: f64,
+    }
+
+    /// The default.
+    pub const COMPACT: Bars = Bars {
+        tab_row: 38.0,
+        toolbar: 40.0,
+        tab_joined: 31.0,
+        address_height: 30.0,
+    };
+    /// The user's choice in Settings: taller tabs, a taller toolbar and a taller address field.
+    pub const ROOMY: Bars = Bars {
+        tab_row: 39.0,
+        toolbar: 46.0,
+        tab_joined: 34.0,
+        address_height: 34.0,
+    };
+    /// The title band: the system's title bar, where the traffic lights are. Beside a column of tabs the toolbar is
+    /// in it, at the compact sizes whatever the setting: the band can't grow.
+    pub const TITLE_BAND: f64 = COMPACT.tab_row;
+
+    thread_local! {
+        /// The user's setting; set when the settings are read and when it changes.
+        static ROOMY_BARS: Cell<bool> = const { Cell::new(false) };
+    }
+
+    pub fn set_roomy(on: bool) {
+        ROOMY_BARS.with(|r| r.set(on));
+    }
+
+    /// The bars' sizes with the tabs on top, as the setting says.
+    pub fn bars() -> Bars {
+        if ROOMY_BARS.with(|r| r.get()) {
+            ROOMY
+        } else {
+            COMPACT
+        }
+    }
+
     pub const CONTENT_INSET: f64 = 8.0;
     pub const CONTENT_RADIUS: f64 = 10.0;
     pub const TRAFFIC_LIGHTS: f64 = 78.0;
     pub const TAB_HEIGHT: f64 = 28.0;
-    /// A tab in the top row: it stands on the sheet (the toolbar and the page), so the active one can run into it.
-    pub const TAB_JOINED: f64 = 31.0;
     /// The active top tab's upper corners, and the curve its lower corners make into the sheet.
     pub const TAB_SHOULDER: f64 = 10.0;
     pub const TAB_FOOT: f64 = 8.0;
@@ -35,9 +81,6 @@ pub mod metrics {
     pub const TAB_PINNED: f64 = 40.0;
     pub const TAB_GAP: f64 = 4.0;
     pub const ICON_BUTTON: f64 = 28.0;
-    pub const ADDRESS_HEIGHT: f64 = 30.0;
-    /// Half the height: a capsule.
-    pub const ADDRESS_RADIUS: f64 = 15.0;
     pub const PROGRESS: f64 = 2.0;
     pub const BOOKMARKS_BAR: f64 = 28.0;
 }

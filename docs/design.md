@@ -64,19 +64,20 @@ assistant's composer, and the tab strip (the active tab shows where the arrow ke
 
 | Token | Value |
 |---|---|
-| `tab_row_height` | 38 |
-| `toolbar_height` | 40 |
+| `tab_row_height` | 38 (roomy: 39) |
+| `toolbar_height` | 40 (roomy: 46) |
 | `content_inset` | 8 |
 | `content_radius` | 10 |
 | `traffic_light_space` | 78 |
 | `tab_height` | 28 (a row of a tab column) |
-| `tab_joined` | 31: a top tab, standing on the sheet |
+| `tab_joined` | 31 (roomy: 34): a top tab, standing on the sheet |
 | `tab_shoulder` / `tab_foot` | 10 / 8: the active top tab's upper corners, and the curve its lower corners make into the sheet |
 | `tab_radius` | 7 |
 | `tab_min_width` / `tab_max_width` | 96 / 220 |
 | `tab_gap` | 4 |
 | `icon_button` | 28 × 28, radius 6 |
-| `address_height` | 30, radius 15 (a capsule) |
+| `address_height` | 30 (roomy: 34), a capsule: its ends' radius is half its height |
+| `title_band` | 38: the system's title bar, where the traffic lights are |
 | `progress_height` | 2 |
 
 ## Colors (all derived from system semantic colors)
@@ -134,6 +135,18 @@ hover; a title too long ends in "…".
 - Site icons are fetched for the user's tabs as soon as the page has a title, and saved in the profile
   (`favicons/<host>`), so the bar, the new tab page and restored tabs have them at once on the next launch. Agents'
   tabs show no icon and fetch none.
+
+### Compact and roomy bars
+Settings → Tabs → Tab row and toolbar: Compact (the default) or Roomy. Roomy makes the bars at the window's top
+taller while the tabs are on top: the tab row, a tab in it, the toolbar and the address field (the table's second
+numbers). Nothing else changes: the buttons, the symbols and the text keep their sizes and stay centred in the taller
+bars. A change is in force at once in every window (it snaps), and `settings.json` keeps it (`"bars": "roomy"`; a
+file without the key means compact).
+
+Beside a column of tabs the toolbar is in the title band, which can't grow: its height is the system's title bar,
+where the traffic lights sit. So the column's layout keeps the compact sizes whatever the setting, and the row in
+Settings waits (dimmed) while the tabs are on a side, as Collapse does while they are on top. The choice is kept for
+when the tabs are on top again.
 
 ## Tab hover card
 264 pt wide, under the tab and aligned to its leading edge (6 pt gap), on the `panel` surface with a 0.5 pt `border`,
@@ -282,7 +295,8 @@ again each second; hidden, nothing is read. All of Purowser's use is on its own 
 ## Theme and settings
 - Purowser → Settings… (⌘,) opens `purowser://settings` in a tab (D-59): groups on cards (12 px corners, a hairline
   between rows): Appearance (Light or dark as a segmented control, Accent color and Window tint as 22 px swatches
-  with the chosen one ringed and its name under the row, Translucent window frame), Tabs (where, Collapse),
+  with the chosen one ringed and its name under the row, Translucent window frame), Tabs (where, the bars' size,
+  Collapse),
   Language, Typing, Passwords (Open… opens the passwords page; Share with agents; private windows), When an
   agent asks (a menu per approval, D-42), Experiments. Switches as the system's. A row's text on the left, its hint
   under it, the control on the right.
@@ -316,7 +330,7 @@ again each second; hidden, nothing is read. All of Purowser's use is on its own 
   animation, no hover-expand, no drag-resize.
 - The column is the widest top tab plus the content inset on each side: `TAB_MAX + 2 × CONTENT_INSET` = 236 pt.
   A row is a top tab's height (`TAB_HEIGHT`) with the same gap, and "+" follows the last row.
-- The toolbar moves into the title band (`TAB_ROW` tall) beside the column. With the column on the right it starts
+- The toolbar moves into the title band (`TITLE_BAND` tall) beside the column, at the compact sizes. With the column on the right it starts
   after the traffic lights (`TRAFFIC_LIGHTS`). The page starts right under the band, so a column saves the tab row's
   height and costs its width.
 - The column scrolls with the wheel when it doesn't fit; a newly active tab is scrolled into view. ↑/↓ switch tabs

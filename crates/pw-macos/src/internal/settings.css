@@ -60,6 +60,7 @@
 .switch:checked { background: var(--accent); }
 .switch:checked::after { transform: translateX(16px); }
 .switch:disabled { opacity: 0.45; }
+.segmented:has(.seg:disabled) { opacity: 0.45; }
 
 /* A menu. */
 .menu {

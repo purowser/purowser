@@ -29798,8 +29798,8 @@ fn paw_bench() {
 
 /// The chrome's look, for showing a change before it lands: with `PW_SHOTS=<dir>` set, pictures of the window (taken
 /// from its own views, never the screen) in light and dark, with the active tab first, in the middle, and an
-/// agent's tab, and the pointer over another tab; the tabs in a column, full and collapsed; and the new tab page.
-/// Without the variable it does nothing.
+/// agent's tab, and the pointer over another tab; the tabs in a column, full and collapsed; the new tab page; and
+/// the roomy bars. Without the variable it does nothing.
 #[test]
 #[ignore]
 fn chrome_looks() {
@@ -29836,6 +29836,18 @@ fn chrome_looks() {
             tint: None,
         });
         shot(&mut app, &format!("{tone}-first"));
+        // The roomy bars (Settings → Tabs), the pointer over another tab in the second; then compact again, for
+        // every picture after these.
+        app.call(Command::SettingsPage {
+            action: "set:bars=roomy".into(),
+        });
+        shot(&mut app, &format!("{tone}-roomy"));
+        app.call(Command::TabHover { tab: Some(tabs[1]) });
+        shot(&mut app, &format!("{tone}-roomy-hover"));
+        app.call(Command::TabHover { tab: None });
+        app.call(Command::SettingsPage {
+            action: "set:bars=compact".into(),
+        });
         app.call(Command::TabHover { tab: Some(tabs[1]) });
         shot(&mut app, &format!("{tone}-hover"));
         app.call(Command::TabHover { tab: None });
@@ -37141,5 +37153,167 @@ fn it516_a_picture_shows_no_card_number() {
         js: "(() => { const f = document.getElementById('own'); return getComputedStyle(f).webkitTextSecurity + '|' + f.style.getPropertyValue('-webkit-text-security') + '|' + f.value; })()".into(),
     });
     assert_eq!(left, "none||5555555555554444", "{left}");
+    app.quit();
+}
+
+/// IT-517: the bars at the window's top are compact unless the user chose roomy (Settings → Tabs). Compact is the
+/// look of before the setting, to the point: tab row 38, a tab 31, toolbar 40, address field 30. Roomy: 39, 34, 46
+/// and 34, at once in every window, in a window opened after and after a relaunch. Beside a column of tabs the
+/// toolbar is in the title band and keeps the compact sizes, and the page's control waits; back to compact, every
+/// frame is where it was.
+#[test]
+#[ignore]
+fn it517_the_bars_are_compact_unless_roomy_is_chosen() {
+    let fx = Fixtures::start();
+    let mut app = launch_with_page(&fx, "Start");
+    let first = tab_id(&app.tabs()[0]);
+    app.call(Command::SettingsPage {
+        action: "open".into(),
+    });
+    app.until("the settings page in front", |s| {
+        s["windows"][0]["tabs"].as_array().unwrap().iter().any(|t| {
+            t["active"] == true
+                && t["url"]
+                    .as_str()
+                    .is_some_and(|u| u.starts_with("purowser://settings"))
+        })
+    });
+    app.until_eval(
+        None,
+        "!!document.querySelector(\"[data-key='bars:roomy']\")",
+        "the bars' control",
+    );
+    // The strip, the address field, the page's area and the first tab: `[x, y, w, h]` from the window's top.
+    let frames = |w: &Value| -> [Value; 4] {
+        let tab = w["tabs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["id"] == first)
+            .map_or(Value::Null, |t| t["frame"].clone());
+        [
+            w["layout"]["strip"].clone(),
+            w["layout"]["address"].clone(),
+            w["layout"]["content"].clone(),
+            tab,
+        ]
+    };
+    // What the sizes are: the strip's height, a tab's top and height, the field's top and height, the page's top.
+    let sizes = |f: &[Value; 4]| -> [f64; 6] {
+        let n = |v: &Value| v.as_f64().unwrap_or(-1.0);
+        [
+            n(&f[0][3]),
+            n(&f[3][1]),
+            n(&f[3][3]),
+            n(&f[1][1]),
+            n(&f[1][3]),
+            n(&f[2][1]),
+        ]
+    };
+    const COMPACT: [f64; 6] = [38.0, 7.0, 31.0, 43.0, 30.0, 78.0];
+    const ROOMY: [f64; 6] = [39.0, 5.0, 34.0, 45.0, 34.0, 85.0];
+    let before = frames(&app.state()["windows"][0]);
+    assert_eq!(sizes(&before), COMPACT, "by default: {before:?}");
+    let on_page = |app: &mut App, js: &str| app.eval(&format!("String({js})"));
+    let chosen =
+        "document.querySelector('.seg[data-key^=\"bars:\"][aria-checked=true]').dataset.value";
+    let waits = "document.querySelector(\"[data-key='bars:roomy']\").disabled";
+    let click = |app: &mut App, value: &str| {
+        app.eval(&format!(
+            "(() => {{ document.querySelector(\"[data-key='bars:{value}']\").click(); return 'ok'; }})()"
+        ))
+    };
+    assert_eq!(on_page(&mut app, chosen), "compact");
+    assert_eq!(on_page(&mut app, waits), "false");
+
+    // Roomy, by the user's click on the page: at once.
+    click(&mut app, "roomy");
+    let st = app.until("roomy", |s| s["windows"][0]["layout"]["strip"][3] == 39.0);
+    let roomy = frames(&st["windows"][0]);
+    assert_eq!(sizes(&roomy), ROOMY, "{roomy:?}");
+    // Only the heights changed: every frame starts where it did and is as wide.
+    for (a, b) in before.iter().zip(&roomy) {
+        assert_eq!((&a[0], &a[2]), (&b[0], &b[2]), "{before:?} {roomy:?}");
+    }
+    app.until_eval(None, &format!("{chosen} === 'roomy'"), "the page follows");
+
+    // Beside a column of tabs the toolbar is in the title band: the compact field, and the control waits.
+    for side in ["left", "right"] {
+        app.call(Command::TabLayout {
+            layout: side.into(),
+            collapsed: Some(false),
+        });
+        let st = app.state();
+        let field = &st["windows"][0]["layout"]["address"];
+        assert_eq!(
+            (&field[1], &field[3]),
+            (&4.0.into(), &30.0.into()),
+            "{side}: {field}"
+        );
+        assert_eq!(st["windows"][0]["layout"]["content"][1], 38.0, "{side}");
+        app.until_eval(None, &format!("{waits} === true"), "the control waits");
+        assert_eq!(on_page(&mut app, chosen), "roomy", "the choice is kept");
+    }
+    app.call(Command::TabLayout {
+        layout: "top".into(),
+        collapsed: Some(false),
+    });
+    assert_eq!(frames(&app.state()["windows"][0]), roomy, "on top again");
+    app.until_eval(None, &format!("{waits} === false"), "the control again");
+
+    // Compact again: every frame is where it was.
+    click(&mut app, "compact");
+    let st = app.until("compact", |s| s["windows"][0]["layout"]["strip"][3] == 38.0);
+    assert_eq!(frames(&st["windows"][0]), before, "back to compact");
+
+    // Set elsewhere, the page follows; a window opened after it has the same bars.
+    let set = app.call(Command::SettingsPage {
+        action: "set:bars=roomy".into(),
+    });
+    assert_eq!(set["applied"], true, "{set}");
+    app.until_eval(None, &format!("{chosen} === 'roomy'"), "the page follows");
+    let unknown = app.call(Command::SettingsPage {
+        action: "set:bars=huge".into(),
+    });
+    assert_eq!(unknown["applied"], false, "{unknown}");
+    assert_eq!(frames(&app.state()["windows"][0]), roomy);
+    app.call(Command::MenuAction {
+        selector: "newWindow:".into(),
+    });
+    let st = app.until("a second window, laid out", |s| {
+        s["windows"]
+            .as_array()
+            .is_some_and(|w| w.len() == 2 && w.iter().all(|w| w["layout"]["address"][3] == 34.0))
+    });
+    for w in st["windows"].as_array().unwrap() {
+        let l = &w["layout"];
+        assert_eq!(
+            (&l["strip"][3], &l["address"][1], &l["content"][1]),
+            (&39.0.into(), &45.0.into(), &85.0.into()),
+            "{l}"
+        );
+    }
+
+    // Remembered: the file says so, and the next launch comes up roomy from its first layout.
+    std::thread::sleep(Duration::from_millis(2500));
+    let profile = app.quit_keep_profile();
+    let file = std::fs::read_to_string(profile.path().join("settings.json")).unwrap_or_default();
+    assert!(file.contains("\"bars\": \"roomy\""), "{file}");
+    let mut app = App::launch_in(profile, &[&fx.url("/page?title=Again")]);
+    app.wait(None, "finished", 0);
+    let st = app.state();
+    let l = &st["windows"][0]["layout"];
+    assert_eq!(
+        (
+            &l["strip"][3],
+            &l["address"][1],
+            &l["address"][3],
+            &l["content"][1]
+        ),
+        (&39.0.into(), &45.0.into(), &34.0.into(), &85.0.into()),
+        "after a relaunch: {l}"
+    );
+    let tab = &st["windows"][0]["tabs"][0]["frame"];
+    assert_eq!((&tab[1], &tab[3]), (&5.0.into(), &34.0.into()), "{tab}");
     app.quit();
 }

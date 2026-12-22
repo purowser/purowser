@@ -947,6 +947,30 @@ pub fn set_translucent(mtm: MainThreadMarker, on: bool) {
     crate::internal_pages::changed("settings");
 }
 
+/// How tall the tab row and the toolbar are with the tabs on top (Settings): in force at once in every window, and
+/// remembered.
+pub fn set_bars(size: pw_core::settings::BarSize) {
+    let changed = with_state(|s| {
+        let changed = s.settings.bars != size;
+        if changed {
+            s.settings.bars = size;
+            s.settings_dirty = true;
+        }
+        changed
+    })
+    .unwrap_or(false);
+    crate::internal_pages::changed("settings");
+    if changed {
+        crate::ui::metrics::set_roomy(size == pw_core::settings::BarSize::Roomy);
+        let windows = with_state(|s| s.windows.clone()).unwrap_or_default();
+        for w in windows {
+            if let Ok(w) = w.try_borrow() {
+                w.bars_changed();
+            }
+        }
+    }
+}
+
 /// Where the tabs are (the View menu), and whether a side column is collapsed to icons.
 pub fn tab_layout() -> (TabLayout, bool) {
     try_with_state(|s| (s.settings.tabs, s.settings.tabs_collapsed)).unwrap_or_default()
@@ -1785,6 +1809,8 @@ pub fn run() -> ExitCode {
                 let s = pw_core::settings::Settings::load(profile.dir());
                 crate::passwords::set_shared(s.share_passwords_with_agents || share_flag);
                 crate::page::set_loop_guard(s.loop_guard);
+                // Before the first window is laid out.
+                crate::ui::metrics::set_roomy(s.bars == pw_core::settings::BarSize::Roomy);
                 s
             },
             settings_dirty: false,

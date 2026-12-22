@@ -521,6 +521,15 @@ impl TabStrip {
         self.layout();
     }
 
+    /// The tabs' height changed (the bars' size in Settings): each is drawn again, at its new shape.
+    pub fn redraw(&self) {
+        for item in self.items.borrow().values() {
+            item.view.resizeSubviewsWithOldSize(item.view.bounds().size);
+            item.view.setNeedsDisplay(true);
+        }
+        self.view.setNeedsDisplay(true);
+    }
+
     /// Side tabs: the tabs in a column under the title band (`rail`: icons alone), or back in a row.
     pub fn set_vertical(&self, vertical: bool, rail: bool) {
         let rail = vertical && rail;
@@ -1065,12 +1074,13 @@ impl TabStrip {
         };
         self.scroll.set(offset);
         // Standing on the sheet: no gap under the tabs.
-        let y = b.size.height - metrics::TAB_JOINED;
+        let tab_h = metrics::bars().tab_joined;
+        let y = b.size.height - tab_h;
         for (i, id) in order.iter().enumerate() {
             if let Some(item) = items.get(id) {
                 let (px, w) = place(i);
                 let x = leading + px - offset;
-                item.view.setFrame(ui::rect(x, y, w, metrics::TAB_JOINED));
+                item.view.setFrame(ui::rect(x, y, w, tab_h));
                 item.view
                     .setHidden(x < leading - 1.0 || x + w > leading + avail + 1.0);
                 item.view.resizeSubviewsWithOldSize(item.view.bounds().size);
@@ -1092,7 +1102,7 @@ impl TabStrip {
         let plus_x = leading + total.min(avail) + plus_gap;
         self.place_plus(ui::rect(
             plus_x,
-            b.size.height - metrics::TAB_JOINED + (metrics::TAB_JOINED - plus_w) / 2.0,
+            b.size.height - tab_h + (tab_h - plus_w) / 2.0,
             plus_w,
             plus_w,
         ));
@@ -1263,7 +1273,7 @@ impl TabStrip {
         let order = self.order.borrow();
         let items = self.items.borrow();
         let inset = metrics::CONTENT_INSET;
-        let top = metrics::TAB_ROW;
+        let top = metrics::TITLE_BAND;
         let width = b.size.width - 2.0 * inset;
         let step = metrics::TAB_HEIGHT + metrics::TAB_GAP;
         let plus = metrics::ICON_BUTTON;
@@ -1363,7 +1373,7 @@ impl TabStrip {
     /// A point in the strip's view, along its axis in layout space.
     fn to_layout(&self, x: f64, y: f64) -> f64 {
         if self.vertical.get() {
-            y - metrics::TAB_ROW + self.scroll.get()
+            y - metrics::TITLE_BAND + self.scroll.get()
         } else {
             x - self.leading.get() + self.scroll.get()
         }

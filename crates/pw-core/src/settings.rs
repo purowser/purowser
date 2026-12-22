@@ -28,6 +28,18 @@ impl TabLayout {
     }
 }
 
+/// How tall the bars at the window's top are while the tabs are on top: the tab row, the toolbar and the address
+/// field in it. Beside a column of tabs the toolbar is in the title band, whose height is the system's.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BarSize {
+    /// The default.
+    #[default]
+    Compact,
+    /// Taller tabs, a taller toolbar and a taller address field.
+    Roomy,
+}
+
 /// Whether the built-in assistant may read the page it sits beside.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -132,6 +144,8 @@ pub struct Settings {
     pub tabs: TabLayout,
     /// A side column collapsed to icons.
     pub tabs_collapsed: bool,
+    /// The height of the tab row and the toolbar with the tabs on top. A file without the key means compact.
+    pub bars: BarSize,
     pub appearance: Appearance,
     /// `None`: the system's accent color.
     pub accent: Option<Swatch>,
@@ -177,6 +191,7 @@ impl Default for Settings {
         Settings {
             tabs: Default::default(),
             tabs_collapsed: false,
+            bars: Default::default(),
             appearance: Default::default(),
             accent: None,
             tint: None,
@@ -217,6 +232,7 @@ impl Settings {
         Ok(Settings {
             tabs: field(obj, "tabs"),
             tabs_collapsed: field(obj, "tabs_collapsed"),
+            bars: field(obj, "bars"),
             appearance: field(obj, "appearance"),
             accent: field(obj, "accent"),
             tint: field(obj, "tint"),
@@ -293,6 +309,7 @@ mod tests {
         let s = Settings {
             tabs: TabLayout::Right,
             tabs_collapsed: true,
+            bars: BarSize::Roomy,
             appearance: Appearance::Dark,
             accent: Some(Swatch::Green),
             tint: Some(Swatch::Pink),
@@ -323,6 +340,16 @@ mod tests {
         assert!(
             text.contains("\"right\"") && text.contains("\"dark\"") && text.contains("\"green\""),
             "{text}"
+        );
+        // The bars are compact unless the file says roomy: a file of before the setting, and a value not known.
+        assert_eq!(Settings::default().bars, BarSize::Compact);
+        assert!(text.contains("\"bars\": \"roomy\""), "{text}");
+        for file in [&br#"{"tabs":"left"}"#[..], &br#"{"bars":"huge"}"#[..]] {
+            assert_eq!(Settings::from_json(file).unwrap().bars, BarSize::Compact);
+        }
+        assert_eq!(
+            Settings::from_json(br#"{"bars":"roomy"}"#).unwrap().bars,
+            BarSize::Roomy
         );
     }
 

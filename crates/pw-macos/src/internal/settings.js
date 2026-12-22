@@ -70,12 +70,13 @@ function toggle(label, key, on, hint, disabled) {
   return r;
 }
 
-function segmented(key, value, options) {
+function segmented(key, value, options, disabled) {
   const g = el('div', 'segmented');
   g.setAttribute('role', 'radiogroup');
   for (const [v, label] of options) {
     const b = el('button', 'seg', label);
     b.type = 'button';
+    b.disabled = !!disabled;
     b.setAttribute('role', 'radio');
     b.setAttribute('aria-checked', String(v === value));
     b.dataset.value = v;
@@ -163,6 +164,9 @@ function render() {
 
   main.appendChild(section(S.tabs, [
     row(S.tabs_where, segmented('tabs', st.tabs, [['top', S.tabs_top], ['left', S.tabs_left], ['right', S.tabs_right]])),
+    // The bars' height is for the tabs on top: beside a column the toolbar is in the title band, as tall as it is.
+    row(S.bars, segmented('bars', st.bars, [['compact', S.bars_compact], ['roomy', S.bars_roomy]], st.tabs !== 'top'),
+      S.bars_hint),
     toggle(S.tabs_collapse, 'collapsed', st.collapsed, null, st.tabs === 'top'),
   ]));
 

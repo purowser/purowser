@@ -7457,6 +7457,15 @@ impl BrowserWindow {
         )
     }
 
+    /// The bars' size changed (Settings): the window's top is laid out again at once and drawn at its new shape.
+    /// Beside a column of tabs nothing moves: the toolbar keeps the title band's sizes.
+    pub fn bars_changed(&self) {
+        crate::tab_card::leave();
+        self.layout();
+        self.strip.redraw();
+        self.address.container.setNeedsDisplay(true);
+    }
+
     /// Switches between tabs on top and a tab column at one side, full or collapsed to icons (snaps: no
     /// animation).
     pub fn set_tab_layout(&mut self, layout: TabLayout, rail: bool) {
@@ -7576,9 +7585,10 @@ impl BrowserWindow {
             .window
             .styleMask()
             .contains(NSWindowStyleMask::FullScreen);
+        let bars = metrics::bars();
         self.strip
             .view
-            .setFrame(ui::rect(0.0, 0.0, w, metrics::TAB_ROW));
+            .setFrame(ui::rect(0.0, 0.0, w, bars.tab_row));
         self.strip.set_leading(if full_screen {
             metrics::CONTENT_INSET
         } else {
@@ -7589,24 +7599,30 @@ impl BrowserWindow {
         self.sheet.setHidden(false);
         self.sheet.setFrame(ui::rect(
             metrics::CONTENT_INSET,
-            metrics::TAB_ROW,
+            bars.tab_row,
             w - 2.0 * metrics::CONTENT_INSET,
-            h - metrics::TAB_ROW - metrics::CONTENT_INSET,
+            h - bars.tab_row - metrics::CONTENT_INSET,
         ));
         ui::round_corners(&self.content, true);
 
-        let ty = metrics::TAB_ROW;
+        let ty = bars.tab_row;
         let bh = metrics::ICON_BUTTON;
-        let by = ty + (metrics::TOOLBAR - bh) / 2.0;
+        let by = ty + (bars.toolbar - bh) / 2.0;
         let mut x = metrics::CONTENT_INSET + 4.0;
         for b in [&self.back, &self.forward, &self.reload] {
             b.setFrame(ui::rect(x, by, bh, bh));
             x += bh + 2.0;
         }
-        let ay = ty + (metrics::TOOLBAR - metrics::ADDRESS_HEIGHT) / 2.0;
-        self.place_toolbar_end(x + 6.0, w - metrics::CONTENT_INSET - 4.0, by, ay);
+        let ay = ty + (bars.toolbar - bars.address_height) / 2.0;
+        self.place_toolbar_end(
+            x + 6.0,
+            w - metrics::CONTENT_INSET - 4.0,
+            by,
+            ay,
+            bars.address_height,
+        );
 
-        let mut cy = metrics::TAB_ROW + metrics::TOOLBAR;
+        let mut cy = bars.tab_row + bars.toolbar;
         if !self.bookmarks_bar.isHidden() {
             let bar_h = metrics::BOOKMARKS_BAR;
             let bar_w = w - 2.0 * metrics::CONTENT_INSET;
@@ -7678,7 +7694,7 @@ impl BrowserWindow {
     /// The toolbar's end, from `right_edge` inward: the menu, the downloads button while it shows, the assistant's and
     /// the notes' buttons (a private window: its mark instead of those two); then the address field from `left` up to
     /// them, with the bookmark star inside its end.
-    fn place_toolbar_end(&self, left: f64, right_edge: f64, by: f64, ay: f64) {
+    fn place_toolbar_end(&self, left: f64, right_edge: f64, by: f64, ay: f64, ah: f64) {
         let bh = metrics::ICON_BUTTON;
         let step = bh + 2.0;
         let mut rx = right_edge - bh;
@@ -7708,12 +7724,9 @@ impl BrowserWindow {
         } else {
             bh + star_inset - 2.0
         });
-        self.address.container.setFrame(ui::rect(
-            left,
-            ay,
-            field_end - left,
-            metrics::ADDRESS_HEIGHT,
-        ));
+        self.address
+            .container
+            .setFrame(ui::rect(left, ay, field_end - left, ah));
         self.address.container.relayout();
         self.star
             .setFrame(ui::rect(field_end - bh - star_inset, by, bh, bh));
@@ -7839,7 +7852,7 @@ impl BrowserWindow {
         self.strip.set_leading(metrics::TRAFFIC_LIGHTS);
 
         // The toolbar, in the title band.
-        let band_h = metrics::TAB_ROW;
+        let band_h = metrics::TITLE_BAND;
         self.band.setFrame(ui::rect(area_x, 0.0, area_w, band_h));
         let bh = metrics::ICON_BUTTON;
         let by = (band_h - bh) / 2.0;
@@ -7854,8 +7867,9 @@ impl BrowserWindow {
             x += bh + 2.0;
         }
         let right_edge = area_x + area_w - metrics::CONTENT_INSET;
-        let ay = (band_h - metrics::ADDRESS_HEIGHT) / 2.0;
-        self.place_toolbar_end(x + 6.0, right_edge, by, ay);
+        let ah = metrics::COMPACT.address_height;
+        let ay = (band_h - ah) / 2.0;
+        self.place_toolbar_end(x + 6.0, right_edge, by, ay, ah);
 
         let mut cy = band_h;
         if !self.bookmarks_bar.isHidden() {

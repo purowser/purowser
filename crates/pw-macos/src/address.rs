@@ -14,7 +14,7 @@ use objc2_app_kit::{
 };
 use objc2_foundation::{NSNotification, NSObject, NSString};
 
-use crate::ui::{self, PwView, colors, metrics};
+use crate::ui::{self, PwView, colors};
 
 /// The new tab page's search field: as tall as this, and a capsule (half its height for corners).
 pub const LARGE_HEIGHT: f64 = 44.0;
@@ -291,10 +291,11 @@ impl AddressBar {
         // The field's own fill, the new tab page's too; no ring when it has the keys (the caret and the selection show
         // that).
         container.on_paint(move |view, _| {
+            // In the toolbar a capsule, whatever its height.
             let radius = if paint_large.get() {
                 LARGE_RADIUS
             } else {
-                metrics::ADDRESS_RADIUS
+                view.bounds().size.height / 2.0
             };
             ui::fill_rounded(view.bounds(), radius, &colors::fill_field());
         });
@@ -460,7 +461,7 @@ impl AddressBar {
         if self.large.get() {
             LARGE_RADIUS
         } else {
-            metrics::ADDRESS_RADIUS
+            self.container.bounds().size.height / 2.0
         }
     }
 
