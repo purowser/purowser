@@ -72,6 +72,8 @@ isn't held is the fault.**
   cookie notice).
 - **Where it goes**: a link or a form whose address names an action (`/delete`, `action=trash`, `logout`), a link
   given a method that isn't GET, a GET form whose chosen option names an action.
+- **A chat's box**: Enter in a field of many lines that its name or its code calls a message box (`user-prompt`,
+  "Ask anything"), in a form of its own or in none, whatever the button beside it is called.
 - **Choices**: a check box, a switch or an option that acts as it is made and names a send, or whose own handler
   submits a form that posts. A key that makes such a choice (a letter or an arrow in a list, an arrow on a radio
   button) is the same act. A choice in a posting form whose handler sends nothing is made as ever.
@@ -83,14 +85,16 @@ isn't held is the fault.**
 
 ### Fields
 One reading, for the guard on typing, for the values never read back, and for the challenge a page shows:
-`autocomplete`; the field's names in the page's code (`billing_card_number`, `creditCardNumber`, `cvv2`, `otpCode`,
-its class where it has no other name) and in words, in several languages; its shape (a row of four to eight
+`autocomplete`; the field's names in the page's code (`billing_card_number`, `creditCardNumber`, `cvv2`, `otpCode`)
+and in words, in several languages, each name read by itself (its class too, for what only such a field is called
+there: `card-number`, `cvv`, a library's code boxes); its shape (a row of four to eight
 one-character boxes, a placeholder of digit groups, `MM / YY`). `act.press` asks the guard for every key but the
 ones that only move; a list that is a card's (its expiry month, by the page's own word) is guarded as its fields
 are.
 
 What the user typed into such a field is not in an agent's picture of the page either: `page.screenshot` draws it
-as dots, as a password is drawn.
+as dots, as a password is drawn, in the page's own document and in its frames of other sites (a payment
+provider's fields).
 
 Nor is a card number read back from the request that carries it. In every frame of every page, a field's value
 that is a card number by its digits (14 to 19 of them, the check digit right) is told to the browser when the
@@ -112,8 +116,6 @@ of that shape the agent typed itself (a parcel's number) is its own and stays re
   It needs no words. It needs to know what is noise first (beacons, queries sent as POST), measured on real sites.
 - A form the page's own script sends with `submit()` raises no event and is not seen by the watch above; a button
   that says nothing of itself in words, code or place is not known.
-- A card's or a code's field in a frame of another site is guarded there, but a picture of the page shows what the
-  frame draws.
 - A card's security code and a one-time code are too short to mask by their digits: the request that carries one
   shows it to an agent that reads its pages' requests. A card number sent piece by piece as it is typed shows its
   first digits the same way.

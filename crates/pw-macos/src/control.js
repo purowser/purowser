@@ -157,10 +157,12 @@ if (!globalThis.__pw) {
       attrOf(el, 'data-fieldtype'), name(el)].filter(Boolean).map(saidOf);
     const says = (re) => names.some((n) => re.test(n));
     // A field whose whole name is the card ("Credit card:", `name=card`) is its number.
-    if (says(CARD_NUMBER) || DIGIT_GROUPS.test(placeholder) || says(CARD_ALONE)) return { kind: 'card', secret: true };
-    // Its class only where a library names its code boxes there, and nothing else names the field.
-    if (says(ONE_CODE) || says(ONE_TIME) || CODE_CLASS.test(saidOf(attrOf(el, 'class')))) return { kind: 'code', secret: true };
-    if (says(CARD_CODE) || says(CARD_EXPIRY)) return { kind: 'card', secret: true };
+    // Its class is a name of its own, read for what only a card's or a code's field is called there (`card-number`,
+    // `cvv`, a library's code boxes): never for a word that needs another beside it.
+    const klass = saidOf(attrOf(el, 'class'));
+    if (says(CARD_NUMBER) || DIGIT_GROUPS.test(placeholder) || says(CARD_ALONE) || CARD_NUMBER.test(klass)) return { kind: 'card', secret: true };
+    if (says(ONE_CODE) || says(ONE_TIME) || CODE_CLASS.test(klass)) return { kind: 'code', secret: true };
+    if (says(CARD_CODE) || says(CARD_EXPIRY) || CARD_CODE.test(klass)) return { kind: 'card', secret: true };
     // A row of one-character boxes (four to eight of them): a code typed a digit a box.
     if (tag === 'INPUT' && attrOf(el, 'maxlength') === '1') {
       for (let box = parentOf(el), i = 0; box && kindOf(box) === 1 && i < 3; box = parentOf(box), i++) {
@@ -1903,7 +1905,9 @@ if (!globalThis.__pw) {
     const watched = !!watch && click && !!formed && formed.post && !formed.signIn && !submit && (!text || tagOf(el) === 'SELECT');
     if (watched) watchPress(el, form);
     return {
-      ref: refOf(el), role: role(el), name: name(el), hints: name(el) ? '' : hintsOf(el),
+      // What the page calls it in its code: for an element with no name, and for a field (a chat's box is known by
+      // its `name` as often as by its words).
+      ref: refOf(el), role: role(el), name: name(el), hints: name(el) && !text ? '' : hintsOf(el),
       submit, href, method: methodOf(el), choice, watched,
       actsAtOnce: (choice || tagOf(el) === 'SELECT') && !(formed && formed.buttons.length),
       onChange: (choice || tagOf(el) === 'SELECT') && (changes(el) || changes(form)),

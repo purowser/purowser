@@ -1571,6 +1571,38 @@ fn serve(
                    <script>document.getElementById('f').src = 'http://localhost:' + location.port + '/frames/signin-inner';</script>"#,
             ),
         ),
+        // A card number in the page's own field and in a frame of another site (as a payment provider embeds
+        // its fields), and a plain field beside them: `n` is the number shown, `p` the plain field's words.
+        "/frames/card" => {
+            let (n, p) = (
+                param("n").unwrap_or_default(),
+                param("p").unwrap_or_else(|| "plain".into()),
+            );
+            (
+                200,
+                page(
+                    "Pay",
+                    &format!(
+                        r#"<h1>Pay</h1><p><input id=plain aria-label="Note" value="{p}" style="font:20px monospace;width:300px"></p>
+                   <p><label>Card number <input id=own autocomplete=cc-number value="{n}" style="font:20px monospace;width:300px"></label></p>
+                   <iframe id=f title="Card" style="width:420px;height:120px;border:1px solid #888"></iframe>
+                   <script>document.getElementById('f').src = 'http://localhost:' + location.port + '/frames/card-inner?n={n}';</script>"#
+                    ),
+                ),
+            )
+        }
+        "/frames/card-inner" => {
+            let n = param("n").unwrap_or_default();
+            (
+                200,
+                page(
+                    "Provider",
+                    &format!(
+                        r#"<p><label>Card number <input id=theirs autocomplete=cc-number value="{n}" style="font:20px monospace;width:300px"></label></p>"#
+                    ),
+                ),
+            )
+        }
         // Two sign-in frames of the same other site: a selector of theirs names an element in each.
         "/frames/signin-two" => (
             200,

@@ -23,7 +23,8 @@
     const value = el && typeof el.value === 'string' ? el.value.trim() : '';
     if (value.length < 14 || value.length > 40) return;
     const digits = value.replace(/[\s.\-]/g, '');
-    if (!/^\d{14,19}$/.test(digits) || told.has(digits) || !checks(digits)) return;
+    // A handful per document: a page that fills fields with numbers of this shape doesn't get to grow the list.
+    if (told.size >= 8 || !/^\d{14,19}$/.test(digits) || told.has(digits) || !checks(digits)) return;
     told.add(digits);
     try {
       webkit.messageHandlers.pwCard.postMessage(value);

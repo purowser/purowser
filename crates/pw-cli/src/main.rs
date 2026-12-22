@@ -376,7 +376,8 @@ fn run(o: &Opts) -> Result<Value, String> {
             let held = |key: &str| e.data.detail.get(key).and_then(Value::as_str);
             match (kind.as_str(), held("preview"), held("confirm")) {
                 ("needs_confirmation", Some(preview), Some(key)) => format!(
-                    "{kind}: {}\n{preview}\nIf that is what you mean, run it again with --confirm {key}",
+                    "{kind}: {}\n{preview}\nIf that is what you mean, run it again with --confirm {key} (after `type … --enter` \
+                     the text is typed already: `pw press <page> Enter --confirm {key}`)",
                     e.message
                 ),
                 _ => format!("{kind}: {}", e.message),

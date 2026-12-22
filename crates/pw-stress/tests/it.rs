@@ -36629,6 +36629,29 @@ fn it510_what_the_rule_reads_beyond_a_buttons_words() {
         json!({"page": p, "target": sel("#u-search-field"), "key": "Enter"}),
     );
     assert_eq!(sends_got(&fx, "u-search"), 1);
+    // A chat's box in a form of its own, whose button says nothing of sending: Enter there is the send.
+    a.ok(
+        "act.type",
+        json!({"page": p, "target": sel("#f-ask-box"), "text": "hello"}),
+    );
+    assert_eq!(
+        a.call_raw(
+            "act.press",
+            json!({"page": p, "target": sel("#f-ask-box"), "key": "Enter"})
+        ),
+        Err("needs_confirmation".into())
+    );
+    assert_eq!(sends_got(&fx, "f-ask"), 0);
+    // A one-line search field that only sounds like one ("Ask the docs") searches as ever.
+    a.ok(
+        "act.type",
+        json!({"page": p, "target": sel("#u-ask-field"), "text": "q"}),
+    );
+    a.ok(
+        "act.press",
+        json!({"page": p, "target": sel("#u-ask-field"), "key": "Enter"}),
+    );
+    assert_eq!(sends_got(&fx, "u-ask-search"), 1);
     // A search form whose button has only a picture, and a class that says "submit": no send.
     a.ok(
         "act.click",
@@ -36675,6 +36698,7 @@ fn it511_card_and_code_fields_by_any_name() {
         "c-exp",
         "c-ph",
         "c-alone",
+        "c-class",
         "o-auto",
         "o-otp",
         "o-otp_code",
@@ -36736,6 +36760,7 @@ fn it511_card_and_code_fields_by_any_name() {
         "u-pin-city",
         "u-security-q",
         "u-postal-fr",
+        "u-card-class",
         "u-mail-ph",
         "u-editor",
     ] {
@@ -37061,5 +37086,60 @@ fn it515_a_card_number_is_not_read_back_from_the_network() {
         assert!(!typed.contains(form), "{form} in {typed}");
     }
     assert!(typed.contains("note="), "{typed}");
+    app.quit();
+}
+
+/// IT-516: what a card's field holds is not in an agent's picture of the page: two pages that differ only in the
+/// number their card fields hold (the page's own and one in a frame of another site) give the same picture, while a
+/// plain field's words show. The fields are drawn as before once the picture is taken.
+#[test]
+#[ignore]
+fn it516_a_picture_shows_no_card_number() {
+    use serde_json::json;
+    let fx = Fixtures::start();
+    let mut app = App::launch(&["--control", &fx.url("/page?title=Human")]);
+    app.wait(None, "finished", 0);
+    let mut a = Agent::connect(app.profile());
+    a.ok("hello", json!({"protocol": "0.1", "token": "painter"}));
+    let p = a.ok("page.open", json!({"url": fx.url("/page?title=Start")}))["page"].clone();
+    let picture = |a: &mut Agent, n: &str, plain: &str| -> String {
+        a.ok(
+            "page.navigate",
+            json!({"page": p, "url": fx.url(&format!("/frames/card?n={n}&p={plain}"))}),
+        );
+        // The frame's field is there before the picture.
+        a.ok(
+            "wait.selector",
+            json!({"page": p, "selector": "#theirs", "timeout_ms": 8000}),
+        );
+        std::thread::sleep(Duration::from_millis(400));
+        a.ok("page.screenshot", json!({"page": p}))["data"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    let first = picture(&mut a, "4242424242424242", "plain");
+    let other_number = picture(&mut a, "5555555555554444", "plain");
+    let other_words = picture(&mut a, "5555555555554444", "words");
+    assert!(
+        first == other_number,
+        "the picture changes with the card number: it shows it"
+    );
+    assert!(
+        other_number != other_words,
+        "the comparison sees nothing: a plain field's words don't change the picture"
+    );
+    // Drawn as before afterwards: no style of ours is left on the field.
+    let tab = app
+        .tabs()
+        .iter()
+        .find(|t| t["owner"] != "human")
+        .and_then(|t| t["id"].as_u64())
+        .expect("the agent's tab");
+    let left = app.call(Command::Eval {
+        tab: Some(tab),
+        js: "(() => { const f = document.getElementById('own'); return getComputedStyle(f).webkitTextSecurity + '|' + f.style.getPropertyValue('-webkit-text-security') + '|' + f.value; })()".into(),
+    });
+    assert_eq!(left, "none||5555555555554444", "{left}");
     app.quit();
 }

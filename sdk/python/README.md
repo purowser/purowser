@@ -109,7 +109,8 @@ except PurowserError as held:
     page.click(order_button, confirm=held.data["confirm"])
 ```
 
-`press("Enter")`, `browser.send(url, method="POST", …)` and `browser.replay(…)` work the same way. With the person's
+`press("Enter")`, `browser.send(url, method="POST", …)` and `browser.replay(…)` work the same way. When
+`type(…, submit=True)` is held, the text is typed already: `press("Enter", confirm=…)` sends it. With the person's
 `sends` setting on ask (the default), they see the same thing in the browser and say yes before it goes; a headless
 browser refuses unless it was started with `--approval sends=allow`.
 

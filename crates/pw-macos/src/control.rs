@@ -4943,16 +4943,28 @@ fn page_screenshot(agent: &AgentId, p: m::ScreenshotParams) -> Rpc<m::Screenshot
     struct Covered {
         covered: u32,
     }
-    let cover = |on: bool| {
-        helper::<Covered>(agent, &p.page, "secretsCover", json!({ "on": on }))
-            .map(|c| c.covered)
-            .unwrap_or(0)
+    // In the page's own document and in each frame of another site (a payment provider's field is in one).
+    let frames = frames_elsewhere(agent, &p.page);
+    let cover = |on: bool| -> (u32, u32) {
+        let ask = || {
+            helper::<Covered>(agent, &p.page, "secretsCover", json!({ "on": on }))
+                .map(|c| c.covered)
+                .unwrap_or(0)
+        };
+        let own = ask();
+        let framed = frames.iter().map(|f| in_frame(Some(*f), ask)).sum::<u32>();
+        (own, framed)
     };
-    let covered = cover(true) > 0;
+    let (own, framed) = cover(true);
+    let covered = own + framed > 0;
     if covered {
         // The dots are in the picture from the next frame on.
         let frame = "await new Promise(r => { let n = 0; const f = () => ++n < 2 ? requestAnimationFrame(f) : r(); requestAnimationFrame(f); setTimeout(r, 200); }); return true;";
         let _ = isolated_for(agent, &p.page, frame.into(), Duration::from_secs(2));
+        // A frame of another site paints in a process of its own: a moment more for its dots.
+        if framed > 0 {
+            std::thread::sleep(Duration::from_millis(150));
+        }
     }
     let shot = shot_of(agent, &p.page, jpeg, max_width);
     if covered {
@@ -5705,6 +5717,7 @@ const FRAME_OPS: &[&str] = &[
     "describe",
     "noteTarget",
     "sendsVia",
+    "secretsCover",
     "frameSelf",
     "pointerSeen",
     "view",
@@ -11786,6 +11799,9 @@ struct Via {
     click: bool,
     /// The helper watches this press for a form it sends after all.
     watched: bool,
+    /// It takes text of many lines (a text area, an editable region).
+    #[serde(rename = "manyLines")]
+    many_lines: bool,
 }
 
 impl Via {
@@ -11850,7 +11866,15 @@ impl Via {
         use pw_protocol::sends as s;
         match &self.form {
             Some(f) => {
-                f.buttons.iter().any(ViaButton::goes_out) || self.posts(None) || self.form_acts()
+                f.buttons.iter().any(ViaButton::goes_out)
+                    || self.posts(None)
+                    || self.form_acts()
+                    // A message box with a form of its own (a chat's): Enter sends what it holds, whatever its
+                    // button is called. By its name, or by what the page calls it in its code (`user-prompt`).
+                    || (self.many_lines
+                        && (self.message
+                            || s::message_box(&self.name)
+                            || s::message_box(&self.hints)))
             }
             None => {
                 self.text

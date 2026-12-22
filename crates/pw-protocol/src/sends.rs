@@ -378,18 +378,15 @@ pub fn heading_goes_out(heading: &str) -> bool {
     !w.iter().any(|x| notice.contains(&x.as_str())) && says(&w)
 }
 
-/// A button with no name, by what the page calls it in its own code (its action, its id, its icon). Only words
-/// that are an action there: `search-submit` and `post-card` name what a thing belongs to.
+/// A button with no name, by what the page calls it in its own code (its action, its id, its icon): the words that
+/// send in a name, and an icon's. Not "submit": in code it names any form's button (`search-submit`).
 pub fn hints_go_out(hints: &str) -> bool {
-    #[rustfmt::skip]
-    let acts = [
-        "send", "delete", "remove", "trash", "bin", "garbage", "rubbish", "destroy", "erase", "purge", "discard", "pay",
-        "buy", "checkout", "logout", "signout", "unsubscribe", "ban", "paperplane", "sil", "kaldir", "gonder", "ode",
-        "cop",
-    ];
-    code_words(hints)
-        .iter()
-        .any(|x| acts.contains(&x.as_str()) || starts(x, STEMS))
+    let icons = ["trash", "bin", "garbage", "rubbish", "paperplane", "cop"];
+    code_words(hints).iter().any(|x| {
+        (VERBS.contains(&x.as_str()) && x != "submit")
+            || starts(x, STEMS)
+            || icons.contains(&x.as_str())
+    })
 }
 
 /// Whether a field's own name says it is a message box: Enter there sends.
@@ -397,7 +394,7 @@ pub fn message_box(name: &str) -> bool {
     #[rustfmt::skip]
     let said = [
         "message", "reply", "comment", "chat", "tweet", "ask", "prompt", "mesaj", "yorum", "yanit", "sohbet", "sor",
-        "soru", "nachricht", "kommentar", "antwort", "commentaire", "reponse", "mensaje", "comentario", "respuesta",
+        "soru", "sorabil", "nachricht", "kommentar", "antwort", "commentaire", "reponse", "mensaje", "comentario", "respuesta",
         "mensagem", "messaggio", "commento", "bericht", "reactie",
     ];
     // A short word is itself or nothing ("ask" isn't the start of "asking price", nor the end of "task").
@@ -736,6 +733,11 @@ mod tests {
         assert!(!hints_go_out("post-card__menu share-count"));
         assert!(!hints_go_out("search-submit btn"));
         assert!(!hints_go_out("form-submit-button"));
+        assert!(message_box("Gizli bir şekilde her şeyi sorabilirsiniz"));
+        assert!(message_box("user-prompt"));
+        assert!(!message_box("Asking price"));
+        assert!(hints_go_out("btn btn-donate"));
+        assert!(hints_go_out("subscribe-button icon-only"));
     }
 
     #[test]
