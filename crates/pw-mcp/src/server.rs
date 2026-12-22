@@ -807,6 +807,10 @@ struct ReplayArgs {
     remove_headers: Vec<String>,
     #[serde(default)]
     body: Option<String>,
+    /// Send it: after the first try showed what would go and it matches the task. Only a request that isn't a read
+    /// (not a GET) needs it.
+    #[serde(default)]
+    confirm: bool,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -1235,6 +1239,10 @@ struct SendArgs {
     headers: Vec<pw_protocol::net::Header>,
     #[serde(default)]
     body: Option<String>,
+    /// Send it: after the first try showed what would go and it matches the task. Only a request that isn't a read
+    /// (not a GET) needs it.
+    #[serde(default)]
+    confirm: bool,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -2309,7 +2317,7 @@ const TOOLS: &[Tool] = &[
                 || !a.headers.is_empty()
                 || !a.remove_headers.is_empty()
                 || a.body.is_some();
-            let e = c.call::<m::NetReplay>(&m::NetReplayParams {
+            let mut params = m::NetReplayParams {
                 request_id: None,
                 id: a.id,
                 modify: changed.then_some(pw_protocol::net::Modification {
@@ -2320,8 +2328,18 @@ const TOOLS: &[Tool] = &[
                     body: a.body,
                 }),
                 timeout_ms: None,
-            })?;
-            Out::ok(exchange_text(&e))
+                confirm: None,
+            };
+            match held_by_host(a.confirm, |key| {
+                params.confirm = key;
+                c.call::<m::NetReplay>(&params)
+            })? {
+                Ok(e) => Out::ok(exchange_text(&e)),
+                Err(preview) => Out::ok(format!(
+                    "not sent yet: this request isn't a read, and what it changes can't be taken back.\n{preview}\n\
+                     If that matches the task, send it again with confirm: true."
+                )),
+            }
         },
     },
     Tool {
@@ -2528,15 +2546,25 @@ const TOOLS: &[Tool] = &[
         schema: schema_of::<SendArgs>,
         run: |c, a| {
             let a: SendArgs = args(a)?;
-            let e = c.call::<m::NetSend>(&m::NetSendParams {
+            let mut params = m::NetSendParams {
                 request_id: None,
                 method: a.method,
                 url: a.url,
                 headers: a.headers,
                 body: a.body,
                 timeout_ms: None,
-            })?;
-            Out::ok(exchange_text(&e))
+                confirm: None,
+            };
+            match held_by_host(a.confirm, |key| {
+                params.confirm = key;
+                c.call::<m::NetSend>(&params)
+            })? {
+                Ok(e) => Out::ok(exchange_text(&e)),
+                Err(preview) => Out::ok(format!(
+                    "not sent yet: this request isn't a read, and what it changes can't be taken back.\n{preview}\n\
+                     If that matches the task, send it again with confirm: true."
+                )),
+            }
         },
     },
     Tool {
@@ -3711,6 +3739,7 @@ fn site_file(c: &mut Client, url: &str, kind: &str) -> Option<String> {
             body: None,
             timeout_ms: Some(10_000),
             request_id: None,
+            confirm: None,
         })
         .ok()?;
     if e.summary.status != Some(200) {

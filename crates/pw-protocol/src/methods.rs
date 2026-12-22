@@ -270,7 +270,7 @@ methods! {
     /// request, found in the network history) as a `data` step, or a `read` step. Not saved: the caller finishes the
     /// draft (choices, stop conditions, actions) and saves it.
     WorkflowLearn = "workflow.learn" (WorkflowLearnParams) -> WorkflowLearnResult;
-    /// Hands the remaining items of a task to the browser (workflow++): a workflow (a draft or a saved one)
+    /// Hands the remaining items of a task to the browser: a workflow (a draft or a saved one)
     /// runs for each in the background, a few tabs at a time, while the caller goes on. Read-only steps only. The
     /// items the caller did by hand (`done`) run first and must give the same results.
     WorkflowSpawn = "workflow.spawn" (crate::workflow::SpawnParams) -> WorkflowSpawnResult;
@@ -1712,6 +1712,10 @@ pub struct NetReplayParams {
     /// Results over 64 KiB are never cached.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub request_id: Option<String>,
+    /// The key a held request answered with (`needs_confirmation`, `data.confirm`): a request that isn't a read goes
+    /// only with it, for exactly the method, address and body it was given for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confirm: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -1732,6 +1736,10 @@ pub struct NetFetchParams {
     /// Results over 64 KiB are never cached.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub request_id: Option<String>,
+    /// The key a held request answered with (`needs_confirmation`, `data.confirm`): a request that isn't a read goes
+    /// only with it, for exactly the method, address and body it was given for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confirm: Option<String>,
 }
 
 fn get() -> String {
@@ -1801,6 +1809,10 @@ pub struct NetSendParams {
     /// Results over 64 KiB are never cached.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub request_id: Option<String>,
+    /// The key a held request answered with (`needs_confirmation`, `data.confirm`): a request that isn't a read goes
+    /// only with it, for exactly the method, address and body it was given for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confirm: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

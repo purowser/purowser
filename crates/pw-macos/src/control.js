@@ -118,8 +118,63 @@ if (!globalThis.__pw) {
   // A field whose value is never read back: a password, a payment card's number, expiry or security code, a one-time
   // code, or one the browser filled with a saved password.
   const SECRET_AUTOCOMPLETE = /(^|\s)(cc-number|cc-csc|cc-exp(-month|-year)?|one-time-code|current-password|new-password)(\s|$)/i;
-  const isSecret = (el) => el.type === 'password' || secretFields.has(el) ||
-    SECRET_AUTOCOMPLETE.test((el.getAttribute && attrOf(el, 'autocomplete')) || '');
+  // What kind of field an element is, for every place that asks: the guard on typing (`stepFacts`), the values never
+  // read back (`isSecret`) and the challenge a page shows. A page says it in many ways: `autocomplete`; the field's
+  // own names (`name`, `id`, its label, its placeholder), in its code's spelling (`billing_card_number`,
+  // `creditCardNumber`, `cvv2`) or in words, in several languages; or only by its shape (a row of one-character
+  // boxes, a placeholder of digit groups). Erring to "it is one" costs a question; the other way, a card number typed
+  // or read by an agent.
+  const saidOf = (text) => String(text || '')
+    .replace(/([a-z\d])([A-Z])/g, '$1 $2').replace(/([A-Za-z])(\d)/g, '$1 $2').replace(/(\d)([A-Za-z])/g, '$1 $2')
+    .normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[ıİ]/g, 'i').replace(/ß/g, 'ss')
+    .toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+  const CARD_NUMBER = new RegExp('\\b(' + [
+    '(credit |debit |bank |kredi |banka )?(card|cc|kart|karti|karte|carte|tarjeta|cartao|carta|kaart) ?(number|num|no|nr|numarasi|numara|nummer|numero|numer)',
+    'cardnumber|ccnumber|ccnum|cardnum|cardno|ccno|kartno|kartnumarasi|kartennummer|kreditkartennummer|primary account number',
+  ].join('|') + ')\\b');
+  const CARD_CODE = /\b(cvv|cvc|csc|cvn|cvv2|cvc2|card (security |verification )?code|card verification|security code|guvenlik kodu|kartenprufnummer|prufnummer|prufziffer|sicherheitscode|cryptogramme|code de securite|codigo de seguridad|codice di sicurezza|veiligheidscode)\b/;
+  const CARD_EXPIRY = /\b(exp|expiry|expiration|expires|expire|valid thru|valid until|good thru|son kullanma|skt|ablaufdatum|gultig bis|date d expiration|vencimiento|caducidad|scadenza|validade|vervaldatum|(mm|aa) ?(yy|yyyy|aa|jj))\b/;
+  const ONE_CODE = /\b(otp|totp|mfa|2 ?fa|tfa|two (factor|step)|2 step|one ?time|(verification|verify|confirmation|auth|authentication|authenticator|login|sign in|security|sms|email|e mail|text|6 digit) (code|kod|kodu|pin)|authenticator|dogrulama kodu|onay kodu|tek kullanimlik|sms kodu|guvenlik kodu|bestatigungscode|einmalcode|einmalpasswort|code de verification|code de confirmation|codigo de verificacion|codice di verifica|verificatiecode|digit \d|(pin|code|digit|character|otp|hane|rakam) \d of \d)\b/;
+  const DIGIT_GROUPS = /^\s*([\d•*x#_○●·]{4}[\s-]?){3,4}[\d•*x#_○●·]{0,4}\s*$/i;
+  const fieldKinds = new WeakMap();
+  const fieldKindOf = (el) => {
+    if (kindOf(el) !== 1) return { kind: '', secret: false };
+    const tag = tagOf(el);
+    const type = (attrOf(el, 'type') || '').toLowerCase();
+    const ac = (attrOf(el, 'autocomplete') || '').toLowerCase();
+    if ((tag === 'INPUT' && type === 'password') || /(^|\s)(current|new)-password(\s|$)/.test(ac)) return { kind: 'password', secret: true };
+    if (/(^|\s)one-time-code(\s|$)/.test(ac)) return { kind: 'code', secret: true };
+    // The holder's name and the card's type are a card's, by the page's own word, and no secret.
+    if (/(^|\s)cc-/.test(ac)) return { kind: 'card', secret: SECRET_AUTOCOMPLETE.test(ac) };
+    if (tag !== 'INPUT' && tag !== 'TEXTAREA' && !el.isContentEditable) return { kind: '', secret: false };
+    if (tag === 'INPUT' && /^(hidden|checkbox|radio|submit|button|reset|image|file|range|color|date|datetime-local|time|search|url|email)$/.test(type)) return { kind: '', secret: false };
+    const placeholder = attrOf(el, 'placeholder') || '';
+    const said = saidOf([attrOf(el, 'name'), el.id, attrOf(el, 'aria-label'), placeholder, attrOf(el, 'title'),
+      attrOf(el, 'data-testid'), attrOf(el, 'data-test'), attrOf(el, 'data-elements-stable-field-name'),
+      attrOf(el, 'data-fieldtype'), name(el)].filter(Boolean).join(' | '));
+    if (CARD_NUMBER.test(said) || DIGIT_GROUPS.test(placeholder)) return { kind: 'card', secret: true };
+    if (ONE_CODE.test(said) || ONE_TIME.test(said)) return { kind: 'code', secret: true };
+    if (CARD_CODE.test(said) || CARD_EXPIRY.test(said)) return { kind: 'card', secret: true };
+    // A row of one-character boxes (four to eight of them): a code typed a digit a box.
+    if (tag === 'INPUT' && attrOf(el, 'maxlength') === '1') {
+      for (let box = parentOf(el), i = 0; box && kindOf(box) === 1 && i < 3; box = parentOf(box), i++) {
+        const n = qsaOf(box, 'input[maxlength="1"]').length;
+        if (n >= 4 && n <= 8) return { kind: 'code', secret: true };
+        if (n > 8) break;
+      }
+    }
+    return { kind: '', secret: false };
+  };
+  // Asked for every field of a tree: kept while the element says the same of itself.
+  const fieldKind = (el) => {
+    const sig = `${attrOf(el, 'autocomplete')}|${attrOf(el, 'type')}|${attrOf(el, 'name')}|${el.id}|${attrOf(el, 'placeholder')}|${attrOf(el, 'aria-label')}|${attrOf(el, 'maxlength')}`;
+    const kept = fieldKinds.get(el);
+    if (kept && kept.sig === sig) return kept.is;
+    const is = fieldKindOf(el);
+    fieldKinds.set(el, { sig, is });
+    return is;
+  };
+  const isSecret = (el) => el.type === 'password' || secretFields.has(el) || fieldKind(el).secret;
   const refs = new WeakMap(); // element -> ref
   const els = new Map(); // ref -> WeakRef(element)
   // An element gone for good (collected) takes its entry with it: a feed or a chat hands out refs all day. What this
@@ -1264,7 +1319,7 @@ if (!globalThis.__pw) {
   const locate = (target) => {
     const f = find(target);
     if (f.error) return f;
-    if (f.point) return { ref: refOf(f.el), x: f.point[0], y: f.point[1] };
+    if (f.point) return { ref: refOf(f.el), x: f.point[0], y: f.point[1], pressable: !!keysOf(f.el) };
     // Where to act: the element, or the label in its place; what was asked for keeps its ref and its own state.
     const asked = f.el;
     const el = labelInstead(asked) || asked;
@@ -1305,7 +1360,7 @@ if (!globalThis.__pw) {
     }
     const [ox, oy] = frameOffset(el);
     placed = { ref: refOf(asked), left: r.left + ox, top: r.top + oy };
-    return { ref: placed.ref, x: x + ox, y: y + oy };
+    return { ref: placed.ref, x: x + ox, y: y + oy, pressable: !!keysOf(asked) };
   };
 
   // `locate` for a mouse action, with the settle baseline (`activityMark`) taken in the same call.
@@ -1635,18 +1690,204 @@ if (!globalThis.__pw) {
   const formEls = (form) => Array.from(FORM_ELEMENTS.call(form));
   const submits = (el) => !!el.form && ((tagOf(el) === 'BUTTON' && (el.type || 'submit') === 'submit') ||
     (tagOf(el) === 'INPUT' && (el.type === 'submit' || el.type === 'image')));
-  const formOf = (form) => form ? {
-    post: (attrOf(form, 'method') || '').toLowerCase() === 'post',
-    password: !!ELEMENT_QS.call(form, 'input[type=password]'),
-    buttons: formEls(form).filter(submits).map((b) => ({ role: role(b), name: name(b) })),
-  } : null;
-  const sendsVia = ({ target }) => {
-    const el = target ? find(target).el : activeElement();
-    if (!el) return { role: '', name: '', submit: false, form: null };
-    return { role: role(el), name: name(el), submit: submits(el), form: formOf(el.form || closestOf(el, 'form')),
-      oneLine: tagOf(el) === 'INPUT',
+  // What a press or a key lands on, for the rule that holds a send (`hold_for`). Everything here is read, nothing
+  // judged: the words are the host's.
+  const typeOf = (el) => (attrOf(el, 'type') || '').toLowerCase();
+  // An element text is put into: a press on it puts the caret there, whatever stands around it.
+  const takesText = (el) => {
+    const tag = tagOf(el);
+    return tag === 'TEXTAREA' || tag === 'SELECT' || (kindOf(el) === 1 && el.isContentEditable) ||
+      (tag === 'INPUT' && !/^(button|submit|reset|image|checkbox|radio|file|range|color)$/.test(typeOf(el)));
+  };
+  const CHOICE_ROLES = /^(checkbox|radio|switch|option|menuitemcheckbox|menuitemradio)$/;
+  const isChoice = (el) => (tagOf(el) === 'INPUT' && /^(checkbox|radio)$/.test(typeOf(el))) || tagOf(el) === 'OPTION' ||
+    CHOICE_ROLES.test((attrOf(el, 'role') || '').split(' ')[0]);
+  // A request method a link or a button is given in the page's own code (several libraries read these).
+  const methodOf = (el) => {
+    const m = attrOf(el, 'data-method') || attrOf(el, 'data-turbo-method') || attrOf(el, 'formmethod') || '';
+    if (m) return m.toUpperCase();
+    for (const verb of ['post', 'put', 'patch', 'delete']) {
+      if (hasAttrOf(el, `hx-${verb}`) || hasAttrOf(el, `data-hx-${verb}`)) return verb.toUpperCase();
+    }
+    return '';
+  };
+  const declaresPress = (el) => {
+    const tag = tagOf(el);
+    return tag === 'BUTTON' || tag === 'SUMMARY' || tag === 'OPTION' || (tag === 'A' && hasAttrOf(el, 'href')) ||
+      (tag === 'INPUT' && /^(button|submit|reset|image|checkbox|radio)$/.test(typeOf(el))) ||
+      /^(button|link|menuitem|menuitemcheckbox|menuitemradio|tab|option|switch|checkbox|radio|treeitem)$/
+        .test((attrOf(el, 'role') || '').split(' ')[0]) ||
+      hasAttrOf(el, 'onclick') || methodOf(el) !== '';
+  };
+  // Up the tree, through shadow roots.
+  const upOf = (el) => {
+    const up = parentOf(el);
+    return kindOf(up) === 11 ? up.host || null : kindOf(up) === 1 ? up : null;
+  };
+  // The element a press on `el` acts on: `el` where it takes text; else the nearest element around it that says
+  // it is pressed (a button, a link, a role, a handler in its markup); else the one the page gave a pointer; else
+  // `el` itself.
+  const pressedOf = (el) => {
+    if (!el || kindOf(el) !== 1) return null;
+    if (takesText(el)) return el;
+    if (tagOf(el) === 'LABEL' && el.control) return el.control;
+    for (let e = el; e; e = upOf(e)) {
+      if (declaresPress(e)) return e;
+      if (tagOf(e) === 'LABEL' && e.control) return e.control;
+      if (tagOf(e) === 'BODY') break;
+    }
+    let shown = null;
+    for (let e = el; e && tagOf(e) !== 'BODY' && tagOf(e) !== 'HTML'; e = upOf(e)) {
+      if (cs(e).cursor !== 'pointer') break;
+      shown = e;
+    }
+    return shown || el;
+  };
+  // What an element with no name says of itself in the page's code: its action, its ids, its icon.
+  const hintsOf = (el) => {
+    const said = [attrOf(el, 'title'), attrOf(el, 'data-action'), attrOf(el, 'data-testid'), attrOf(el, 'data-test'),
+      attrOf(el, 'data-cy'), attrOf(el, 'data-qa'), el.id, attrOf(el, 'name'), attrOf(el, 'value'), attrOf(el, 'class')];
+    for (const icon of Array.from(qsaOf(el, 'svg, use, i, img, span[class*=icon]')).slice(0, 4)) {
+      said.push(attrOf(icon, 'class'), attrOf(icon, 'href'), attrOf(icon, 'xlink:href'), attrOf(icon, 'data-icon'),
+        attrOf(icon, 'aria-label'), (attrOf(icon, 'src') || '').split('/').pop());
+    }
+    return said.filter(Boolean).join(' ').slice(0, 300);
+  };
+  // The heading of the dialog or the form an element stands in: what a bare "OK" there agrees to.
+  const headingOf = (el) => {
+    const box = closestOf(el, 'dialog, [role=dialog], [role=alertdialog], [aria-modal=true], form');
+    if (!box) return '';
+    const label = attrOf(box, 'aria-label');
+    if (label) return clean(label);
+    const by = attrOf(box, 'aria-labelledby');
+    const named = by && by.split(/\s+/).map((id) => innerTextOf(pageDoc.getElementById(id)) || '').join(' ');
+    if (named && clean(named)) return clean(named);
+    const h = qsOf(box, 'h1, h2, h3, h4, legend, [role=heading]');
+    return h ? clean(innerTextOf(h)) : '';
+  };
+  const buttonOf = (b) => ({ ref: refOf(b), role: role(b), name: name(b), hints: name(b) ? '' : hintsOf(b) });
+  const typedInto = (root) => Array.from(qsaOf(root, 'input, textarea, select, [contenteditable=""], [contenteditable=true]'))
+    .filter((e) => takesText(e) && typeOf(e) !== 'hidden' && shown(e));
+  const formOf = (form, via) => {
+    if (!form) return null;
+    const els = formEls(form);
+    const passwords = els.filter((e) => tagOf(e) === 'INPUT' && typeOf(e) === 'password');
+    const others = els.filter((e) => takesText(e) && !/^(hidden|password)$/.test(typeOf(e)) && tagOf(e) !== 'SELECT' && shown(e));
+    const picks = [];
+    for (const e of els) {
+      if (tagOf(e) === 'SELECT') {
+        for (const o of Array.from(e.selectedOptions || [])) picks.push(clean(o.text), clean(o.value));
+      } else if (tagOf(e) === 'INPUT' && typeOf(e) === 'radio' && e.checked) {
+        picks.push(name(e), clean(e.value));
+      }
+    }
+    const method = ((via && attrOf(via, 'formmethod')) || attrOf(form, 'method') || '').toLowerCase();
+    return {
+      post: method === 'post',
+      password: passwords.length > 0,
+      // A sign-in by its shape: one password that isn't a new one, and little else to type.
+      signIn: passwords.length === 1 && !/new-password/.test(attrOf(passwords[0], 'autocomplete') || '') && others.length <= 2,
+      buttons: els.filter(submits).slice(0, 12).map(buttonOf),
+      address: String((via && via.formAction) || FORM_ACTION.call(form) || ''),
+      picks: picks.filter(Boolean).slice(0, 16),
+      fields: els.filter((e) => takesText(e) && typeOf(e) !== 'hidden').length,
+    };
+  };
+  // The buttons of the box around a field that stands in no form: the nearest box that holds no other field.
+  const nearOf = (el) => {
+    let box = upOf(el);
+    for (let i = 0; box && i < 6 && tagOf(box) !== 'BODY'; i++, box = upOf(box)) {
+      if (typedInto(box).length > 1) return [];
+      const buttons = Array.from(qsaOf(box, 'button, [role=button], input[type=button], input[type=submit]'));
+      if (buttons.length) return buttons.slice(0, 8).map(buttonOf);
+    }
+    return [];
+  };
+  // Which of Enter and Space presses an element that has the keys.
+  const keysOf = (el) => {
+    if (!el || takesText(el)) return '';
+    const tag = tagOf(el);
+    if (tag === 'A') return hasAttrOf(el, 'href') ? 'enter' : '';
+    if (tag === 'INPUT' && /^(checkbox|radio)$/.test(typeOf(el))) return 'space';
+    if (declaresPress(el)) return 'both';
+    return hasAttrOf(el, 'tabindex') && pressedOf(el) === el && cs(el).cursor === 'pointer' ? 'both' : '';
+  };
+  // A press inside a form that posts, on something that isn't its button, is not held. If the form is sent by it
+  // after all (a handler that submits), the submission is stopped here, and the element is known from then on as
+  // one that submits: the next press on it is held and shown. A form sent by `submit()` in the page's script raises
+  // no event, and is not seen here.
+  const submitsAnyway = new WeakSet();
+  let pressWatch = null;
+  const pressWatchEnd = () => {
+    const w = pressWatch;
+    pressWatch = null;
+    if (!w) return { stopped: false };
+    w.off();
+    return { stopped: w.stopped };
+  };
+  const watchPress = (el, form) => {
+    pressWatchEnd();
+    const w = { stopped: false };
+    const onSubmit = (e) => {
+      if (e.target !== form) return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      w.stopped = true;
+      submitsAnyway.add(el);
+    };
+    addEventListener('submit', onSubmit, true);
+    // Ended by the action that armed it, as soon as it has pressed (`press_watched`); never kept past a moment more
+    // (a person who takes the tab over and sends the form themselves is not stopped).
+    const timer = setTimeout(() => { if (pressWatch === w) pressWatchEnd(); }, 2500);
+    w.off = () => { removeEventListener('submit', onSubmit, true); clearTimeout(timer); };
+    pressWatch = w;
+  };
+  const NOTHING = { ref: 0, role: '', name: '', hints: '', submit: false, href: '', method: '', choice: false, watched: false,
+    actsAtOnce: false, onChange: false, heading: '', keys: '', form: null, near: [], message: false, text: false,
+    oneLine: false, manyLines: false, click: true };
+  const sendsVia = ({ target, to, watch }) => {
+    let at;
+    if (target) {
+      const f = find(target);
+      if (f.error) return f;
+      at = f.el;
+    } else {
+      at = activeElement();
+    }
+    if (!at) return NOTHING;
+    const el = pressedOf(at) || at;
+    let click = true;
+    if (to) {
+      // A drag: a click only where both of its ends are in the same pressed element.
+      const end = find(to);
+      click = !end.error && !takesText(el) && (el === end.el || containsOf(el, end.el));
+    }
+    const form = el.form || closestOf(el, 'form');
+    const text = takesText(el);
+    const choice = isChoice(el);
+    const a = tagOf(el) === 'A' ? el : null;
+    const href = a && /^https?:/i.test(a.href || '') ? String(a.href) : '';
+    const submit = submits(el) || submitsAnyway.has(el);
+    const formed = formOf(form, submits(el) ? el : null);
+    const changes = (e) => !!e && (hasAttrOf(e, 'onchange') || hasAttrOf(e, 'oninput'));
+    // Only an action about to press arms the watch (`watch`), and only where it could matter. An earlier one's
+    // watch ends here whatever this one presses.
+    if (watch) pressWatchEnd();
+    const watched = !!watch && click && !!formed && formed.post && !formed.signIn && !submit && (!text || tagOf(el) === 'SELECT');
+    if (watched) watchPress(el, form);
+    return {
+      ref: refOf(el), role: role(el), name: name(el), hints: name(el) ? '' : hintsOf(el),
+      submit, href, method: methodOf(el), choice, watched,
+      actsAtOnce: (choice || tagOf(el) === 'SELECT') && !(formed && formed.buttons.length),
+      onChange: (choice || tagOf(el) === 'SELECT') && (changes(el) || changes(form)),
+      heading: headingOf(el), keys: keysOf(at === el ? el : at), form: formed,
+      near: text && !form ? nearOf(el) : [],
+      message: text && (attrOf(el, 'enterkeyhint') || '').toLowerCase() === 'send',
+      text, click,
+      oneLine: tagOf(el) === 'INPUT' && text,
       // An editable region's own field (an input inside it inherits `isContentEditable`) is still one line.
-      manyLines: tagOf(el) === 'TEXTAREA' || (el.isContentEditable && tagOf(el) !== 'INPUT') };
+      manyLines: tagOf(el) === 'TEXTAREA' || (el.isContentEditable && tagOf(el) !== 'INPUT'),
+    };
   };
 
   // D-50: what the user's yes lets go is what the form holds at the press. Armed before the user is asked: the form's
@@ -1689,6 +1930,7 @@ if (!globalThis.__pw) {
   };
   const sendGuardArm = ({ target }) => {
     sendGuardEnd();
+    pressWatchEnd();
     const f = target ? find(target) : { el: activeElement() };
     if (f.error) return f;
     const el = f.el;
@@ -1740,13 +1982,7 @@ if (!globalThis.__pw) {
     const link = !!a && /^https?:/i.test(a.href) && href !== '' && !href.startsWith('#') && !hasAttrOf(a, 'onclick') &&
       !closestOf(el, 'button, [role=button]');
     const input = closestOf(el, 'input, textarea, select, [contenteditable=""], [contenteditable=true]') || el;
-    const ac = ((input.getAttribute && attrOf(input, 'autocomplete')) || '').toLowerCase();
-    const named = [input.getAttribute && attrOf(input, 'name'), input.id, input.getAttribute && attrOf(input, 'aria-label'),
-      input.getAttribute && attrOf(input, 'placeholder')].filter(Boolean).join(' ');
-    const field = input.type === 'password' || /(^|\s)(current|new)-password/.test(ac) ? 'password'
-      : /(^|\s)cc-/.test(ac) || /\b(card.?number|cc.?num|cvc|cvv|csc|security.?code)\b/i.test(named) ? 'card'
-      : /one-time-code/.test(ac) || ONE_TIME.test(named) ? 'code' : '';
-    return { role: role(el), name: name(el), link, field, site };
+    return { role: role(el), name: name(el), link, field: fieldKind(input).kind, site };
   };
 
   const hasText = (text) => ({ ok: !!pageDoc.body && (innerTextOf(pageDoc.body).includes(text) || deepText().includes(text)) });
@@ -3008,7 +3244,7 @@ if (!globalThis.__pw) {
         attrOf(input, 'autocomplete'), input.name, input.id, attrOf(input, 'aria-label'),
         attrOf(input, 'placeholder'), ...Array.from(input.labels || []).map((l) => innerTextOf(l)),
       ].map(asText).join(' ');
-      if (attrOf(input, 'autocomplete') === 'one-time-code' || ONE_TIME.test(labels)) {
+      if (attrOf(input, 'autocomplete') === 'one-time-code' || ONE_TIME.test(labels) || fieldKind(input).kind === 'code') {
         return { kind: 'two_factor', provider: null, evidence: clean(labels) };
       }
     }
@@ -3066,5 +3302,5 @@ if (!globalThis.__pw) {
 
   // How many of the elements it gave refs to this document still keeps an entry for.
   const refsKept = () => ({ kept: els.size, roots: roots.length });
-  globalThis.__pw = { sendGuardArm, sendGuardEnd, refsKept, frameBox, frameHost, frameSelf, pointerSeen, refsFrom, contentSince, uploadPlan, setFiles, heldFiles, extract, noteTarget, noteRefs, drag, hasText, activityMark, activitySince, quietness, describe, sendsVia, stepFacts, exists, selectorRef, frameElements, markdown, links, keyCounts, view, locate, locateMarked, focusPopsUp, hover, pointerOver, under, dragPlan, dragTold, gapless, wheelPlan, wheelLeft, wheelFinish, selectPlan, selectShown, listPick, selectedIs, fill, read, state, focused, standIn, keysMayOverlap, selectContents, scroll, scrollMark, focus, checkedOf, select, imageOf, fileOf, pasteFile, readiness, challenge, record };
+  globalThis.__pw = { pressWatchEnd, sendGuardArm, sendGuardEnd, refsKept, frameBox, frameHost, frameSelf, pointerSeen, refsFrom, contentSince, uploadPlan, setFiles, heldFiles, extract, noteTarget, noteRefs, drag, hasText, activityMark, activitySince, quietness, describe, sendsVia, stepFacts, exists, selectorRef, frameElements, markdown, links, keyCounts, view, locate, locateMarked, focusPopsUp, hover, pointerOver, under, dragPlan, dragTold, gapless, wheelPlan, wheelLeft, wheelFinish, selectPlan, selectShown, listPick, selectedIs, fill, read, state, focused, standIn, keysMayOverlap, selectContents, scroll, scrollMark, focus, checkedOf, select, imageOf, fileOf, pasteFile, readiness, challenge, record };
 }

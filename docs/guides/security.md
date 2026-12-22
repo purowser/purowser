@@ -47,6 +47,10 @@ enforced, and what is out of its reach. Each point links to the decision that re
 - A click or key that would send, post, buy or delete is held until the agent has seen what would go and confirms
   it ([D-48](../decisions/0048-a-send-is-shown-before-it-goes.md)). With the `sends` setting on ask, you see what goes
   and where, and say yes, before it goes ([D-50](../decisions/0050-the-user-sees-what-an-agent-sends.md)).
+- The hold is asked where a press is made, whatever call makes it, and of requests an agent sends itself: a request
+  that isn't a read is shown first too. A page's own "are you sure?" is yours to answer yes to; a site's camera,
+  microphone or notification permission is never an agent's to give
+  ([D-60](../decisions/0060-the-hold-is-asked-where-a-press-is-made.md)).
 - What an agent asks of you (a copy of your tab, a sign-in, network contents, the site data) is a setting: ask, allow
   or refuse. Agents can't change these settings
   ([D-42](../decisions/0042-agent-approvals-are-the-users-settings.md), [guide](approvals.md)).

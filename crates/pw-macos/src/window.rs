@@ -1934,6 +1934,13 @@ impl BrowserWindow {
     }
 
     /// Answers a tab's front dialog for an agent; false if there is none.
+    pub fn open_tab_dialog(&self, tab: TabId) -> Option<(crate::requests::DialogKind, String)> {
+        match self.tabs.get(&tab)?.pending.front() {
+            Some(Pending::Dialog(d)) => Some((d.kind, d.message.clone())),
+            _ => None,
+        }
+    }
+
     pub fn answer_tab_dialog(&mut self, tab: TabId, accepted: bool, text: Option<&str>) -> bool {
         let Some(entry) = self.tabs.get_mut(&tab) else {
             return false;

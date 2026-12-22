@@ -585,6 +585,7 @@ class NetConfigResult(TypedDict, total=False):
 
 class NetFetchParams(TypedDict, total=False):
     body: Optional[str]
+    confirm: Optional[str]
     headers: List[Header]
     method: str
     page: str
@@ -624,6 +625,7 @@ class NetListResult(TypedDict, total=False):
 
 
 class NetReplayParams(TypedDict, total=False):
+    confirm: Optional[str]
     id: int
     modify: Optional[Modification]
     request_id: Optional[str]
@@ -655,6 +657,7 @@ class NetSaveResult(TypedDict, total=False):
 
 class NetSendParams(TypedDict, total=False):
     body: Optional[str]
+    confirm: Optional[str]
     headers: List[Header]
     method: Optional[str]
     request_id: Optional[str]
@@ -1381,7 +1384,7 @@ METHODS: Dict[str, Dict[str, str]] = {
     "workflow.resume": {"params": "WorkflowRunRef", "result": "BatchStatus", "doc": "Goes on with a spawned run that paused, waits for input, was interrupted by a restart, or stopped at an item that diverged or failed (that item is handed back, `skipped`)."},
     "workflow.run": {"params": "WorkflowRunParams", "result": "RunOutcome", "doc": "Runs a workflow (or resumes a paused run): done, needs input, or diverged."},
     "workflow.save": {"params": "WorkflowSpec", "result": "WorkflowInfo", "doc": "Saves a workflow (a new version when the name exists); private to the caller."},
-    "workflow.spawn": {"params": "SpawnParams", "result": "WorkflowSpawnResult", "doc": "Hands the remaining items of a task to the browser (workflow++): a workflow (a draft or a saved one) runs for each in the background, a few tabs at a time, while the caller goes on. Read-only steps only. The items the caller did by hand (`done`) run first and must give the same results."},
+    "workflow.spawn": {"params": "SpawnParams", "result": "WorkflowSpawnResult", "doc": "Hands the remaining items of a task to the browser: a workflow (a draft or a saved one) runs for each in the background, a few tabs at a time, while the caller goes on. Read-only steps only. The items the caller did by hand (`done`) run first and must give the same results."},
     "workflow.status": {"params": "WorkflowStatusParams", "result": "BatchStatus", "doc": "A spawned run's state and its items that changed since `cursor`; with `wait_ms`, waits for the run to stop running (done, diverged, failed, needs input, paused, cancelled)."},
 }
 

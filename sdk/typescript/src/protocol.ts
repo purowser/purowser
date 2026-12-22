@@ -1201,6 +1201,11 @@ export interface NetConfigResult {
 export interface NetFetchParams {
   body?: string | null;
   /**
+   * The key a held request answered with (`needs_confirmation`, `data.confirm`): a request that isn't a read goes
+   * only with it, for exactly the method, address and body it was given for.
+   */
+  confirm?: string | null;
+  /**
    * A `Cookie` header is dropped: the engine sends the site's cookies itself.
    */
   headers?: Header[];
@@ -1273,6 +1278,11 @@ export interface NetListResult {
 }
 
 export interface NetReplayParams {
+  /**
+   * The key a held request answered with (`needs_confirmation`, `data.confirm`): a request that isn't a read goes
+   * only with it, for exactly the method, address and body it was given for.
+   */
+  confirm?: string | null;
   id: number;
   modify?: Modification | null;
   /**
@@ -1332,6 +1342,11 @@ export interface NetSaveResult {
 
 export interface NetSendParams {
   body?: string | null;
+  /**
+   * The key a held request answered with (`needs_confirmation`, `data.confirm`): a request that isn't a read goes
+   * only with it, for exactly the method, address and body it was given for.
+   */
+  confirm?: string | null;
   /**
    * Secrets only as placeholders seen in `net.get` (`⟦pw:cookie:…⟧` in a `Cookie` header, `⟦pw:header:…⟧`): the
    * browser resolves them for this URL's site, or the call is `forbidden`. Cookies aren't added on their own.
@@ -2894,7 +2909,7 @@ export interface Methods {
    */
   "workflow.save": { params: WorkflowSpec; result: WorkflowInfo };
   /**
-   * Hands the remaining items of a task to the browser (workflow++): a workflow (a draft or a saved one) runs for each in the background, a few tabs at a time, while the caller goes on. Read-only steps only. The items the caller did by hand (`done`) run first and must give the same results.
+   * Hands the remaining items of a task to the browser: a workflow (a draft or a saved one) runs for each in the background, a few tabs at a time, while the caller goes on. Read-only steps only. The items the caller did by hand (`done`) run first and must give the same results.
    */
   "workflow.spawn": { params: SpawnParams; result: WorkflowSpawnResult };
   /**

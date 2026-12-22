@@ -2802,6 +2802,13 @@
             "null"
           ]
         },
+        "confirm": {
+          "description": "The key a held request answered with (`needs_confirmation`, `data.confirm`): a request that isn't a read goes\nonly with it, for exactly the method, address and body it was given for.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "headers": {
           "description": "A `Cookie` header is dropped: the engine sends the site's cookies itself.",
           "items": {
@@ -2977,6 +2984,13 @@
     },
     "NetReplayParams": {
       "properties": {
+        "confirm": {
+          "description": "The key a held request answered with (`needs_confirmation`, `data.confirm`): a request that isn't a read goes\nonly with it, for exactly the method, address and body it was given for.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "id": {
           "format": "uint64",
           "minimum": 0,
@@ -3110,6 +3124,13 @@
     "NetSendParams": {
       "properties": {
         "body": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "confirm": {
+          "description": "The key a held request answered with (`needs_confirmation`, `data.confirm`): a request that isn't a read goes\nonly with it, for exactly the method, address and body it was given for.",
           "type": [
             "string",
             "null"
@@ -7403,7 +7424,7 @@
       }
     },
     "workflow.spawn": {
-      "doc": "Hands the remaining items of a task to the browser (workflow++): a workflow (a draft or a saved one) runs for each in the background, a few tabs at a time, while the caller goes on. Read-only steps only. The items the caller did by hand (`done`) run first and must give the same results.",
+      "doc": "Hands the remaining items of a task to the browser: a workflow (a draft or a saved one) runs for each in the background, a few tabs at a time, while the caller goes on. Read-only steps only. The items the caller did by hand (`done`) run first and must give the same results.",
       "params": {
         "$ref": "#/$defs/SpawnParams"
       },

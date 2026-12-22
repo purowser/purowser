@@ -2792,6 +2792,20 @@ impl Exec {
                         "interception rules can't carry secret placeholders; hold the request and resolve it, or replay it",
                     ));
                 }
+                // A rule changes requests later, unseen: only ones that read. What changes a site is sent by the
+                // agent itself (`net.send`), shown first.
+                if let pw_protocol::net::RuleAction::Modify(m) = &rule.action {
+                    let reads = |method: Option<&str>| {
+                        method.is_some_and(|m| {
+                            matches!(m.to_ascii_uppercase().as_str(), "GET" | "HEAD" | "OPTIONS")
+                        })
+                    };
+                    if !reads(rule.method.as_deref())
+                        || m.method.as_deref().is_some_and(|m| !reads(Some(m)))
+                    {
+                        return Err(changes_a_send());
+                    }
+                }
                 out(net()?.add_rule(rule, Some(agent.0.clone()), false))
             }
             n if n == m::NetRules::NAME => out(m::NetRulesResult {
@@ -5930,15 +5944,16 @@ fn would_be_held(agent: &AgentId, name: &str, p: &Value) -> bool {
             None => return false,
         },
         "act.press" => {
-            let enter = p
+            match p
                 .get("key")
                 .and_then(Value::as_str)
                 .and_then(|k| crate::keys::parse_chord(k).ok())
-                .is_some_and(|k| matches!(k.code, 36 | 76));
-            if !enter {
-                return false;
+                .map(|k| k.code)
+            {
+                Some(36 | 76) => MaySend::Enter(target.as_ref()),
+                Some(49) => MaySend::Space(target.as_ref()),
+                _ => return false,
             }
-            MaySend::Enter(target.as_ref())
         }
         _ => return false,
     };
@@ -6447,6 +6462,29 @@ fn is_dialog(e: &RpcError) -> bool {
 }
 
 fn page_dialog(agent: &AgentId, p: m::DialogParams) -> Rpc<m::Empty> {
+    if p.accept {
+        use crate::requests::DialogKind;
+        let (a, pg) = (agent.clone(), p.page.clone());
+        let open = on_main(move |_| owned(&a, &pg)?.open_dialog().map_err(|_| busy()))?;
+        match open {
+            // What a site may use of the Mac is the user's to give, never an agent's.
+            Some((DialogKind::Permission, _)) => {
+                return Err(RpcError::new(
+                    ErrorKind::Forbidden,
+                    "a site's permission (camera, microphone, notifications) is the user's to give: answer it with \
+                     `accept` false, or ask them (page.ask_help)",
+                ));
+            }
+            // The page's own "are you sure?": the yes is the send. Asked of the user as a held button is (the
+            // assistant's is asked in its own panel).
+            Some((DialogKind::Confirm, message)) if agent.0 != ASSISTANT_AGENT => {
+                if let Some(question) = send_question(agent, &p.page, None)? {
+                    send_ask(agent, question, "OK", vec![message])?;
+                }
+            }
+            _ => {}
+        }
+    }
     let agent = agent.clone();
     on_main(move |_| {
         let answered = owned(&agent, &p.page)?
@@ -7338,6 +7376,9 @@ struct Located {
     mark_raw: u64,
     #[serde(default)]
     desc: Option<Desc>,
+    /// A press on it is an act of its own (a button, a link): keys reach it without one.
+    #[serde(default)]
+    pressable: bool,
 }
 
 /// `located` for an element in a frame of another site: the frame element comes into view in the page, the element
@@ -7549,7 +7590,7 @@ fn frame_origin_for(agent: &AgentId, page: &PageId, target: Option<&Target>) -> 
     };
     for _ in 0..3 {
         let at = located(agent, page, "locate", target)?;
-        if mouse_at(agent, page, at.x, at.y, Some(at.node), &[], false)? {
+        if mouse_at(agent, page, at.x, at.y, Some(at.node), None, false)? {
             return Ok(FRAME_ORIGIN.with(|o| o.get()));
         }
     }
@@ -8613,8 +8654,39 @@ fn with_secrets(
         .map_err(|e| RpcError::new(ErrorKind::Forbidden, e))
 }
 
+/// A page's request that isn't a read goes on as the page made it, or not at all: an agent doesn't rewrite it on its
+/// way (the user may have said yes to what the page showed).
+fn changes_a_send() -> RpcError {
+    RpcError::new(
+        ErrorKind::Forbidden,
+        "only a request that reads (GET, HEAD, OPTIONS, to an address that doesn't act) can be changed on its way; \
+         for a rule, give `method` as one of them. What changes a site is sent by you with net.send, shown first",
+    )
+}
+
 fn net_resolve(agent: &AgentId, mut p: m::NetResolveParams) -> Rpc<m::Empty> {
     visible_exchange(agent, p.id)?;
+    if let pw_protocol::net::Decision::Continue(m) = &p.decision
+        && (m.method.is_some()
+            || m.url.is_some()
+            || m.body.is_some()
+            || !m.set_headers.is_empty()
+            || !m.remove_headers.is_empty())
+        && let Some(was) = net()?.get(p.id, true, pw_net::View::Agent)
+    {
+        use pw_protocol::sends::request_reads;
+        let body = was.request_body.as_ref().and_then(|b| b.text.as_deref());
+        let after = (
+            m.method.as_deref().unwrap_or(&was.summary.method),
+            m.url.as_deref().unwrap_or(&was.summary.url),
+            m.body.as_deref().or(body),
+        );
+        if !request_reads(&was.summary.method, &was.summary.url, body)
+            || !request_reads(after.0, after.1, after.2)
+        {
+            return Err(changes_a_send());
+        }
+    }
     if let pw_protocol::net::Decision::Continue(m) = &p.decision
         && let Some(url) = &m.url
     {
@@ -8642,9 +8714,97 @@ fn net_resolve(agent: &AgentId, mut p: m::NetResolveParams) -> Rpc<m::Empty> {
     Ok(m::Empty {})
 }
 
+/// A request an agent sends itself is a send where it isn't a read (a method that changes things, an address that
+/// acts): shown first (`needs_confirmation`, with a key for exactly this method, address and body), then asked of the
+/// user as a held button is. The assistant's is asked in its own panel (`assistant_call`); a learned workflow's
+/// request steps had the user's yes when it was saved (`workflow_save`).
+fn hold_request(
+    agent: &AgentId,
+    method: &str,
+    url: &str,
+    body: Option<&str>,
+    confirm: Option<&str>,
+) -> Rpc<()> {
+    use pw_protocol::sends as s;
+    if s::request_reads(method, url, body)
+        || agent.0 == ASSISTANT_AGENT
+        || IN_WORKFLOW.with(std::cell::Cell::get)
+    {
+        return Ok(());
+    }
+    let method = method.to_ascii_uppercase();
+    let key = s::request_key(&method, url, body.unwrap_or_default());
+    let shown_url = crate::net::mask_url(url.to_string());
+    let shown_body: String = crate::net::mask_text(body.unwrap_or_default().to_string())
+        .chars()
+        .take(2000)
+        .collect();
+    if confirm != Some(key.as_str()) {
+        let again = if confirm.is_some() {
+            " (the request changed since that key)"
+        } else {
+            ""
+        };
+        return Err(RpcError::new(
+            ErrorKind::NeedsConfirmation,
+            format!("held{again}: this request isn't a read, and what it changes can't be taken back. Check it, then send it again with `confirm` set to data.confirm"),
+        )
+        .with("preview", format!("{method} {shown_url}\n{shown_body}"))
+        .with("confirm", key));
+    }
+    if let Some(question) = request_question(url)? {
+        let fields = if shown_body.is_empty() {
+            Vec::new()
+        } else {
+            vec![shown_body]
+        };
+        send_ask(agent, question, &format!("{method} {shown_url}"), fields)?;
+    }
+    Ok(())
+}
+
+/// [`send_question`] for a request: the site is the one it goes to.
+fn request_question(url: &str) -> Rpc<Option<SendQuestion>> {
+    use pw_core::approvals::{Answer, Approval};
+    let site_asks = crate::site_policy::policy_for(url) == pw_core::site_policies::Policy::Ask;
+    let answer = crate::approvals::answer(Approval::Sends);
+    if answer == Answer::Refuse {
+        return Err(refused(Approval::Sends));
+    }
+    if crate::site_policy::sends_go(url) || (answer == Answer::Allow && !site_asks) {
+        return Ok(None);
+    }
+    if !crate::app::can_ask_user() {
+        return Err(RpcError::new(
+            ErrorKind::Forbidden,
+            "held sends go only with the user's yes, and no one can answer here (the browser is headless or has no \
+             dialogs). Don't retry: the user lets unattended sessions send with `purowserd --approval sends=allow`, \
+             `pw approval sends allow`, or Settings → When an agent asks; tell them",
+        ));
+    }
+    Ok(Some(SendQuestion {
+        site: pw_core::site_notes::site_of(url).unwrap_or_default(),
+        site_asks,
+    }))
+}
+
 fn net_replay(agent: &AgentId, p: m::NetReplayParams) -> Rpc<pw_protocol::net::Exchange> {
     visible_exchange(agent, p.id)?;
     let timeout = Duration::from_millis(p.timeout_ms.unwrap_or(30_000).clamp(1, 120_000));
+    // What would be sent again: the request as it was kept, with what the call changes of it.
+    if let Some(was) = net()?.get(p.id, true, pw_net::View::Agent) {
+        let changed = p.modify.as_ref();
+        let method = changed
+            .and_then(|m| m.method.clone())
+            .unwrap_or(was.summary.method.clone());
+        let url = changed
+            .and_then(|m| m.url.clone())
+            .unwrap_or(was.summary.url.clone());
+        let body = changed
+            .and_then(|m| m.body.clone())
+            .or(was.request_body.as_ref().and_then(|b| b.text.clone()));
+        hold_request(agent, &method, &url, body.as_deref(), p.confirm.as_deref())?;
+    }
     let modify = p.modify.map(|m| with_secrets(agent, p.id, m)).transpose()?;
     let id = net()?
         .replay(p.id, modify, Some(agent.0.clone()), timeout)
@@ -8983,6 +9143,13 @@ fn act_paste(agent: &AgentId, p: m::ActPasteParams) -> Rpc<m::ActionResult> {
 }
 
 fn net_send(agent: &AgentId, p: m::NetSendParams) -> Rpc<pw_protocol::net::Exchange> {
+    hold_request(
+        agent,
+        p.method.as_deref().unwrap_or("GET"),
+        &p.url,
+        p.body.as_deref(),
+        p.confirm.as_deref(),
+    )?;
     let timeout = Duration::from_millis(p.timeout_ms.unwrap_or(30_000).clamp(1, 120_000));
     let id = net()?
         .send(
@@ -9744,6 +9911,13 @@ const FETCH_LIMIT: usize = 8_000_000;
 /// and the values never reach the page's own scripts (isolated world).
 fn net_fetch(agent: &AgentId, p: m::NetFetchParams) -> Rpc<m::NetFetchResult> {
     page_info(agent, &p.page)?;
+    hold_request(
+        agent,
+        &p.method,
+        &p.url,
+        p.body.as_deref(),
+        p.confirm.as_deref(),
+    )?;
     let headers: Vec<_> = p
         .headers
         .into_iter()
@@ -11126,6 +11300,37 @@ fn workflow_save(
     spec: pw_protocol::workflow::WorkflowSpec,
 ) -> Rpc<pw_protocol::workflow::WorkflowInfo> {
     check_spec(agent, &spec)?;
+    // A request step that isn't a read sends each time the workflow runs, and a run isn't asked again: it is saved
+    // only with the user's yes (their `sends` answer, as for a button).
+    for step in &spec.steps {
+        let pw_protocol::workflow::Step::Data(d) = step else {
+            continue;
+        };
+        let method = d.method.as_deref().unwrap_or("GET").to_ascii_uppercase();
+        if pw_protocol::sends::request_reads(&method, &d.url, d.body.as_deref()) {
+            continue;
+        }
+        if let Some(question) = request_question(&d.url)? {
+            let body: String = crate::net::mask_text(d.body.clone().unwrap_or_default())
+                .chars()
+                .take(2000)
+                .collect();
+            send_ask(
+                agent,
+                question,
+                &format!(
+                    "{method} {} (every run of the workflow “{}”)",
+                    crate::net::mask_url(d.url.clone()),
+                    spec.name
+                ),
+                if body.is_empty() {
+                    Vec::new()
+                } else {
+                    vec![body]
+                },
+            )?;
+        }
+    }
     let warnings = pw_protocol::workflow::advice(&spec);
     let learn_ms = LEARNED_MS
         .lock()
@@ -11370,6 +11575,7 @@ fn mouse(
     page: &PageId,
     target: &Target,
     kinds: &'static [MouseKind],
+    leave: &Leave,
 ) -> Rpc<Option<u32>> {
     // The settle baseline comes along (used when the action frame asked for it: `MARK_IN_ACT`).
     let at = located(agent, page, "locateMarked", target)?;
@@ -11383,7 +11589,7 @@ fn mouse(
             }))
         });
     }
-    let at = pressed(agent, page, target, at, kinds)?;
+    let at = pressed(agent, page, target, at, kinds, leave)?;
     Ok(Some(at.node))
 }
 
@@ -11396,9 +11602,18 @@ fn pressed(
     target: &Target,
     mut at: Located,
     kinds: &[MouseKind],
+    leave: &Leave,
 ) -> Rpc<Located> {
     for last in [false, false, true] {
-        if mouse_at(agent, page, at.x, at.y, Some(at.node), kinds, last)? {
+        if mouse_at(
+            agent,
+            page,
+            at.x,
+            at.y,
+            Some(at.node),
+            Some((kinds, leave)),
+            last,
+        )? {
             break;
         }
         at = located(agent, page, "locate", target)?;
@@ -11444,66 +11659,237 @@ struct Hold {
     /// The same fields for the user's eyes (`“Name”: value`), one per field.
     shown: Vec<String>,
     key: String,
+    /// Enter in a field (its form's or its box's send), not a press on the element itself.
+    field: bool,
+}
+
+/// A button as the page's helper read it (`sendsVia`).
+#[derive(serde::Deserialize, Default)]
+#[serde(default)]
+struct ViaButton {
+    #[serde(rename = "ref")]
+    node: u32,
+    role: String,
+    name: String,
+    /// What a button with no name says of itself in the page's code.
+    hints: String,
+}
+
+impl ViaButton {
+    fn goes_out(&self) -> bool {
+        use pw_protocol::sends as s;
+        s::goes_out(&self.role, &self.name)
+            || (self.name.is_empty() && s::hints_go_out(&self.hints))
+    }
+}
+
+#[derive(serde::Deserialize, Default)]
+#[serde(default)]
+struct ViaForm {
+    post: bool,
+    #[serde(rename = "signIn")]
+    sign_in: bool,
+    buttons: Vec<ViaButton>,
+    address: String,
+    picks: Vec<String>,
+}
+
+/// What a press or a key lands on, as the page's helper read it (`sendsVia`): the element pressed (the nearest one
+/// around the target that a press acts on, whatever named it: a ref, a selector, a point, the text inside), what it
+/// says of itself, and the form or the box it stands in. Read there, judged here.
+#[derive(serde::Deserialize, Default)]
+#[serde(default)]
+struct Via {
+    #[serde(rename = "ref")]
+    node: u32,
+    role: String,
+    name: String,
+    hints: String,
+    submit: bool,
+    href: String,
+    method: String,
+    choice: bool,
+    #[serde(rename = "actsAtOnce")]
+    acts_at_once: bool,
+    #[serde(rename = "onChange")]
+    on_change: bool,
+    heading: String,
+    /// Which of Enter and Space press the element when it has the keys: `both`, `enter`, `space` or neither.
+    keys: String,
+    form: Option<ViaForm>,
+    /// For a field in no form: the buttons of the box around it.
+    near: Vec<ViaButton>,
+    message: bool,
+    /// Text is put into it: a press there puts the caret.
+    text: bool,
+    /// For a drag: both of its ends are in the element, so it is a click on it.
+    click: bool,
+    /// The helper watches this press for a form it sends after all.
+    watched: bool,
+}
+
+impl Via {
+    fn button(&self) -> ViaButton {
+        ViaButton {
+            node: self.node,
+            role: self.role.clone(),
+            name: self.name.clone(),
+            hints: self.hints.clone(),
+        }
+    }
+
+    /// The form posts, and isn't a sign-in (its own flow: `sign_in_field`). A sign-in by its shape (one password,
+    /// little else to type), with a button and a heading that name nothing that goes out: a password and "Continue"
+    /// under "Close your account" is no sign-in.
+    fn posts(&self, pressed: Option<&ViaButton>) -> bool {
+        let Some(f) = &self.form else {
+            return false;
+        };
+        let names_a_send = match pressed {
+            Some(b) => b.goes_out(),
+            None => f.buttons.iter().any(ViaButton::goes_out),
+        };
+        let sign_in =
+            f.sign_in && !names_a_send && !pw_protocol::sends::heading_goes_out(&self.heading);
+        f.post && !sign_in
+    }
+
+    /// The form goes to an address that acts, or carries a choice that names an action (a list's "Move to Trash"
+    /// beside "Apply"), whatever its method.
+    fn form_acts(&self) -> bool {
+        use pw_protocol::sends as s;
+        self.form.as_ref().is_some_and(|f| {
+            s::address_acts(&f.address).is_some() || f.picks.iter().any(|p| s::says_send(p))
+        })
+    }
+
+    /// A press on the element sends. `picked`: the option chosen in it, for a list.
+    fn press_sends(&self, picked: Option<&str>) -> bool {
+        use pw_protocol::sends as s;
+        let me = self.button();
+        let submits = self.posts(self.submit.then_some(&me)) || self.form_acts();
+        // A choice (a check box, a switch, an option): where making it is the act.
+        if self.choice || picked.is_some() {
+            let said = picked.unwrap_or(&self.name);
+            return (self.acts_at_once && s::choice_goes_out(said)) || (self.on_change && submits);
+        }
+        // A field: the press puts the caret there.
+        if self.text {
+            return false;
+        }
+        me.goes_out()
+            || !matches!(self.method.as_str(), "" | "GET" | "HEAD")
+            || s::address_acts(&self.href).is_some()
+            || (self.submit && submits)
+            || (s::agrees(&self.name) && s::heading_goes_out(&self.heading))
+    }
+
+    /// Enter in the field sends: its form's button would, its form posts or acts, or it is a message box (it says
+    /// so, or the box around it has a button that sends).
+    fn enter_sends(&self) -> bool {
+        use pw_protocol::sends as s;
+        match &self.form {
+            Some(f) => {
+                f.buttons.iter().any(ViaButton::goes_out) || self.posts(None) || self.form_acts()
+            }
+            None => {
+                self.text
+                    && (self.message
+                        || s::message_box(&self.name)
+                        || self.near.iter().any(ViaButton::goes_out))
+            }
+        }
+    }
 }
 
 /// What `what` would send, by the rule `hold_send` holds it by. `None`: it doesn't send.
 fn hold_for(agent: &AgentId, page: &PageId, what: MaySend) -> Rpc<Option<Hold>> {
-    use pw_protocol::sends::goes_out;
-    use pw_protocol::types::Target;
-    // The element first, in one small call (most clicks and most Enters don't send, and the whole tree costs).
+    judged(agent, page, what, false)
+}
+
+thread_local! {
+    /// Set when the page's helper is watching a press for a form it sends after all (`watchPress` in control.js):
+    /// read, and the watch ended, after the action ([`press_watched`]).
+    static PRESS_WATCHED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// After an action that pressed: `Err` where the press sent a form that posts after all (a handler that submits
+/// it). The submission was stopped; the next press on the same element is held and shown.
+fn press_watched(agent: &AgentId, page: &PageId) -> Rpc<()> {
     #[derive(serde::Deserialize, Default)]
-    struct Button {
-        role: String,
-        name: String,
+    #[serde(default)]
+    struct Watch {
+        stopped: bool,
     }
-    #[derive(serde::Deserialize)]
-    struct Form {
-        post: bool,
-        password: bool,
-        buttons: Vec<Button>,
+    if !PRESS_WATCHED.with(|w| w.replace(false)) {
+        return Ok(());
     }
-    #[derive(serde::Deserialize)]
-    struct Via {
-        role: String,
-        name: String,
-        submit: bool,
-        form: Option<Form>,
+    // A document gone under the press: nothing left to stop.
+    let watch: Watch = helper(agent, page, "pressWatchEnd", Value::Null).unwrap_or_default();
+    if !watch.stopped {
+        return Ok(());
     }
-    let target = match what {
-        MaySend::Click(Target::Point(_)) => return Ok(None),
-        MaySend::Click(t) => Some(t),
-        MaySend::Enter(t) => t,
+    Err(RpcError::new(
+        ErrorKind::NotActionable,
+        "this press submitted a form that posts: the submission was stopped and nothing was sent. Do it again: \
+         what would go out is shown first",
+    )
+    .with("reason", "would_send"))
+}
+
+/// [`hold_for`], for a caller about to press (`acting`): the page's helper then also watches the press.
+fn judged(agent: &AgentId, page: &PageId, what: MaySend, acting: bool) -> Rpc<Option<Hold>> {
+    let (target, to) = match what {
+        MaySend::Click(t) | MaySend::Pick(t, _) => (Some(t), None),
+        MaySend::Drag(t, to) => (Some(t), Some(to)),
+        MaySend::Enter(t) | MaySend::Space(t) => (t, None),
     };
+    // The element first, in one small call (most clicks and most Enters don't send, and the whole tree costs).
     let via: Via = helper(
         agent,
         page,
         "sendsVia",
-        json!({ "target": target.map(target_json) }),
+        json!({ "target": target.map(target_json), "to": to.map(target_json), "watch": acting }),
     )?;
-    // A form that posts sends whatever its button says, except a sign-in (its own flow: `sign_in_field`).
-    let posts = via.form.as_ref().is_some_and(|f| f.post && !f.password);
-    let via_buttons: Vec<Button> = via.form.as_ref().map_or(Vec::new(), |f| {
-        f.buttons
-            .iter()
-            .map(|b| Button {
-                role: b.role.clone(),
-                name: b.name.clone(),
-            })
-            .collect()
-    });
-    let sends = match what {
-        MaySend::Click(_) => goes_out(&via.role, &via.name) || (via.submit && posts),
-        MaySend::Enter(_) => via.form.as_ref().is_some_and(|f| {
-            f.buttons.iter().any(|b| goes_out(&b.role, &b.name)) || (posts && !f.buttons.is_empty())
-        }),
+    PRESS_WATCHED.with(|w| w.set(via.watched));
+    // Pressed: by the pointer, or by a key where what has the keys is pressed by it (a button, a link).
+    let pressed = match what {
+        MaySend::Click(_) | MaySend::Pick(..) => true,
+        MaySend::Drag(..) => via.click,
+        MaySend::Enter(_) => matches!(via.keys.as_str(), "both" | "enter"),
+        MaySend::Space(_) => matches!(via.keys.as_str(), "both" | "space"),
+    };
+    let picked = match what {
+        MaySend::Pick(_, label) => Some(label),
+        _ => None,
+    };
+    let enter = matches!(what, MaySend::Enter(_)) && !pressed;
+    let sends = if pressed {
+        via.press_sends(picked)
+    } else {
+        enter && via.enter_sends()
     };
     if !sends {
         return Ok(None);
     }
-    let described = Some(m::TreeDescribeResult {
-        role: via.role,
-        name: via.name,
-    });
+    // The button the send is shown by: the element pressed; for Enter in a field, its form's (the one that goes
+    // out, or its first) or the box's.
+    let by = if enter {
+        match &via.form {
+            Some(f) => f
+                .buttons
+                .iter()
+                .find(|b| b.goes_out())
+                .or(f.buttons.first()),
+            None => via.near.iter().find(|b| b.goes_out()),
+        }
+    } else {
+        None
+    };
+    let (id, role, said) = match by {
+        Some(b) => (b.node, b.role.clone(), b.name.clone()),
+        None => (via.node, via.role.clone(), via.name.clone()),
+    };
     let tree = tree_view(
         agent,
         m::TreeViewParams {
@@ -11524,45 +11910,27 @@ fn hold_for(agent: &AgentId, page: &PageId, what: MaySend) -> Rpc<Option<Hold>> 
     }
     let mut all = Vec::new();
     walk(&tree.nodes, &mut all);
-    let button = match (what, &described) {
-        (MaySend::Click(Target::Ref(r)), _) => all.iter().find(|n| n.node == *r).copied(),
-        (MaySend::Click(_), Some(d)) => all
-            .iter()
-            .find(|n| n.role == d.role && n.name == d.name)
-            .copied(),
-        (MaySend::Click(_), None) => None,
-        (MaySend::Enter(t), _) => {
-            let field = all.iter().find(|n| match t {
-                Some(Target::Ref(r)) => n.node == *r,
-                _ => n.state.focused,
-            });
-            let Some(form) = field.and_then(|f| f.form.clone()) else {
-                return Ok(None);
-            };
-            let named = via_buttons
-                .iter()
-                .find(|b| goes_out(&b.role, &b.name))
-                .or(via_buttons.first());
-            match all.iter().find(|b| {
-                b.form.as_ref() == Some(&form)
-                    && named.is_some_and(|n| n.role == b.role && n.name == b.name)
-            }) {
-                Some(b) => Some(*b),
-                None => return Ok(None),
-            }
-        }
+    let node = |id: u32| all.iter().find(|n| n.node.0 == id).copied();
+    let button = node(id);
+    // The form whose fields go: the button's; for Enter in a field, the field's.
+    let form = button
+        .and_then(|b| b.form.clone())
+        .or_else(|| node(via.node).and_then(|n| n.form.clone()));
+    let name = match picked {
+        Some(label) => label.to_string(),
+        None if said.is_empty() => button.map(|b| b.name.clone()).unwrap_or_default(),
+        None => said,
     };
-    let name = button
-        .map(|b| b.name.clone())
-        .or(described.map(|d| d.name))
-        .unwrap_or_default();
-    let (id, form) = button.map_or((0, None), |b| (b.node.0, b.form.clone()));
     // Of radio buttons and check boxes the chosen ones alone: the others don't go, and a choice changed after the hold
     // changes the key.
     let option = |n: &m::Node| matches!(n.role.as_str(), "radio" | "checkbox" | "switch");
     let in_form: Vec<&m::Node> = all
         .iter()
-        .filter(|n| form.is_some() && n.form == form && n.node.0 != id)
+        .filter(|n| match &form {
+            Some(_) => n.form == form && n.node.0 != id,
+            // A message box in no form: what it holds is what goes.
+            None => enter && n.node.0 == via.node,
+        })
         .filter(|n| !option(n) || n.state.checked == Some(true))
         .copied()
         .collect();
@@ -11591,11 +11959,12 @@ fn hold_for(agent: &AgentId, page: &PageId, what: MaySend) -> Rpc<Option<Hold>> 
     let key = pw_protocol::sends::confirm_key(&page.0, id, &fields);
     Ok(Some(Hold {
         button: id,
-        role: button.map(|b| b.role.clone()).unwrap_or_default(),
+        role,
         name,
         fields,
         shown,
         key,
+        field: enter,
     }))
 }
 
@@ -11612,12 +11981,52 @@ fn tree_sends(agent: &AgentId, p: m::TreeDescribeParams) -> Rpc<m::TreeSendsResu
     Ok(m::TreeSendsResult { held })
 }
 
-/// What an action that may send aims at: a click on an element, or Enter in a field (`None`: the focused one).
+/// What an action that may send aims at.
 #[derive(Clone, Copy)]
 enum MaySend<'a> {
+    /// A press of the pointer on an element.
     Click(&'a pw_protocol::types::Target),
+    /// A drag from one target to another: a click where both ends are in one pressed element.
+    Drag(
+        &'a pw_protocol::types::Target,
+        &'a pw_protocol::types::Target,
+    ),
+    /// A choice made in a list: the option's words.
+    Pick(&'a pw_protocol::types::Target, &'a str),
+    /// Enter where the keys go: in a field (`None`: the focused element), or on a button or a link.
     Enter(Option<&'a pw_protocol::types::Target>),
+    /// Space on what has the keys: a press where that is a button or a choice.
+    Space(Option<&'a pw_protocol::types::Target>),
 }
+
+/// Leave to press the pointer's button on a page. Only the rule gives it: [`hold_send`] to a call that carries
+/// `confirm`, [`no_send`] to one that doesn't. Every press takes one ([`pointer_press`]), so no action presses
+/// without having asked the rule about what it presses.
+struct Leave(());
+
+/// Leave for a press by a call that has no `confirm`: refused where the rule would hold it, with the way that works.
+fn no_send(
+    agent: &AgentId,
+    page: &PageId,
+    what: MaySend,
+    doing: &str,
+    instead: &str,
+) -> Rpc<Leave> {
+    match judged(agent, page, what, true)? {
+        None => Ok(Leave(())),
+        Some(hold) => Err(RpcError::new(
+            ErrorKind::NotActionable,
+            format!(
+                "{doing} “{}”, which sends, posts, buys or deletes and can't be taken back: {instead}",
+                hold.name
+            ),
+        )
+        .with("reason", "would_send")),
+    }
+}
+
+/// How a call without `confirm` is told to press something that sends.
+const CLICK_INSTEAD: &str = "press it with act.click (what would go out is shown first; the click then goes with `confirm`)";
 
 /// A click on a button that sends, posts, buys or deletes, or Enter in a field of a form that has one, goes only
 /// with the key for what it would send: shown first (`needs_confirmation`) to every client, an agent's script
@@ -11627,15 +12036,17 @@ fn hold_send<'a>(
     page: &'a PageId,
     what: MaySend,
     confirm: Option<&str>,
-) -> Rpc<Option<SendGuard<'a>>> {
-    let Some(hold) = hold_for(agent, page, what)? else {
-        return Ok(None);
+) -> Rpc<(Leave, Option<SendGuard<'a>>)> {
+    let Some(hold) = judged(agent, page, what, true)? else {
+        return Ok((Leave(()), None));
     };
     let Hold {
+        button,
         name,
         fields,
         shown,
         key,
+        field,
         ..
     } = hold;
     // A learned workflow's send is a side effect its run was let do (`allow_side_effects`, D-38): that stands in for
@@ -11644,21 +12055,28 @@ fn hold_send<'a>(
     if in_workflow || confirm == Some(key.as_str()) {
         // A send from a frame of another site goes to that site: its policy asks too, and the question names it.
         let target = match what {
-            MaySend::Click(t) => Some(t),
-            MaySend::Enter(t) => t,
+            MaySend::Click(t) | MaySend::Drag(t, _) | MaySend::Pick(t, _) => Some(t),
+            MaySend::Enter(t) | MaySend::Space(t) => t,
         };
         let framed = target.and_then(|t| frame_site(page, t));
         let Some(question) = send_question(agent, page, framed)? else {
-            return Ok(None);
+            return Ok((Leave(()), None));
         };
         // What the yes lets go is what the form holds at the press (D-50): its snapshot is taken first, then the
         // form is read again for the bar, and must still be what the agent confirmed. A change between the two is
-        // never shown as one thing and let go as another.
-        let guard = SendGuard::arm(agent, page, target)?;
+        // never shown as one thing and let go as another. A press is guarded on the element the rule judged (the
+        // one of several that look alike which the target names), so what is shown is what goes.
+        let judged = pw_protocol::types::Target::Ref(pw_protocol::types::NodeRef(button));
+        let aim = match what {
+            MaySend::Enter(_) => target,
+            _ if button != 0 => Some(&judged),
+            _ => target,
+        };
+        let guard = SendGuard::arm(agent, page, aim)?;
         match hold_for(agent, page, what)? {
             Some(again) if again.key == key => {
                 send_ask(agent, question, &again.name, again.shown)?;
-                return Ok(guard);
+                return Ok((Leave(()), guard));
             }
             _ => {
                 return Err(RpcError::new(
@@ -11670,8 +12088,10 @@ fn hold_send<'a>(
         }
     }
     let how = match what {
-        MaySend::Click(_) => format!("“{name}”"),
-        MaySend::Enter(_) => format!("Enter here (its form's “{name}”)"),
+        MaySend::Pick(..) => format!("Choosing “{name}” here"),
+        _ if field && name.is_empty() => "Enter here".to_string(),
+        _ if field => format!("Enter here (its form's “{name}”)"),
+        _ => format!("“{name}”"),
     };
     let preview = if fields.is_empty() {
         format!(
@@ -11876,16 +12296,29 @@ impl Drop for SendGuard<'_> {
 }
 
 /// An action that may send, with its guard read after it (D-50).
-fn guarded(guard: Option<SendGuard>, done: Rpc<m::ActionResult>) -> Rpc<m::ActionResult> {
-    let done = done?;
+fn guarded(
+    agent: &AgentId,
+    page: &PageId,
+    guard: Option<SendGuard>,
+    done: Rpc<m::ActionResult>,
+) -> Rpc<m::ActionResult> {
+    let done = match done {
+        Ok(done) => done,
+        Err(e) => {
+            PRESS_WATCHED.with(|w| w.set(false));
+            return Err(e);
+        }
+    };
     if let Some(guard) = guard {
         guard.end()?;
     }
+    // A press the rule let go that sent a form after all: stopped, and said.
+    press_watched(agent, page)?;
     Ok(done)
 }
 
 fn act_click(agent: &AgentId, p: m::ActTargetParams) -> Rpc<m::ActionResult> {
-    let guard = hold_send(
+    let (leave, guard) = hold_send(
         agent,
         &p.page,
         MaySend::Click(&p.target),
@@ -11893,6 +12326,8 @@ fn act_click(agent: &AgentId, p: m::ActTargetParams) -> Rpc<m::ActionResult> {
     )?;
     MARK_IN_ACT.with(|m| m.set(true));
     guarded(
+        agent,
+        &p.page,
         guard,
         action(
             agent,
@@ -11900,13 +12335,13 @@ fn act_click(agent: &AgentId, p: m::ActTargetParams) -> Rpc<m::ActionResult> {
             p.meta.expect_state.as_ref(),
             true,
             Some((NoteAction::Click, Some(&p.target))),
-            || mouse(agent, &p.page, &p.target, CLICK),
+            || mouse(agent, &p.page, &p.target, CLICK, &leave),
         ),
     )
 }
 
 fn act_dblclick(agent: &AgentId, p: m::ActTargetParams) -> Rpc<m::ActionResult> {
-    let guard = hold_send(
+    let (leave, guard) = hold_send(
         agent,
         &p.page,
         MaySend::Click(&p.target),
@@ -11914,6 +12349,8 @@ fn act_dblclick(agent: &AgentId, p: m::ActTargetParams) -> Rpc<m::ActionResult> 
     )?;
     MARK_IN_ACT.with(|m| m.set(true));
     guarded(
+        agent,
+        &p.page,
         guard,
         action(
             agent,
@@ -11921,7 +12358,7 @@ fn act_dblclick(agent: &AgentId, p: m::ActTargetParams) -> Rpc<m::ActionResult> 
             p.meta.expect_state.as_ref(),
             true,
             Some((NoteAction::Click, Some(&p.target))),
-            || mouse(agent, &p.page, &p.target, DOUBLE_CLICK),
+            || mouse(agent, &p.page, &p.target, DOUBLE_CLICK, &leave),
         ),
     )
 }
@@ -12019,7 +12456,15 @@ fn upload_files(agent: &AgentId, p: m::ActUploadParams) -> Rpc<m::ActionResult> 
         true,
         Some((NoteAction::Upload, Some(&p.target))),
         || {
-            let node = mouse(agent, &p.page, &p.target, CLICK)?;
+            let leave = no_send(
+                agent,
+                &p.page,
+                MaySend::Click(&p.target),
+                "the file chooser here opens with a press on",
+                CLICK_INSTEAD,
+            )?;
+            let node = mouse(agent, &p.page, &p.target, CLICK, &leave)?;
+            press_watched(agent, &p.page)?;
             // The click opens the chooser asynchronously; it is held for the tab (never shown to the user).
             let deadline = Instant::now() + Duration::from_secs(2);
             loop {
@@ -12127,12 +12572,20 @@ fn act_drag(agent: &AgentId, p: m::ActDragParams) -> Rpc<m::ActionResult> {
                 system: bool,
             }
             let arg = json!({ "target": target_json(&p.target), "to": target_json(&p.to) });
+            let leave = no_send(
+                agent,
+                &p.page,
+                MaySend::Drag(&p.target, &p.to),
+                "a drag that ends where it began is a press on",
+                CLICK_INSTEAD,
+            )?;
             let (ox, oy) = frame_origin_for(agent, &p.page, Some(&p.target))?;
             let mut plan: Plan = helper(agent, &p.page, "dragPlan", arg.clone())?;
             (plan.x, plan.y, plan.tx, plan.ty) =
                 (plan.x + ox, plan.y + oy, plan.tx + ox, plan.ty + oy);
             if plan.system
-                && html5_drag(agent, &p.page, (plan.x, plan.y), (plan.tx, plan.ty))?.is_some()
+                && html5_drag(agent, &p.page, (plan.x, plan.y), (plan.tx, plan.ty), &leave)?
+                    .is_some()
             {
                 ACT_TRUSTED.with(|t| t.set(Some(true)));
                 return Ok(Some(plan.node));
@@ -12144,14 +12597,15 @@ fn act_drag(agent: &AgentId, p: m::ActDragParams) -> Rpc<m::ActionResult> {
             let pace = crate::pointer::pace();
             point_at(agent, &p.page, plan.x, plan.y, false)?;
             std::thread::sleep(crate::pointer::between(pace.aim));
-            pointer_step(agent, &p.page, plan.x, plan.y, Step::Down(1))?;
+            pointer_press(agent, &p.page, plan.x, plan.y, Step::Down(1), &leave)?;
             std::thread::sleep(crate::pointer::between(pace.hold));
             point_at(agent, &p.page, plan.tx, plan.ty, true)?;
             // Over the place to let go: a moment's rest there too.
             std::thread::sleep(
                 crate::pointer::between(pace.hold) + crate::pointer::between(pace.aim),
             );
-            pointer_step(agent, &p.page, plan.tx, plan.ty, Step::Up(1))?;
+            pointer_press(agent, &p.page, plan.tx, plan.ty, Step::Up(1), &leave)?;
+            press_watched(agent, &p.page)?;
             ACT_TRUSTED.with(|t| t.set(Some(true)));
             Ok(Some(plan.node))
         },
@@ -12173,6 +12627,7 @@ fn html5_drag(
     page: &PageId,
     from: (f64, f64),
     to: (f64, f64),
+    leave: &Leave,
 ) -> Rpc<Option<bool>> {
     use crate::pointer::Step;
     let deadline = Instant::now() + Duration::from_secs(3);
@@ -12198,7 +12653,7 @@ fn html5_drag(
         point_at(agent, page, from.0, from.1, false)?;
         std::thread::sleep(crate::pointer::between(pace.aim));
         input_now();
-        pointer_step(agent, page, from.0, from.1, Step::Down(1))?;
+        pointer_press(agent, page, from.0, from.1, Step::Down(1), leave)?;
         // Selected text drags only after a press held a moment (WebKit waits 150 ms); a hand holds that long anyway.
         std::thread::sleep(crate::pointer::between(pace.hold).max(Duration::from_millis(170)));
         point_at(agent, page, to.0, to.1, true)?;
@@ -12247,7 +12702,7 @@ fn html5_drag(
             }
         }
         std::thread::sleep(crate::pointer::between(pace.hold) + crate::pointer::between(pace.aim));
-        pointer_step(agent, page, to.0, to.1, Step::Up(1))?;
+        pointer_press(agent, page, to.0, to.1, Step::Up(1), leave)?;
         if !started {
             // A page that turned its drag down (`dragstart` cancelled) drags by the pointer itself: the hand's press,
             // way and release were the drag, and nothing more is done. One that never started it drags from script.
@@ -12845,7 +13300,15 @@ fn check_field(agent: &AgentId, page: &PageId, target: &Target, checked: bool) -
     if now.checked == checked {
         return Ok(Some(now.node));
     }
-    let node = mouse(agent, page, target, CLICK)?;
+    // A choice that acts as it is made (no form's button after it), and names something that can't be taken back.
+    let leave = no_send(
+        agent,
+        page,
+        MaySend::Click(target),
+        "this choice acts as it is made:",
+        CLICK_INSTEAD,
+    )?;
+    let node = mouse(agent, page, target, CLICK, &leave)?;
     // Mouse events travel in their own queue, ahead of nothing a script round trip waits for: poll briefly.
     let deadline = Instant::now() + Duration::from_secs(1);
     loop {
@@ -12863,6 +13326,7 @@ fn check_field(agent: &AgentId, page: &PageId, target: &Target, checked: bool) -
         }
         std::thread::sleep(Duration::from_millis(20));
     }
+    press_watched(agent, page)?;
     Ok(node)
 }
 
@@ -12936,16 +13400,27 @@ fn pick_option(
     if shown.already {
         return Ok(picked(Some(shown.node), true, true, false));
     }
+    // A list that acts as it is chosen from (it sends its form, or the option is a command: "Delete all").
+    let said = label.as_deref().or(value.as_deref()).unwrap_or_default();
+    let leave = no_send(
+        agent,
+        page,
+        MaySend::Pick(target, said),
+        "choosing here acts as it is made:",
+        "it is the user's to choose; ask them (page.ask_help)",
+    )?;
     let from = Departure::of(agent, page);
     let sent = std::cell::Cell::new(false);
     let known = match target {
         Target::Ref(n) => Some(n.0),
         _ => None,
     };
-    type Way = fn(&AgentId, &PageId, &Target, &Value, &std::cell::Cell<bool>) -> Rpc<Option<u32>>;
+    type Way =
+        fn(&AgentId, &PageId, &Target, &Value, &std::cell::Cell<bool>, &Leave) -> Rpc<Option<u32>>;
     for way in [select_by_pointer as Way, select_in_list, select_by_key] {
-        match way(agent, page, target, &arg, &sent) {
+        match way(agent, page, target, &arg, &sent, &leave) {
             Ok(Some(node)) => {
+                press_watched(agent, page)?;
                 let left = more && sent.get() && from.left_by_now(agent, page);
                 return Ok(picked(Some(node), true, false, left));
             }
@@ -13026,6 +13501,7 @@ fn select_by_pointer(
     target: &Target,
     arg: &Value,
     sent: &std::cell::Cell<bool>,
+    leave: &Leave,
 ) -> Rpc<Option<u32>> {
     #[derive(serde::Deserialize)]
     struct Plan {
@@ -13079,7 +13555,7 @@ fn select_by_pointer(
         at.x,
         at.y,
         Some(at.node),
-        &[MouseKind::Down],
+        Some((&[MouseKind::Down], leave)),
         false,
     )? {
         forget();
@@ -13098,7 +13574,7 @@ fn select_by_pointer(
     forget();
     let Some(answered) = answered else {
         // No menu came: the page took the press itself. The button comes up, as a hand's would.
-        pointer_step(agent, page, at.x, at.y, crate::pointer::Step::Up(1))?;
+        pointer_press(agent, page, at.x, at.y, crate::pointer::Step::Up(1), leave)?;
         return Ok(None);
     };
     if answered.chosen.is_none() {
@@ -13147,6 +13623,7 @@ fn select_in_list(
     target: &Target,
     arg: &Value,
     sent: &std::cell::Cell<bool>,
+    leave: &Leave,
 ) -> Rpc<Option<u32>> {
     #[derive(serde::Deserialize)]
     struct Bring {
@@ -13205,7 +13682,7 @@ fn select_in_list(
                     x,
                     y,
                     Some(node),
-                    &[MouseKind::Down, MouseKind::Up],
+                    Some((&[MouseKind::Down, MouseKind::Up], leave)),
                     false,
                 )? {
                     return Ok(None);
@@ -13244,6 +13721,7 @@ fn select_by_key(
     target: &Target,
     arg: &Value,
     sent: &std::cell::Cell<bool>,
+    _leave: &Leave,
 ) -> Rpc<Option<u32>> {
     #[derive(serde::Deserialize)]
     struct Plan {
@@ -13307,13 +13785,17 @@ fn act_fill_form(agent: &AgentId, p: m::ActFillFormParams) -> Rpc<m::ActionResul
         return Err(not_in_frames_yet());
     }
     let _frame = FrameScope::of(&p.page, p.fields.first().map(|f| &f.target));
+    // Per field: its line breaks are typed as Shift+Enter (a message box, where Enter sends).
+    let mut soft = Vec::with_capacity(p.fields.len());
     for field in &p.fields {
         if field.text.is_some() || field.value.is_some() {
             let password = field_guard(agent, &p.page, Some(&field.target))?;
             mask_password(password, field.text.as_deref().unwrap_or_default());
         }
         if let Some(text) = &field.text {
-            line_break_guard(agent, &p.page, Some(&field.target), text)?;
+            soft.push(line_break_guard(agent, &p.page, Some(&field.target), text)?);
+        } else {
+            soft.push(false);
         }
     }
     enum Fill<'a> {
@@ -13367,10 +13849,13 @@ fn act_fill_form(agent: &AgentId, p: m::ActFillFormParams) -> Rpc<m::ActionResul
     // A list set by script (none of a hand's ways could pick it); a pick that took the page to another document.
     let by_script = std::cell::Cell::new(false);
     let left = std::cell::Cell::new(false);
-    let fill_one = |field: &m::FormField, fill: &Fill, more: bool| -> Rpc<bool> {
+    let fill_one = |i: usize, field: &m::FormField, fill: &Fill, more: bool| -> Rpc<bool> {
         match fill {
             Fill::Text(t) => {
-                let strokes = text_strokes(t);
+                let mut strokes = text_strokes(t);
+                if soft.get(i).copied().unwrap_or(false) {
+                    soft_breaks(&mut strokes);
+                }
                 Ok(type_strokes(agent, &p.page, Some(&field.target), true, strokes)?.1)
             }
             // As `act.select` picks: as a hand does, by script only as the last resort.
@@ -13393,7 +13878,7 @@ fn act_fill_form(agent: &AgentId, p: m::ActFillFormParams) -> Rpc<m::ActionResul
                 Some(&field.target),
             )?);
             let more = i + 1 < p.fields.len();
-            let mut r = fill_one(field, fill, more);
+            let mut r = fill_one(i, field, fill, more);
             // Not there yet (or its options aren't): it may come with an earlier field's reaction, which a page
             // can take its time over. Looked for again for a while, as a settle would have waited.
             let deadline = Instant::now() + FIELD_WAIT;
@@ -13404,7 +13889,7 @@ fn act_fill_form(agent: &AgentId, p: m::ActFillFormParams) -> Rpc<m::ActionResul
                 && Instant::now() < deadline
             {
                 std::thread::sleep(Duration::from_millis(100));
-                r = fill_one(field, fill, more);
+                r = fill_one(i, field, fill, more);
             }
             match r {
                 // A key opened a dialog: the rest waits for its answer.
@@ -13476,14 +13961,44 @@ fn line_break_guard(
     page: &PageId,
     target: Option<&pw_protocol::types::Target>,
     text: &str,
-) -> Rpc<()> {
+) -> Rpc<bool> {
     // A workflow's step too: its Enter would go around the user's question (D-50).
-    if !text.contains(['\n', '\r']) {
-        return Ok(());
+    let breaks = text.contains(['\n', '\r']);
+    if !breaks && !text.contains(' ') {
+        return Ok(false);
     }
-    if field_lines(agent, page, target)?.one_line
-        && let Some(hold) = hold_for(agent, page, MaySend::Enter(target))?
-    {
+    let lines = field_lines(agent, page, target)?;
+    // The keys go to a button or a link: a line break or a space there presses it.
+    let pressing = [
+        (breaks, MaySend::Enter(target), "a line break"),
+        (text.contains(' '), MaySend::Space(target), "a space"),
+    ];
+    for (typed, what, key) in pressing {
+        let presses = match what {
+            MaySend::Enter(_) => matches!(lines.keys.as_str(), "both" | "enter"),
+            _ => matches!(lines.keys.as_str(), "both" | "space"),
+        };
+        if typed && presses {
+            no_send(
+                agent,
+                page,
+                what,
+                &format!("{key} typed where a button has the keys presses"),
+                CLICK_INSTEAD,
+            )?;
+        }
+    }
+    if !breaks {
+        return Ok(false);
+    }
+    let Some(hold) = (lines.one_line || lines.many_lines)
+        .then(|| hold_for(agent, page, MaySend::Enter(target)))
+        .transpose()?
+        .flatten()
+    else {
+        return Ok(false);
+    };
+    if lines.one_line {
         return Err(RpcError::new(
             ErrorKind::InvalidRequest,
             format!(
@@ -13493,7 +14008,19 @@ fn line_break_guard(
             ),
         ));
     }
-    Ok(())
+    // A box of many lines where Enter sends (a message box): the line break is typed as Shift+Enter, a new line there.
+    Ok(true)
+}
+
+/// Line breaks typed as Shift+Enter: a new line in a box where Enter alone sends.
+fn soft_breaks(strokes: &mut [crate::keys::Stroke]) {
+    for stroke in strokes {
+        if let crate::keys::Stroke::Key(k) = stroke
+            && matches!(k.code, 36 | 76)
+        {
+            k.flags |= objc2_app_kit::NSEventModifierFlags::Shift;
+        }
+    }
 }
 
 /// What kind of field `target` is (the focused element without one), by the lines it takes.
@@ -13505,6 +14032,9 @@ struct FieldLines {
     /// A text area or an editable region: Shift+Enter there makes a new line.
     #[serde(default, rename = "manyLines")]
     many_lines: bool,
+    /// Which of Enter and Space press it, where it is a button or a link.
+    #[serde(default)]
+    keys: String,
 }
 
 fn field_lines(
@@ -13522,8 +14052,11 @@ fn field_lines(
 
 fn act_type(agent: &AgentId, p: m::ActTypeParams) -> Rpc<m::ActionResult> {
     mask_password(field_guard(agent, &p.page, p.target.as_ref())?, &p.text);
-    line_break_guard(agent, &p.page, p.target.as_ref(), &p.text)?;
-    let strokes = text_strokes(&p.text);
+    let soft = line_break_guard(agent, &p.page, p.target.as_ref(), &p.text)?;
+    let mut strokes = text_strokes(&p.text);
+    if soft {
+        soft_breaks(&mut strokes);
+    }
     keyboard(
         agent,
         &p.page,
@@ -13536,11 +14069,17 @@ fn act_type(agent: &AgentId, p: m::ActTypeParams) -> Rpc<m::ActionResult> {
 }
 
 fn act_press(agent: &AgentId, p: m::ActPressParams) -> Rpc<m::ActionResult> {
-    if p.key.chars().count() == 1 {
-        field_guard(agent, &p.page, p.target.as_ref())?;
-    }
     let key = crate::keys::parse_chord(&p.key)
         .map_err(|e| RpcError::new(ErrorKind::InvalidRequest, e))?;
+    // Every key that can change what a field holds goes through the field guard, a chord too (Shift+4 types). The
+    // keys that only move (Tab, Escape, the arrows, Home and End, the page keys) don't; Enter is the hold's.
+    let moves = matches!(
+        key.code,
+        48 | 53 | 36 | 76 | 123..=126 | 115 | 119 | 116 | 121
+    );
+    if !moves {
+        field_guard(agent, &p.page, p.target.as_ref())?;
+    }
     // Enter by any of its names (Return, the keypad's Enter) sends a form the same way. Shift+Enter alone in a text
     // area or an editable region is a new line, as people use it in a message box (Option+Enter isn't: a box that
     // sends on Enter without Shift sends on it).
@@ -13549,6 +14088,9 @@ fn act_press(agent: &AgentId, p: m::ActPressParams) -> Rpc<m::ActionResult> {
         && !key
             .flags
             .intersects(Mods::Option | Mods::Command | Mods::Control);
+    let plain = !key
+        .flags
+        .intersects(Mods::Option | Mods::Command | Mods::Control);
     let guard = if matches!(key.code, 36 | 76)
         && !(shift_only && field_lines(agent, &p.page, p.target.as_ref())?.many_lines)
     {
@@ -13558,6 +14100,16 @@ fn act_press(agent: &AgentId, p: m::ActPressParams) -> Rpc<m::ActionResult> {
             MaySend::Enter(p.target.as_ref()),
             p.confirm.as_deref(),
         )?
+        .1
+    } else if key.code == 49 && plain {
+        // Space presses a button or a choice that has the keys.
+        hold_send(
+            agent,
+            &p.page,
+            MaySend::Space(p.target.as_ref()),
+            p.confirm.as_deref(),
+        )?
+        .1
     } else {
         None
     };
@@ -13583,6 +14135,8 @@ fn act_press(agent: &AgentId, p: m::ActPressParams) -> Rpc<m::ActionResult> {
     }
     let strokes = vec![crate::keys::Stroke::Key(key)];
     guarded(
+        agent,
+        &p.page,
         guard,
         keyboard(
             agent,
@@ -13741,8 +14295,23 @@ fn type_strokes(
         // onto a box's first line or into the middle of its text.
         let node = if helper::<Filled>(agent, page, "focused", Value::Null)?.node == at.node {
             at.node
+        } else if at.pressable
+            && helper::<Filled>(agent, page, "focus", target_json(target))
+                .is_ok_and(|f| f.node == at.node)
+        {
+            // A button or a link gets the keys as the Tab key gives them: a press there would be the act itself,
+            // before the key asked for. Enter and Space on it are asked of the rule where they are pressed.
+            at.node
         } else {
-            let at = pressed(agent, page, target, at, CLICK)?;
+            let leave = no_send(
+                agent,
+                page,
+                MaySend::Click(target),
+                "the keys go there with a press on",
+                "press it with act.click (what would go out is shown first), or name the field to type into",
+            )?;
+            let at = pressed(agent, page, target, at, CLICK, &leave)?;
+            press_watched(agent, page)?;
             // Whether the keys may go on into a field that took the target's place. Enter goes into the field asked
             // for, or nowhere: what it would send was looked up there. Nor in a frame of another site, whose document
             // isn't the one asked.
@@ -13986,7 +14555,39 @@ const DOUBLE_CLICK: &[MouseKind] = &[
 ];
 
 /// One step of the page's pointer (`pointer::step`), from the caller's thread.
+/// The pointer's button going down or up at a point: only with leave (the rule was asked about what is there).
+fn pointer_press(
+    agent: &AgentId,
+    page: &PageId,
+    x: f64,
+    y: f64,
+    step: crate::pointer::Step,
+    _leave: &Leave,
+) -> Rpc<()> {
+    pointer_any(agent, page, x, y, step)
+}
+
+/// A move of the pointer. A press is [`pointer_press`]'s, and is refused here.
 fn pointer_step(
+    agent: &AgentId,
+    page: &PageId,
+    x: f64,
+    y: f64,
+    step: crate::pointer::Step,
+) -> Rpc<()> {
+    if matches!(
+        step,
+        crate::pointer::Step::Down(_) | crate::pointer::Step::Up(_)
+    ) {
+        return Err(RpcError::new(
+            ErrorKind::NotActionable,
+            "a press without leave (pointer_press takes it)",
+        ));
+    }
+    pointer_any(agent, page, x, y, step)
+}
+
+fn pointer_any(
     agent: &AgentId,
     page: &PageId,
     x: f64,
@@ -14069,13 +14670,14 @@ fn second_approach(agent: &AgentId, page: &PageId, from: (f64, f64), to: (f64, f
 /// where it was and comes to the target in one step, as a hand that knows the way does.
 ///
 /// `false`: nothing was pressed, because the element is no longer where it was located (never with `anyway`).
+/// Takes the pointer to a point of the page and, with `press`, presses there (the presses, and the leave for them).
 fn mouse_at(
     agent: &AgentId,
     page: &PageId,
     x: f64,
     y: f64,
     node: Option<u32>,
-    kinds: &[MouseKind],
+    press: Option<(&[MouseKind], &Leave)>,
     anyway: bool,
 ) -> Rpc<bool> {
     use crate::pointer::Step;
@@ -14112,6 +14714,9 @@ fn mouse_at(
     }
     // Arrived: a moment's rest before the press.
     std::thread::sleep(crate::pointer::between(pace.aim));
+    let Some((kinds, leave)) = press else {
+        return Ok(true);
+    };
     for (i, kind) in kinds.iter().enumerate() {
         let step = match kind {
             MouseKind::Down => Step::Down(1),
@@ -14123,7 +14728,7 @@ fn mouse_at(
         if matches!(step, Step::Down(_)) {
             input_now();
         }
-        pointer_step(agent, page, x, y, step)?;
+        pointer_press(agent, page, x, y, step, leave)?;
         if i + 1 < kinds.len() {
             std::thread::sleep(crate::pointer::between(pace.hold));
         }

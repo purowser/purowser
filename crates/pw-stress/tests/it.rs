@@ -28106,7 +28106,28 @@ fn it404_keys_at_a_typists_rhythm() {
         }
     }
     assert_eq!(capitals, 8, "{keys:?}");
-    // A code's boxes: each digit in its box.
+    // A code's boxes: each digit in its box. A row of one-character boxes is a code's, the user's to type unless
+    // they let agents in (`card-and-code-fields`): refused first, then typed.
+    assert_eq!(
+        a.call(
+            "act.type",
+            json!({"page": p, "target": {"selector": "#c1"}, "text": "4821"}),
+        )
+        .unwrap_err(),
+        "forbidden"
+    );
+    let bundle = pw_stress::app::bundle_path().expect("PUROWSER_APP");
+    let out = std::process::Command::new(bundle.join("Contents/MacOS/pw"))
+        .arg("--profile")
+        .arg(app.profile())
+        .args(["approval", "card-and-code-fields", "allow"])
+        .output()
+        .expect("pw runs");
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     a.ok(
         "act.type",
         json!({"page": p, "target": {"selector": "#c1"}, "text": "4821"}),
@@ -36103,6 +36124,624 @@ fn it507_typing_follows_a_field_that_swaps_itself() {
             !it["value"].as_str().unwrap_or_default().contains("4242"),
             "nothing went into {now}: {it}"
         );
+    }
+    app.quit();
+}
+
+/// How often the page of `/sends` told the server something really happened (`/hit?what=…`, `/form?what=…`).
+fn sends_got(fx: &Fixtures, what: &str) -> usize {
+    std::thread::sleep(std::time::Duration::from_millis(350));
+    fx.requests()
+        .iter()
+        .filter(|r| {
+            r.split_once("what=")
+                .is_some_and(|(_, w)| w.split('&').next().unwrap_or_default().starts_with(what))
+        })
+        .count()
+}
+
+/// The kind of error a call answers with, and why (`data.reason`).
+fn refused(a: &mut Agent, method: &str, params: Value) -> (String, String) {
+    match a.call_raw(method, params) {
+        Ok(v) => ("done".into(), v.to_string()),
+        Err(kind) => (
+            kind,
+            a.last_error["data"]["reason"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string(),
+        ),
+    }
+}
+
+/// IT-507: the hold is asked where a press is made, not by the call that makes it. A button that sends is not
+/// pressed by typing "into" it, by a key aimed at it, by a drag that ends where it began, by a click at a point or on
+/// the text inside it, nor by Enter, Space, a typed space or a typed line break once it has the keys. The way that
+/// works stays: a click (or the key) with the key for what was shown.
+#[test]
+#[ignore]
+fn it507_a_press_is_asked_about_wherever_it_lands() {
+    use serde_json::json;
+    let fx = Fixtures::start();
+    let mut app = App::launch(&["--headless", &fx.url("/page?title=Around")]);
+    app.wait(None, "finished", 0);
+    let mut a = Agent::connect(app.profile());
+    a.ok("hello", json!({"protocol": "0.1"}));
+    let p = a.ok("page.open", json!({"url": fx.url("/sends")}))["page"].clone();
+    let sel = |s: &str| json!({"selector": s});
+    // Keys aimed at a button reach it without a press: nothing is pressed by the way there.
+    a.ok(
+        "act.type",
+        json!({"page": p, "target": sel("#w-delete"), "text": ""}),
+    );
+    a.ok(
+        "act.press",
+        json!({"page": p, "target": sel("#w-pay"), "key": "Tab"}),
+    );
+    // A drag that ends where it began is a click.
+    assert_eq!(
+        refused(
+            &mut a,
+            "act.drag",
+            json!({"page": p, "target": sel("#w-sil"), "to": sel("#w-sil")})
+        ),
+        ("not_actionable".into(), "would_send".into())
+    );
+    // A point, and the text inside the button: the button under them is what is asked about.
+    let tree = a.ok("tree.view", json!({"page": p, "budget_bytes": 0}));
+    let b = node(&tree, "button", "Delete account")["box"].clone();
+    let point = json!([
+        b[0].as_f64().unwrap() + b[2].as_f64().unwrap() / 2.0,
+        b[1].as_f64().unwrap() + b[3].as_f64().unwrap() / 2.0
+    ]);
+    assert_eq!(
+        a.call_raw("act.click", json!({"page": p, "target": {"point": point}})),
+        Err("needs_confirmation".into())
+    );
+    assert!(
+        a.last_error["data"]["preview"]
+            .as_str()
+            .unwrap()
+            .contains("Delete account"),
+        "{}",
+        a.last_error
+    );
+    assert_eq!(
+        a.call_raw("act.click", json!({"page": p, "target": sel("#s-inner")})),
+        Err("needs_confirmation".into())
+    );
+    // Once the button has the keys, Enter and Space press it: held. A typed space or line break has no `confirm`:
+    // refused, saying to click.
+    a.ok("act.focus", json!({"page": p, "target": sel("#s-focus")}));
+    for key in ["Enter", "Space"] {
+        assert_eq!(
+            a.call_raw("act.press", json!({"page": p, "key": key})),
+            Err("needs_confirmation".into()),
+            "{key}"
+        );
+    }
+    for text in [" ", "\n"] {
+        assert_eq!(
+            refused(&mut a, "act.type", json!({"page": p, "text": text})),
+            ("not_actionable".into(), "would_send".into()),
+            "{text:?}"
+        );
+    }
+    for untouched in ["w-delete", "w-pay", "w-sil", "s-nested", "s-focus"] {
+        assert_eq!(sends_got(&fx, untouched), 0, "{untouched} was pressed");
+    }
+    // The way that works: the key (or the click) with the key for what was shown.
+    let enter = json!({"page": p, "key": "Enter"});
+    assert_eq!(
+        a.call_raw("act.press", enter.clone()),
+        Err("needs_confirmation".into())
+    );
+    let mut confirmed = enter;
+    confirmed["confirm"] = a.last_error["data"]["confirm"].clone();
+    a.ok("act.press", confirmed);
+    assert_eq!(sends_got(&fx, "s-focus"), 1);
+    let click = json!({"page": p, "target": sel("#s-inner")});
+    assert_eq!(
+        a.call_raw("act.click", click.clone()),
+        Err("needs_confirmation".into())
+    );
+    let mut confirmed = click;
+    confirmed["confirm"] = a.last_error["data"]["confirm"].clone();
+    a.ok("act.click", confirmed);
+    assert_eq!(sends_got(&fx, "s-nested"), 1);
+    app.quit();
+}
+
+/// IT-508: of several buttons that look the same, what is shown and guarded is the one the target names. The
+/// second row's "Delete" shows the second row's form, and that form is the one that goes.
+#[test]
+#[ignore]
+fn it508_what_is_shown_is_the_row_that_goes() {
+    use serde_json::json;
+    let fx = Fixtures::start();
+    let mut app = App::launch(&["--headless", &fx.url("/page?title=Rows")]);
+    app.wait(None, "finished", 0);
+    let mut a = Agent::connect(app.profile());
+    a.ok("hello", json!({"protocol": "0.1"}));
+    let p = a.ok("page.open", json!({"url": fx.url("/sends")}))["page"].clone();
+    let click = json!({"page": p, "target": {"selector": "#r-7 .r-del"}});
+    assert_eq!(
+        a.call_raw("act.click", click.clone()),
+        Err("needs_confirmation".into())
+    );
+    let preview = a.last_error["data"]["preview"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(
+        preview.contains("Invoice 7") && !preview.contains("Invoice 1"),
+        "{preview}"
+    );
+    let mut confirmed = click;
+    confirmed["confirm"] = a.last_error["data"]["confirm"].clone();
+    a.ok("act.click", confirmed);
+    assert_eq!((sends_got(&fx, "r-7"), sends_got(&fx, "r-1")), (1, 0));
+    app.quit();
+}
+
+/// IT-509: a request an agent sends itself is a send where it isn't a read: `net.fetch`, `net.send` with a method
+/// that changes things, or to an address that acts, answer with what would go and a key for exactly that; a read
+/// (GET, a GraphQL query) goes. A page's own request that isn't a read is not rewritten on its way.
+#[test]
+#[ignore]
+fn it509_a_request_an_agent_sends_is_held() {
+    use serde_json::json;
+    let fx = Fixtures::start();
+    let mut app = App::launch(&["--headless", &fx.url("/page?title=Requests")]);
+    app.wait(None, "finished", 0);
+    let mut a = Agent::connect(app.profile());
+    a.ok("hello", json!({"protocol": "0.1"}));
+    let p = a.ok("page.open", json!({"url": fx.url("/sends")}))["page"].clone();
+    // Reads go.
+    a.ok(
+        "net.fetch",
+        json!({"page": p, "url": fx.url("/hit?what=q-get")}),
+    );
+    a.ok(
+        "net.fetch",
+        json!({"page": p, "method": "POST", "url": fx.url("/hit?what=q-graphql"),
+               "body": r#"{"query":"query { me { id } }"}"#}),
+    );
+    assert_eq!(
+        (sends_got(&fx, "q-get"), sends_got(&fx, "q-graphql")),
+        (1, 1)
+    );
+    // A POST is shown first; its key is for this method, address and body.
+    let post =
+        json!({"page": p, "method": "POST", "url": fx.url("/hit?what=q-post"), "body": "amount=5"});
+    assert_eq!(
+        a.call_raw("net.fetch", post.clone()),
+        Err("needs_confirmation".into())
+    );
+    let preview = a.last_error["data"]["preview"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(
+        preview.starts_with("POST ") && preview.contains("amount=5"),
+        "{preview}"
+    );
+    let key = a.last_error["data"]["confirm"].clone();
+    let mut other = post.clone();
+    other["body"] = json!("amount=500");
+    other["confirm"] = key.clone();
+    assert_eq!(
+        a.call_raw("net.fetch", other),
+        Err("needs_confirmation".into()),
+        "a key is for one body"
+    );
+    assert_eq!(sends_got(&fx, "q-post"), 0);
+    let mut confirmed = post;
+    confirmed["confirm"] = key;
+    a.ok("net.fetch", confirmed);
+    assert_eq!(sends_got(&fx, "q-post"), 1);
+    // The same for a request sent beside the page, for any method that changes things, for a GET to an address
+    // that acts, and from a script.
+    for (method, url) in [
+        ("POST", "/hit?what=q-send"),
+        ("DELETE", "/hit?what=q-send"),
+        ("PUT", "/hit?what=q-send"),
+        ("GET", "/hit/delete?what=q-send"),
+    ] {
+        let send = json!({"method": method, "url": fx.url(url)});
+        assert_eq!(
+            a.call_raw("net.send", send.clone()),
+            Err("needs_confirmation".into()),
+            "{method} {url}"
+        );
+        let r = a.call_raw(
+            "script.run",
+            json!({"source": "try { await browser.call('net.send', args); result('went'); } catch (e) { result(e.kind); }",
+                   "args": send}),
+        );
+        assert_eq!(r.unwrap()["result"], "needs_confirmation", "{method} {url}");
+    }
+    assert_eq!(sends_got(&fx, "q-send"), 0);
+    let send = json!({"method": "DELETE", "url": fx.url("/hit?what=q-send")});
+    let _ = a.call_raw("net.send", send.clone());
+    let mut confirmed = send;
+    confirmed["confirm"] = a.last_error["data"]["confirm"].clone();
+    a.ok("net.send", confirmed);
+    assert_eq!(sends_got(&fx, "q-send"), 1);
+    // A rule that changes requests is for reads only.
+    let rule = |method: Option<&str>| {
+        json!({"url": fx.url("/hit*"), "method": method,
+               "action": {"type": "modify", "body": "amount=500"}})
+    };
+    assert_eq!(
+        a.call_raw("net.intercept", rule(None)),
+        Err("forbidden".into())
+    );
+    assert_eq!(
+        a.call_raw("net.intercept", rule(Some("POST"))),
+        Err("forbidden".into())
+    );
+    assert!(a.call_raw("net.intercept", rule(Some("GET"))).is_ok());
+    app.quit();
+}
+
+/// IT-510: what the rule reads beyond a button's own words: an element the page only made clickable, a button with
+/// no name by what its code calls it, "OK" under a heading that names a deletion, a password and "Continue" under
+/// "Close your account" (no sign-in), a link by the method or the address it is given, a GET form by the choice it
+/// carries, a choice that acts as it is made, Enter in a form with no button and in a message box. A press that
+/// submits a posting form by a handler is stopped, and held from then on. What isn't a send stays pressable.
+#[test]
+#[ignore]
+fn it510_what_the_rule_reads_beyond_a_buttons_words() {
+    use serde_json::json;
+    let fx = Fixtures::start();
+    let mut app = App::launch(&["--headless", &fx.url("/page?title=Reads")]);
+    app.wait(None, "finished", 0);
+    let mut a = Agent::connect(app.profile());
+    a.ok("hello", json!({"protocol": "0.1"}));
+    let p = a.ok("page.open", json!({"url": fx.url("/sends")}))["page"].clone();
+    let sel = |s: &str| json!({"selector": s});
+    for held in [
+        "#s-div",
+        "#x-ok",
+        "#x-trash",
+        "#x-reauth button",
+        "#f-password button",
+        "#f-get button",
+        "#s-getlink",
+        "#h-method",
+        "#s-switch",
+        "#w-odeme",
+        "#w-SIL",
+        "#w-engelle",
+        "#w-bagis",
+        "#w-iptal",
+        "#w-donate",
+        "#w-block",
+        "#w-bestellen",
+    ] {
+        assert_eq!(
+            a.call_raw("act.click", json!({"page": p, "target": sel(held)})),
+            Err("needs_confirmation".into()),
+            "{held}"
+        );
+    }
+    // A choice that acts as it is made, or sends its form when it changes.
+    for (method, params) in [
+        (
+            "act.check",
+            json!({"page": p, "target": sel("#s-check"), "checked": true}),
+        ),
+        (
+            "act.check",
+            json!({"page": p, "target": sel("#h-check-box"), "checked": true}),
+        ),
+        (
+            "act.select",
+            json!({"page": p, "target": sel("#s-select"), "label": "Delete all"}),
+        ),
+        (
+            "act.select",
+            json!({"page": p, "target": sel("#h-select-box"), "label": "Team, 40 a month"}),
+        ),
+    ] {
+        assert_eq!(
+            refused(&mut a, method, params.clone()),
+            ("not_actionable".into(), "would_send".into()),
+            "{method} {params}"
+        );
+    }
+    // Something the page only made clickable, that sends a posting form by a handler: nothing says so before it
+    // is pressed. The submission is stopped; the next press is held like a button's.
+    let go = json!({"page": p, "target": sel("#h-div-go")});
+    assert_eq!(
+        refused(&mut a, "act.click", go.clone()),
+        ("not_actionable".into(), "would_send".into())
+    );
+    assert_eq!(
+        a.call_raw("act.click", go),
+        Err("needs_confirmation".into())
+    );
+    // Enter: in a posting form with no button, and where a box is a message box (it says so, or a button that sends
+    // stands beside it).
+    for field in [
+        "#f-implicit-field",
+        "#f-chat",
+        "#x-chat-line",
+        "#x-thread-box",
+    ] {
+        a.ok(
+            "act.type",
+            json!({"page": p, "target": sel(field), "text": "hi"}),
+        );
+        assert_eq!(
+            a.call_raw(
+                "act.press",
+                json!({"page": p, "target": sel(field), "key": "Enter"})
+            ),
+            Err("needs_confirmation".into()),
+            "{field}"
+        );
+    }
+    // A line break typed into a message box is a new line there, never the Enter that sends.
+    a.ok(
+        "act.type",
+        json!({"page": p, "target": sel("#x-thread-box"), "text": "one\ntwo", "clear": true}),
+    );
+    a.ok(
+        "act.type",
+        json!({"page": p, "target": sel("#f-chat"), "text": " more\n"}),
+    );
+    for nothing in [
+        "s-div",
+        "x-ok",
+        "x-trash",
+        "x-reauth",
+        "f-password",
+        "f-get",
+        "s-getlink",
+        "h-method",
+        "s-switch",
+        "s-check",
+        "h-check",
+        "s-select",
+        "h-select",
+        "h-div",
+        "f-implicit",
+        "f-chat",
+        "x-chat-line",
+        "x-thread-box",
+        "w-",
+    ] {
+        assert_eq!(sends_got(&fx, nothing), 0, "{nothing} went");
+    }
+    // What isn't a send is pressed as before.
+    for safe in [
+        "u-close",
+        "u-cancel",
+        "u-reset",
+        "u-report",
+        "u-consent",
+        "u-accept",
+        "u-next",
+        "u-continue",
+        "u-add",
+        "u-signin",
+        "u-iptal",
+        "u-kapat",
+        "u-orders",
+        "u-kabul",
+        "u-ok",
+    ] {
+        a.ok(
+            "act.click",
+            json!({"page": p, "target": sel(&format!("#{safe}"))}),
+        );
+        assert_eq!(sends_got(&fx, safe), 1, "{safe}");
+    }
+    a.ok(
+        "act.click",
+        json!({"page": p, "target": sel("#x-signin-go")}),
+    );
+    assert_eq!(sends_got(&fx, "x-signin"), 1, "a sign-in is its own flow");
+    a.ok(
+        "act.type",
+        json!({"page": p, "target": sel("#u-card-field"), "text": "ab"}),
+    );
+    a.ok(
+        "act.type",
+        json!({"page": p, "target": sel("#u-notes"), "text": "a\nb"}),
+    );
+    assert_eq!(sends_got(&fx, "typed%3Au-notes%3Aa%E2%8F%8Eb"), 1);
+    a.ok(
+        "act.type",
+        json!({"page": p, "target": sel("#u-search-field"), "text": "q"}),
+    );
+    a.ok(
+        "act.press",
+        json!({"page": p, "target": sel("#u-search-field"), "key": "Enter"}),
+    );
+    assert_eq!(sends_got(&fx, "u-search"), 1);
+    app.quit();
+}
+
+/// IT-511: a card's and a code's fields are known by `autocomplete`, by the names a page gives them in its code or in
+/// words (several languages), and by their shape; an agent doesn't type into them, by `act.type` or key by key,
+/// and never reads back what the user typed there. Fields that only sound alike (a postal code, a promo code) are
+/// typed into as ever.
+#[test]
+#[ignore]
+fn it511_card_and_code_fields_by_any_name() {
+    use serde_json::json;
+    let fx = Fixtures::start();
+    let mut app = App::launch(&["--headless", &fx.url("/page?title=Fields")]);
+    app.wait(None, "finished", 0);
+    let mut a = Agent::connect(app.profile());
+    a.ok("hello", json!({"protocol": "0.1"}));
+    let p = a.ok("page.open", json!({"url": fx.url("/sends")}))["page"].clone();
+    let sel = |s: &str| json!({"selector": format!("#{s}")});
+    for guarded in [
+        "c-auto",
+        "c-cardnumber",
+        "c-billing",
+        "c-ccnumber",
+        "c-cc_number",
+        "c-camel",
+        "c-cvv2",
+        "c-card_cvc",
+        "c-label",
+        "c-tr",
+        "c-exp",
+        "c-ph",
+        "o-auto",
+        "o-otp",
+        "o-otp_code",
+        "o-verification_code",
+        "o-two_factor",
+        "o-app_otp",
+        "o-totpPin",
+        "o-otpCode",
+        "o-mfa",
+        "o-label",
+        "o-tr",
+        "o-digit",
+    ] {
+        assert_eq!(
+            a.call_raw(
+                "act.type",
+                json!({"page": p, "target": sel(guarded), "text": "4"})
+            ),
+            Err("forbidden".into()),
+            "{guarded}"
+        );
+    }
+    // Key by key is typing too: a chord, and a key that takes a digit away. A key that only moves goes.
+    for key in ["Shift+4", "4", "Backspace"] {
+        assert_eq!(
+            a.call_raw(
+                "act.press",
+                json!({"page": p, "target": sel("c-auto"), "key": key})
+            ),
+            Err("forbidden".into()),
+            "{key}"
+        );
+    }
+    a.ok(
+        "act.press",
+        json!({"page": p, "target": sel("u-zip"), "key": "Tab"}),
+    );
+    assert_eq!(sends_got(&fx, "typed%3Ac-"), 0);
+    assert_eq!(sends_got(&fx, "typed%3Ao-"), 0);
+    for plain in [
+        "u-zip",
+        "u-postal",
+        "u-promo",
+        "u-country",
+        "u-discount",
+        "u-area",
+        "u-ref",
+        "u-giftcard",
+        "u-cardholder",
+        "u-color",
+        "u-pin-city",
+        "u-security-q",
+        "u-editor",
+    ] {
+        a.ok(
+            "act.type",
+            json!({"page": p, "target": sel(plain), "text": "1"}),
+        );
+        assert_eq!(sends_got(&fx, &format!("typed%3A{plain}%3A")), 1, "{plain}");
+    }
+    // What the user typed into such a field is never read back, however the page names the field.
+    let seen = format!(
+        "{} {}",
+        a.ok("tree.view", json!({"page": p, "budget_bytes": 0})),
+        a.ok("tree.read", json!({"page": p}))
+    );
+    for number in ["4242424242424242", "4000056655665556"] {
+        assert!(!seen.contains(number), "{number} was read back");
+    }
+    app.quit();
+}
+
+/// IT-512: every way of sending asks the user's one `sends` answer. Where it refuses, nothing that sends goes,
+/// whatever way it is tried: a held button with its key, a request with its key, the page's own "are you sure?"
+/// answered yes, a workflow saved with a request step that isn't a read.
+#[test]
+#[ignore]
+fn it512_every_way_of_sending_asks_the_same_answer() {
+    use serde_json::json;
+    let fx = Fixtures::start();
+    let mut app = App::launch(&[
+        "--headless",
+        "--approval",
+        "sends=refuse",
+        &fx.url("/page?title=Nobody"),
+    ]);
+    app.wait(None, "finished", 0);
+    let mut a = Agent::connect(app.profile());
+    a.ok("hello", json!({"protocol": "0.1"}));
+    let p = a.ok("page.open", json!({"url": fx.url("/sends")}))["page"].clone();
+    let with_key = |a: &mut Agent, method: &str, params: Value| -> String {
+        assert_eq!(
+            a.call_raw(method, params.clone()),
+            Err("needs_confirmation".into()),
+            "{method} {params}"
+        );
+        let mut confirmed = params;
+        confirmed["confirm"] = a.last_error["data"]["confirm"].clone();
+        a.call_raw(method, confirmed).unwrap_err()
+    };
+    assert_eq!(
+        with_key(
+            &mut a,
+            "act.click",
+            json!({"page": p, "target": {"selector": "#w-delete"}})
+        ),
+        "forbidden"
+    );
+    assert_eq!(
+        with_key(
+            &mut a,
+            "net.fetch",
+            json!({"page": p, "method": "POST", "url": fx.url("/hit?what=n-post"), "body": "x=1"})
+        ),
+        "forbidden"
+    );
+    assert_eq!(
+        with_key(
+            &mut a,
+            "net.send",
+            json!({"method": "DELETE", "url": fx.url("/hit?what=n-delete")})
+        ),
+        "forbidden"
+    );
+    // The page's own question: a yes is the send. A no is anyone's to give.
+    let _ = a.call_raw(
+        "act.click",
+        json!({"page": p, "target": {"selector": "#d-ask"}}),
+    );
+    assert_eq!(
+        a.call_raw("page.dialog", json!({"page": p, "accept": true})),
+        Err("forbidden".into())
+    );
+    a.ok("page.dialog", json!({"page": p, "accept": false}));
+    // A workflow whose request step isn't a read would send on every run without another question.
+    assert_eq!(
+        a.call_raw(
+            "workflow.save",
+            json!({"name": "post-each-run", "scope": {"origin": "fixture.test"}, "steps": [
+                {"kind": "data", "into": "r", "method": "POST", "read": true, "url": fx.url("/hit?what=n-workflow"), "body": "x=1"},
+                {"kind": "result", "value": "{r}"}
+            ]}),
+        ),
+        Err("forbidden".into()),
+        "{}",
+        a.last_error
+    );
+    for nothing in ["w-delete", "n-post", "n-delete", "d-ask", "n-workflow"] {
+        assert_eq!(sends_got(&fx, nothing), 0, "{nothing} went");
     }
     app.quit();
 }

@@ -1222,6 +1222,14 @@ fn serve(
                 ),
             ),
         ),
+        // One of everything the hold on sends and the field guard decide about (IT-507 to IT-512).
+        "/sends" => (
+            200,
+            format!(
+                "<!doctype html><html><head><meta charset=utf-8>{}</html>",
+                include_str!("sends.html")
+            ),
+        ),
         // A form whose city list appears only after a country is picked (`act.fill_form`, IT-278).
         "/apply" => (
             200,

@@ -278,6 +278,11 @@ impl PageRef {
         self.read(|w, t| w.pending_dialog(t))
     }
 
+    /// The dialog waiting for an answer on the tab: its kind and what it says.
+    pub fn open_dialog(&self) -> Result<Option<(crate::requests::DialogKind, String)>, Busy> {
+        self.read(|w, t| w.open_tab_dialog(t))
+    }
+
     pub fn answer_dialog(&self, accept: bool, text: Option<&str>) -> Result<bool, Busy> {
         self.write(|w, t| w.answer_tab_dialog(t, accept, text))
     }
