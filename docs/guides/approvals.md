@@ -61,6 +61,17 @@ shows every field in full, its marks still visible. **Always for this site** let
 on that site (that site only, not its subdomains) go without asking you; the site panel says so under "Agents on this site", and its **Ask again** takes it
 back (`pw site-policy <site> sends-ask` does the same; `sends-go` sets it).
 
+The same question is asked of every way an agent can send, each in its own words
+([D-60](../decisions/0060-the-hold-is-asked-where-a-press-is-made.md)):
+- a press or a key on anything that sends, whatever names it (a row's menu item, a link that acts, Space on a
+  button, a choice that submits its form as it is made);
+- a request the agent sends itself (`net.fetch`, `net.send`, `net.replay`, or a page's request it changed on its
+  way) that isn't a read: the bar shows its method, its address and its body;
+- a page loaded again that was reached by posting a form: loading it sends the form again (**Allow** / **Deny**);
+- a yes to the page's own "are you sure?": the bar shows the page's question (**Allow** / **Deny**). A site's
+  permission question (camera, microphone, notifications) is never an agent's to answer with yes;
+- a learned workflow's request step that isn't a read, each time the workflow runs.
+
 What **Send** lets go is the form as you saw it. If the page changes it as the button is pressed (its text, a hidden
 field, or where it goes), the press is stopped and nothing goes; the agent gets
 `not_actionable` (reason `changed_at_press`), naming the field that changed but never its value. A page that changes

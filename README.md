@@ -20,11 +20,11 @@ WebKit (no Chromium): macOS today, Linux (WebKitGTK / WPE) planned.
   <source media="(prefers-reduced-motion: reduce) and (prefers-color-scheme: dark)" srcset="docs/images/demo-still-dark.webp">
   <source media="(prefers-reduced-motion: reduce)" srcset="docs/images/demo-still-light.webp">
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/demo-dark.webp">
-  <img src="docs/images/demo-light.webp" width="900" alt="Paw, the built-in assistant, is asked to order the coffee a note describes. It works in a tab of its own, fills in the delivery form, and shows what would be sent before it presses Place order. After a yes, the order is placed.">
+  <img src="docs/images/demo-light.webp" width="900" alt="Paw, the built-in assistant, is asked to order the coffee a note describes. It opens the shop in a tab of its own, picks the coffee, fills in the delivery form field by field, and shows what would be sent before it presses Place order. After a yes, the order is placed.">
 </picture>
 
-*Paw orders coffee from a note. It works in its own tab, and waits for a yes before it sends the order. (A practice
-shop: nothing is sold there.)*
+*Paw orders coffee from a note, shown at about twice the speed. It works in its own tab, and waits for a yes before
+it sends the order. (A practice shop: nothing is sold there.)*
 
 - **One browser, two kinds of tabs.** Your tabs stay yours; an agent works in its own background tabs with your
   sign-ins, without taking your keyboard, your pointer or your screen. You can watch any of them, or lend one of
@@ -81,6 +81,10 @@ browser.close();
 Rust: [`purowser`](docs/guides/rust-sdk.md). Every client speaks the same JSON-RPC protocol over a local socket;
 several calls can be in flight on one connection.
 
+A step that sends something (posts, buys, deletes) is held first: the call answers `needs_confirmation` with what
+would go out, and goes through with the key that answer gives. Each client has the pattern in its own README; by
+default the browser then asks you before it lets the step go.
+
 ## Build and run
 Building it needs macOS 14 or newer with the Xcode command line tools, Rust (pinned in `rust-toolchain.toml`) and
 `cargo-deny`.
@@ -92,19 +96,11 @@ cargo xtask bundle --release    # target/release/Purowser.app
 cargo xtask dist                # for Apple silicon and Intel, signed with the Developer ID, notarized DMG in target/release
 cargo xtask dist --local        # the same packaging, signed with this Mac's identity, not notarized
 ```
-`dist` needs both kinds of Mac as Rust targets (`rustup target add x86_64-apple-darwin` on Apple silicon), a
-Developer ID Application certificate in the keychain and notarization credentials stored as `purowser-notary`
-(`xcrun notarytool store-credentials purowser-notary --apple-id … --team-id …`).
-A `dist` build carries the updater (Sparkle 2, fetched once and checked against its pinned checksum): it checks the
-feed of the product's latest release (`appcast.xml` next to the DMG) and installs an update the user agrees to.
-A version is the core number in `Cargo.toml` and the day of the commit built, `0.1.0-20261221`; a release's tag and
-title are `v0.1.0-20261221`. A release, all from the same commit: `cargo xtask dist`, then `cargo xtask appcast
-target/release/Purowser-<version>.dmg --url <the DMG's address in the release>` (signs it with the update key in the
-keychain), tag the commit `v<version>`, and attach `appcast.xml` and the DMG, renamed `Purowser.dmg` (the download
-link asks the latest release for that name), to the release. The updater compares
-core and day (`0.1.0.20261221`): a second release on the same day bumps the core. Only a build signed with the
-Developer ID loads the updater (the hardened runtime refuses a framework of another team); a `--local` build has none.
-The default profile lives in `~/Library/Application Support/Purowser/default` (session, bookmarks, logs). One app instance per profile.
+Making a release (the signed and notarized DMG, the update feed, the version's format):
+[docs/guides/releasing.md](docs/guides/releasing.md).
+
+The default profile lives in `~/Library/Application Support/Purowser/default` (session, bookmarks, logs). One app
+instance per profile.
 
 Interface language: **Settings → Language** (System follows the Mac's language when there is a pack for it; the choice takes effect when Purowser opens again). Every pack in `locales/` is built in: English (`en.lang`, the reference) and Turkish (`tr.lang`). `PUROWSER_UI_LANG=<code>` overrides it for one run (test runs use English). What macOS itself adds (some menu items, the page menu's engine items, the camera and microphone prompts) stays in English, and pages keep the Mac's language.
 
@@ -130,10 +126,14 @@ What an agent can and can't do through the protocol:
   your tabs, read your history or bookmarks, or close a tab of yours.
 - It never sees a password: it asks the browser to type a saved one, and only on that site's page. Your own saved
   passwords are open to it only where you share them.
+- A payment card or a one-time code is yours to fill in. What you type there is not shown back to it: not in what it
+  reads of the page, not in a picture of it, and a card number not in the request that carries it.
 - It reads only its own journal and events, never another agent's.
 - Its tabs share your profile's sign-ins: that is the point of a browser for agents. Per site you choose what it may
-  do (allow, ask, read only, block), and sends that are hard to undo (posting, buying) wait for your approval
-  ([guide](docs/guides/approvals.md)).
+  do (allow, ask, read only, block).
+- A step that is hard to undo waits for your yes: a press or a key that posts, buys or deletes, a request the agent
+  sends itself, a page loaded again that would send its form again, a yes to the page's own "are you sure?". The
+  agent is shown what would go out first; you are asked about the same thing ([guide](docs/guides/approvals.md)).
 - Taking your profile's cookies elsewhere (`session.export`) asks you first.
 
 What it can't protect against: a program that runs as your macOS user without a sandbox can read the profile's files

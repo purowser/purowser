@@ -48,6 +48,22 @@ Top-level `await` works. The script sees only these names besides the JavaScript
 
 Errors from the browser are `PurowserError` with `kind` (`ref_not_found`, `not_actionable`, `timeout`, …) and `data`.
 
+### Steps that send are held first
+A click or a key that sends, posts, buys or deletes throws `needs_confirmation`: `e.data.preview` says what would go
+out, and the same call with `e.data.confirm` makes the step. A script checks the preview against its task, or hands
+it back to its caller:
+```js
+try {
+  await page.click(pay);
+} catch (e) {
+  if (e.kind !== 'needs_confirmation') throw e;
+  assert(e.data.preview.includes('Rua do Exemplo 12'), 'another address than asked for');
+  await page.click(pay, { confirm: e.data.confirm });
+}
+```
+`page.dblclick` and `page.press` take `{ confirm }` the same way; a request sent with
+`browser.call('net.send', {...})` takes it as its `confirm` field.
+
 ### Elements from before the page changed
 A pick or a click can load another page, and what the script found before it is then of the old one (`ref_stale`).
 Within a script such an element is looked for again on the page as it is now, once, and a `log` line says so:
