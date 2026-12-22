@@ -19,7 +19,7 @@ and the places it was asked too few:
 - Three places asked "is this a card's or a code's field", each with its own few patterns; a key pressed with
   Shift typed into a field the guard knew.
 
-The maintainer's rule for the fix: **holding something safe costs a question; something that changes a site and
+The rule for the fix: **holding something safe costs a question; something that changes a site and
 isn't held is the fault.**
 
 ## Decision
@@ -49,8 +49,10 @@ isn't held is the fault.**
 - A page's own request that isn't a read is not rewritten unseen on its way: changed with `net.resolve`, it is the
   agent's own send, shown and asked as one; a rule, which changes requests later and unseen, names a reading
   method.
-- A workflow's request step that isn't a read sends on every run without another question, so the question is
-  asked once, when the workflow is saved.
+- A workflow's request step that isn't a read needs no key (the run stands in for the agent's look, as for its
+  presses) and asks the user at each run, with the request as it goes; their "Always for this site" covers the runs
+  after. Unattended, with `sends` on ask, such a step is refused: a workflow that reads through POST (a search)
+  runs unattended only where the user allowed sends, for the site or for all.
 - The page's own "are you sure?" (`confirm()`): answering yes is the send, and asks the same answer. A site's
   permission (camera, microphone, notifications) is never an agent's to give.
 - A page reached by posting a form is loaded again by sending the form again: an agent's `page.reload` of it asks
@@ -70,8 +72,9 @@ isn't held is the fault.**
   cookie notice).
 - **Where it goes**: a link or a form whose address names an action (`/delete`, `action=trash`, `logout`), a link
   given a method that isn't GET, a GET form whose chosen option names an action.
-- **Choices**: a check box, a switch or an option that acts as it is made and names a send, or that submits a form
-  that posts when it changes.
+- **Choices**: a check box, a switch or an option that acts as it is made and names a send, or whose own handler
+  submits a form that posts. A key that makes such a choice (a letter or an arrow in a list, an arrow on a radio
+  button) is the same act. A choice in a posting form whose handler sends nothing is made as ever.
 - **Forms**: a form that posts is held with or without a button. A sign-in is one by its shape (one password that
   isn't a new one, little else to type), with a button and a heading that name no send.
 - **Message boxes**: Enter in a field outside a form is held where the field says it is one (`enterkeyhint=send`,

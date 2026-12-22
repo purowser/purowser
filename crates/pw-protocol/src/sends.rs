@@ -378,12 +378,18 @@ pub fn heading_goes_out(heading: &str) -> bool {
     !w.iter().any(|x| notice.contains(&x.as_str())) && says(&w)
 }
 
-/// A button with no name, by what the page calls it in its own code (its action, its id, its icon).
+/// A button with no name, by what the page calls it in its own code (its action, its id, its icon). Only words
+/// that are an action there: `search-submit` and `post-card` name what a thing belongs to.
 pub fn hints_go_out(hints: &str) -> bool {
-    let icons = ["trash", "bin", "garbage", "rubbish", "paperplane", "cop"];
+    #[rustfmt::skip]
+    let acts = [
+        "send", "delete", "remove", "trash", "bin", "garbage", "rubbish", "destroy", "erase", "purge", "discard", "pay",
+        "buy", "checkout", "logout", "signout", "unsubscribe", "ban", "paperplane", "sil", "kaldir", "gonder", "ode",
+        "cop",
+    ];
     code_words(hints)
         .iter()
-        .any(|x| VERBS.contains(&x.as_str()) || starts(x, STEMS) || icons.contains(&x.as_str()))
+        .any(|x| acts.contains(&x.as_str()) || starts(x, STEMS))
 }
 
 /// Whether a field's own name says it is a message box: Enter there sends.
@@ -728,6 +734,8 @@ mod tests {
         assert!(hints_go_out("sendMessage"));
         assert!(!hints_go_out("icon-close modal__x"));
         assert!(!hints_go_out("post-card__menu share-count"));
+        assert!(!hints_go_out("search-submit btn"));
+        assert!(!hints_go_out("form-submit-button"));
     }
 
     #[test]

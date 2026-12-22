@@ -4813,7 +4813,8 @@ fn history_nav(agent: &AgentId, page: &PageId, step: &'static str) -> Rpc<m::Nav
             send_ask(
                 agent,
                 question,
-                "Reload (sends the page's form again)",
+                crate::pages::SendHow::Reload,
+                "",
                 Vec::new(),
             )?;
         }
@@ -6552,7 +6553,13 @@ fn page_dialog(agent: &AgentId, p: m::DialogParams) -> Rpc<m::Empty> {
             // assistant's is asked in its own panel).
             Some((DialogKind::Confirm, message)) if agent.0 != ASSISTANT_AGENT => {
                 if let Some(question) = send_question(agent, &p.page, None)? {
-                    send_ask(agent, question, "OK", vec![message])?;
+                    send_ask(
+                        agent,
+                        question,
+                        crate::pages::SendHow::Answer,
+                        "",
+                        vec![message],
+                    )?;
                 }
             }
             _ => {}
@@ -8791,8 +8798,9 @@ fn net_resolve(agent: &AgentId, mut p: m::NetResolveParams) -> Rpc<m::Empty> {
 
 /// A request an agent sends itself is a send where it isn't a read (a method that changes things, an address that
 /// acts): shown first (`needs_confirmation`, with a key for exactly this method, address and body), then asked of the
-/// user as a held button is. The assistant's is asked in its own panel (`assistant_call`); a learned workflow's
-/// request steps had the user's yes when it was saved (`workflow_save`).
+/// user as a held button is. The assistant's is asked in its own panel (`assistant_call`). A learned workflow's
+/// request step needs no key (the run stands in for the agent's look, as for its presses) and asks the user the
+/// same, each run, with the request as it goes; their "Always for this site" covers the runs after.
 fn hold_request(
     agent: &AgentId,
     method: &str,
@@ -8801,12 +8809,10 @@ fn hold_request(
     confirm: Option<&str>,
 ) -> Rpc<()> {
     use pw_protocol::sends as s;
-    if s::request_reads(method, url, body)
-        || agent.0 == ASSISTANT_AGENT
-        || IN_WORKFLOW.with(std::cell::Cell::get)
-    {
+    if s::request_reads(method, url, body) || agent.0 == ASSISTANT_AGENT {
         return Ok(());
     }
+    let in_workflow = IN_WORKFLOW.with(std::cell::Cell::get);
     let method = method.to_ascii_uppercase();
     let key = s::request_key(&method, url, body.unwrap_or_default());
     let shown_url = crate::net::mask_url(url.to_string());
@@ -8814,7 +8820,7 @@ fn hold_request(
         .chars()
         .take(2000)
         .collect();
-    if confirm != Some(key.as_str()) {
+    if !in_workflow && confirm != Some(key.as_str()) {
         let again = if confirm.is_some() {
             " (the request changed since that key)"
         } else {
@@ -8833,7 +8839,13 @@ fn hold_request(
         } else {
             vec![shown_body]
         };
-        send_ask(agent, question, &format!("{method} {shown_url}"), fields)?;
+        send_ask(
+            agent,
+            question,
+            crate::pages::SendHow::Request,
+            &format!("{method} {shown_url}"),
+            fields,
+        )?;
     }
     Ok(())
 }
@@ -9138,6 +9150,7 @@ fn approved_files(
                     fields: outside,
                     site_asks: q.site_asks,
                     files: true,
+                    how: crate::pages::SendHow::Press,
                 },
                 None,
             )?;
@@ -11375,37 +11388,6 @@ fn workflow_save(
     spec: pw_protocol::workflow::WorkflowSpec,
 ) -> Rpc<pw_protocol::workflow::WorkflowInfo> {
     check_spec(agent, &spec)?;
-    // A request step that isn't a read sends each time the workflow runs, and a run isn't asked again: it is saved
-    // only with the user's yes (their `sends` answer, as for a button).
-    for step in &spec.steps {
-        let pw_protocol::workflow::Step::Data(d) = step else {
-            continue;
-        };
-        let method = d.method.as_deref().unwrap_or("GET").to_ascii_uppercase();
-        if pw_protocol::sends::request_reads(&method, &d.url, d.body.as_deref()) {
-            continue;
-        }
-        if let Some(question) = request_question(&d.url)? {
-            let body: String = crate::net::mask_text(d.body.clone().unwrap_or_default())
-                .chars()
-                .take(2000)
-                .collect();
-            send_ask(
-                agent,
-                question,
-                &format!(
-                    "{method} {} (every run of the workflow “{}”)",
-                    crate::net::mask_url(d.url.clone()),
-                    spec.name
-                ),
-                if body.is_empty() {
-                    Vec::new()
-                } else {
-                    vec![body]
-                },
-            )?;
-        }
-    }
     let warnings = pw_protocol::workflow::advice(&spec);
     let learn_ms = LEARNED_MS
         .lock()
@@ -11915,9 +11897,9 @@ fn press_watched(agent: &AgentId, page: &PageId) -> Rpc<()> {
 /// [`hold_for`], for a caller about to press (`acting`): the page's helper then also watches the press.
 fn judged(agent: &AgentId, page: &PageId, what: MaySend, acting: bool) -> Rpc<Option<Hold>> {
     let (target, to) = match what {
-        MaySend::Click(t) | MaySend::Pick(t, _) => (Some(t), None),
+        MaySend::Click(t) => (Some(t), None),
         MaySend::Drag(t, to) => (Some(t), Some(to)),
-        MaySend::Enter(t) | MaySend::Space(t) => (t, None),
+        MaySend::Enter(t) | MaySend::Space(t) | MaySend::Pick(t, _) => (t, None),
     };
     // The element first, in one small call (most clicks and most Enters don't send, and the whole tree costs).
     let via: Via = helper(
@@ -12066,8 +12048,8 @@ enum MaySend<'a> {
         &'a pw_protocol::types::Target,
         &'a pw_protocol::types::Target,
     ),
-    /// A choice made in a list: the option's words.
-    Pick(&'a pw_protocol::types::Target, &'a str),
+    /// A choice made in a list (`None`: the one that has the keys): the option's words, empty where a key makes it.
+    Pick(Option<&'a pw_protocol::types::Target>, &'a str),
     /// Enter where the keys go: in a field (`None`: the focused element), or on a button or a link.
     Enter(Option<&'a pw_protocol::types::Target>),
     /// Space on what has the keys: a press where that is a button or a choice.
@@ -12101,7 +12083,22 @@ fn no_send(
 }
 
 /// How a call without `confirm` is told to press something that sends.
-const CLICK_INSTEAD: &str = "press it with act.click (what would go out is shown first; the click then goes with `confirm`)";
+const CLICK_INSTEAD: &str = "press it with a click: what would go out is shown first, and the click then goes with `confirm`";
+/// How a choice that acts as it is made is handed to the user.
+const USER_CHOOSES: &str = "it is the user's to choose: hand them the tab (ask_user_help)";
+
+/// A key that changes a choice (a letter or an arrow in a list, an arrow on a radio button) makes it: refused where
+/// making it sends its form, as picking it is; elsewhere the keys go, watched for a form they send after all.
+fn choice_keys(agent: &AgentId, page: &PageId, target: Option<&Target>) -> Rpc<()> {
+    no_send(
+        agent,
+        page,
+        MaySend::Pick(target, ""),
+        "a key here changes a choice that acts as it is made:",
+        USER_CHOOSES,
+    )
+    .map(|_| ())
+}
 
 /// A click on a button that sends, posts, buys or deletes, or Enter in a field of a form that has one, goes only
 /// with the key for what it would send: shown first (`needs_confirmation`) to every client, an agent's script
@@ -12130,8 +12127,8 @@ fn hold_send<'a>(
     if in_workflow || confirm == Some(key.as_str()) {
         // A send from a frame of another site goes to that site: its policy asks too, and the question names it.
         let target = match what {
-            MaySend::Click(t) | MaySend::Drag(t, _) | MaySend::Pick(t, _) => Some(t),
-            MaySend::Enter(t) | MaySend::Space(t) => t,
+            MaySend::Click(t) | MaySend::Drag(t, _) => Some(t),
+            MaySend::Enter(t) | MaySend::Space(t) | MaySend::Pick(t, _) => t,
         };
         let framed = target.and_then(|t| frame_site(page, t));
         let Some(question) = send_question(agent, page, framed)? else {
@@ -12150,7 +12147,13 @@ fn hold_send<'a>(
         let guard = SendGuard::arm(agent, page, aim)?;
         match hold_for(agent, page, what)? {
             Some(again) if again.key == key => {
-                send_ask(agent, question, &again.name, again.shown)?;
+                send_ask(
+                    agent,
+                    question,
+                    crate::pages::SendHow::Press,
+                    &again.name,
+                    again.shown,
+                )?;
                 return Ok((Leave(()), guard));
             }
             _ => {
@@ -12271,7 +12274,13 @@ fn send_question(
 }
 
 /// Asks the user in the bar, showing the agent, the site, the button and what the form holds.
-fn send_ask(agent: &AgentId, q: SendQuestion, button: &str, shown: Vec<String>) -> Rpc<()> {
+fn send_ask(
+    agent: &AgentId,
+    q: SendQuestion,
+    how: crate::pages::SendHow,
+    button: &str,
+    shown: Vec<String>,
+) -> Rpc<()> {
     ask_user(
         agent,
         crate::pages::RequestKind::Send {
@@ -12280,6 +12289,7 @@ fn send_ask(agent: &AgentId, q: SendQuestion, button: &str, shown: Vec<String>) 
             files: false,
             fields: shown,
             site_asks: q.site_asks,
+            how,
         },
         None,
     )
@@ -13482,9 +13492,9 @@ fn pick_option(
     let leave = no_send(
         agent,
         page,
-        MaySend::Pick(target, said),
+        MaySend::Pick(Some(target), said),
         "choosing here acts as it is made:",
-        "it is the user's to choose; ask them (page.ask_help)",
+        USER_CHOOSES,
     )?;
     let from = Departure::of(agent, page);
     let sent = std::cell::Cell::new(false);
@@ -14130,6 +14140,9 @@ fn field_lines(
 fn act_type(agent: &AgentId, p: m::ActTypeParams) -> Rpc<m::ActionResult> {
     mask_password(field_guard(agent, &p.page, p.target.as_ref())?, &p.text);
     let soft = line_break_guard(agent, &p.page, p.target.as_ref(), &p.text)?;
+    if !p.text.is_empty() {
+        choice_keys(agent, &p.page, p.target.as_ref())?;
+    }
     let mut strokes = text_strokes(&p.text);
     if soft {
         soft_breaks(&mut strokes);
@@ -14188,6 +14201,10 @@ fn act_press(agent: &AgentId, p: m::ActPressParams) -> Rpc<m::ActionResult> {
         )?
         .1
     } else {
+        // Any other key but the two that only leave (Tab, Escape) can change a list or a radio group.
+        if !matches!(key.code, 48 | 53) {
+            choice_keys(agent, &p.page, p.target.as_ref())?;
+        }
         None
     };
     // ⌘V pastes the Mac clipboard: what the user copied (a password, from the passwords page too). Only with the
@@ -14385,7 +14402,7 @@ fn type_strokes(
                 page,
                 MaySend::Click(target),
                 "the keys go there with a press on",
-                "press it with act.click (what would go out is shown first), or name the field to type into",
+                "press it with a click (what would go out is shown first), or name the field to type into",
             )?;
             let at = pressed(agent, page, target, at, CLICK, &leave)?;
             press_watched(agent, page)?;
@@ -14894,6 +14911,26 @@ fn wheel_at(agent: &AgentId, page: &PageId, x: f64, y: f64, dx: f64, dy: f64) ->
 
 #[cfg(test)]
 mod tests {
+    /// Leave to press is given by the rule alone: where it holds nothing or the held send was confirmed
+    /// (`hold_send`, three ways out) and where a call without `confirm` presses nothing held (`no_send`). Another
+    /// place that writes one presses without having asked.
+    #[test]
+    fn leave_to_press_is_given_only_by_the_rule() {
+        let source = include_str!("control.rs");
+        let leave = ["Leave", "(())"].concat();
+        assert_eq!(
+            source.matches(&leave).count(),
+            5,
+            "the type and four places that give it"
+        );
+        for giver in ["fn hold_send<'a>(", "fn no_send("] {
+            assert!(source.contains(giver), "{giver}");
+        }
+        // The pointer's button goes down in one function, which takes the leave.
+        let press = ["crate::pointer::", "step("].concat();
+        assert_eq!(source.matches(&press).count(), 1);
+    }
+
     /// The helpers read what a form's field can stand in for (an element's `tagName`, `children`, rectangles, root,
     /// `contains`, `nodeType`, its texts, document, `isConnected`, `hasAttribute`, `dispatchEvent`) through the DOM's
     /// own getters (`tagOf`, `childrenOf`, `rectOf`, `textOf`, `docOf`…), never as a property: `<input name=tagName>`

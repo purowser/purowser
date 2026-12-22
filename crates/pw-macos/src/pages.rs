@@ -12,8 +12,8 @@ use pw_protocol::methods as m;
 use pw_protocol::types::{AgentId, PageId};
 
 use crate::page::Page;
-pub use crate::window::RequestKind;
 use crate::window::{BrowserWindow, Shared};
+pub use crate::window::{RequestKind, SendHow};
 
 /// A page that exists right now.
 #[derive(Clone)]

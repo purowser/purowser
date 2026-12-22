@@ -135,6 +135,7 @@ if (!globalThis.__pw) {
   const CARD_ALONE = /^((credit|debit|bank|payment) card|card|cc|kredi karti|banka karti|kart|kreditkarte|karte|carte (bancaire|de credit)|tarjeta( de (credito|debito))?|cartao( de credito)?|carta di credito|creditcard)( no| number| numarasi)?$/;
   const CARD_CODE = /\b(cvv|cvc|csc|cvn|cvv2|cvc2|card (security |verification )?code|card verification|security code|guvenlik kodu|kartenprufnummer|prufnummer|prufziffer|sicherheitscode|cryptogramme|code de securite|codigo de seguridad|codice di sicurezza|veiligheidscode)\b/;
   const CARD_EXPIRY = /\b(exp|expiry|expiration|expires|expire|valid thru|valid until|good thru|son kullanma|skt|ablaufdatum|gultig bis|date d expiration|vencimiento|caducidad|scadenza|validade|vervaldatum|(mm|aa) ?(yy|yyyy|aa|jj))\b/;
+  const CODE_CLASS = /\b(otp\w*|\w+otp|pin ?input|verification ?code)\b/;
   const ONE_CODE = /\b(otp\w*|\w+otp|pin ?input|mfa|2 ?fa|tfa|two (factor|step)|2 step|one ?time|(verification|verify|confirmation|auth|authentication|authenticator|login|sign in|security|sms|email|e mail|text|6 digit) (code|kod|kodu|pin)|authenticator|dogrulama kodu|onay kodu|tek kullanimlik|sms kodu|guvenlik kodu|bestatigungscode|einmalcode|einmalpasswort|code de verification|code de confirmation|codigo de verificacion|codice di verifica|verificatiecode|digit \d|(pin|code|digit|character|otp|hane|rakam) \d of \d)\b/;
   const DIGIT_GROUPS = /^\s*([\d•*x#_○●·]{4}[\s-]?){3,4}[\d•*x#_○●·]{0,4}\s*$/i;
   const fieldKinds = new WeakMap();
@@ -150,14 +151,16 @@ if (!globalThis.__pw) {
     if (tag !== 'INPUT' && tag !== 'TEXTAREA' && !el.isContentEditable) return { kind: '', secret: false };
     if (tag === 'INPUT' && /^(hidden|checkbox|radio|submit|button|reset|image|file|range|color|date|datetime-local|time|search|url|email)$/.test(type)) return { kind: '', secret: false };
     const placeholder = attrOf(el, 'placeholder') || '';
-    const said = saidOf([attrOf(el, 'name'), el.id, attrOf(el, 'aria-label'), placeholder, attrOf(el, 'title'),
+    // Each name by itself: the words of two of them ("input-text" and "Code postal") never make a third thing.
+    const names = [attrOf(el, 'name'), el.id, attrOf(el, 'aria-label'), placeholder, attrOf(el, 'title'),
       attrOf(el, 'data-testid'), attrOf(el, 'data-test'), attrOf(el, 'data-elements-stable-field-name'),
-      attrOf(el, 'data-fieldtype'), attrOf(el, 'class'), name(el)].filter(Boolean).join(' | '));
+      attrOf(el, 'data-fieldtype'), name(el)].filter(Boolean).map(saidOf);
+    const says = (re) => names.some((n) => re.test(n));
     // A field whose whole name is the card ("Credit card:", `name=card`) is its number.
-    const whole = [attrOf(el, 'name'), el.id, attrOf(el, 'aria-label'), name(el)].map(saidOf);
-    if (CARD_NUMBER.test(said) || DIGIT_GROUPS.test(placeholder) || whole.some((w) => CARD_ALONE.test(w))) return { kind: 'card', secret: true };
-    if (ONE_CODE.test(said) || ONE_TIME.test(said)) return { kind: 'code', secret: true };
-    if (CARD_CODE.test(said) || CARD_EXPIRY.test(said)) return { kind: 'card', secret: true };
+    if (says(CARD_NUMBER) || DIGIT_GROUPS.test(placeholder) || says(CARD_ALONE)) return { kind: 'card', secret: true };
+    // Its class only where a library names its code boxes there, and nothing else names the field.
+    if (says(ONE_CODE) || says(ONE_TIME) || CODE_CLASS.test(saidOf(attrOf(el, 'class')))) return { kind: 'code', secret: true };
+    if (says(CARD_CODE) || says(CARD_EXPIRY)) return { kind: 'card', secret: true };
     // A row of one-character boxes (four to eight of them): a code typed a digit a box.
     if (tag === 'INPUT' && attrOf(el, 'maxlength') === '1') {
       for (let box = parentOf(el), i = 0; box && kindOf(box) === 1 && i < 3; box = parentOf(box), i++) {
@@ -1890,7 +1893,10 @@ if (!globalThis.__pw) {
     const href = a && /^https?:/i.test(a.href || '') ? String(a.href) : '';
     const submit = submits(el) || submitsAnyway.has(el);
     const formed = formOf(form, submits(el) ? el : null);
-    const changes = (e) => !!e && (hasAttrOf(e, 'onchange') || hasAttrOf(e, 'oninput'));
+    // A choice that sends its form as it is made, by the handler in its markup. (One a script attached is not seen
+    // here: the press is watched for it.)
+    const SUBMITS = /\b(submit|requestSubmit|__doPostBack)\s*\(|\.click\s*\(/;
+    const changes = (e) => !!e && SUBMITS.test(`${attrOf(e, 'onchange') || ''} ${attrOf(e, 'oninput') || ''}`);
     // Only an action about to press arms the watch (`watch`), and only where it could matter. An earlier one's
     // watch ends here whatever this one presses.
     if (watch) pressWatchEnd();

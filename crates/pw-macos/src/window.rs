@@ -4609,6 +4609,7 @@ impl BrowserWindow {
                     button,
                     fields,
                     files,
+                    how,
                     ..
                 } => {
                     bar.always
@@ -4619,7 +4620,7 @@ impl BrowserWindow {
                         .setTitle(&NSString::from_str(pw_i18n::AGENT_REQUEST_SEND_MORE()));
                     bar.more.setHidden(!send_cut(fields));
                     (
-                        send_words(&req.agent, site, button, fields, *files),
+                        send_words(&req.agent, site, button, fields, *files, *how),
                         pw_i18n::AGENT_REQUEST_SEND_GO(),
                     )
                 }
@@ -9210,10 +9211,27 @@ fn send_all(fields: &[String]) -> String {
         .join("\n")
 }
 
-fn send_words(agent: &str, site: &str, button: &str, fields: &[String], files: bool) -> String {
+fn send_words(
+    agent: &str,
+    site: &str,
+    button: &str,
+    fields: &[String],
+    files: bool,
+    how: SendHow,
+) -> String {
+    if how == SendHow::Reload {
+        return pw_i18n::fill(
+            pw_i18n::AGENT_REQUEST_SEND_RELOAD(),
+            &[("agent", agent), ("site", site)],
+        );
+    }
     if fields.is_empty() {
         return pw_i18n::fill(
-            pw_i18n::AGENT_REQUEST_SEND_UNSEEN(),
+            match how {
+                SendHow::Request => pw_i18n::AGENT_REQUEST_SEND_REQUEST_UNSEEN(),
+                SendHow::Answer => pw_i18n::AGENT_REQUEST_SEND_ANSWER_UNSEEN(),
+                _ => pw_i18n::AGENT_REQUEST_SEND_UNSEEN(),
+            },
             &[("agent", agent), ("site", site), ("button", button)],
         );
     }
@@ -9227,10 +9245,11 @@ fn send_words(agent: &str, site: &str, button: &str, fields: &[String], files: b
             what.chars().take(SEND_SHOWN).collect::<String>() + pw_i18n::AGENT_REQUEST_SEND_CUT();
     }
     pw_i18n::fill(
-        if files {
-            pw_i18n::AGENT_REQUEST_SEND_FILES()
-        } else {
-            pw_i18n::AGENT_REQUEST_SEND()
+        match how {
+            _ if files => pw_i18n::AGENT_REQUEST_SEND_FILES(),
+            SendHow::Request => pw_i18n::AGENT_REQUEST_SEND_REQUEST(),
+            SendHow::Answer => pw_i18n::AGENT_REQUEST_SEND_ANSWER(),
+            _ => pw_i18n::AGENT_REQUEST_SEND(),
         },
         &[
             ("agent", agent),
@@ -9318,7 +9337,21 @@ pub enum RequestKind {
         files: bool,
         fields: Vec<String>,
         site_asks: bool,
+        how: SendHow,
     },
+}
+
+/// What a send the user is asked about is, for the words it is asked in.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum SendHow {
+    /// A press on a button (`button`), with what its form holds.
+    Press,
+    /// A request the agent sends itself (`button`: its method and address), with its body.
+    Request,
+    /// The page loaded again, which sends its form again.
+    Reload,
+    /// A yes to the page's own question (the question is the one field).
+    Answer,
 }
 
 #[derive(Clone)]

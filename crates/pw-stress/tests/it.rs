@@ -36482,6 +36482,41 @@ fn it510_what_the_rule_reads_beyond_a_buttons_words() {
             "{method} {params}"
         );
     }
+    // A key that makes such a choice is the same act: a letter in the list, an arrow on a radio button.
+    a.ok(
+        "act.focus",
+        json!({"page": p, "target": sel("#h-select-box")}),
+    );
+    assert_eq!(
+        refused(&mut a, "act.type", json!({"page": p, "text": "T"})),
+        ("not_actionable".into(), "would_send".into())
+    );
+    assert_eq!(
+        refused(
+            &mut a,
+            "act.press",
+            json!({"page": p, "target": sel("#h-select-box"), "key": "ArrowDown"})
+        ),
+        ("not_actionable".into(), "would_send".into())
+    );
+    a.ok("act.focus", json!({"page": p, "target": sel("#h-radio-a")}));
+    assert_eq!(
+        refused(&mut a, "act.press", json!({"page": p, "key": "ArrowDown"})),
+        ("not_actionable".into(), "would_send".into())
+    );
+    // A list and a box in a posting form whose handlers send nothing are chosen as ever.
+    a.ok(
+        "act.select",
+        json!({"page": p, "target": sel("#u-country-list"), "label": "Germany"}),
+    );
+    a.ok(
+        "act.check",
+        json!({"page": p, "target": sel("#u-gift"), "checked": true}),
+    );
+    assert_eq!(
+        (sends_got(&fx, "u-country-list"), sends_got(&fx, "u-gift")),
+        (1, 1)
+    );
     // Something the page only made clickable, that sends a posting form by a handler: nothing says so before it
     // is pressed. The submission is stopped; the next press is held like a button's.
     let go = json!({"page": p, "target": sel("#h-div-go")});
@@ -36537,6 +36572,7 @@ fn it510_what_the_rule_reads_beyond_a_buttons_words() {
         "h-check",
         "s-select",
         "h-select",
+        "h-radio",
         "h-div",
         "f-implicit",
         "f-chat",
@@ -36593,6 +36629,20 @@ fn it510_what_the_rule_reads_beyond_a_buttons_words() {
         json!({"page": p, "target": sel("#u-search-field"), "key": "Enter"}),
     );
     assert_eq!(sends_got(&fx, "u-search"), 1);
+    // A search form whose button has only a picture, and a class that says "submit": no send.
+    a.ok(
+        "act.click",
+        json!({"page": p, "target": sel("#u-isearch-go")}),
+    );
+    a.ok(
+        "act.type",
+        json!({"page": p, "target": sel("#u-isearch-field"), "text": "q"}),
+    );
+    a.ok(
+        "act.press",
+        json!({"page": p, "target": sel("#u-isearch-field"), "key": "Enter"}),
+    );
+    assert_eq!(sends_got(&fx, "u-isearch"), 2);
     app.quit();
 }
 
@@ -36685,6 +36735,8 @@ fn it511_card_and_code_fields_by_any_name() {
         "u-color",
         "u-pin-city",
         "u-security-q",
+        "u-postal-fr",
+        "u-mail-ph",
         "u-editor",
     ] {
         a.ok(
@@ -36707,7 +36759,7 @@ fn it511_card_and_code_fields_by_any_name() {
 
 /// IT-512: every way of sending asks the user's one `sends` answer. Where it refuses, nothing that sends goes,
 /// whatever way it is tried: a held button with its key, a request with its key, the page's own "are you sure?"
-/// answered yes, a workflow saved with a request step that isn't a read.
+/// answered yes, a workflow's request step that isn't a read.
 #[test]
 #[ignore]
 fn it512_every_way_of_sending_asks_the_same_answer() {
@@ -36767,18 +36819,18 @@ fn it512_every_way_of_sending_asks_the_same_answer() {
         Err("forbidden".into())
     );
     a.ok("page.dialog", json!({"page": p, "accept": false}));
-    // A workflow whose request step isn't a read would send on every run without another question.
-    assert_eq!(
-        a.call_raw(
-            "workflow.save",
-            json!({"name": "post-each-run", "scope": {"origin": "fixture.test"}, "steps": [
-                {"kind": "data", "into": "r", "method": "POST", "read": true, "url": fx.url("/hit?what=n-workflow"), "body": "x=1"},
-                {"kind": "result", "value": "{r}"}
-            ]}),
-        ),
-        Err("forbidden".into()),
-        "{}",
-        a.last_error
+    // A workflow's request step that isn't a read is asked at each run, with the request as it goes.
+    a.ok(
+        "workflow.save",
+        json!({"name": "post-each-run", "scope": {"origin": "fixture.test"}, "steps": [
+            {"kind": "data", "into": "r", "method": "POST", "read": true, "url": fx.url("/hit?what=n-workflow"), "body": "x=1"},
+            {"kind": "result", "value": "{r}"}
+        ]}),
+    );
+    let run = a.call_raw("workflow.run", json!({"name": "post-each-run"}));
+    assert!(
+        run.as_ref().is_err() || run.as_ref().is_ok_and(|r| r["status"] != "done"),
+        "{run:?}"
     );
     for nothing in ["w-delete", "n-post", "n-delete", "d-ask", "n-workflow"] {
         assert_eq!(sends_got(&fx, nothing), 0, "{nothing} went");
@@ -36853,7 +36905,7 @@ fn it513_loading_a_posted_page_again_is_a_send() {
         &mut app,
         "page.reload",
         json!({"page": p}),
-        "Reload",
+        "load this page",
         "agent_bar_secondary",
     );
     assert_eq!(no, Err("forbidden".into()));
@@ -36862,7 +36914,7 @@ fn it513_loading_a_posted_page_again_is_a_send() {
         &mut app,
         "page.reload",
         json!({"page": p}),
-        "Reload",
+        "load this page",
         "agent_bar",
     )
     .expect("the user's yes");
