@@ -470,6 +470,15 @@ impl TabStrip {
         ])
     }
 
+    /// Whether `tab`'s layer cuts what is drawn past its bounds, where the active top tab's feet are (test hooks).
+    #[cfg_attr(not(feature = "test-hooks"), allow(dead_code))]
+    pub fn clips(&self, tab: TabId) -> Option<bool> {
+        let items = self.items.borrow();
+        let layer: Option<Retained<objc2::runtime::AnyObject>> =
+            unsafe { objc2::msg_send![&*items.get(&tab)?.view, layer] };
+        layer.map(|l| unsafe { objc2::msg_send![&*l, masksToBounds] })
+    }
+
     /// Where `tab` is in its window: x, y from the content's top, width, height (test hooks).
     #[cfg_attr(not(feature = "test-hooks"), allow(dead_code))]
     pub fn tab_frame(&self, tab: TabId) -> Option<[f64; 4]> {
@@ -662,6 +671,9 @@ impl TabStrip {
                 user.get().is_some_and(|t| t.elapsed() < USER_INPUT_WINDOW) && ui::motion_allowed();
             if !vertical.get() {
                 ui::style_layer(l, None, None, 0.0);
+                // The active tab's feet are past the tab's bounds: a layer that was a column's row cuts at them
+                // until told not to.
+                let _: () = unsafe { objc2::msg_send![l, setMasksToBounds: false] };
                 let st = s.borrow();
                 let size = v.bounds().size;
                 let (path, fill) = if st.active {
@@ -825,6 +837,8 @@ impl TabStrip {
             // The close button's room is kept on every tab, so a title never
             // re-truncates when the button appears on hover.
             let mut right = 28.0;
+            // Shown again after a collapsed column, which hides it.
+            muted_l.setHidden(!(st.muted || st.audible));
             if st.muted || st.audible {
                 muted_l.setFrame(ui::rect(
                     b.size.width - right - 17.0,

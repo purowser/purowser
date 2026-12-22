@@ -37317,3 +37317,74 @@ fn it517_the_bars_are_compact_unless_roomy_is_chosen() {
     assert_eq!((&tab[1], &tab[3]), (&5.0.into(), &34.0.into()), "{tab}");
     app.quit();
 }
+
+/// IT-518: back from a collapsed tab column, the top row is whole. The active tab's lower corners curve out into the
+/// sheet, past the tab's own bounds, so its layer must not cut at them (a column's row left it cutting); and a muted
+/// tab's speaker icon, which the collapsed column hides, shows again at once.
+#[test]
+#[ignore]
+fn it518_back_from_a_collapsed_column_the_top_row_is_whole() {
+    let fx = Fixtures::start();
+    let mut app = launch_with_page(&fx, "Alpha");
+    let agent = app.call(Command::OpenTab {
+        url: Some(fx.url("/page?title=Agent")),
+        owner: Some("agent:x".into()),
+        background: Some(true),
+    })["tab"]
+        .as_u64()
+        .unwrap();
+    app.wait(Some(agent), "finished", 0);
+    // Each tab: whether its layer cuts at its bounds, and its speaker icon's kind.
+    let row = |s: &Value| -> Vec<(Value, Value)> {
+        s["windows"][0]["tabs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| (t["clips"].clone(), t["sound"]["kind"].clone()))
+            .collect()
+    };
+    let whole = vec![
+        (Value::Bool(false), Value::Null),
+        (Value::Bool(false), "muted".into()),
+    ];
+    let st = app.until("an agent's tab is muted", |s| row(s) == whole);
+    let icon = st["windows"][0]["tabs"][1]["sound"]["frame"].clone();
+    // The column, then collapsed, each long enough to be drawn; then on top again.
+    for collapsed in [false, true] {
+        app.call(Command::TabLayout {
+            layout: "left".into(),
+            collapsed: Some(collapsed),
+        });
+        std::thread::sleep(Duration::from_millis(400));
+    }
+    assert_eq!(
+        app.state()["windows"][0]["tabs"][1]["sound"],
+        Value::Null,
+        "a collapsed column shows icons alone"
+    );
+    // Opened again, the column's rows show the speaker too.
+    app.call(Command::TabLayout {
+        layout: "left".into(),
+        collapsed: Some(false),
+    });
+    app.until("the speaker in the open column", |s| {
+        s["windows"][0]["tabs"][1]["sound"]["kind"] == "muted"
+    });
+    app.call(Command::TabLayout {
+        layout: "left".into(),
+        collapsed: Some(true),
+    });
+    std::thread::sleep(Duration::from_millis(400));
+    app.call(Command::TabLayout {
+        layout: "top".into(),
+        collapsed: Some(false),
+    });
+    std::thread::sleep(Duration::from_millis(400));
+    let st = app.state();
+    assert_eq!(row(&st), whole, "back on top");
+    assert_eq!(
+        st["windows"][0]["tabs"][1]["sound"]["frame"], icon,
+        "the speaker where it was"
+    );
+    app.quit();
+}

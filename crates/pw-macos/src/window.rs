@@ -7422,6 +7422,12 @@ impl BrowserWindow {
         self.strip.tab_frame(TabId(tab))
     }
 
+    /// Whether a tab's layer cuts what is drawn past its bounds (test hooks).
+    #[cfg_attr(not(feature = "test-hooks"), allow(dead_code))]
+    pub fn tab_clips(&self, tab: u64) -> Option<bool> {
+        self.strip.clips(TabId(tab))
+    }
+
     /// A tab's speaker icon, if it shows (test hooks).
     #[cfg_attr(not(feature = "test-hooks"), allow(dead_code))]
     pub fn sound_icon(&self, tab: u64) -> Option<(&'static str, [f64; 4])> {
