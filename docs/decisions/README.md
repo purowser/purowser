@@ -64,3 +64,4 @@ One record per decision. Change a decision in its record and in this table; a ne
 | [D-58](0058-updates.md) | Updates | Decided |
 | [D-59](0059-the-browsers-own-pages.md) | The browser's own pages | Decided |
 | [D-60](0060-the-hold-is-asked-where-a-press-is-made.md) | The hold is asked where a press is made | Decided |
+| [D-61](0061-agent-frameworks-take-the-mcp-server.md) | Agent frameworks take the MCP server | Decided |

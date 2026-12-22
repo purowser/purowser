@@ -38,7 +38,9 @@ it sends the order. (A practice shop: nothing is sold there.)*
 - **Built in, not bolted on.** An assistant (Paw) in the window, saved sign-ins agents use without seeing a password,
   approvals for anything hard to undo, a journal of every action.
 - **Every client.** MCP (`purowser-mcp`), a command line (`pw`), and SDKs for Python, TypeScript and Rust, all on one
-  documented protocol ([reference](docs/reference/protocol.md)).
+  documented protocol ([reference](docs/reference/protocol.md)). Agents built in a framework take the MCP server
+  through the SDKs: a Pydantic AI capability, a LangChain middleware, a Pi extension
+  ([guide](docs/guides/agent-frameworks.md)).
 
 Design language: [docs/design.md](docs/design.md) · Decisions: [docs/decisions/](docs/decisions/) ·
 Guides: [docs/guides/](docs/guides/) · Protocol: [docs/reference/](docs/reference/)
@@ -158,6 +160,7 @@ cargo xtask check               # fmt, clippy (with and without test hooks), uni
 cargo xtask it                  # integration tests: drives the real app through test hooks (serial)
 cargo xtask stress <ID…|all>    # stress / soak scenarios on the optimized `profiling` build; reports in reports/stress/
 cargo xtask schema              # regenerate schema/protocol.json, the reference and the SDKs' types after changing pw-protocol
+cargo xtask skill               # copy the skill (.agents/skills/purowser/SKILL.md) into both SDK packages after changing it
 cargo xtask sweep               # what earlier builds left in target/ that no command used for a week (compile caches: for six hours); --delete removes it
 ```
 The commands that build remove such leftovers on their own afterwards (never more than half of a build folder at once).

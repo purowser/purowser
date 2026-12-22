@@ -22,6 +22,11 @@ classifiers = [
     "Typing :: Typed",
 ]
 
+[project.optional-dependencies]
+# The agent framework integrations (`purowser.pydantic_ai`, `purowser.langchain`). The client itself needs neither.
+pydantic-ai = ["pydantic-ai-slim[mcp]>=2.66"]
+langchain = ["langchain>=1.7"]
+
 [project.urls]
 Repository = "https://github.com/purowser/purowser"
 
@@ -35,7 +40,9 @@ requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [tool.setuptools]
-packages = ["purowser"]
+# The skill's folders hold a file and no code: named here so the build doesn't have to guess what they are.
+packages = ["purowser", "purowser.skills", "purowser.skills.purowser"]
 
 [tool.setuptools.package-data]
 purowser = ["py.typed"]
+"purowser.skills.purowser" = ["SKILL.md"]

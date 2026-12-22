@@ -68,6 +68,41 @@ print(json.dumps({"mcpServers": {"purowser": cmd.to_dict()}}, indent=2))
 Options left out keep the server's defaults; `profile`, `session`, `tools`, `pace` and `app` (a bundle other than
 `/Applications/Purowser.app`) are there when needed.
 
+## Agent frameworks
+
+An agent built with Pydantic AI or LangChain gets the browser through that MCP server: its tools, and the
+instructions it gives every client. Install the extra for the framework; the plain client needs neither.
+
+```sh
+pip install "purowser[pydantic-ai]"     # or "purowser[langchain]"
+```
+
+```python
+from pydantic_ai import Agent
+from purowser.pydantic_ai import Purowser                 # a capability
+
+agent = Agent("your-provider:your-model", capabilities=[Purowser(agent="research")])
+result = await agent.run("What is the newest release on example.com/releases?")
+```
+
+```python
+from langchain.agents import create_agent
+from purowser.langchain import PurowserMiddleware         # a middleware
+
+with PurowserMiddleware(agent="research") as browser:     # one server until the block ends
+    agent = create_agent("your-provider:your-model", middleware=[browser])
+    agent.invoke({"messages": [("user", "What is the newest release on example.com/releases?")]})
+```
+
+- Both take `mcp_command`'s options (`agent`, `profile`, `session`, `tools`, `pace`, `app`).
+- Tools the model turns on later (`more_tools`) are in its next request.
+- A step that sends, buys or deletes is held first: the tool answers "not done yet" with what would go out, and the
+  same call with `confirm: true` sends it.
+- `skill=True` offers Purowser's skill (how to do web tasks with its tools): in Pydantic AI as a capability the
+  model loads when a task needs it, in LangChain as text after the instructions. `purowser.skill()` reads it
+  (`name`, `description`, `text`), `purowser.skills_path()` is the folder for a host that loads skills from folders.
+- Tested with Pydantic AI 2.83 and LangChain 1.7.
+
 ## What a page can do
 
 - **See**: `page.view()` lists interactive elements with refs; `page.find(role, name)` picks one;

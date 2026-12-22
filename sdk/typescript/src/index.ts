@@ -26,7 +26,8 @@ export type * as protocol from "./protocol.ts";
 export { PROTOCOL_VERSION, ERROR_CODES } from "./protocol.ts";
 export { ConnectionClosed } from "./transport.ts";
 export { PurowserError } from "./error.ts";
-export { mcpCommand, type McpCommand, type McpCommandOptions } from "./mcp.ts";
+export { mcpCommand, mcpInstructions, type McpCommand, type McpCommandOptions } from "./mcp.ts";
+export { skill, skillsPath, type Skill } from "./skill.ts";
 
 const PATH_FILE = "control-socket";
 

@@ -24,13 +24,14 @@ fn main() -> ExitCode {
         Some("it") => it(&passthrough),
         Some("lint") => lint(),
         Some("schema") => schema(),
+        Some("skill") => skill(),
         Some("stress") => stress(&args[1..]),
         Some("clean-stores") => clean_stores(args.iter().any(|a| a == "--delete")),
         Some("sweep") => sweep::command(&args[1..]),
         Some("assistant-pi") => assistant_pi(),
         Some("dist") => dist(args.iter().any(|a| a == "--local")),
         Some("appcast") => appcast(&args[1..]),
-        _ => Err("usage: cargo xtask <check | assistant-pi | bundle [--release] [--hooks] | run [--release] [--hooks] [-- args] | it [-- test filter] | schema | clean-stores [--delete] | sweep [--delete] [--days N] | dist [--local] | appcast <dmg> --url <its address> [--ed-key-file <file>]>".into()),
+        _ => Err("usage: cargo xtask <check | assistant-pi | bundle [--release] [--hooks] | run [--release] [--hooks] [-- args] | it [-- test filter] | schema | skill | clean-stores [--delete] | sweep [--delete] [--days N] | dist [--local] | appcast <dmg> --url <its address> [--ed-key-file <file>]>".into()),
     };
     // What earlier builds left in `target/` and no configuration uses any more goes after the commands that build.
     if result.is_ok()
@@ -121,6 +122,24 @@ fn assistant_pi() -> Result<(), String> {
     run("node", &["build.mjs"])
 }
 
+/// The skill (`.agents/skills/purowser/SKILL.md`) is kept in one place and shipped in both SDK packages: this copies
+/// it there. The SDKs' tests fail while a copy is stale.
+fn skill() -> Result<(), String> {
+    let from = root().join(".agents/skills/purowser/SKILL.md");
+    for to in [
+        "sdk/python/purowser/skills/purowser/SKILL.md",
+        "sdk/typescript/skills/purowser/SKILL.md",
+    ] {
+        let to = root().join(to);
+        if let Some(dir) = to.parent() {
+            std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        }
+        std::fs::copy(&from, &to).map_err(|e| format!("{}: {e}", to.display()))?;
+        println!("{}", to.display());
+    }
+    Ok(())
+}
+
 /// fmt + clippy + tests + cargo-deny. Must pass before every commit.
 fn check() -> Result<(), String> {
     // Each step: its name, cargo's arguments, and the configuration a step that builds is recorded as (`sweep`).
@@ -187,8 +206,9 @@ fn check() -> Result<(), String> {
     Ok(())
 }
 
-/// The SDKs' tests that need no browser: the Python client's (stdlib `unittest`, the generated sync client current)
-/// and, where Node 22.6 or newer is installed, the TypeScript client's.
+/// The SDKs' tests that need no browser: the Python client's (stdlib `unittest`, the generated sync client and the
+/// skill's copy current; the framework integrations where their frameworks are installed) and, where Node 22.6 or
+/// newer is installed, the TypeScript client's (its transport, the MCP command, the Pi extension).
 fn sdk_tests() -> Result<(), String> {
     eprintln!("==> sdk (python)");
     let python = root().join("sdk/python");
@@ -234,6 +254,8 @@ fn sdk_tests() -> Result<(), String> {
             "--no-warnings",
             "--test",
             "test/transport.test.ts",
+            "test/mcp.test.ts",
+            "test/pi.test.ts",
         ])
         .current_dir(&ts)
         .status()

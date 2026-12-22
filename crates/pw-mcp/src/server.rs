@@ -5603,6 +5603,80 @@ mod tests {
         );
     }
 
+    /// The skill (`.agents/skills/purowser/SKILL.md`) names only tools that exist, with arguments they take: a tool
+    /// or an argument renamed here must be renamed there. What it writes in backticks as a bare word, or as a word
+    /// and `{arguments}`, is read as a tool; the few bare words that aren't tools are listed.
+    #[test]
+    fn the_skill_names_tools_and_arguments_that_exist() {
+        const SKILL: &str = include_str!("../../../.agents/skills/purowser/SKILL.md");
+        // An argument's name (`find`), a script's function (`result`) and the example's tags.
+        const NOT_TOOLS: &[&str] = &["find", "result", "art", "artist"];
+        let schema = |name: &str| -> Option<Value> {
+            if name == MORE_TOOLS {
+                return Some(schema_of::<MoreToolsArgs>());
+            }
+            TOOLS.iter().find(|t| t.name == name).map(|t| (t.schema)())
+        };
+        let (mut tools, mut arguments) = (0, 0);
+        for (i, span) in SKILL.split('`').enumerate() {
+            // Odd pieces are inside backticks.
+            if i % 2 == 0 {
+                continue;
+            }
+            let word: String = span
+                .chars()
+                .take_while(|c| c.is_ascii_lowercase() || *c == '_')
+                .collect();
+            let rest = &span[word.len()..];
+            if word.is_empty() || !(rest.is_empty() || rest.starts_with(" {")) {
+                continue;
+            }
+            // A prefixed name is the tool after its prefix.
+            let name = word.rsplit("__").next().unwrap_or(&word);
+            if NOT_TOOLS.contains(&name) {
+                continue;
+            }
+            let Some(schema) = schema(name) else {
+                panic!("the skill names `{span}`: no tool `{name}`");
+            };
+            tools += 1;
+            let Some(inside) = rest.strip_prefix(" {").and_then(|r| r.strip_suffix('}')) else {
+                continue;
+            };
+            // `{url, then: "read <words>"}`: each argument is the word before a colon or a comma, outside quotes
+            // and brackets.
+            let (mut depth, mut quoted, mut current, mut names) =
+                (0, false, String::new(), Vec::new());
+            let mut value = false;
+            for c in inside.chars() {
+                match c {
+                    '"' => quoted = !quoted,
+                    '[' | '{' if !quoted => depth += 1,
+                    ']' | '}' if !quoted => depth -= 1,
+                    ':' if !quoted && depth == 0 => value = true,
+                    ',' if !quoted && depth == 0 => {
+                        names.push(std::mem::take(&mut current));
+                        value = false;
+                    }
+                    c if !quoted && depth == 0 && !value => current.push(c),
+                    _ => {}
+                }
+            }
+            names.push(current);
+            for argument in names.iter().map(|n| n.trim()).filter(|n| !n.is_empty()) {
+                assert!(
+                    schema["properties"].get(argument).is_some(),
+                    "the skill writes `{span}`: `{name}` takes no `{argument}`"
+                );
+                arguments += 1;
+            }
+        }
+        assert!(
+            tools >= 30 && arguments >= 10,
+            "{tools} tools, {arguments} arguments read"
+        );
+    }
+
     #[test]
     fn groups_come_on_from_what_calls_showed() {
         // No browser: the workflow lookup fails quietly and lists nothing.

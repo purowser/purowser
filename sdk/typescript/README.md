@@ -51,6 +51,38 @@ console.log(JSON.stringify({ mcpServers: { purowser: { command, args } } }, null
 Options left out keep the server's defaults; `profile`, `session`, `tools`, `pace` and `app` (a bundle other than
 `/Applications/Purowser.app`) are there when needed.
 
+
+## Pi
+
+The package is a Pi package: its extension gives Pi the browser.
+
+```sh
+pi install npm:purowser      # or, for one run: pi -e npm:purowser
+```
+
+Pi then has the browser's tools (`mcp__purowser__<tool>`, through Pi's own MCP support), the instructions the
+server gives every client in its system prompt, and Purowser's skill (`/skill:purowser`; the model reads it when a
+task needs it).
+
+With options, use an extension of your own in place of the installed package (both together fail: Pi refuses a
+second server of the same name). In `~/.pi/agent/extensions/purowser/`, run `npm install purowser` and write
+`index.ts`:
+
+```ts
+import { purowser } from "purowser/pi";
+
+export default purowser({ agent: "research", tools: "core", exposure: "direct" });
+```
+
+- `mcpCommand`'s options (`agent`, default `pi`; `profile`, `session`, `tools`, `pace`, `app`), and `name` (the
+  server's name in Pi), `exposure` (`direct` by default, `codemode`, `deferred`), `instructions` and `skill` (both
+  on by default).
+- Needs a Pi whose extensions can register MCP servers, and Purowser for macOS; where either is missing the
+  extension does nothing. Nothing of Pi's is a dependency of this package.
+- `skill()` reads the skill (`name`, `description`, `text`), `skillsPath()` is the folder for a host that loads
+  skills from folders, and `mcpInstructions(command)` asks the server for its instructions.
+- Tested with Pi 1.11.
+
 ## What a page can do
 
 - **See**: `page.view()` lists interactive elements with refs; `page.find(role, name)` picks one;

@@ -1,5 +1,6 @@
 // The command that starts Purowser's MCP server on this Mac, for an MCP client's configuration.
 
+import { spawn } from "node:child_process";
 import { accessSync, constants, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
@@ -77,6 +78,60 @@ export function mcpCommandIn(where: McpLookup, options: McpCommandOptions = {}):
   if (options.pace) args.push("--pace", options.pace);
   if (options.speculativeWorkflows) args.push("--speculative-workflows");
   return { command, args };
+}
+
+/**
+ * The instructions an MCP server gives every client up front, asked of the server itself (so they are the installed
+ * browser's): starts `command`, greets it, and ends it again. `undefined` when the server gives none. Rejects with
+ * `PurowserError` (`unsupported`) when it can't be started or doesn't answer in `timeoutMs` (default 10 s). The
+ * server isn't told to do anything: no browser is needed for this.
+ */
+export function mcpInstructions(command: McpCommand, timeoutMs = 10_000): Promise<string | undefined> {
+  return new Promise((resolve, reject) => {
+    const child = spawn(command.command, command.args, { stdio: ["pipe", "pipe", "ignore"] });
+    let buffer = "";
+    let settled = false;
+    const finish = (run: () => void) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      child.stdin.end();
+      child.kill();
+      run();
+    };
+    const refuse = (why: string) =>
+      finish(() => reject(new PurowserError("unsupported", `Purowser's MCP server gave no instructions: ${why}`, { capability: "mcp" })));
+    const timer = setTimeout(() => refuse(`no answer in ${timeoutMs} ms`), timeoutMs);
+    child.on("error", (e) => refuse(e.message));
+    child.on("exit", () => refuse("it ended"));
+    child.stdin.on("error", () => {});
+    child.stdout.setEncoding("utf8");
+    child.stdout.on("data", (chunk: string) => {
+      buffer += chunk;
+      for (let at = buffer.indexOf("\n"); at >= 0; at = buffer.indexOf("\n")) {
+        const line = buffer.slice(0, at);
+        buffer = buffer.slice(at + 1);
+        let message: { id?: unknown; result?: { instructions?: unknown }; error?: { message?: string } };
+        try {
+          message = JSON.parse(line);
+        } catch {
+          continue;
+        }
+        if (message.id !== 1) continue;
+        if (message.error) return refuse(message.error.message ?? "refused");
+        const text = message.result?.instructions;
+        return finish(() => resolve(typeof text === "string" && text.trim() ? text : undefined));
+      }
+    });
+    child.stdin.write(
+      JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "initialize",
+        params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "purowser-typescript", version: "0" } },
+      }) + "\n",
+    );
+  });
 }
 
 function expandHome(path: string, home: string): string {

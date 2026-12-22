@@ -37388,3 +37388,87 @@ fn it518_back_from_a_collapsed_column_the_top_row_is_whole() {
     );
     app.quit();
 }
+
+/// IT-519: the Python SDK's framework integrations against the browser: the Pydantic AI capability and the
+/// LangChain middleware, each with a scripted model (`sdk/python/tests/integrations_live.py`). The server's tools
+/// and instructions reach the model, a page opens, tools turned on later reach the next request and run, a held
+/// step goes with `confirm: true` (in the same run, in a later one, through another server), and the skill is
+/// offered each framework's way.
+/// Run where `PUROWSER_SDK_PYTHON` names a Python that has both frameworks (`pip install
+/// "purowser[pydantic-ai,langchain]"` gives them); without it the test does nothing.
+#[test]
+#[ignore]
+fn it519_python_framework_integrations() {
+    let Some(python) = std::env::var_os("PUROWSER_SDK_PYTHON") else {
+        eprintln!("it519: skipped, PUROWSER_SDK_PYTHON is not set");
+        return;
+    };
+    let fx = Fixtures::start();
+    let mut app = App::launch(&["--control", &fx.url("/page?title=Human")]);
+    app.wait(None, "finished", 0);
+    let sdk = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../sdk/python");
+    let out = std::process::Command::new(python)
+        .arg(sdk.join("tests/integrations_live.py"))
+        .arg(&sdk)
+        .arg(pw_stress::app::bundle_path().expect("PUROWSER_APP"))
+        .arg(app.profile())
+        .arg(fx.url("").trim_end_matches('/'))
+        .output()
+        .expect("the Python with the frameworks");
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        out.status.success() && text.contains("integrations ok"),
+        "{text}"
+    );
+    assert!(!text.contains("skipped"), "a framework is missing: {text}");
+    // The versions it ran with, for the log.
+    eprintln!("it519: {}", text.trim());
+    // The user's tabs are theirs still: the agents opened tabs of their own.
+    assert!(
+        app.tabs().iter().any(|t| t["owner"] == "human"),
+        "{:?}",
+        app.tabs()
+    );
+    app.quit();
+}
+
+/// IT-520: the TypeScript SDK's Pi extension, in Pi itself, against the browser (`sdk/typescript/test/pi_live.ts`):
+/// Pi declares the server's tools to a scripted model, the server's instructions and the skill's listing are in the
+/// system prompt, a page opens through Pi's own MCP support, and tools turned on later are in the next request. Run
+/// where `PUROWSER_PI` names Pi's program (1.11 is what it was written against); without it the test does nothing. Pi's settings are a
+/// folder of the test's own. `PUROWSER_PI_FORM=dist` loads the built extension (`npm run build` first), as the
+/// package ships it, in place of the source.
+#[test]
+#[ignore]
+fn it520_pi_extension_in_pi() {
+    let Some(pi) = std::env::var_os("PUROWSER_PI") else {
+        eprintln!("it520: skipped, PUROWSER_PI is not set");
+        return;
+    };
+    let fx = Fixtures::start();
+    let mut app = App::launch(&["--control", &fx.url("/page?title=Human")]);
+    app.wait(None, "finished", 0);
+    let sdk = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../sdk/typescript");
+    let out = std::process::Command::new("node")
+        .args(["--experimental-strip-types", "--no-warnings"])
+        .arg(sdk.join("test/pi_live.ts"))
+        .arg(&sdk)
+        .arg(pw_stress::app::bundle_path().expect("PUROWSER_APP"))
+        .arg(app.profile())
+        .arg(fx.url("").trim_end_matches('/'))
+        .arg(pi)
+        .arg(std::env::var("PUROWSER_PI_FORM").unwrap_or_else(|_| "src".into()))
+        .output()
+        .expect("node");
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(out.status.success() && text.contains("pi ok"), "{text}");
+    app.quit();
+}
