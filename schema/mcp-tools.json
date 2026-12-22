@@ -1,0 +1,2237 @@
+{
+  "groups": [
+    {
+      "about": "pages, back / forward, elements, actions, forms, drag and drop, waiting, screenshots",
+      "name": "core",
+      "tools": [
+        {
+          "description": "Open a tab of yours (in the background) at a URL or search text; answers when the page is ready, with its elements (or content: then=read). A tab of yours already at that URL comes back instead. Open several in one turn: they load in parallel.",
+          "inputSchema": {
+            "properties": {
+              "find": {
+                "description": "Words (or a heading) to look for: the parts of the page with them (as `read` with find), or with\n`then: view` the elements with them (as `view` with find).",
+                "type": "string"
+              },
+              "new": {
+                "description": "A new tab even if one of yours shows this URL.",
+                "type": "boolean"
+              },
+              "sleep_after": {
+                "description": "Seconds without a call before the tab sleeps (default 600).",
+                "type": "integer"
+              },
+              "then": {
+                "description": "`view` (default: elements with refs), `read` (content) or `none`.",
+                "type": "string"
+              },
+              "url": {
+                "description": "URL or search text.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "url"
+            ],
+            "type": "object"
+          },
+          "name": "open_page"
+        },
+        {
+          "description": "Load a URL (or a path on the tab's site), or search text, in one of your tabs; answers when the page is ready, with its elements (or content: then=read).",
+          "inputSchema": {
+            "properties": {
+              "page": {
+                "type": "string"
+              },
+              "then": {
+                "description": "`view` (default), `read` or `none`.",
+                "type": "string"
+              },
+              "url": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "page",
+              "url"
+            ],
+            "type": "object"
+          },
+          "name": "navigate"
+        },
+        {
+          "description": "Go back, forward, or reload one of your tabs, and wait until it loaded.",
+          "inputSchema": {
+            "properties": {
+              "action": {
+                "description": "`back`, `forward` or `reload`.",
+                "type": "string"
+              },
+              "page": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "page",
+              "action"
+            ],
+            "type": "object"
+          },
+          "name": "history"
+        },
+        {
+          "description": "The page's interactive elements, one per line: [ref] role \"name\" and state; act on the refs. Grouped by place (above the screen, on it, below it). `obscured`: covered (a banner, a dialog), not clickable until that is dismissed. An item without a name is named by the lines `in` it.",
+          "inputSchema": {
+            "properties": {
+              "budget_bytes": {
+                "description": "Max bytes (default 12000; 0: all); on-screen elements first.",
+                "type": "integer"
+              },
+              "changes": {
+                "description": "Only what changed since your last view (cheaper after an action).",
+                "type": "boolean"
+              },
+              "find": {
+                "description": "Words: only the elements with them in their name or heading (a heading: its section's elements), and text on\nthe page with them (a message, a label: given a ref, to hover for the controls it shows, or to click).",
+                "type": "string"
+              },
+              "page": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "page"
+            ],
+            "type": "object"
+          },
+          "name": "view"
+        },
+        {
+          "description": "The page's content as Markdown (main content: headings, lists, tables, links), or with format=text all visible text.",
+          "inputSchema": {
+            "properties": {
+              "find": {
+                "description": "Words: only the parts with them (table rows with their header, under their heading). A heading: its section.",
+                "type": "string"
+              },
+              "format": {
+                "description": "`markdown` (default; menus and footers dropped) or `text`.",
+                "type": "string"
+              },
+              "max_bytes": {
+                "description": "Max bytes (default 20000; 0: all).",
+                "type": "integer"
+              },
+              "page": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "page"
+            ],
+            "type": "object"
+          },
+          "name": "read"
+        },
+        {
+          "description": "Click an element (a real, trusted mouse click). A button that sends, posts, buys or deletes first shows what would go out instead; check it, then click again with confirm: true.",
+          "inputSchema": {
+            "properties": {
+              "confirm": {
+                "description": "Send it: after the first click showed what goes out and it matches the task.",
+                "type": "boolean"
+              },
+              "double": {
+                "description": "Double click.",
+                "type": "boolean"
+              },
+              "page": {
+                "type": "string"
+              },
+              "ref": {
+                "description": "Element ref from the latest `view`.",
+                "type": "integer"
+              },
+              "selector": {
+                "description": "CSS selector, when no ref fits.",
+                "type": "string"
+              },
+              "then": {
+                "description": "`read` (the page's content) or `view` (its elements) after it, in this answer; with words (`read Version`)\nonly the parts with them. Default: what changed.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "page"
+            ],
+            "type": "object"
+          },
+          "name": "click"
+        },
+        {
+          "description": "Click into a field and type text with real key presses; `submit` presses Enter after (where Enter sends, it first shows what would go out; then press Enter with confirm: true).",
+          "inputSchema": {
+            "properties": {
+              "clear": {
+                "description": "Replace what the field holds.",
+                "type": "boolean"
+              },
+              "confirm": {
+                "description": "Where Enter sends: press it anyway, after you checked what goes out.",
+                "type": "boolean"
+              },
+              "page": {
+                "type": "string"
+              },
+              "ref": {
+                "description": "Element ref from the latest `view`.",
+                "type": "integer"
+              },
+              "selector": {
+                "description": "CSS selector, when no ref fits.",
+                "type": "string"
+              },
+              "submit": {
+                "description": "Press Enter afterwards.",
+                "type": "boolean"
+              },
+              "text": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "page",
+              "text"
+            ],
+            "type": "object"
+          },
+          "name": "type"
+        },
+        {
+          "description": "Pick an option of a dropdown (<select>) by its visible text.",
+          "inputSchema": {
+            "properties": {
+              "label": {
+                "description": "Visible option text.",
+                "type": "string"
+              },
+              "page": {
+                "type": "string"
+              },
+              "ref": {
+                "description": "Element ref from the latest `view`.",
+                "type": "integer"
+              },
+              "selector": {
+                "description": "CSS selector, when no ref fits.",
+                "type": "string"
+              },
+              "then": {
+                "description": "As click's: `read` or `view` after it, in this answer; with words (`read Total`) only the parts with them.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "page",
+              "label"
+            ],
+            "type": "object"
+          },
+          "name": "select"
+        },
+        {
+          "description": "Set a checkbox, radio button or switch to checked (or unchecked).",
+          "inputSchema": {
+            "properties": {
+              "checked": {
+                "default": true,
+                "description": "Desired state (default true).",
+                "type": "boolean"
+              },
+              "page": {
+                "type": "string"
+              },
+              "ref": {
+                "description": "Element ref from the latest `view`.",
+                "type": "integer"
+              },
+              "selector": {
+                "description": "CSS selector, when no ref fits.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "page"
+            ],
+            "type": "object"
+          },
+          "name": "check"
+        },
+        {
+          "description": "Fill a form's fields in one call: text fields (real key presses, replacing what they hold), dropdowns (option text), checkboxes and radios; one settle at the end. If a button sends the form, the answer shows what it would send: if that matches the task, click it with confirm: true.",
+          "inputSchema": {
+            "properties": {
+              "fields": {
+                "description": "In the order to fill them.",
+                "items": {
+                  "description": "A field (ref or selector) and one of `text`, `option`, `checked`.",
+                  "properties": {
+                    "checked": {
+                      "description": "Checkbox, radio or switch.",
+                      "type": "boolean"
+                    },
+                    "option": {
+                      "description": "Dropdown: the option's visible text.",
+                      "type": "string"
+                    },
+                    "ref": {
+                      "description": "Element ref from the latest `view`.",
+                      "type": "integer"
+                    },
+                    "selector": {
+                      "description": "CSS selector, when no ref fits.",
+                      "type": "string"
+                    },
+                    "text": {
+                      "description": "Text field: the text.",
+                      "type": "string"
+                    }
+                  },
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "page": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "page",
+              "fields"
+            ],
+            "type": "object"
+          },
+          "name": "fill_form"
+        },
+        {
+          "description": "Drag an element onto another (drag and drop, sortable lists, sliders).",
+          "inputSchema": {
+            "properties": {
+              "from_selector": {
+                "description": "…or a CSS selector.",
+                "type": "string"
+              },
+              "page": {
+                "type": "string"
+              },
+              "ref": {
+                "description": "What to drag: a ref…",
+                "type": "integer"
+              },
+              "to_ref": {
+                "description": "Where to drop it: a ref…",
+                "type": "integer"
+              },
+              "to_selector": {
+                "description": "…or a CSS selector.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "page"
+            ],
+            "type": "object"
+          },
+          "name": "drag"
+        },
+        {
+          "description": "Press a key or chord in the focused element.",
+          "inputSchema": {
+            "properties": {
+              "confirm": {
+                "description": "Where Enter sends: press it anyway, after you checked what goes out.",
+                "type": "boolean"
+              },
+              "key": {
+                "description": "`Enter`, `Tab`, `Escape`, `ArrowDown`, `Shift+Tab`, …",
+                "type": "string"
+              },
+              "page": {
+                "type": "string"
+              },
+              "then": {
+                "description": "`read` (the page's content) or `view` (its elements) after it, in this answer; with words (`read Version`)\nonly the parts with them. Default: what changed.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "page",
+              "key"
+            ],
+            "type": "object"
+          },
+          "name": "press"
+        },
+        {
+          "description": "Move the pointer onto an element and leave it there: what shows only then (a message's reactions and menu, a menu's items) appears. Text that is no control gets a ref from `view` with `find`.",
+          "inputSchema": {
+            "properties": {
+              "page": {
+                "type": "string"
+              },
+              "ref": {
+                "description": "Element ref from the latest `view`.",
+                "type": "integer"
+              },
+              "selector": {
+                "description": "CSS selector, when no ref fits.",
+                "type": "string"
+              },
+              "then": {
+                "description": "`read` or `view` after it, in this answer; with words only the parts with them. Default: what changed (the\ncontrols the pointer brought up).",
+                "type": "string"
+              }
+            },
+            "required": [
+              "page"
+            ],
+            "type": "object"
+          },
+          "name": "hover"
+        },
+        {
+          "description": "Scroll an element into view, or the page by `dy` pixels; `to_end` scrolls until no more comes.",
+          "inputSchema": {
+            "properties": {
+              "dy": {
+                "default": 0.0,
+                "description": "Pixels to scroll down (negative = up), 6000 at most in one call (the answer says how far it went). Ignored\nwhen a ref / selector is given.",
+                "type": "number"
+              },
+              "page": {
+                "type": "string"
+              },
+              "ref": {
+                "description": "Element ref from the latest `view`.",
+                "type": "integer"
+              },
+              "selector": {
+                "description": "CSS selector, when no ref fits.",
+                "type": "string"
+              },
+              "then": {
+                "description": "`read` or `view` after it, in this answer; with words (`read love`) only the parts with them.",
+                "type": "string"
+              },
+              "to_end": {
+                "description": "Keep scrolling down until no more comes (a list that loads as you scroll), in one call.",
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "page"
+            ],
+            "type": "object"
+          },
+          "name": "scroll"
+        },
+        {
+          "description": "Wait until text (or a CSS selector's element) appears, or with gone=true disappears: after an action whose result takes a while (search results, \"Order confirmed\"). `then` shows the page right after (view or read).",
+          "inputSchema": {
+            "properties": {
+              "gone": {
+                "description": "Disappear instead.",
+                "type": "boolean"
+              },
+              "page": {
+                "type": "string"
+              },
+              "selector": {
+                "description": "…or a CSS selector.",
+                "type": "string"
+              },
+              "text": {
+                "description": "Text…",
+                "type": "string"
+              },
+              "then": {
+                "description": "After it appeared: `view` (elements with refs), `read` (content) or `none` (default).",
+                "type": "string"
+              },
+              "timeout_s": {
+                "description": "Seconds (default 10, max 60).",
+                "type": "number"
+              }
+            },
+            "required": [
+              "page"
+            ],
+            "type": "object"
+          },
+          "name": "wait_for"
+        },
+        {
+          "description": "A picture of the page's viewport. Prefer view / read; this is for layout, images, charts, or when text isn't enough.",
+          "inputSchema": {
+            "properties": {
+              "page": {
+                "description": "Page id from `open_page` / `list_pages`.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "page"
+            ],
+            "type": "object"
+          },
+          "name": "screenshot"
+        },
+        {
+          "description": "List your open tabs.",
+          "inputSchema": {
+            "type": "object"
+          },
+          "name": "list_pages"
+        },
+        {
+          "description": "Close one of your tabs.",
+          "inputSchema": {
+            "properties": {
+              "page": {
+                "description": "Page id from `open_page` / `list_pages`.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "page"
+            ],
+            "type": "object"
+          },
+          "name": "close_page"
+        },
+        {
+          "description": "Read several pages at once, for research: each URL is opened, read as Markdown and closed, in parallel, in one call. Use it instead of opening pages one by one when you only need their content. For a fact or two from each of many pages, give `find` (the words next to each): only those parts come back.",
+          "inputSchema": {
+            "properties": {
+              "find": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  }
+                ],
+                "description": "Only the parts of each page with these words (e.g. [\"In stock\"], or [\"Price\", \"Born:\"] for two facts),\nnot whole pages: for a fact or two from each of many pages of one kind."
+              },
+              "max_bytes": {
+                "description": "Bytes of content per page (default 6000).",
+                "type": "integer"
+              },
+              "urls": {
+                "description": "Up to 20 URLs, read 8 at a time.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "urls"
+            ],
+            "type": "object"
+          },
+          "name": "read_pages"
+        }
+      ]
+    },
+    {
+      "about": "a site's llms.txt / sitemap, tables, lists, JSON-LD, images",
+      "name": "research",
+      "tools": [
+        {
+          "description": "What a site publishes for machines, checked in one call: /llms.txt and /llms-full.txt (docs written for models: read these before crawling docs), /sitemap.xml and the sitemaps robots.txt names (every page's URL), and feeds. Says which exist, their size and how they start.",
+          "inputSchema": {
+            "properties": {
+              "url": {
+                "description": "Any URL of the site (only its scheme and host count).",
+                "type": "string"
+              }
+            },
+            "required": [
+              "url"
+            ],
+            "type": "object"
+          },
+          "name": "site_files"
+        },
+        {
+          "description": "Structured data from the page as JSON: tables (headers + rows), lists, forms (fields with labels, values and refs, submit buttons), JSON-LD and page metadata; with kinds [\"images\"], the images shown (address, alt, size, link). Cheaper and more exact than reading text when you need data or want to fill a form.",
+          "inputSchema": {
+            "properties": {
+              "kinds": {
+                "description": "Any of tables, lists, forms, jsonld, meta, images (default: all but images).",
+                "items": {
+                  "oneOf": [
+                    {
+                      "enum": [
+                        "tables",
+                        "lists",
+                        "forms",
+                        "jsonld",
+                        "meta"
+                      ],
+                      "type": "string"
+                    },
+                    {
+                      "const": "images",
+                      "description": "Images the page shows (not in the default: only when asked for).",
+                      "type": "string"
+                    }
+                  ]
+                },
+                "type": "array"
+              },
+              "max_items": {
+                "description": "Max items per kind and rows per table (default 50).",
+                "type": "integer"
+              },
+              "page": {
+                "type": "string"
+              },
+              "ref": {
+                "description": "Only inside this element: a ref…",
+                "type": "integer"
+              },
+              "selector": {
+                "description": "…or a CSS selector.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "page"
+            ],
+            "type": "object"
+          },
+          "name": "extract"
+        }
+      ]
+    },
+    {
+      "about": "saved shortcuts for tasks done before",
+      "name": "workflows",
+      "tools": [
+        {
+          "description": "Your saved workflows: shortcuts for tasks you worked out before. Before doing a task step by step, list the ones for the page's URL; if one fits, use run_workflow instead. With `name`, one in full; with `delete`, remove it.",
+          "inputSchema": {
+            "properties": {
+              "delete": {
+                "description": "Delete the workflow `name`.",
+                "type": "boolean"
+              },
+              "name": {
+                "description": "One workflow in full (its steps) by name.",
+                "type": "string"
+              },
+              "url": {
+                "description": "Only those that apply to this page URL.",
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          "name": "workflows"
+        },
+        {
+          "description": "Run a saved workflow. It ends `done` (with its result), `needs_input` (answer its question and pass its `state` back as `resume`; a step with a side effect needs `allow_side_effects`), or `diverged` (the site changed: do that step by hand, then save the workflow again), or `unknown_outcome` (a step that posts or buys started but wasn't seen to finish: check the site; if it happened, resume with it_happened: true, else do it by hand).",
+          "inputSchema": {
+            "properties": {
+              "allow_side_effects": {
+                "description": "Run steps that change something outside the page (posting, buying) without stopping before them.",
+                "type": "boolean"
+              },
+              "answer": {
+                "description": "The answer to the question it paused on (for a choice: its index)."
+              },
+              "fields": {
+                "description": "Only these fields of the result's items (e.g. [\"title\", \"url\"]).",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "it_happened": {
+                "description": "After `unknown_outcome`: you checked and that step's effect is there; the run goes on after it.",
+                "type": "boolean"
+              },
+              "limit": {
+                "description": "At most this many items of each list in the result.",
+                "type": "integer"
+              },
+              "name": {
+                "type": "string"
+              },
+              "params": {
+                "additionalProperties": true,
+                "description": "Values for the workflow's parameters.",
+                "type": "object"
+              },
+              "resume": {
+                "description": "The `state` a paused run returned, to go on from there.",
+                "properties": {
+                  "origin": {
+                    "description": "Where the workflow opened or navigated its tab (`scheme://host[:port]`, after redirects): a page that moved\nelsewhere ends the run as `diverged` before a step acts or reads there.",
+                    "type": "string"
+                  },
+                  "page": {
+                    "description": "The workflow's tab, once opened.",
+                    "type": "string"
+                  },
+                  "run": {
+                    "description": "Identifies the run: it can be resumed from where it stopped, never from a step it already went past, so a\nstep (a side effect) never runs twice.",
+                    "type": "string"
+                  },
+                  "side_effects": {
+                    "description": "Steps with a side effect this run already did (0-based).",
+                    "items": {
+                      "type": "integer"
+                    },
+                    "type": "array"
+                  },
+                  "step": {
+                    "description": "The step to run next (0-based).",
+                    "type": "integer"
+                  },
+                  "vars": {
+                    "additionalProperties": true,
+                    "description": "Variables so far (parameters included).",
+                    "type": "object"
+                  },
+                  "version": {
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "version",
+                  "step",
+                  "vars"
+                ],
+                "type": "object"
+              }
+            },
+            "required": [
+              "name"
+            ],
+            "type": "object"
+          },
+          "name": "run_workflow"
+        },
+        {
+          "description": "After doing a task on a page, get a draft workflow for it: the clicks, typing, choices and checks you did on that page, as steps (pass the values you typed as inputs: they become parameters); then, if the page's content came from its own JSON request, a `data` step that fetches it directly (fast), otherwise a `read` step. Notes say what to check and what it can't know (steps on other tabs, waits after submits). Finish it, then save_workflow.",
+          "inputSchema": {
+            "properties": {
+              "base": {
+                "description": "To repair a workflow whose run diverged: its name. Do the rest of the task by hand on the run's page first;\nthe draft keeps the steps before the one that diverged and puts what you did in its place.",
+                "type": "string"
+              },
+              "examples": {
+                "description": "Values you read on the page and used (the post you looked for, the result you picked): they tell which of\nthe page's lists the workflow is about.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "inputs": {
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "description": "The values you used (e.g. `{\"user\": \"alice\"}`): they become parameters.",
+                "type": "object"
+              },
+              "name": {
+                "description": "The workflow's name.",
+                "type": "string"
+              },
+              "page": {
+                "description": "The page you did the task on.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "name",
+              "page"
+            ],
+            "type": "object"
+          },
+          "name": "learn_workflow"
+        },
+        {
+          "description": "Save what you just worked out as a workflow, so next time it runs without searching: the steps (open, wait, find by role / name / link URL, act, read (with url: another page, in a tab of its own, e.g. a mailbox), data = the page's own JSON request via the network list, pick = the first item whose field contains a text, match = a regular expression's match in a text such as a code in an email, extract = the page's JSON-LD, meta, tables, lists or forms into a variable, transform = JavaScript kept in the step (the body of a function of `inputs`, returning JSON; no page, network or browser in it) to merge, convert and clean data, run = another of your workflows (its result into a variable), input = ask the caller, result), with `{param}` / `{var.field}` templates. After a click that submits, add a wait for what the next page shows, so a refused form stops the run there; the reply lists what isn't checked. Mark clicks that post, buy or send as `side_effect`. Credentials only as the placeholders `network` showed. Saving the same name again makes a new version.",
+          "inputSchema": {
+            "additionalProperties": false,
+            "properties": {
+              "description": {
+                "type": "string"
+              },
+              "expect": {
+                "description": "Checks of each item's result in a spawned run, in plain JavaScript:\n`expect(res.result.price !== undefined, \"skip\")`. `res` holds the item's `result`, its `params`, and `steps`\n(each page or data request: `kind`, `url`, `status`, `title`). A failed check takes its action: `skip`\nhands the item back, `pause` waits for the caller, `cancel` stops the run. Only `res` and `expect` are there:\nno browser, no requests, a 1 s limit; a check that throws pauses the run.",
+                "type": "string"
+              },
+              "name": {
+                "description": "The task, e.g. `quote-profile-post`: letters, digits, `-` and `_`. Saving the same name again makes a new\nversion.",
+                "type": "string"
+              },
+              "params": {
+                "description": "Parameter names the caller passes to `workflow.run`.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "scope": {
+                "description": "Where it applies (as for notes); `workflow.list` with a URL finds it there.",
+                "oneOf": [
+                  {
+                    "additionalProperties": false,
+                    "description": "One page: the URL without its fragment.",
+                    "properties": {
+                      "page": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "page"
+                    ],
+                    "type": "object"
+                  },
+                  {
+                    "additionalProperties": false,
+                    "description": "URLs starting with this, written without the scheme: `example.com/docs/`.",
+                    "properties": {
+                      "prefix": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "prefix"
+                    ],
+                    "type": "object"
+                  },
+                  {
+                    "additionalProperties": false,
+                    "description": "A host (`example.com`) or a host and its subdomains (`*.example.com`).",
+                    "properties": {
+                      "origin": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "origin"
+                    ],
+                    "type": "object"
+                  }
+                ]
+              },
+              "steps": {
+                "items": {
+                  "oneOf": [
+                    {
+                      "additionalProperties": false,
+                      "description": "Opens a new tab of the agent at `url`; later steps act on it.",
+                      "properties": {
+                        "kind": {
+                          "const": "open",
+                          "type": "string"
+                        },
+                        "url": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "kind",
+                        "url"
+                      ],
+                      "type": "object"
+                    },
+                    {
+                      "additionalProperties": false,
+                      "description": "Loads `url` in the workflow's tab.",
+                      "properties": {
+                        "kind": {
+                          "const": "navigate",
+                          "type": "string"
+                        },
+                        "url": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "kind",
+                        "url"
+                      ],
+                      "type": "object"
+                    },
+                    {
+                      "additionalProperties": false,
+                      "description": "Waits until `text` is on the page (default 10 s).",
+                      "properties": {
+                        "kind": {
+                          "const": "wait",
+                          "type": "string"
+                        },
+                        "text": {
+                          "type": "string"
+                        },
+                        "timeout_ms": {
+                          "type": "integer"
+                        }
+                      },
+                      "required": [
+                        "kind",
+                        "text"
+                      ],
+                      "type": "object"
+                    },
+                    {
+                      "additionalProperties": false,
+                      "description": "Finds an element by role and (part of) its name and/or link URL, scrolling up to `scroll` times; stores it in\n`into` (`{into.ref}`, `{into.name}`, `{into.url}`). Not found: the run diverges.",
+                      "properties": {
+                        "exact": {
+                          "description": "The name must be `name` exactly (ignoring case), not just contain it: `Post`, not `Repost`.",
+                          "type": "boolean"
+                        },
+                        "into": {
+                          "type": "string"
+                        },
+                        "kind": {
+                          "const": "find",
+                          "type": "string"
+                        },
+                        "name": {
+                          "type": "string"
+                        },
+                        "role": {
+                          "type": "string"
+                        },
+                        "scroll": {
+                          "default": 0,
+                          "type": "integer"
+                        },
+                        "url_contains": {
+                          "type": "string"
+                        },
+                        "within": {
+                          "description": "Only inside the item (an `article` or `listitem` a `find` stored): a post's link, not another's.",
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "kind",
+                        "into",
+                        "role"
+                      ],
+                      "type": "object"
+                    },
+                    {
+                      "additionalProperties": false,
+                      "description": "Acts on an element stored by `find`. `side_effect`: changes something outside the page (posts, buys,\nsends); a run stops before it unless the caller allowed side effects.",
+                      "properties": {
+                        "action": {
+                          "enum": [
+                            "click",
+                            "type",
+                            "press",
+                            "check",
+                            "select"
+                          ],
+                          "type": "string"
+                        },
+                        "clear": {
+                          "description": "`type`: replace the field's content.",
+                          "type": "boolean"
+                        },
+                        "key": {
+                          "description": "`press`: the key.",
+                          "type": "string"
+                        },
+                        "kind": {
+                          "const": "act",
+                          "type": "string"
+                        },
+                        "side_effect": {
+                          "type": "boolean"
+                        },
+                        "target": {
+                          "description": "The variable `find` stored the element in.",
+                          "type": "string"
+                        },
+                        "text": {
+                          "description": "`type`: the text; `select`: the option's label.",
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "kind",
+                        "action",
+                        "target"
+                      ],
+                      "type": "object"
+                    },
+                    {
+                      "additionalProperties": false,
+                      "description": "Reads the page into `into` (text, or Markdown with links). With `url`, reads that page instead, in a tab\nof its own that is closed afterwards: the workflow's tab stays where it is (a mailbox while signing up).",
+                      "properties": {
+                        "into": {
+                          "type": "string"
+                        },
+                        "kind": {
+                          "const": "read",
+                          "type": "string"
+                        },
+                        "markdown": {
+                          "type": "boolean"
+                        },
+                        "url": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "kind",
+                        "into"
+                      ],
+                      "type": "object"
+                    },
+                    {
+                      "additionalProperties": false,
+                      "description": "Fetches data with a new request through the session (`net.send`) instead of reading the page.",
+                      "properties": {
+                        "body": {
+                          "type": "string"
+                        },
+                        "cursor": {
+                          "additionalProperties": false,
+                          "description": "Pagination: the query parameter to send and the response path of the next value.",
+                          "properties": {
+                            "param": {
+                              "type": "string"
+                            },
+                            "path": {
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "param",
+                            "path"
+                          ],
+                          "type": "object"
+                        },
+                        "deep": {
+                          "description": "Fields are relative to an object nested anywhere in a list entry, and every such object counts as an item\n(a feed's entry may hold one post, a thread of them, or a quoted one). Identical items are kept once.",
+                          "type": "boolean"
+                        },
+                        "fields": {
+                          "additionalProperties": {
+                            "type": "string"
+                          },
+                          "description": "Field name → dotted path inside an item. Only these are kept. Items without them are skipped (other kinds of\nentries: cursors, ads); none having them is a divergence. None given: each item is kept whole.",
+                          "type": "object"
+                        },
+                        "headers": {
+                          "description": "Credentials only as placeholders from `net.get`.",
+                          "items": {
+                            "properties": {
+                              "name": {
+                                "type": "string"
+                              },
+                              "value": {
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "name",
+                              "value"
+                            ],
+                            "type": "object"
+                          },
+                          "type": "array"
+                        },
+                        "into": {
+                          "type": "string"
+                        },
+                        "kind": {
+                          "const": "data",
+                          "type": "string"
+                        },
+                        "list": {
+                          "description": "Dotted path of the item list in the JSON response (`data.user.timeline.items`). Empty: the response itself, a\nlist, or one object as the one item (an oEmbed answer).",
+                          "type": "string"
+                        },
+                        "max_pages": {
+                          "description": "Default 10.",
+                          "type": "integer"
+                        },
+                        "method": {
+                          "description": "Default `GET`. Another method is allowed only as `read: true` (a search or a GraphQL query).",
+                          "type": "string"
+                        },
+                        "read": {
+                          "description": "The agent's word that a non-GET request only reads.",
+                          "type": "boolean"
+                        },
+                        "until": {
+                          "additionalProperties": false,
+                          "description": "Stop paging once an item's `field` contains `contains`.",
+                          "properties": {
+                            "contains": {
+                              "type": "string"
+                            },
+                            "field": {
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "field",
+                            "contains"
+                          ],
+                          "type": "object"
+                        },
+                        "url": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "kind",
+                        "into",
+                        "url"
+                      ],
+                      "type": "object"
+                    },
+                    {
+                      "additionalProperties": false,
+                      "description": "Keeps the first item of the list `from` whose `field` contains `contains` (ignoring case) in `into`. None:\nthe run diverges.",
+                      "properties": {
+                        "contains": {
+                          "type": "string"
+                        },
+                        "field": {
+                          "type": "string"
+                        },
+                        "from": {
+                          "type": "string"
+                        },
+                        "into": {
+                          "type": "string"
+                        },
+                        "kind": {
+                          "const": "pick",
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "kind",
+                        "into",
+                        "from",
+                        "field",
+                        "contains"
+                      ],
+                      "type": "object"
+                    },
+                    {
+                      "additionalProperties": false,
+                      "description": "Pauses the run and asks the caller: a choice among `choices` (a list variable, shown by `show`), or\nfree text. The answer goes in `into`.",
+                      "properties": {
+                        "choices": {
+                          "type": "string"
+                        },
+                        "into": {
+                          "type": "string"
+                        },
+                        "kind": {
+                          "const": "input",
+                          "type": "string"
+                        },
+                        "question": {
+                          "type": "string"
+                        },
+                        "show": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "kind",
+                        "into",
+                        "question"
+                      ],
+                      "type": "object"
+                    },
+                    {
+                      "additionalProperties": false,
+                      "description": "Stores in `into` what `pattern` (a regular expression; `^` and `$` match at each line) matches in the text\nvariable `from`: its first group, or the whole match without one (a code in an email). No match: the run\ndiverges.",
+                      "properties": {
+                        "from": {
+                          "type": "string"
+                        },
+                        "into": {
+                          "type": "string"
+                        },
+                        "kind": {
+                          "const": "match",
+                          "type": "string"
+                        },
+                        "pattern": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "kind",
+                        "into",
+                        "from",
+                        "pattern"
+                      ],
+                      "type": "object"
+                    },
+                    {
+                      "additionalProperties": false,
+                      "description": "Stores in `into` what the workflow's page holds as data, as the extract tool gives it: `kinds` among\n`tables`, `lists`, `forms`, `jsonld`, `meta`, `images` (default: all but images), each its own field\n(`{into.jsonld}`, `{into.meta}`).",
+                      "properties": {
+                        "into": {
+                          "type": "string"
+                        },
+                        "kind": {
+                          "const": "extract",
+                          "type": "string"
+                        },
+                        "kinds": {
+                          "items": {
+                            "oneOf": [
+                              {
+                                "enum": [
+                                  "tables",
+                                  "lists",
+                                  "forms",
+                                  "jsonld",
+                                  "meta"
+                                ],
+                                "type": "string"
+                              },
+                              {
+                                "const": "images",
+                                "description": "Images the page shows (not in the default: only when asked for).",
+                                "type": "string"
+                              }
+                            ]
+                          },
+                          "type": "array"
+                        },
+                        "max_items": {
+                          "description": "At most this many items per kind (default 50, max 500).",
+                          "type": "integer"
+                        }
+                      },
+                      "required": [
+                        "kind",
+                        "into"
+                      ],
+                      "type": "object"
+                    },
+                    {
+                      "additionalProperties": false,
+                      "description": "Computes `into` with JavaScript kept in the step: `code` is the body of a function of `inputs` (an object whose\ntexts are filled first: `{\"data\": \"{page_data}\"}`) that returns a JSON value (merging records, turning\n\"1:02:03\" into seconds, a count text into a number, a missing field into null). It runs alone: no page, no\nnetwork, nothing of the browser's, synchronous, at most a second and 32 MB. A throw diverges the run.",
+                      "properties": {
+                        "code": {
+                          "type": "string"
+                        },
+                        "inputs": true,
+                        "into": {
+                          "type": "string"
+                        },
+                        "kind": {
+                          "const": "transform",
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "kind",
+                        "into",
+                        "code"
+                      ],
+                      "type": "object"
+                    },
+                    {
+                      "additionalProperties": false,
+                      "description": "Runs another of the agent's workflows (one that neither asks nor has side effects) with `params`, and\nstores its result in `into`: a shortcut reused inside another (`x-find-post` gives the link a quote opens).",
+                      "properties": {
+                        "into": {
+                          "type": "string"
+                        },
+                        "kind": {
+                          "const": "run",
+                          "type": "string"
+                        },
+                        "params": {
+                          "additionalProperties": {
+                            "type": "string"
+                          },
+                          "type": "object"
+                        },
+                        "workflow": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "kind",
+                        "workflow",
+                        "into"
+                      ],
+                      "type": "object"
+                    },
+                    {
+                      "additionalProperties": false,
+                      "description": "The run's result: a text with `{var}` references (`\"{price}\"`, `\"{stock} {upc}\"`; a lone `{var}` gives the\nvariable as it is), or an object or list whose texts hold them (`{\"stock\": \"{stock}\", \"upc\": \"{upc}\"}`).",
+                      "properties": {
+                        "kind": {
+                          "const": "result",
+                          "type": "string"
+                        },
+                        "value": true
+                      },
+                      "required": [
+                        "kind",
+                        "value"
+                      ],
+                      "type": "object"
+                    }
+                  ]
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "name",
+              "scope",
+              "steps"
+            ],
+            "type": "object"
+          },
+          "name": "save_workflow"
+        }
+      ]
+    },
+    {
+      "about": "a JavaScript program driving your pages, no round trip per step",
+      "name": "script",
+      "tools": [
+        {
+          "description": "Run a JavaScript program that drives your pages step by step without a round trip per step: loops, form filling, scraping many pages. It runs sandboxed (no files or network of its own) and returns what it passes to result(), with its log() lines; on an error you get the line and the page's elements. `page.open` opens a new tab; with `reuse: true` it gives back your tab already on that URL.",
+          "inputSchema": {
+            "properties": {
+              "args": {
+                "description": "Passed to the script as `args`."
+              },
+              "max_navigations": {
+                "description": "Pages it may open or navigate (default 50, max 500).",
+                "type": "integer"
+              },
+              "source": {
+                "description": "JavaScript; top-level `await` (await every call). Pages: `await browser.open(url, {reuse: true})`, or a page\nyou have: `browser.page(\"p1.2\")`. Elements: `await page.find(role, name)` → `{ref, role, name, value}` (exact\nname, else containing it; throws with the names there are), `page.findAll(role, name?)`,\n`page.exists(role, name)`. Acting (a node, a ref like `114` or a CSS selector): `click`, `dblclick`, `type(t,\ntext, {submit: true})`, `fill(t, value)`, `select(t, label)`, `check(t, bool)`, `press(key)`, `hover`,\n`scroll(t?)`, `navigate(url)`, `back()`. After a pick or click loads another page, an element from before\nis found again if exactly one has its role and name (or, renamed, its id); `setTimeout` waits, `waitFor` waits\nonly as long as the page does. Reading: `page.read()` (text), `page.read({find: words})`, `page.view({find})`,\n`page.extract(\"tables\")`, `page.waitFor(text)`, `page.waitForSelector(css)`. A button that sends, posts,\nbuys or deletes throws `e.kind == \"needs_confirmation\"`: check `e.data.preview`, then `click(t, {confirm:\ne.data.confirm})`. Errors are `PurowserError` with `kind`. Pages in parallel: `Promise.all` (they load a few at a\ntime, at a pace the site can take). Give back\n`result(value)`; `log(...)` lines come back too; `args` is what you passed.",
+                "type": "string"
+              },
+              "timeout_s": {
+                "description": "Seconds (default 60, max 600).",
+                "type": "number"
+              }
+            },
+            "required": [
+              "source"
+            ],
+            "type": "object"
+          },
+          "name": "run_script"
+        }
+      ]
+    },
+    {
+      "about": "a page's own data requests: list, send, replay, intercept, block",
+      "name": "network",
+      "tools": [
+        {
+          "description": "The requests your pages made (URL, status, size, time), newest last; with `id`, one request in full with headers and bodies. Use it to find the API behind a page, read JSON a page loaded, or see why something failed. HTTPS shows sealed, as one line per site. To read it, `watch` the page: what it requests from then on (after a click, while you type) is read from inside the browser, and an action's result lists what it sent. `capture` reloads the page once to read its load too, and leaves it watched. Both need `contents` on in network_settings; nothing is decrypted, and sites see the browser as they always do. A watch ends 5 minutes after you last look at the page's requests; at most 3 pages are watched at once. Cookies, tokens and other credentials show as placeholders such as ⟦pw:cookie:example.com:sid⟧; you never see their values.",
+          "inputSchema": {
+            "properties": {
+              "capture": {
+                "description": "Reload `page` once and record its requests again, also on sites whose traffic is otherwise sealed (read from\ninside the browser); the page stays watched afterwards. Needs network contents on (network_settings).",
+                "type": "boolean"
+              },
+              "id": {
+                "description": "One request in full (headers, bodies) by its number from the list.",
+                "type": "integer"
+              },
+              "page": {
+                "description": "Only this page's requests.",
+                "type": "string"
+              },
+              "since": {
+                "description": "Only requests after this number (from the end of the previous list).",
+                "type": "integer"
+              },
+              "state": {
+                "description": "Only `pending`, `held`, `done` or `failed` ones.",
+                "oneOf": [
+                  {
+                    "enum": [
+                      "done",
+                      "failed"
+                    ],
+                    "type": "string"
+                  },
+                  {
+                    "const": "pending",
+                    "description": "Sent, no complete response yet.",
+                    "type": "string"
+                  },
+                  {
+                    "const": "held",
+                    "description": "Waiting for `net.resolve` (an interception rule matched).",
+                    "type": "string"
+                  }
+                ]
+              },
+              "url": {
+                "description": "Only URLs containing this.",
+                "type": "string"
+              },
+              "watch": {
+                "description": "`true`: read what `page` requests from now on (after a press, while you type) from inside the browser, also\non sites whose traffic is otherwise sealed, without reloading it. `false` stops. Needs network contents on\n(network_settings).",
+                "type": "boolean"
+              }
+            },
+            "type": "object"
+          },
+          "name": "network"
+        },
+        {
+          "description": "Show or change what the browser records of network traffic: `contents` (read your tabs' requests and responses, HTTPS included; in the user's own browser this asks them), `bodies` (keep response bodies), and `decrypt` (only to hold or change HTTPS requests; some sites refuse the browser while it is on).",
+          "inputSchema": {
+            "properties": {
+              "bodies": {
+                "description": "Keep response bodies.",
+                "type": "boolean"
+              },
+              "contents": {
+                "description": "Read the network contents of your own tabs, HTTPS included (needed to learn a page's data request). In the\nuser's own browser this asks them first.",
+                "type": "boolean"
+              },
+              "decrypt": {
+                "description": "Decrypt HTTPS in the proxy, only to hold or change HTTPS requests: some sites refuse the browser while it\nis on. In the user's own browser this asks them first.",
+                "type": "boolean"
+              }
+            },
+            "type": "object"
+          },
+          "name": "network_settings"
+        },
+        {
+          "description": "Send a new request through the browser's session and show the response, e.g. the API a page uses with other parameters. Cookies aren't added on their own: put the placeholders `network` showed for them in the same header, cookie or query parameter, to the same site, and the browser fills in the values. A placeholder anywhere else is refused.",
+          "inputSchema": {
+            "properties": {
+              "body": {
+                "type": "string"
+              },
+              "confirm": {
+                "description": "Send it: after the first try showed what would go and it matches the task. Only a request that isn't a read\n(not a GET) needs it.",
+                "type": "boolean"
+              },
+              "headers": {
+                "description": "Credentials only as placeholders from `network` (a `Cookie` header with `sid=⟦pw:cookie:…⟧`, an\n`Authorization` header with `⟦pw:header:…⟧`).",
+                "items": {
+                  "properties": {
+                    "name": {
+                      "type": "string"
+                    },
+                    "value": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "name",
+                    "value"
+                  ],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "method": {
+                "description": "Default GET.",
+                "type": "string"
+              },
+              "url": {
+                "description": "Full URL.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "url"
+            ],
+            "type": "object"
+          },
+          "name": "send_request"
+        },
+        {
+          "description": "Send a captured request again (with the page's cookies as captured), optionally changed, and show the response. Handy for calling the API behind a page directly. To send a credential, put its placeholder (from `network`) in the same header, cookie or query parameter, to the same site: the browser fills in the value. A placeholder anywhere else is refused.",
+          "inputSchema": {
+            "properties": {
+              "body": {
+                "type": "string"
+              },
+              "confirm": {
+                "description": "Send it: after the first try showed what would go and it matches the task. Only a request that isn't a read\n(not a GET) needs it.",
+                "type": "boolean"
+              },
+              "headers": {
+                "items": {
+                  "properties": {
+                    "name": {
+                      "type": "string"
+                    },
+                    "value": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "name",
+                    "value"
+                  ],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "id": {
+                "description": "The captured request's number.",
+                "type": "integer"
+              },
+              "method": {
+                "type": "string"
+              },
+              "remove_headers": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "url": {
+                "description": "New path and query (same server).",
+                "type": "string"
+              }
+            },
+            "required": [
+              "id"
+            ],
+            "type": "object"
+          },
+          "name": "replay_request"
+        },
+        {
+          "description": "Rules for your pages' requests: hold them for your decision, drop them, answer them with a mock, or change them on the way out. Also lists (`list`) and removes (`remove`) your rules.",
+          "inputSchema": {
+            "properties": {
+              "action": {
+                "oneOf": [
+                  {
+                    "const": "hold",
+                    "description": "Hold matching requests until you decide (resolve_request).",
+                    "type": "string"
+                  },
+                  {
+                    "const": "drop",
+                    "description": "Fail them like a network error.",
+                    "type": "string"
+                  },
+                  {
+                    "const": "mock",
+                    "description": "Answer them yourself (mock_status, mock_body, headers).",
+                    "type": "string"
+                  },
+                  {
+                    "const": "modify",
+                    "description": "Change them (headers, remove_headers, body), then send them on.",
+                    "type": "string"
+                  },
+                  {
+                    "const": "remove",
+                    "description": "Remove rule `id`.",
+                    "type": "string"
+                  },
+                  {
+                    "const": "list",
+                    "description": "List your rules.",
+                    "type": "string"
+                  }
+                ]
+              },
+              "body": {
+                "description": "New request body (`modify`).",
+                "type": "string"
+              },
+              "headers": {
+                "description": "Headers to set (`modify`) or to answer with (`mock`).",
+                "items": {
+                  "properties": {
+                    "name": {
+                      "type": "string"
+                    },
+                    "value": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "name",
+                    "value"
+                  ],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "id": {
+                "description": "Rule to remove.",
+                "type": "integer"
+              },
+              "method": {
+                "description": "Only this method (`POST`).",
+                "type": "string"
+              },
+              "mock_body": {
+                "type": "string"
+              },
+              "mock_status": {
+                "maximum": 65535,
+                "type": "integer"
+              },
+              "remove_headers": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "url": {
+                "description": "URL glob (`*` any run, `?` one character), e.g. `https://api.example.com/v1/*`. All URLs when absent.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "action"
+            ],
+            "type": "object"
+          },
+          "name": "intercept"
+        },
+        {
+          "description": "Decide what happens to a held request (see `network` with state=held): send it on, optionally changed; drop it; or answer it yourself. Unanswered, it goes on unchanged after a minute.",
+          "inputSchema": {
+            "properties": {
+              "body": {
+                "description": "`continue`: new request body; `mock`: response body.",
+                "type": "string"
+              },
+              "confirm": {
+                "description": "Send it on changed: after the first try showed what would go and it matches the task. Only a changed request\nthat isn't a read (not a GET) needs it.",
+                "type": "boolean"
+              },
+              "decision": {
+                "oneOf": [
+                  {
+                    "enum": [
+                      "drop"
+                    ],
+                    "type": "string"
+                  },
+                  {
+                    "const": "continue",
+                    "description": "Send it on (with any changes given).",
+                    "type": "string"
+                  },
+                  {
+                    "const": "mock",
+                    "description": "Answer it yourself.",
+                    "type": "string"
+                  }
+                ]
+              },
+              "headers": {
+                "description": "`continue`: headers to set; `mock`: response headers.",
+                "items": {
+                  "properties": {
+                    "name": {
+                      "type": "string"
+                    },
+                    "value": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "name",
+                    "value"
+                  ],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "id": {
+                "description": "The held request's number.",
+                "type": "integer"
+              },
+              "method": {
+                "type": "string"
+              },
+              "mock_status": {
+                "maximum": 65535,
+                "type": "integer"
+              },
+              "remove_headers": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "url": {
+                "description": "`continue`: new path and query (same server).",
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "decision"
+            ],
+            "type": "object"
+          },
+          "name": "resolve_request"
+        },
+        {
+          "description": "Make your tabs lighter and faster: stop them loading `image`, `font`, `media` and/or `tracker` (known analytics and ad hosts). Applies to all your tabs, open or new; an empty list loads everything again. Pages you need to see as a person would (layout, images) need them loaded.",
+          "inputSchema": {
+            "properties": {
+              "kinds": {
+                "description": "Any of `image`, `font`, `media`, `tracker`; empty: block nothing.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "kinds"
+            ],
+            "type": "object"
+          },
+          "name": "block_resources"
+        }
+      ]
+    },
+    {
+      "about": "upload a file, save files, copy an image, paste",
+      "name": "files",
+      "tools": [
+        {
+          "description": "Upload local files through a file input, or the button that opens the file chooser (view marks it `upload here`; hidden file inputs are handled). The answer says whether the page shows them.",
+          "inputSchema": {
+            "properties": {
+              "files": {
+                "description": "Absolute paths of the files to upload.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "page": {
+                "type": "string"
+              },
+              "ref": {
+                "description": "Element ref from the latest `view`.",
+                "type": "integer"
+              },
+              "selector": {
+                "description": "CSS selector, when no ref fits.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "page",
+              "files"
+            ],
+            "type": "object"
+          },
+          "name": "upload"
+        },
+        {
+          "description": "Download a file (an image, a PDF, any URL) with your page's session into your own folder (~/.purowser/agents/<you>/assets) and get its local path, e.g. to attach it with upload. At most 25 MB. To put an image into a message or post, copy_image and paste are simpler.",
+          "inputSchema": {
+            "properties": {
+              "name": {
+                "description": "File name to save as (default: the server's).",
+                "type": "string"
+              },
+              "page": {
+                "description": "Your page whose session (cookies) the download uses.",
+                "type": "string"
+              },
+              "url": {
+                "description": "The file's address (http or https), e.g. an image's `src` from `extract` with kinds [\"images\"].",
+                "type": "string"
+              }
+            },
+            "required": [
+              "page",
+              "url"
+            ],
+            "type": "object"
+          },
+          "name": "save_file"
+        },
+        {
+          "description": "Copy an image to your own clipboard (not the user's): an image on the page, or one at a URL. Then paste puts it into a message, a post or an editor on any site, like Copy Image and Paste would.",
+          "inputSchema": {
+            "properties": {
+              "page": {
+                "type": "string"
+              },
+              "ref": {
+                "description": "Element ref from the latest `view`.",
+                "type": "integer"
+              },
+              "selector": {
+                "description": "CSS selector, when no ref fits.",
+                "type": "string"
+              },
+              "url": {
+                "description": "…or the image's address (e.g. a `src` from `extract` with kinds [\"images\"]).",
+                "type": "string"
+              }
+            },
+            "required": [
+              "page"
+            ],
+            "type": "object"
+          },
+          "name": "copy_image"
+        },
+        {
+          "description": "Paste the image you copied (copy_image) into an element: a message box, an editor, a file input. Check with view or screenshot that the site shows it before sending.",
+          "inputSchema": {
+            "properties": {
+              "native": {
+                "description": "Paste through the Mac clipboard (a real paste every site takes), only if the user allowed it; use it when\na site ignored a normal paste.",
+                "type": "boolean"
+              },
+              "page": {
+                "type": "string"
+              },
+              "ref": {
+                "description": "Element ref from the latest `view`.",
+                "type": "integer"
+              },
+              "selector": {
+                "description": "CSS selector, when no ref fits.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "page"
+            ],
+            "type": "object"
+          },
+          "name": "paste"
+        }
+      ]
+    },
+    {
+      "about": "the user's tabs (ask for one or for access), sleeping tabs",
+      "name": "tabs",
+      "tools": [
+        {
+          "description": "Ask the user for a copy of the tab they are looking at, including its sign-ins (for sites you can't log into yourself). Waits up to 2 minutes for their answer; they may decline.",
+          "inputSchema": {
+            "type": "object"
+          },
+          "name": "request_tab"
+        },
+        {
+          "description": "Ask the user to let you work in the tab they are looking at (their own page and sign-ins) for a few minutes. You can act there only while they look at another tab, and you can't close it.",
+          "inputSchema": {
+            "properties": {
+              "minutes": {
+                "description": "How long (default 10, max 60).",
+                "type": "integer"
+              }
+            },
+            "type": "object"
+          },
+          "name": "request_access"
+        },
+        {
+          "description": "Wake one of your sleeping tabs now (any call on it does that too). Its page loads again from its history: scroll, typed input and media position are lost.",
+          "inputSchema": {
+            "properties": {
+              "page": {
+                "description": "Page id from `open_page` / `list_pages`.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "page"
+            ],
+            "type": "object"
+          },
+          "name": "wake_page"
+        },
+        {
+          "description": "How long one of your tabs may sit without a call from you before it sleeps (default 600 s; secs null: never). A sleeping tab frees its memory; your next call on it wakes it, but the page loads again: scroll, typed input and media position are lost (the answer says `woke`). Use null for a tab whose state you must keep (a half-filled form, a running chat) while you work elsewhere.",
+          "inputSchema": {
+            "properties": {
+              "page": {
+                "type": "string"
+              },
+              "secs": {
+                "description": "Seconds without a call from you after which the tab sleeps; null or absent: never on a timer.",
+                "type": "integer"
+              }
+            },
+            "required": [
+              "page"
+            ],
+            "type": "object"
+          },
+          "name": "sleep_after"
+        }
+      ]
+    },
+    {
+      "about": "what you remember about a site (ready hooks, pacing)",
+      "name": "notes",
+      "tools": [
+        {
+          "description": "Your private notes about sites (only you see them): remember what tripped you up, as structured fields. A `pacing` note makes the browser slow down matching actions by itself (rule.min_interval_ms) or wait for an element first (rule.wait_for).",
+          "inputSchema": {
+            "properties": {
+              "action": {
+                "description": "`list` (your notes for `page`, or all), `add` (with `note`) or `delete` (with `id`).",
+                "type": "string"
+              },
+              "id": {
+                "type": "string"
+              },
+              "note": {
+                "additionalProperties": false,
+                "description": "A structured note: scope, kind, optional target / action / rule, reason. No free text. `target` can be\n`{\"ref\": N}` from your latest `view` of `page`.",
+                "properties": {
+                  "action": {
+                    "description": "The action it applies to; omitted = any.",
+                    "enum": [
+                      "click",
+                      "type",
+                      "press",
+                      "fill",
+                      "select",
+                      "check",
+                      "upload",
+                      "navigate",
+                      null
+                    ],
+                    "type": "string"
+                  },
+                  "kind": {
+                    "oneOf": [
+                      {
+                        "enum": [
+                          "login",
+                          "selector",
+                          "form_format",
+                          "blocked",
+                          "workaround"
+                        ],
+                        "type": "string"
+                      },
+                      {
+                        "const": "pacing",
+                        "description": "Slow down: the engine applies `rule.min_interval_ms` / `rule.wait_for` itself.",
+                        "type": "string"
+                      },
+                      {
+                        "const": "ready",
+                        "description": "A site ready hook: after a load, a matching page counts as ready only once `rule.wait_for` matches (the\ncontent is there, not the skeleton). `page.open` / `navigate` / history wait for it.",
+                        "type": "string"
+                      }
+                    ]
+                  },
+                  "reason": {
+                    "enum": [
+                      "bot_detection",
+                      "rate_limited",
+                      "slow_load",
+                      "flaky_element",
+                      "needs_scroll",
+                      "iframe"
+                    ],
+                    "type": "string"
+                  },
+                  "rule": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "max_repeat": {
+                        "description": "At most this many matching actions per page load (≤ 100).",
+                        "type": "integer"
+                      },
+                      "min_interval_ms": {
+                        "description": "Wait at least this long between matching actions (≤ 600 000).",
+                        "type": "integer"
+                      },
+                      "scroll_first": {
+                        "type": "boolean"
+                      },
+                      "wait_for": {
+                        "description": "Before acting, wait (up to 10 s) until an element matching this CSS selector exists (≤ 200 chars).",
+                        "type": "string"
+                      }
+                    },
+                    "type": "object"
+                  },
+                  "scope": {
+                    "description": "Where a note applies.",
+                    "oneOf": [
+                      {
+                        "additionalProperties": false,
+                        "description": "One page: the URL without its fragment.",
+                        "properties": {
+                          "page": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "page"
+                        ],
+                        "type": "object"
+                      },
+                      {
+                        "additionalProperties": false,
+                        "description": "URLs starting with this, written without the scheme: `example.com/docs/`.",
+                        "properties": {
+                          "prefix": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "prefix"
+                        ],
+                        "type": "object"
+                      },
+                      {
+                        "additionalProperties": false,
+                        "description": "A host (`example.com`) or a host and its subdomains (`*.example.com`).",
+                        "properties": {
+                          "origin": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "origin"
+                        ],
+                        "type": "object"
+                      }
+                    ]
+                  },
+                  "target": {
+                    "additionalProperties": false,
+                    "description": "The element a note is about. Refs reset on navigation, so it is stored as a description: give a `ref` from\n`tree.view` (with `page` in `notes.add`) and the browser turns it into a stable selector plus role and name;\nor give those directly.",
+                    "properties": {
+                      "name": {
+                        "type": "string"
+                      },
+                      "ref": {
+                        "description": "Input only: an element of the page's latest view. Never stored.",
+                        "type": "integer"
+                      },
+                      "role": {
+                        "description": "Role and accessible name as in `tree.view` (≤ 40 / 120 chars).",
+                        "type": "string"
+                      },
+                      "selector": {
+                        "description": "CSS selector (≤ 200 chars).",
+                        "type": "string"
+                      }
+                    },
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "scope",
+                  "kind",
+                  "reason"
+                ],
+                "type": "object"
+              },
+              "page": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "action"
+            ],
+            "type": "object"
+          },
+          "name": "notes"
+        }
+      ]
+    },
+    {
+      "about": "sign-ins and secrets (passwords, codes), the user's help (a security check)",
+      "name": "credentials",
+      "tools": [
+        {
+          "description": "Type a saved sign-in (`field`: username or password) into a field; you never see the password. Only on that site's pages. Your own sign-ins need no approval; shared ones and the user's need the user's approval the first time per site. `credentials` lists them.",
+          "inputSchema": {
+            "properties": {
+              "field": {
+                "enum": [
+                  "username",
+                  "password"
+                ],
+                "type": "string"
+              },
+              "page": {
+                "type": "string"
+              },
+              "ref": {
+                "description": "Element ref from the latest `view`.",
+                "type": "integer"
+              },
+              "selector": {
+                "description": "CSS selector, when no ref fits.",
+                "type": "string"
+              },
+              "site": {
+                "description": "Default: the page's site.",
+                "type": "string"
+              },
+              "username": {
+                "description": "Which saved sign-in, when the site has several.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "page",
+              "field"
+            ],
+            "type": "object"
+          },
+          "name": "sign_in_field"
+        },
+        {
+          "description": "Save a sign-in you made (an account you created, a password you set) in your own vault: only you see it, and `sign_in_field` types it later without you seeing it again. Never the user's passwords: they save theirs.",
+          "inputSchema": {
+            "properties": {
+              "password": {
+                "description": "One you already know (an account you made). Never the user's: they save theirs themselves.",
+                "type": "string"
+              },
+              "site": {
+                "description": "The site (`github.com`): its subdomains share it.",
+                "type": "string"
+              },
+              "username": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "site",
+              "username",
+              "password"
+            ],
+            "type": "object"
+          },
+          "name": "save_sign_in"
+        },
+        {
+          "description": "Passwords, one-time codes, other secrets: the user types the field's value in the browser themselves; you never see it. Waits up to 5 minutes.",
+          "inputSchema": {
+            "properties": {
+              "page": {
+                "type": "string"
+              },
+              "ref": {
+                "description": "Element ref from the latest `view`.",
+                "type": "integer"
+              },
+              "selector": {
+                "description": "CSS selector, when no ref fits.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "page"
+            ],
+            "type": "object"
+          },
+          "name": "ask_user_to_fill"
+        },
+        {
+          "description": "Ask the user to do what only they can in a tab of yours: a security check (CAPTCHA), a sign-in, a choice. They see your reason wherever they are, take your tab over, do it and give it back; then this returns and you go on. Waits up to 5 minutes; if it says they haven't finished, call it again to keep waiting. Never solve a security check yourself.",
+          "inputSchema": {
+            "properties": {
+              "page": {
+                "type": "string"
+              },
+              "reason": {
+                "description": "What the user should do there, in a few words (\"solve the security check\", \"sign in to your account\").",
+                "type": "string"
+              }
+            },
+            "required": [
+              "page",
+              "reason"
+            ],
+            "type": "object"
+          },
+          "name": "ask_user_help"
+        },
+        {
+          "description": "Saved sign-ins you can use (sites and usernames, never passwords): your own, the agents' shared ones, and the user's when they share them; and whether each needs the user's approval first.",
+          "inputSchema": {
+            "type": "object"
+          },
+          "name": "credentials"
+        }
+      ]
+    },
+    {
+      "about": "a page's alert, confirm or prompt",
+      "name": "dialogs",
+      "tools": [
+        {
+          "description": "Answer the alert / confirm / prompt dialog a page is showing (actions report it). The page is frozen until you do.",
+          "inputSchema": {
+            "properties": {
+              "accept": {
+                "description": "OK (true) or Cancel (false).",
+                "type": "boolean"
+              },
+              "page": {
+                "type": "string"
+              },
+              "text": {
+                "description": "Answer text for a prompt.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "page",
+              "accept"
+            ],
+            "type": "object"
+          },
+          "name": "dialog"
+        }
+      ]
+    }
+  ]
+}

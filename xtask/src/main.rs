@@ -24,6 +24,7 @@ fn main() -> ExitCode {
         Some("it") => it(&passthrough),
         Some("lint") => lint(),
         Some("schema") => schema(),
+        Some("docs") => docs(args.iter().any(|a| a == "--serve")),
         Some("skill") => skill(),
         Some("stress") => stress(&args[1..]),
         Some("clean-stores") => clean_stores(args.iter().any(|a| a == "--delete")),
@@ -31,7 +32,7 @@ fn main() -> ExitCode {
         Some("assistant-pi") => assistant_pi(),
         Some("dist") => dist(args.iter().any(|a| a == "--local")),
         Some("appcast") => appcast(&args[1..]),
-        _ => Err("usage: cargo xtask <check | assistant-pi | bundle [--release] [--hooks] | run [--release] [--hooks] [-- args] | it [-- test filter] | schema | skill | clean-stores [--delete] | sweep [--delete] [--days N] | dist [--local] | appcast <dmg> --url <its address> [--ed-key-file <file>]>".into()),
+        _ => Err("usage: cargo xtask <check | assistant-pi | bundle [--release] [--hooks] | run [--release] [--hooks] [-- args] | it [-- test filter] | schema | skill | docs [--serve] | clean-stores [--delete] | sweep [--delete] [--days N] | dist [--local] | appcast <dmg> --url <its address> [--ed-key-file <file>]>".into()),
     };
     // What earlier builds left in `target/` and no configuration uses any more goes after the commands that build.
     if result.is_ok()
@@ -902,36 +903,99 @@ fn it(extra: &[String]) -> Result<(), String> {
 /// hooks). Any other use needs an `io-ok:` comment with the reason on the line above.
 /// Regenerates `schema/protocol.json` from the `pw-protocol` types (`check` fails while it is stale).
 fn schema() -> Result<(), String> {
-    sweep::cargo_recorded(
-        "schema",
-        &[
-            "test",
-            "-q",
-            "-p",
-            "purowser-protocol",
-            "--test",
-            "protocol",
-            "--no-run",
-        ],
-    )?;
-    let status = cargo_command()
-        .args([
-            "test",
-            "-q",
-            "-p",
-            "purowser-protocol",
-            "--test",
-            "protocol",
-            "committed_",
-        ])
-        .env("PW_UPDATE_SCHEMA", "1")
-        .status()
-        .map_err(|e| e.to_string())?;
-    if !status.success() {
-        return Err("schema generation failed".into());
+    // The tests that hold these files to the code write them when asked to.
+    for (package, target) in [
+        ("purowser-protocol", &["--test", "protocol"][..]),
+        ("pw-mcp", &["--lib"][..]),
+    ] {
+        let mut args = vec!["test", "-q", "-p", package];
+        args.extend(target);
+        sweep::cargo_recorded("schema", &[&args[..], &["--no-run"]].concat())?;
+        let status = cargo_command()
+            .args(&args)
+            .arg("committed_")
+            .env("PW_UPDATE_SCHEMA", "1")
+            .status()
+            .map_err(|e| e.to_string())?;
+        if !status.success() {
+            return Err("schema generation failed".into());
+        }
     }
-    println!("{}", root().join("schema/protocol.json").display());
-    println!("{}", root().join("docs/reference/protocol.md").display());
+    for file in [
+        "schema/protocol.json",
+        "schema/mcp-tools.json",
+        "docs/reference/protocol.md",
+    ] {
+        println!("{}", root().join(file).display());
+    }
+    Ok(())
+}
+
+/// The documentation site (`docs/site`): built under `target/docs`, with the Python tools its `requirements.txt` names
+/// in an environment of their own there. `--serve` shows it at a local address afterwards.
+fn docs(serve: bool) -> Result<(), String> {
+    let site = root().join("docs/site");
+    let work = root().join("target/docs");
+    let venv = work.join("venv");
+    let python = venv.join("bin/python");
+    let run = |program: &Path, args: &[&std::ffi::OsStr]| -> Result<(), String> {
+        let status = Command::new(program)
+            .args(args)
+            .status()
+            .map_err(|e| format!("{}: {e}", program.display()))?;
+        if status.success() {
+            Ok(())
+        } else {
+            Err("docs: failed".into())
+        }
+    };
+    // Made again when the versions asked for change.
+    let wanted =
+        std::fs::read_to_string(site.join("requirements.txt")).map_err(|e| e.to_string())?;
+    let made = venv.join("requirements.txt");
+    if std::fs::read_to_string(&made).unwrap_or_default() != wanted {
+        eprintln!("==> docs: the tools");
+        run(
+            Path::new("python3"),
+            &[
+                "-m".as_ref(),
+                "venv".as_ref(),
+                "--clear".as_ref(),
+                venv.as_ref(),
+            ],
+        )?;
+        run(
+            &python,
+            &[
+                "-m".as_ref(),
+                "pip".as_ref(),
+                "install".as_ref(),
+                "-q".as_ref(),
+                "--disable-pip-version-check".as_ref(),
+                "-r".as_ref(),
+                site.join("requirements.txt").as_ref(),
+            ],
+        )?;
+        std::fs::write(&made, &wanted).map_err(|e| e.to_string())?;
+    }
+    eprintln!("==> docs: the site");
+    run(&python, &["-B".as_ref(), site.join("build.py").as_ref()])?;
+    run(&python, &["-B".as_ref(), site.join("check.py").as_ref()])?;
+    if serve {
+        println!("http://127.0.0.1:8123/docs/ (Control-C ends it)");
+        run(
+            &python,
+            &[
+                "-m".as_ref(),
+                "http.server".as_ref(),
+                "8123".as_ref(),
+                "--bind".as_ref(),
+                "127.0.0.1".as_ref(),
+                "--directory".as_ref(),
+                work.join("public").as_ref(),
+            ],
+        )?;
+    }
     Ok(())
 }
 

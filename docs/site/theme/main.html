@@ -1,0 +1,60 @@
+{% set name = page.title | d("No such page") | striptags %}
+{% set about = page.meta.description if page.meta and page.meta.description else config.site_description %}
+<!doctype html>
+<html lang="en" data-base="{{ '.' | url }}">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>{% if page.is_homepage %}Purowser docs{% else %}{{ name }}, Purowser docs{% endif %}</title>
+<meta name="description" content="{{ about | e }}">
+{% if page.canonical_url %}<link rel="canonical" href="{{ page.canonical_url }}">
+<meta property="og:title" content="{{ name | e }}">
+<meta property="og:description" content="{{ about | e }}">
+<meta property="og:url" content="{{ page.canonical_url }}">
+<meta property="og:image" content="https://purowser.com/og.png">
+<link rel="alternate" type="text/markdown" href="index.md">
+{% endif %}<link rel="describedby" type="text/plain" href="{{ 'llms.txt' | url }}">
+<link rel="icon" href="{{ 'assets/favicon.svg' | url }}">
+<script>(r=>{try{r.dataset.theme=localStorage.getItem('purowser-docs-look')||'';if(localStorage.getItem('purowser-docs-fold'))r.dataset.fold=''}catch{}r.dataset.theme||=matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light'})(document.documentElement)</script>
+<link rel="preload" href="{{ 'assets/fonts/funnel-display.woff2' | url }}" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="{{ 'assets/docs.css' | url }}">
+<script src="{{ 'assets/docs.js' | url }}" defer></script>
+<noscript><style>.toc a.l4{display:block}.copy,.fold,[data-find],[data-copy],[data-shade],[data-sheet]{display:none!important}.tree{display:block!important;position:static!important}</style></noscript>
+</head>
+<body>
+<a class="skip" href="#page">Skip to the page</a>
+<header class="head">
+  <div class="strip">
+    <a class="mark" href="{{ '.' | url }}"><i data-i="paw"></i><b>Purowser docs</b></a>
+    <nav class="tabs not-narrow" aria-label="Parts of the docs">
+      {% for a in nav.items %}{% set first = a.children[0].children[0] %}<a class="tab" href="{{ first.url | url }}"{% if a.active %} aria-current="true"{% endif %}>{% if a.active %}<span class="plate"></span>{% endif %}<b>{{ a.title }}</b></a>{% endfor %}
+    </nav>
+    <div class="away"><a class="long" href="https://purowser.com/">Download</a><a href="https://github.com/purowser/purowser" aria-label="Purowser on GitHub"><i data-i="github"></i><span class="long">GitHub</span></a></div>
+  </div>
+  <div class="bar">
+    <div><button class="tool fold not-narrow" type="button" data-tip="Collapse the menu" aria-label="Collapse the menu"><i data-i="side"></i></button><button class="tool only-narrow" type="button" data-sheet="tree" aria-label="All pages"><i data-i="list"></i></button></div>
+    <button class="field not-narrow" type="button" data-find aria-label="Search the docs"><i data-i="find"></i>{% for a in nav.items %}{% if a.active %}<span class="in">{{ a.title }}</span><i class="sep"></i>{% endif %}{% endfor %}<b>{{ name }}</b><i class="sep sep2"></i><span class="now"><span></span></span><kbd>⌘K</kbd></button>
+    <button class="field parts only-narrow" type="button" data-sheet="toc" aria-label="On this page"><b>{{ name }}</b><span class="part"></span><i data-i="chev"></i></button>
+    <div><button class="tool not-narrow" type="button" data-copy data-tip="Copy this page as Markdown" aria-label="Copy this page as Markdown"><i data-i="copy" class="ask"></i><i data-i="tick" class="done"></i></button><button class="tool only-narrow" type="button" data-find aria-label="Search the docs"><i data-i="find"></i></button><button class="tool" type="button" data-shade data-tip="Light or dark" aria-label="Light or dark"><i data-i="sun"></i></button></div>
+  </div>
+</header>
+<div class="under">
+  <nav class="tree" aria-label="Pages">
+    {% for a in nav.items %}<div class="area{% if a.active %} on{% endif %}"><p class="a">{{ a.title }}</p>
+      {% for g in a.children %}<div class="grp"><p class="g">{{ g.title }}</p>
+        {% for p in g.children %}<a href="{{ p.url | url }}"{% if p.active %} aria-current="page"{% endif %}>{% if p.active %}<span class="plate"></span>{% endif %}<i data-i="{{ p.meta.icon }}"></i><span>{{ p.title }}</span></a>
+        {% endfor %}</div>
+      {% endfor %}</div>
+    {% endfor %}
+  </nav>
+  <main id="page">
+    <article class="text" tabindex="-1">{% block content %}{{ page.content }}{% endblock %}</article>
+    <div class="foot">
+      <nav class="ends" aria-label="Pages beside this one">{% if page.previous_page %}<a href="{{ page.previous_page.url | url }}"><i data-i="back"></i><span><small>Previous</small>{{ page.previous_page.title }}</span></a>{% else %}<span></span>{% endif %}{% if page.next_page %}<a href="{{ page.next_page.url | url }}"><span><small>Next</small>{{ page.next_page.title }}</span><i data-i="fwd"></i></a>{% endif %}</nav>
+      <p class="edit"><a data-edit href="https://github.com/purowser/purowser">Edit this page</a><a href="index.md">This page as Markdown</a></p>
+    </div>
+  </main>
+  <aside class="toc" aria-label="On this page"></aside>
+</div>
+</body>
+</html>

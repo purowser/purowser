@@ -5922,4 +5922,31 @@ mod tests {
             "two searches"
         );
     }
+
+    /// `schema/mcp-tools.json` (every group with its tools, as a model gets them) must match the tools here: the
+    /// documentation's page of tools is made from it. Regenerate with `cargo xtask schema`.
+    #[test]
+    fn committed_tools_are_current() {
+        let groups: Vec<Value> = GROUPS
+            .iter()
+            .map(|(name, about, tools)| {
+                let tools: Vec<Value> = tools
+                    .iter()
+                    .map(|n| definition(TOOLS.iter().find(|t| t.name == *n).unwrap()))
+                    .collect();
+                json!({ "name": name, "about": about, "tools": tools })
+            })
+            .collect();
+        let fresh = serde_json::to_string_pretty(&json!({ "groups": groups })).unwrap() + "\n";
+        let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../schema/mcp-tools.json");
+        if std::env::var_os("PW_UPDATE_SCHEMA").is_some() {
+            std::fs::write(&path, &fresh).unwrap();
+            return;
+        }
+        assert!(
+            std::fs::read_to_string(&path).unwrap_or_default() == fresh,
+            "schema/mcp-tools.json is stale: run `cargo xtask schema`"
+        );
+    }
 }

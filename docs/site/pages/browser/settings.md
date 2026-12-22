@@ -1,0 +1,74 @@
+---
+title: Settings
+description: "Every row of the Settings page. A change applies at once, except the language."
+icon: rules
+---
+Open them with **Purowser → Settings…** or <kbd>⌘ ,</kbd>.
+
+![The Settings page, with the rows for appearance, tabs, language and typing.](../img/settings-light.webp){ data-look="24 26.5 50.5 28.5" }
+
+## Appearance
+
+| Row | What it does |
+|---|---|
+| Light or dark | **System**, **Light** or **Dark**, for the window and for your pages |
+| Accent color | the loading rings, buttons and selections the browser draws |
+| Window tint | a light wash of color over the window's frame |
+| Translucent window frame | the frame takes color from what is behind it. Off unless you turn it on |
+
+## Tabs
+
+| Row | What it does |
+|---|---|
+| Where the tabs are | **Top**, **Left** or **Right** |
+| Collapse the side column | leaves only the icons |
+| Tab row and toolbar | **Compact** or **Roomy**, with the tabs on top |
+
+## Language
+
+| Row | What it does |
+|---|---|
+| Purowser's language | English or Turkish, or the Mac's. Takes effect when Purowser opens again |
+
+It changes Purowser's own words. Web pages keep the Mac's language, and so do the few texts macOS adds.
+
+## Typing
+
+| Row | What it does |
+|---|---|
+| Correct and replace text as you type | corrects spelling, and uses your text replacements, smart quotes and dashes, as the Mac's Keyboard settings say |
+
+It is off unless you turn it on: what you type stays as you typed it. An agent's typing is never changed.
+
+## Passwords
+
+| Row | What it does |
+|---|---|
+| Saved passwords | opens the [Passwords](passwords.md) page |
+| Share saved passwords with agents | agents can sign in with them on sites you allow. Purowser types them, and agents never see them. Off unless you turn it on |
+| Fill saved passwords in private windows | off unless you turn it on |
+
+## Import from Another Browser
+
+Bookmarks and history of the other browsers on this Mac, each with an **Import** button. **Undo Import** takes away what was added. See [Install](install.md#bring-your-bookmarks-and-history).
+
+## When an agent asks
+
+What Purowser does when an agent asks for one of these: **Ask Me**, **Allow** or **Refuse**. Agents can't change it. Each row is explained on [Approvals](../agents/approvals.md).
+
+## Experiments
+
+| Row | What it does |
+|---|---|
+| Keep runaway scripts from filling memory | a script that calls itself without a pause is given one, so the page can still be drawn and closed. For pages opened from now on. On unless you turn it off |
+| Zoom pages with a trackpad pinch | a very large page may follow your fingers in steps. **View → Actual Size** takes a page back to its size |
+
+## Switches in the Purowser menu
+
+| Entry | What it does |
+|---|---|
+| **Allow Agent Control** | lets agents connect. Turning it off drops every agent that is connected |
+| **Let Agents Use the Mac Clipboard** | without it an agent can't paste what you copied |
+| **Decrypt HTTPS Traffic** | shows what is inside your browser's encrypted requests: see [Network traffic](../agents/network.md) |
+| **Put Unused Tabs to Sleep Automatically** | see [Memory and usage](usage.md#when-memory-runs-short) |
+| **Show Search Suggestions** | see [Address field](address.md#what-it-suggests) |

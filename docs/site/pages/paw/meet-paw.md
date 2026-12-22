@@ -1,0 +1,46 @@
+---
+title: Meet Paw
+description: "Paw is the assistant in the window. It reads the page beside it and answers, or takes a job and works in tabs of its own."
+icon: paw
+---
+Press the paw in the toolbar. The panel opens beside the page you are on.
+
+![A note called Office coffee is open. Beside it, Paw, with a request typed in.](../img/order-1-ask-light.webp){ data-look="69.6 8.4 29.8 90.6" }
+
+## Ask and Agent
+
+The switch at the top of the panel says how far Paw may go.
+
+| | What Paw does |
+|---|---|
+| **Ask**{ data-at="78.6 10.6 4.6 4.4" } | reads the page beside it and answers. It changes nothing |
+| **Agent**{ data-at="83.9 10.6 5 4.4" } | acts in tabs of its own, with all of the browser's tools |
+
+In Agent, Paw opens its tabs in the background. Your page stays in front, and its steps are listed as they happen. What it does with a step that can't be taken back is on [What Paw asks first](asks-first.md).
+
+## What it may read
+
+The first time, Paw asks before it reads the page: **Allow**, **Always Allow** or **Refuse**. What it reads is sent to the model you chose. A page with a sign-in or payment form asks each time, whatever you answered before.
+
+What you type into a password, card or one-time code field is not in what Paw reads, and Paw never types into one.
+
+## Choose a model
+
+Paw needs a model to answer. There are two ways to give it one:
+
+- **Sign In with ChatGPT** uses the models in your ChatGPT plan.
+- **Use an OpenRouter Key** uses any model there. You type the key in the bar above the page. The browser keeps it sealed, and the model never sees it.
+
+The menus under the box you type in choose the provider, the model and the effort: how hard it thinks.
+
+## Files, code and charts
+
+Attach up to six files at a time: pictures, and text files. For a question with numbers in it, Paw can run code and draw a chart from what the page says.
+
+![Paw drew a bar chart of the cups of coffee per day from the table on the page.](../img/paw-chart-light.webp){ data-look="57.5 29 40.5 47" }
+
+## Chats and what they cost
+
+Chats are kept in your profile, on this Mac. The list goes back to an earlier one, and **Delete This Chat** removes it. Pictures of pages are left out of what is kept.
+
+**Usage** shows what the chat has used: requests, input tokens, how many came from the provider's cache, output tokens, and the cost.

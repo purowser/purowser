@@ -76,7 +76,7 @@ pub fn reference() -> String {
     out.push_str(&format!(
         "Generated from the Rust types (`cargo xtask schema`), with `schema/protocol.json`; don't edit by hand. \
          Protocol {}. JSON-RPC 2.0, one message per line, over the browser's control socket (or a session of \
-         `purowserd`). Guides: [docs/guides](../guides/).\n\n",
+         `purowserd`). Documentation: <https://purowser.com/docs/>.\n\n",
         crate::PROTOCOL_VERSION
     ));
     out.push_str("## Errors\n\n| Kind | Code |\n|---|---|\n");

@@ -1,0 +1,44 @@
+# The documentation site. `cargo xtask docs` builds it (see build.py); this file is its menu and its Markdown.
+[project]
+site_name = "Purowser docs"
+site_description = "How to use Purowser, how to give an agent work in it, and what every call does."
+site_url = "https://purowser.com/docs/"
+nav = [
+  { "Browser" = [
+    { "Get started" = ["index.md", "browser/install.md"] },
+    { "Browsing" = ["browser/tabs.md", "browser/address.md", "browser/bookmarks-history.md", "browser/files.md", "browser/private.md"] },
+    { "Sites and passwords" = ["browser/sites.md", "browser/passwords.md"] },
+    { "Your setup" = ["browser/settings.md", "browser/usage.md", "browser/shortcuts.md"] },
+    { "Paw" = ["paw/meet-paw.md", "paw/asks-first.md"] },
+  ] },
+  { "Agents" = [
+    { "Connecting" = ["agents/quick-start.md", "agents/connect.md", "agents/watch.md", "agents/sessions.md"] },
+    { "What agents may do" = ["agents/approvals.md", "agents/sends.md", "agents/sites.md", "agents/sign-ins.md", "agents/checks.md", "agents/security.md"] },
+    { "Repeating a task" = ["agents/workflows.md", "agents/workflow-steps.md", "agents/background-runs.md", "agents/scripts.md", "agents/tests.md"] },
+    { "Behind the page" = ["agents/network.md"] },
+  ] },
+  { "SDKs" = [
+    { "Clients" = ["sdks/python.md", "sdks/typescript.md", "sdks/rust.md", "sdks/cli.md"] },
+    { "Integrations" = ["sdks/frameworks.md"] },
+  ] },
+  { "Reference" = [
+    { "Interfaces" = ["reference/protocol.md", "reference/mcp-tools.md", "reference/errors.md"] },
+    { "Running it" = ["reference/options.md", "reference/durability.md", "reference/platforms.md"] },
+  ] },
+]
+
+[project.theme]
+custom_dir = "theme"
+font = false
+
+[project.markdown_extensions.admonition]
+[project.markdown_extensions.attr_list]
+[project.markdown_extensions.def_list]
+[project.markdown_extensions.md_in_html]
+[project.markdown_extensions.tables]
+[project.markdown_extensions.toc]
+[project.markdown_extensions.pymdownx.highlight]
+[project.markdown_extensions.pymdownx.inlinehilite]
+[project.markdown_extensions.pymdownx.superfences]
+[project.markdown_extensions.pymdownx.tabbed]
+alternate_style = true

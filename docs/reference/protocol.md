@@ -1,6 +1,6 @@
 # Protocol reference
 
-Generated from the Rust types (`cargo xtask schema`), with `schema/protocol.json`; don't edit by hand. Protocol 0.1. JSON-RPC 2.0, one message per line, over the browser's control socket (or a session of `purowserd`). Guides: [docs/guides](../guides/).
+Generated from the Rust types (`cargo xtask schema`), with `schema/protocol.json`; don't edit by hand. Protocol 0.1. JSON-RPC 2.0, one message per line, over the browser's control socket (or a session of `purowserd`). Documentation: <https://purowser.com/docs/>.
 
 ## Errors
 

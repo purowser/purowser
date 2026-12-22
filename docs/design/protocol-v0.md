@@ -33,12 +33,12 @@ The control protocol's wire shape: the schema crate (`pw-protocol`) is written d
 | `wait.*` | `settled`, `nav`, `ref`, `gone`, `text`, `event` |
 | `events.*` | `subscribe` (`kinds`, `page`, `since`) → `event` / `events.lagged` notifications, `unsubscribe`, `poll` |
 | `net.*` | `list`, `get`, `config` (decrypt, bodies), `intercept` / `unintercept` / `rules`, `resolve` (continue / drop / fulfill a held request), `replay`, `send` (a new request through the session). Agents see secrets as slot placeholders (`⟦pw:cookie:<host>:<name>⟧`, `⟦pw:header:<origin>:<name>⟧`, `⟦pw:query:<origin>:<name>⟧`); in a `resolve` / `replay` modification a placeholder in its own slot to its own site is replaced by the live value, anything else is `forbidden` (D-39); interception rules can't carry them; `fetch` (a request from an agent's page through the engine, placeholders filled) |
-| `workflow.*` | `save`, `list` (by URL), `get`, `delete`, `run` (done / needs_input + `resume` / diverged), `learn` (a draft from the page's network history; `examples` pick the response): an agent's learned step lists ([guide](../guides/workflows.md)) |
+| `workflow.*` | `save`, `list` (by URL), `get`, `delete`, `run` (done / needs_input + `resume` / diverged), `learn` (a draft from the page's network history; `examples` pick the response): an agent's learned step lists ([guide](https://purowser.com/docs/agents/workflows/)) |
 | `resources.block` | what agents' tabs don't load: `image`, `font`, `media`, `tracker` (D-25) |
 | `page.observe` | observe mode for an agent's own tab: page-world hooks report `page.observed` events (requests, listeners, history, storage); opt-in |
-| `journal.export` | an agent's actions on a page as a `script.run` program or a pytest test ([guide](../guides/tests.md)) |
-| `challenge.*` | `handle` (become the handler of CAPTCHA / 2FA checks), `done`, `list`; events `challenge.detected` / `challenge.done`; error `challenge_pending` ([guide](../guides/challenges.md)) |
-| `credential.*` | `add` (a sign-in into the Keychain), `remove`, `list` (no passwords); `act.fill_credential` types one on its own site for an allowed agent ([guide](../guides/credentials.md), D-41) |
+| `journal.export` | an agent's actions on a page as a `script.run` program or a pytest test ([guide](https://purowser.com/docs/agents/tests/)) |
+| `challenge.*` | `handle` (become the handler of CAPTCHA / 2FA checks), `done`, `list`; events `challenge.detected` / `challenge.done`; error `challenge_pending` ([guide](https://purowser.com/docs/agents/checks/)) |
+| `credential.*` | `add` (a sign-in into the Keychain), `remove`, `list` (no passwords); `act.fill_credential` types one on its own site for an allowed agent ([guide](https://purowser.com/docs/agents/sign-ins/), D-41) |
 | `notes.*` | `list`, `add`, `update`, `delete` — own notes only |
 | `script.*` | `run`, `cancel` |
 | `journal.*` | `query`, `export` |

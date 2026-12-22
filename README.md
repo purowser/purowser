@@ -11,7 +11,7 @@
 [![Status: alpha](https://img.shields.io/badge/status-alpha-yellow)](#)
 [![Python SDK](https://img.shields.io/badge/SDK-Python-3776AB?logo=python&logoColor=white)](sdk/python)
 [![TypeScript SDK](https://img.shields.io/badge/SDK-TypeScript-3178C6?logo=typescript&logoColor=white)](sdk/typescript)
-[![Rust SDK](https://img.shields.io/badge/SDK-Rust-000000?logo=rust)](docs/guides/rust-sdk.md)
+[![Rust SDK](https://img.shields.io/badge/SDK-Rust-000000?logo=rust)](https://purowser.com/docs/sdks/rust/)
 
 A native, minimal browser that people browse with and agents can drive, side by side. Built in Rust on the system's
 WebKit (no Chromium): macOS today, Linux (WebKitGTK / WPE) planned.
@@ -34,16 +34,16 @@ it sends the order. (A practice shop: nothing is sold there.)*
 - **Fewer round trips.** An agent can do a task's steps in one script (`run_script`); answers are compact semantic
   trees with stable refs, and deltas after an action.
 - **Learned workflows.** A task done once can be saved and run again quickly, with its data requests
-  ([guide](docs/guides/workflows.md)).
+  ([guide](https://purowser.com/docs/agents/workflows/)).
 - **Built in, not bolted on.** An assistant (Paw) in the window, saved sign-ins agents use without seeing a password,
   approvals for anything hard to undo, a journal of every action.
 - **Every client.** MCP (`purowser-mcp`), a command line (`pw`), and SDKs for Python, TypeScript and Rust, all on one
   documented protocol ([reference](docs/reference/protocol.md)). Agents built in a framework take the MCP server
   through the SDKs, with its tools and instructions there from the first request: a Pydantic AI capability, a
-  LangChain middleware, a Pi extension ([guide](docs/guides/agent-frameworks.md)).
+  LangChain middleware, a Pi extension ([guide](https://purowser.com/docs/sdks/frameworks/)).
 
-Design language: [docs/design.md](docs/design.md) · Decisions: [docs/decisions/](docs/decisions/) ·
-Guides: [docs/guides/](docs/guides/) · Protocol: [docs/reference/](docs/reference/)
+**Documentation: [purowser.com/docs](https://purowser.com/docs/)** (its pages are in [docs/site/pages](docs/site/pages/); `cargo xtask docs`
+builds them) · Design language: [docs/design.md](docs/design.md) · Decisions: [docs/decisions/](docs/decisions/)
 
 ## Install
 [Download Purowser](https://github.com/purowser/purowser/releases/latest/download/Purowser.dmg), open the file and drag
@@ -80,7 +80,7 @@ console.log((await page.read()).slice(0, 500));
 browser.close();
 ```
 
-Rust: [`purowser`](docs/guides/rust-sdk.md). Every client speaks the same JSON-RPC protocol over a local socket;
+Rust: [`purowser`](https://purowser.com/docs/sdks/rust/). Every client speaks the same JSON-RPC protocol over a local socket;
 several calls can be in flight on one connection.
 
 A step that sends something (posts, buys, deletes) is held first: the call answers `needs_confirmation` with what
@@ -135,13 +135,13 @@ What an agent can and can't do through the protocol:
   do (allow, ask, read only, block).
 - A step that is hard to undo waits for your yes: a press or a key that posts, buys or deletes, a request the agent
   sends itself, a page loaded again that would send its form again, a yes to the page's own "are you sure?". The
-  agent is shown what would go out first; you are asked about the same thing ([guide](docs/guides/approvals.md)).
+  agent is shown what would go out first; you are asked about the same thing ([guide](https://purowser.com/docs/agents/sends/)).
 - Taking your profile's cookies elsewhere (`session.export`) asks you first.
 
 What it can't protect against: a program that runs as your macOS user without a sandbox can read the profile's files
 directly (history, the journal, the engine's cookie store). Saved passwords are sealed with a key in your Keychain.
 Run agents you don't trust in a sandbox that keeps them out of `~/Library`. The whole picture:
-[docs/guides/security.md](docs/guides/security.md).
+[Security](https://purowser.com/docs/agents/security/).
 
 ## Questions
 - **<a id="why-webkit"></a>Why WebKit and not Chromium?** The system's engine is already on every Mac, kept up to date
