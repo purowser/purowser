@@ -566,9 +566,13 @@ fn assistant_call(call: AssistantCall, method: &str, mut params: Value) -> Rpc<V
             fields: String::new(),
         })
     } else if matches!(method, "net.send" | "net.fetch")
-        && !matches!(
-            method_of(&text("method")).as_str(),
-            "" | "GET" | "HEAD" | "OPTIONS"
+        && !pw_protocol::sends::request_reads(
+            match method_of(&text("method")).as_str() {
+                "" => "GET",
+                m => m,
+            },
+            &text("url"),
+            params.get("body").and_then(Value::as_str),
         )
     {
         let body = crate::net::mask_text(text("body"));
@@ -586,6 +590,33 @@ fn assistant_call(call: AssistantCall, method: &str, mut params: Value) -> Rpc<V
                 "{id}",
                 &params.get("id").map(Value::to_string).unwrap_or_default(),
             ),
+            fields: String::new(),
+        })
+    } else if method == "page.dialog"
+        && params.get("accept") == Some(&Value::Bool(true))
+        && let Some(message) = page.as_ref().and_then(|p| {
+            // The page's own "are you sure?": the yes is the send.
+            let (a, pg) = (agent.clone(), p.clone());
+            match on_main(move |_| owned(&a, &pg)?.open_dialog().map_err(|_| busy())) {
+                Ok(Some((crate::requests::DialogKind::Confirm, message))) => Some(message),
+                _ => None,
+            }
+        })
+    {
+        Some(Ask::Send {
+            site: page_site(&agent),
+            what: pw_i18n::ASSISTANT_SEND_DIALOG().to_string(),
+            fields: message,
+        })
+    } else if method == "page.reload"
+        && page.as_ref().is_some_and(|p| {
+            let (a, pg) = (agent.clone(), p.clone());
+            on_main(move |_| Ok(live_page(&a, &pg)?.0.reached_by_post())).unwrap_or(false)
+        })
+    {
+        Some(Ask::Send {
+            site: page_site(&agent),
+            what: pw_i18n::ASSISTANT_SEND_RELOAD().to_string(),
             fields: String::new(),
         })
     } else if matches!(method, "workflow.run" | "workflow.resume")
@@ -4772,6 +4803,21 @@ fn ask_user(
 fn history_nav(agent: &AgentId, page: &PageId, step: &'static str) -> Rpc<m::NavResult> {
     not_taken_over(agent, page)?;
     forget_shortened(page);
+    // A page reached by posting a form is loaded again by sending the form again: a send, asked of the user as one
+    // (the assistant's is asked in its own panel).
+    if step == "reload" && agent.0 != ASSISTANT_AGENT {
+        let (a, pg) = (agent.clone(), page.clone());
+        if on_main(move |_| Ok(live_page(&a, &pg)?.0.reached_by_post()))?
+            && let Some(question) = send_question(agent, page, None)?
+        {
+            send_ask(
+                agent,
+                question,
+                "Reload (sends the page's form again)",
+                Vec::new(),
+            )?;
+        }
+    }
     // A stuck page never reloads (its process doesn't answer): asked first, and restarted if it doesn't.
     if step == "reload"
         && isolated_for(agent, page, "return 1".into(), RELOAD_PING)
@@ -4887,24 +4933,28 @@ const WAIT_PAINTED: &str = "
 fn page_screenshot(agent: &AgentId, p: m::ScreenshotParams) -> Rpc<m::ScreenshotResult> {
     let jpeg = p.format == m::ImageFormat::Jpeg;
     let max_width = f64::from(p.max_width.unwrap_or(1280).max(64));
-    let mut shot = take_screenshot(agent, &p.page, jpeg, max_width)?;
-    // A frame of one colour right after a load is often a page that hasn't painted yet (2026-11-08: three pages
-    // opened and shot at once gave the same white image). Wait for its first paint, then a fresh frame, and take
-    // it again; the second retry only waits for a frame. A page that really is one colour costs these retries.
-    for paint_ms in [FIRST_PAINT_WAIT_MS, 0] {
-        if !shot.uniform {
-            break;
-        }
-        let wait = WAIT_PAINTED.replace("{ms}", &paint_ms.to_string());
-        let painted = isolated_for(agent, &p.page, wait, Duration::from_secs(5));
-        if cfg!(debug_assertions) {
-            eprintln!(
-                "[screenshot] {}: one colour, retaken (painted: {painted:?})",
-                p.page.0
-            );
-        }
-        shot = take_screenshot(agent, &p.page, jpeg, max_width)?;
+    // What the user typed into a card's or a code's field is not in the picture: drawn as dots while it is taken.
+    #[derive(serde::Deserialize, Default)]
+    #[serde(default)]
+    struct Covered {
+        covered: u32,
     }
+    let cover = |on: bool| {
+        helper::<Covered>(agent, &p.page, "secretsCover", json!({ "on": on }))
+            .map(|c| c.covered)
+            .unwrap_or(0)
+    };
+    let covered = cover(true) > 0;
+    if covered {
+        // The dots are in the picture from the next frame on.
+        let frame = "await new Promise(r => { let n = 0; const f = () => ++n < 2 ? requestAnimationFrame(f) : r(); requestAnimationFrame(f); setTimeout(r, 200); }); return true;";
+        let _ = isolated_for(agent, &p.page, frame.into(), Duration::from_secs(2));
+    }
+    let shot = shot_of(agent, &p.page, jpeg, max_width);
+    if covered {
+        cover(false);
+    }
+    let shot = shot?;
     let data = objc2_foundation::NSData::with_bytes(&shot.bytes);
     let data =
         data.base64EncodedStringWithOptions(objc2_foundation::NSDataBase64EncodingOptions::empty());
@@ -4914,6 +4964,29 @@ fn page_screenshot(agent: &AgentId, p: m::ScreenshotParams) -> Rpc<m::Screenshot
         height: shot.height as u32,
         data: data.to_string(),
     })
+}
+
+/// The page's picture, taken again where the first is one colour (a page that hasn't painted yet).
+fn shot_of(agent: &AgentId, page: &PageId, jpeg: bool, max_width: f64) -> Rpc<crate::page::Shot> {
+    let mut shot = take_screenshot(agent, page, jpeg, max_width)?;
+    // A frame of one colour right after a load is often a page that hasn't painted yet (2026-11-08: three pages
+    // opened and shot at once gave the same white image). Wait for its first paint, then a fresh frame, and take
+    // it again; the second retry only waits for a frame. A page that really is one colour costs these retries.
+    for paint_ms in [FIRST_PAINT_WAIT_MS, 0] {
+        if !shot.uniform {
+            break;
+        }
+        let wait = WAIT_PAINTED.replace("{ms}", &paint_ms.to_string());
+        let painted = isolated_for(agent, page, wait, Duration::from_secs(5));
+        if cfg!(debug_assertions) {
+            eprintln!(
+                "[screenshot] {}: one colour, retaken (painted: {painted:?})",
+                page.0
+            );
+        }
+        shot = take_screenshot(agent, page, jpeg, max_width)?;
+    }
+    Ok(shot)
 }
 
 fn take_screenshot(
@@ -13337,6 +13410,8 @@ fn act_select(agent: &AgentId, p: m::ActSelectParams) -> Rpc<m::ActionResult> {
             "give `value` or `label`",
         ));
     }
+    // A list that is a card's (its expiry month, by the page's own word) is guarded as its fields are.
+    field_guard(agent, &p.page, Some(&p.target))?;
     // A native `<select>` popup is an AppKit menu; picking through script avoids opening it on the user's screen.
     action(
         agent,
@@ -13788,7 +13863,7 @@ fn act_fill_form(agent: &AgentId, p: m::ActFillFormParams) -> Rpc<m::ActionResul
     // Per field: its line breaks are typed as Shift+Enter (a message box, where Enter sends).
     let mut soft = Vec::with_capacity(p.fields.len());
     for field in &p.fields {
-        if field.text.is_some() || field.value.is_some() {
+        if field.text.is_some() || field.value.is_some() || field.label.is_some() {
             let password = field_guard(agent, &p.page, Some(&field.target))?;
             mask_password(password, field.text.as_deref().unwrap_or_default());
         }

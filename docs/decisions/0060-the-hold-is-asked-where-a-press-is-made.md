@@ -52,6 +52,10 @@ isn't held is the fault.**
   asked once, when the workflow is saved.
 - The page's own "are you sure?" (`confirm()`): answering yes is the send, and asks the same answer. A site's
   permission (camera, microphone, notifications) is never an agent's to give.
+- A page reached by posting a form is loaded again by sending the form again: an agent's `page.reload` of it asks
+  the same answer. A page that was read reloads as ever.
+- The built-in assistant asks in its own panel, by the same rules: its requests are read by the same rule, and a
+  yes to the page's question or a reload that sends is asked there.
 
 ### What the rule reads
 - **Words**, in any case and with or without accents ("SİL", "Gonder"), in the maintained languages and the common
@@ -75,9 +79,14 @@ isn't held is the fault.**
 
 ### Fields
 One reading, for the guard on typing, for the values never read back, and for the challenge a page shows:
-`autocomplete`; the field's names in the page's code (`billing_card_number`, `creditCardNumber`, `cvv2`, `otpCode`)
-and in words, in several languages; its shape (a row of four to eight one-character boxes, a placeholder of digit
-groups, `MM / YY`). `act.press` asks the guard for every key but the ones that only move.
+`autocomplete`; the field's names in the page's code (`billing_card_number`, `creditCardNumber`, `cvv2`, `otpCode`,
+its class where it has no other name) and in words, in several languages; its shape (a row of four to eight
+one-character boxes, a placeholder of digit groups, `MM / YY`). `act.press` asks the guard for every key but the
+ones that only move; a list that is a card's (its expiry month, by the page's own word) is guarded as its fields
+are.
+
+What the user typed into such a field is not in an agent's picture of the page either: `page.screenshot` draws it
+as dots, as a password is drawn.
 
 ## Consequences
 - A call that used to press as a side effect answers `not_actionable` (`would_send`) where the thing pressed is
@@ -92,4 +101,6 @@ groups, `MM / YY`). `act.press` asks the guard for every key but the ones that o
   It needs no words. It needs to know what is noise first (beacons, queries sent as POST), measured on real sites.
 - A form the page's own script sends with `submit()` raises no event and is not seen by the watch above; a button
   that says nothing of itself in words, code or place is not known.
+- A card's or a code's field in a frame of another site is guarded there, but a picture of the page shows what the
+  frame draws.
 - Opening an address that acts (`page.open` of `…/delete?id=3`) is not held; a site's policy (D-49) can refuse it.

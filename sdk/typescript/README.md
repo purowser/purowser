@@ -73,6 +73,25 @@ An agent sees and acts only on its own tabs; the person's tabs stay out of its r
 the page by the browser itself: an agent can ask for a sign-in to be filled, never read the password. Steps that are
 hard to undo (sending, buying, deleting) can be set to wait for the person's yes.
 
+## Steps that send are held first
+
+A click, a key or a request that sends, posts, buys or deletes doesn't go the first time. It rejects with
+`needs_confirmation`, with what would go out and a key for exactly that. Look at it, then do it again with the key:
+
+```ts
+try {
+  await page.click(orderButton);
+} catch (held) {
+  if (!(held instanceof PurowserError) || held.kind !== "needs_confirmation") throw held;
+  console.log(held.data.preview); // the button and what its form holds
+  await page.click(orderButton, { confirm: held.data.confirm as string });
+}
+```
+
+`press("Enter")`, `browser.send(url, { method: "POST", … })` and `browser.replay(…)` work the same way. With the
+person's `sends` setting on ask (the default), they see the same thing in the browser and say yes before it goes; a
+headless browser refuses unless it was started with `--approval sends=allow`.
+
 ## License
 
 Apache-2.0.

@@ -484,6 +484,10 @@ pub struct DelegateIvars {
     agent: std::cell::Cell<bool>,
     /// The site of the last navigation stopped by a `block` policy, until the agent's next look takes it.
     blocked: RefCell<Option<String>>,
+    /// The main frame's navigation on its way posts a form, and the document shown was reached by one: loading it
+    /// again sends the form again.
+    posting: std::cell::Cell<bool>,
+    posted: std::cell::Cell<bool>,
     /// Counts the delegates alive (test hooks: a closed page's must go).
     #[cfg(feature = "test-hooks")]
     _alive: Alive,
@@ -802,6 +806,14 @@ define_class!(
                             .map(|u| u.to_string())
                             .unwrap_or_default()
                     });
+                if main_to.is_some() {
+                    // Asked again for each redirect: a form answered with a redirect ends in a page that was read.
+                    let posts = action
+                        .request()
+                        .HTTPMethod()
+                        .is_some_and(|m| m.to_string().eq_ignore_ascii_case("POST"));
+                    self.ivars().posting.set(posts);
+                }
                 let sent_here = main_to
                     .as_deref()
                     .is_some_and(|to| crate::internal_pages::take_allowance(wv, to));
@@ -985,6 +997,7 @@ define_class!(
         #[unsafe(method(webView:didCommitNavigation:))]
         fn did_commit(&self, wv: &WKWebView, _nav: Option<&WKNavigation>) {
             crate::internal_pages::committed(wv);
+            self.ivars().posted.set(self.ivars().posting.replace(false));
             self.ivars().arriving.set(false);
             self.ivars().parsed.set(false);
             self.ivars().failed.replace(None);
@@ -1333,6 +1346,8 @@ impl PageDelegate {
             downloaded: std::cell::Cell::new(None),
             agent: std::cell::Cell::new(false),
             blocked: RefCell::new(None),
+            posting: std::cell::Cell::new(false),
+            posted: std::cell::Cell::new(false),
             #[cfg(feature = "test-hooks")]
             _alive: Alive::new(),
         });
@@ -2389,6 +2404,11 @@ impl Page {
     }
 
     /// The site whose `block` policy last stopped this page's navigation, taken (said once to the agent).
+    /// The document shown was reached by posting a form: loading it again sends the form again.
+    pub fn reached_by_post(&self) -> bool {
+        self.delegate.ivars().posted.get()
+    }
+
     pub fn take_blocked(&self) -> Option<String> {
         self.delegate.ivars().blocked.borrow_mut().take()
     }

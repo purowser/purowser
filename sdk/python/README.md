@@ -92,6 +92,27 @@ An agent sees and acts only on its own tabs; the person's tabs stay out of its r
 the page by the browser itself: an agent can ask for a sign-in to be filled, never read the password. Steps that are
 hard to undo (sending, buying, deleting) can be set to wait for the person's yes.
 
+## Steps that send are held first
+
+A click, a key or a request that sends, posts, buys or deletes doesn't go the first time. It raises
+`needs_confirmation`, with what would go out and a key for exactly that. Look at it, then do it again with the key:
+
+```python
+from purowser import PurowserError
+
+try:
+    page.click(order_button)
+except PurowserError as held:
+    if held.kind != "needs_confirmation":
+        raise
+    print(held.data["preview"])          # the button and what its form holds
+    page.click(order_button, confirm=held.data["confirm"])
+```
+
+`press("Enter")`, `browser.send(url, method="POST", …)` and `browser.replay(…)` work the same way. With the person's
+`sends` setting on ask (the default), they see the same thing in the browser and say yes before it goes; a headless
+browser refuses unless it was started with `--approval sends=allow`.
+
 ## License
 
 Apache-2.0.

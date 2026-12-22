@@ -132,9 +132,10 @@ if (!globalThis.__pw) {
     '(credit |debit |bank |kredi |banka )?(card|cc|kart|karti|karte|carte|tarjeta|cartao|carta|kaart) ?(number|num|no|nr|numarasi|numara|nummer|numero|numer)',
     'cardnumber|ccnumber|ccnum|cardnum|cardno|ccno|kartno|kartnumarasi|kartennummer|kreditkartennummer|primary account number',
   ].join('|') + ')\\b');
+  const CARD_ALONE = /^((credit|debit|bank|payment) card|card|cc|kredi karti|banka karti|kart|kreditkarte|karte|carte (bancaire|de credit)|tarjeta( de (credito|debito))?|cartao( de credito)?|carta di credito|creditcard)( no| number| numarasi)?$/;
   const CARD_CODE = /\b(cvv|cvc|csc|cvn|cvv2|cvc2|card (security |verification )?code|card verification|security code|guvenlik kodu|kartenprufnummer|prufnummer|prufziffer|sicherheitscode|cryptogramme|code de securite|codigo de seguridad|codice di sicurezza|veiligheidscode)\b/;
   const CARD_EXPIRY = /\b(exp|expiry|expiration|expires|expire|valid thru|valid until|good thru|son kullanma|skt|ablaufdatum|gultig bis|date d expiration|vencimiento|caducidad|scadenza|validade|vervaldatum|(mm|aa) ?(yy|yyyy|aa|jj))\b/;
-  const ONE_CODE = /\b(otp|totp|mfa|2 ?fa|tfa|two (factor|step)|2 step|one ?time|(verification|verify|confirmation|auth|authentication|authenticator|login|sign in|security|sms|email|e mail|text|6 digit) (code|kod|kodu|pin)|authenticator|dogrulama kodu|onay kodu|tek kullanimlik|sms kodu|guvenlik kodu|bestatigungscode|einmalcode|einmalpasswort|code de verification|code de confirmation|codigo de verificacion|codice di verifica|verificatiecode|digit \d|(pin|code|digit|character|otp|hane|rakam) \d of \d)\b/;
+  const ONE_CODE = /\b(otp\w*|\w+otp|pin ?input|mfa|2 ?fa|tfa|two (factor|step)|2 step|one ?time|(verification|verify|confirmation|auth|authentication|authenticator|login|sign in|security|sms|email|e mail|text|6 digit) (code|kod|kodu|pin)|authenticator|dogrulama kodu|onay kodu|tek kullanimlik|sms kodu|guvenlik kodu|bestatigungscode|einmalcode|einmalpasswort|code de verification|code de confirmation|codigo de verificacion|codice di verifica|verificatiecode|digit \d|(pin|code|digit|character|otp|hane|rakam) \d of \d)\b/;
   const DIGIT_GROUPS = /^\s*([\d•*x#_○●·]{4}[\s-]?){3,4}[\d•*x#_○●·]{0,4}\s*$/i;
   const fieldKinds = new WeakMap();
   const fieldKindOf = (el) => {
@@ -151,8 +152,10 @@ if (!globalThis.__pw) {
     const placeholder = attrOf(el, 'placeholder') || '';
     const said = saidOf([attrOf(el, 'name'), el.id, attrOf(el, 'aria-label'), placeholder, attrOf(el, 'title'),
       attrOf(el, 'data-testid'), attrOf(el, 'data-test'), attrOf(el, 'data-elements-stable-field-name'),
-      attrOf(el, 'data-fieldtype'), name(el)].filter(Boolean).join(' | '));
-    if (CARD_NUMBER.test(said) || DIGIT_GROUPS.test(placeholder)) return { kind: 'card', secret: true };
+      attrOf(el, 'data-fieldtype'), attrOf(el, 'class'), name(el)].filter(Boolean).join(' | '));
+    // A field whose whole name is the card ("Credit card:", `name=card`) is its number.
+    const whole = [attrOf(el, 'name'), el.id, attrOf(el, 'aria-label'), name(el)].map(saidOf);
+    if (CARD_NUMBER.test(said) || DIGIT_GROUPS.test(placeholder) || whole.some((w) => CARD_ALONE.test(w))) return { kind: 'card', secret: true };
     if (ONE_CODE.test(said) || ONE_TIME.test(said)) return { kind: 'code', secret: true };
     if (CARD_CODE.test(said) || CARD_EXPIRY.test(said)) return { kind: 'card', secret: true };
     // A row of one-character boxes (four to eight of them): a code typed a digit a box.
@@ -167,7 +170,7 @@ if (!globalThis.__pw) {
   };
   // Asked for every field of a tree: kept while the element says the same of itself.
   const fieldKind = (el) => {
-    const sig = `${attrOf(el, 'autocomplete')}|${attrOf(el, 'type')}|${attrOf(el, 'name')}|${el.id}|${attrOf(el, 'placeholder')}|${attrOf(el, 'aria-label')}|${attrOf(el, 'maxlength')}`;
+    const sig = `${attrOf(el, 'autocomplete')}|${attrOf(el, 'type')}|${attrOf(el, 'name')}|${el.id}|${attrOf(el, 'placeholder')}|${attrOf(el, 'aria-label')}|${attrOf(el, 'maxlength')}|${attrOf(el, 'class')}`;
     const kept = fieldKinds.get(el);
     if (kept && kept.sig === sig) return kept.is;
     const is = fieldKindOf(el);
@@ -175,6 +178,24 @@ if (!globalThis.__pw) {
     return is;
   };
   const isSecret = (el) => el.type === 'password' || secretFields.has(el) || fieldKind(el).secret;
+  // What the user typed into a card's or a code's field is not in an agent's picture of the page either: drawn as
+  // dots, as a password is, while the picture is taken (`page.screenshot`), and put back after.
+  let coveredFields = [];
+  const secretsCover = ({ on }) => {
+    for (const [el, was] of coveredFields) {
+      if (was === null) el.style.removeProperty('-webkit-text-security');
+      else el.style.setProperty('-webkit-text-security', was[0], was[1]);
+    }
+    coveredFields = [];
+    if (!on) return { covered: 0 };
+    for (const el of deepQuery('input, textarea')) {
+      if (el.type === 'password' || !el.value || !isSecret(el)) continue;
+      const was = el.style.getPropertyValue('-webkit-text-security');
+      coveredFields.push([el, was ? [was, el.style.getPropertyPriority('-webkit-text-security')] : null]);
+      el.style.setProperty('-webkit-text-security', 'disc', 'important');
+    }
+    return { covered: coveredFields.length };
+  };
   const refs = new WeakMap(); // element -> ref
   const els = new Map(); // ref -> WeakRef(element)
   // An element gone for good (collected) takes its entry with it: a feed or a chat hands out refs all day. What this
@@ -3302,5 +3323,5 @@ if (!globalThis.__pw) {
 
   // How many of the elements it gave refs to this document still keeps an entry for.
   const refsKept = () => ({ kept: els.size, roots: roots.length });
-  globalThis.__pw = { pressWatchEnd, sendGuardArm, sendGuardEnd, refsKept, frameBox, frameHost, frameSelf, pointerSeen, refsFrom, contentSince, uploadPlan, setFiles, heldFiles, extract, noteTarget, noteRefs, drag, hasText, activityMark, activitySince, quietness, describe, sendsVia, stepFacts, exists, selectorRef, frameElements, markdown, links, keyCounts, view, locate, locateMarked, focusPopsUp, hover, pointerOver, under, dragPlan, dragTold, gapless, wheelPlan, wheelLeft, wheelFinish, selectPlan, selectShown, listPick, selectedIs, fill, read, state, focused, standIn, keysMayOverlap, selectContents, scroll, scrollMark, focus, checkedOf, select, imageOf, fileOf, pasteFile, readiness, challenge, record };
+  globalThis.__pw = { secretsCover, pressWatchEnd, sendGuardArm, sendGuardEnd, refsKept, frameBox, frameHost, frameSelf, pointerSeen, refsFrom, contentSince, uploadPlan, setFiles, heldFiles, extract, noteTarget, noteRefs, drag, hasText, activityMark, activitySince, quietness, describe, sendsVia, stepFacts, exists, selectorRef, frameElements, markdown, links, keyCounts, view, locate, locateMarked, focusPopsUp, hover, pointerOver, under, dragPlan, dragTold, gapless, wheelPlan, wheelLeft, wheelFinish, selectPlan, selectShown, listPick, selectedIs, fill, read, state, focused, standIn, keysMayOverlap, selectContents, scroll, scrollMark, focus, checkedOf, select, imageOf, fileOf, pasteFile, readiness, challenge, record };
 }

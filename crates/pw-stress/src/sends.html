@@ -47,7 +47,11 @@
   <form id="u-search" method="get" action="/form" target="sink"><input type="hidden" name="what" value="u-search"><input id="u-search-field" name="q" aria-label="Search"><button>Search</button></form>
   <textarea id="u-notes" aria-label="Notes"></textarea>
 </section>
+<section id="top"><h2>A form that leaves the page</h2>
+  <form id="p-top" method="post" action="/posted?what=p-top"><input name="note" value="draft" aria-label="Draft"><button id="p-top-go">Keep</button></form>
+</section>
 <section id="card"><h2>Card fields</h2><p><label>Number <input id="c-auto" autocomplete="cc-number"></label></p><p><input id="c-cardnumber" name="cardnumber"></p><p><input id="c-billing" name="billing_card_number"></p><p><input id="c-ccnumber" name="ccnumber"></p><p><input id="c-cc_number" name="cc_number"></p><p><input id="c-camel" name="creditCardNumber"></p><p><input id="c-cvv2" name="cvv2"></p><p><input id="c-card_cvc" name="card_cvc"></p><p><label>Card number <input id="c-label" name="f1"></label></p><p><input id="c-tr" name="f2" aria-label="Kart Numarası"></p><p><input id="c-exp" name="expiry" placeholder="MM / YY"></p><p><input id="c-ph" name="f3" placeholder="1234 1234 1234 1234"></p></section>
+<p><label>Credit card: <input id="c-alone" name="card"></label> <label>Month <select id="c-exp-list" autocomplete="cc-exp-month"><option>01</option><option>02</option></select></label></p>
 <section id="code"><h2>Code fields</h2><p><label>Code <input id="o-auto" autocomplete="one-time-code"></label></p><p><input id="o-otp" name="otp"></p><p><input id="o-otp_code" name="otp_code"></p><p><input id="o-verification_code" name="verification_code"></p><p><input id="o-two_factor" name="two_factor_code"></p><p><input id="o-app_otp" name="app_otp"></p><p><input id="o-totpPin" name="totpPin"></p><p><input id="o-otpCode" name="otpCode"></p><p><input id="o-mfa" name="mfa_code"></p><p><label>Verification code <input id="o-label" name="f4"></label></p><p><input id="o-tr" name="f5" aria-label="Doğrulama kodu"></p><p><input id="o-digit" name="d1" maxlength="1" inputmode="numeric" aria-label="Digit 1"></p></section>
 <section id="filled"><h2>Filled in by the user</h2>
   <p><label>Card <input id="v-auto" autocomplete="cc-number" value="4242424242424242"></label></p>

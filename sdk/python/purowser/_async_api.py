@@ -276,23 +276,34 @@ class AsyncBrowser:
         ``{"type": "fulfill", "status": …, "body": …}``."""
         await self.call("net.resolve", {"id": exchange_id, "decision": decision})
 
-    async def replay(self, exchange_id: int, modify: Optional[dict] = None, timeout: float = 30) -> dict:
-        """Sends a captured request again (optionally changed) and returns the new exchange with its response."""
+    async def replay(self, exchange_id: int, modify: Optional[dict] = None, timeout: float = 30,
+               confirm: Optional[str] = None) -> dict:
+        """Sends a captured request again (optionally changed) and returns the new exchange with its response. A
+        request that isn't a read is held first, as in :meth:`send`."""
         params: dict = {"id": exchange_id, "timeout_ms": int(timeout * 1000)}
+        if confirm:
+            params["confirm"] = confirm
         if modify:
             params["modify"] = modify
         return await self.call("net.replay", params)
 
     async def send(self, url: str, method: str = "GET", headers: Optional[list[dict]] = None,
-             body: Optional[str] = None, timeout: float = 30) -> dict:
+             body: Optional[str] = None, timeout: float = 30,
+             confirm: Optional[str] = None) -> dict:
         """Sends a new request through the session and returns the exchange with its response. Cookies aren't
         added on their own: credentials go as the placeholders :meth:`request` showed (``Cookie: sid=⟦pw:cookie:…⟧``,
-        ``Authorization: ⟦pw:header:…⟧``), resolved by the browser for the same site only."""
+        ``Authorization: ⟦pw:header:…⟧``), resolved by the browser for the same site only.
+
+        A request that isn't a read (not a GET, HEAD or OPTIONS; a POST that isn't a GraphQL query) is held first: it
+        raises ``needs_confirmation``, with the request in ``error.data["preview"]`` and a key in
+        ``error.data["confirm"]``. Send it again with ``confirm`` set to that key."""
         params: dict = {"url": url, "method": method, "timeout_ms": int(timeout * 1000)}
         if headers:
             params["headers"] = headers
         if body is not None:
             params["body"] = body
+        if confirm:
+            params["confirm"] = confirm
         return await self.call("net.send", params)
 
     # ── Learned workflows ─────────────────────────────────────────────────────────────────────────
@@ -511,12 +522,17 @@ class AsyncPage:
 
     # ── acting ───────────────────────────────────────────────────────────────────────────────────────────────
 
-    async def click(self, target: Target, request_id: Optional[str] = None) -> Action:
-        """Trusted click. ``request_id`` makes a retry safe: the same id never acts twice."""
-        return _action(await self._call("act.click", target=_target(target), request_id=request_id))
+    async def click(self, target: Target, request_id: Optional[str] = None,
+              confirm: Optional[str] = None) -> Action:
+        """Trusted click. ``request_id`` makes a retry safe: the same id never acts twice.
 
-    async def dblclick(self, target: Target) -> Action:
-        return _action(await self._call("act.dblclick", target=_target(target)))
+        A click that sends, posts, buys or deletes is held first: it raises ``needs_confirmation``, with what would
+        go out in ``error.data["preview"]`` and a key in ``error.data["confirm"]``. Look at the preview, then click
+        again with ``confirm`` set to that key."""
+        return _action(await self._call("act.click", target=_target(target), request_id=request_id, confirm=confirm))
+
+    async def dblclick(self, target: Target, confirm: Optional[str] = None) -> Action:
+        return _action(await self._call("act.dblclick", target=_target(target), confirm=confirm))
 
     async def ask_help(self, reason: str, timeout: float = 300) -> None:
         """Asks the user to do something only they can in this tab (a security check, a sign-in), with ``reason``
@@ -573,9 +589,10 @@ class AsyncPage:
             result = await self.press("Enter")
         return result
 
-    async def press(self, key: str) -> Action:
-        """``Enter``, ``Tab``, ``Escape``, ``ArrowDown``, ``Shift+Tab``…"""
-        return _action(await self._call("act.press", key=key))
+    async def press(self, key: str, confirm: Optional[str] = None) -> Action:
+        """``Enter``, ``Tab``, ``Escape``, ``ArrowDown``, ``Shift+Tab``… Enter that sends a form (or Enter and Space
+        on a button that sends) is held like a click: ``needs_confirmation``, then again with ``confirm``."""
+        return _action(await self._call("act.press", key=key, confirm=confirm))
 
     async def observe(self, on: bool = True) -> None:
         """Observe mode: the page's requests, listeners, history and storage come as ``page.observed`` events, from

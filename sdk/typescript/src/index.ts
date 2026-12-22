@@ -321,11 +321,17 @@ export class Browser {
   async resolve(id: number, decision: P.Decision): Promise<void> {
     await this.call("net.resolve", { id, decision });
   }
-  async replay(id: number, options: { modify?: P.Modification; timeout?: number } = {}): Promise<P.Exchange> {
-    return this.call("net.replay", clean({ id, modify: options.modify, timeout_ms: (options.timeout ?? 30) * 1000 }));
+  /** Sends a captured request again. A request that isn't a read is held first, as in `send`. */
+  async replay(id: number, options: { modify?: P.Modification; timeout?: number; confirm?: string } = {}): Promise<P.Exchange> {
+    return this.call("net.replay", clean({ id, modify: options.modify, timeout_ms: (options.timeout ?? 30) * 1000, confirm: options.confirm }));
   }
-  async send(url: string, options: { method?: string; headers?: P.Header[]; body?: string; timeout?: number } = {}): Promise<P.Exchange> {
-    return this.call("net.send", clean({ url, method: options.method ?? "GET", headers: options.headers, body: options.body, timeout_ms: (options.timeout ?? 30) * 1000 }));
+  /**
+   * Sends a new request through the session. A request that isn't a read (not a GET, HEAD or OPTIONS; a POST that
+   * isn't a GraphQL query) is held first: it rejects with `needs_confirmation`, the request in `error.data.preview`
+   * and a key in `error.data.confirm`. Send it again with `confirm` set to that key.
+   */
+  async send(url: string, options: { method?: string; headers?: P.Header[]; body?: string; timeout?: number; confirm?: string } = {}): Promise<P.Exchange> {
+    return this.call("net.send", clean({ url, method: options.method ?? "GET", headers: options.headers, body: options.body, timeout_ms: (options.timeout ?? 30) * 1000, confirm: options.confirm }));
   }
 
   // ── workflows ──
@@ -493,11 +499,16 @@ export class Page {
     return Buffer.from(shot.data, "base64");
   }
 
-  click(t: Target, options: { requestId?: string } = {}): Promise<Action> {
-    return this.act("act.click", { target: target(t), request_id: options.requestId });
+  /**
+   * Trusted click. A click that sends, posts, buys or deletes is held first: it rejects with `needs_confirmation`,
+   * what would go out in `error.data.preview` and a key in `error.data.confirm`. Look at the preview, then click
+   * again with `confirm` set to that key.
+   */
+  click(t: Target, options: { requestId?: string; confirm?: string } = {}): Promise<Action> {
+    return this.act("act.click", { target: target(t), request_id: options.requestId, confirm: options.confirm });
   }
-  dblclick(t: Target): Promise<Action> {
-    return this.act("act.dblclick", { target: target(t) });
+  dblclick(t: Target, options: { confirm?: string } = {}): Promise<Action> {
+    return this.act("act.dblclick", { target: target(t), confirm: options.confirm });
   }
   hover(t: Target): Promise<Action> {
     return this.act("act.hover", { target: target(t) });
@@ -510,8 +521,9 @@ export class Page {
     const typed = await this.act("act.type", { target: t === null ? undefined : target(t), text, clear: options.clear || undefined });
     return options.submit ? this.press("Enter") : typed;
   }
-  press(key: string): Promise<Action> {
-    return this.act("act.press", { key });
+  /** Enter that sends a form (or Enter and Space on a button that sends) is held like a click: see `click`. */
+  press(key: string, options: { confirm?: string } = {}): Promise<Action> {
+    return this.act("act.press", { key, confirm: options.confirm });
   }
   /** Sets a field's value at once (no keystrokes). */
   fill(t: Target, value: string): Promise<Action> {

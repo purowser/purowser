@@ -36593,6 +36593,7 @@ fn it511_card_and_code_fields_by_any_name() {
         "c-tr",
         "c-exp",
         "c-ph",
+        "c-alone",
         "o-auto",
         "o-otp",
         "o-otp_code",
@@ -36615,6 +36616,14 @@ fn it511_card_and_code_fields_by_any_name() {
             "{guarded}"
         );
     }
+    // A card's list (its expiry month, by the page's own word) is a card's field too.
+    assert_eq!(
+        a.call_raw(
+            "act.select",
+            json!({"page": p, "target": sel("c-exp-list"), "label": "02"})
+        ),
+        Err("forbidden".into())
+    );
     // Key by key is typing too: a chord, and a key that takes a digit away. A key that only moves goes.
     for key in ["Shift+4", "4", "Backspace"] {
         assert_eq!(
@@ -36743,5 +36752,89 @@ fn it512_every_way_of_sending_asks_the_same_answer() {
     for nothing in ["w-delete", "n-post", "n-delete", "d-ask", "n-workflow"] {
         assert_eq!(sends_got(&fx, nothing), 0, "{nothing} went");
     }
+    app.quit();
+}
+
+/// IT-513: a page reached by posting a form is loaded again by sending the form again, so an agent's reload of it
+/// is asked of the user as a send is: a no leaves it, a yes sends the form again. A page that was read reloads as ever.
+#[test]
+#[ignore]
+fn it513_loading_a_posted_page_again_is_a_send() {
+    use serde_json::json;
+    let fx = Fixtures::start();
+    let mut app = App::launch(&[
+        "--control",
+        "--approval",
+        "sends=ask",
+        &fx.url("/page?title=Again"),
+    ]);
+    app.wait(None, "finished", 0);
+    let mut a = Agent::connect(app.profile());
+    a.ok("hello", json!({"protocol": "0.1", "token": "again"}));
+    let p = a.ok("page.open", json!({"url": fx.url("/sends")}))["page"].clone();
+    // A page that was read: its reload asks nobody.
+    a.ok("page.reload", json!({"page": p}));
+    let profile = app.profile().to_path_buf();
+    // A call the user is asked about in the bar, answered there.
+    let asked = |app: &mut App, method: &'static str, params: Value, says: &str, answer: &str| {
+        let profile = profile.clone();
+        let call = std::thread::spawn(move || {
+            let mut c = Agent::connect(&profile);
+            c.ok("hello", json!({"protocol": "0.1", "token": "again"}));
+            c.call(method, params)
+        });
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            if app.state()["windows"][0]["agent_bar"]
+                .as_str()
+                .is_some_and(|b| b.contains(says))
+            {
+                break;
+            }
+            if call.is_finished() {
+                panic!(
+                    "{method} went on without the user: {:?}",
+                    call.join().unwrap()
+                );
+            }
+            assert!(
+                Instant::now() < deadline,
+                "no question for {method} ({says})"
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        app.call(Command::Click {
+            control: answer.into(),
+        });
+        call.join().unwrap()
+    };
+    let click = json!({"page": p, "target": {"selector": "#p-top-go"}});
+    assert_eq!(
+        a.call_raw("act.click", click.clone()),
+        Err("needs_confirmation".into())
+    );
+    let mut confirmed = click;
+    confirmed["confirm"] = a.last_error["data"]["confirm"].clone();
+    asked(&mut app, "act.click", confirmed, "Keep", "agent_bar").expect("the user's yes");
+    assert_eq!(sends_got(&fx, "p-top"), 1);
+    // The page the form answered with: loading it again would post the form again.
+    let no = asked(
+        &mut app,
+        "page.reload",
+        json!({"page": p}),
+        "Reload",
+        "agent_bar_secondary",
+    );
+    assert_eq!(no, Err("forbidden".into()));
+    assert_eq!(sends_got(&fx, "p-top"), 1, "the form went again after a no");
+    asked(
+        &mut app,
+        "page.reload",
+        json!({"page": p}),
+        "Reload",
+        "agent_bar",
+    )
+    .expect("the user's yes");
+    assert_eq!(sends_got(&fx, "p-top"), 2);
     app.quit();
 }
