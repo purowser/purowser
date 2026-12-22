@@ -16528,7 +16528,8 @@ fn it224_headless_host() {
 
 /// IT-225: the session daemon. `purowserd` creates a session with its own headless host, connects a client
 /// to it (`session.attach`), survives its own `kill -9` without losing the host (a new daemon finds it running
-/// and the agent's page is still there), and closes / reopens / deletes sessions.
+/// and the agent's page is still there), and closes / reopens / deletes sessions. What the daemon was started with
+/// (`--approval`, `--site-policy`) holds in its sessions.
 #[test]
 #[ignore]
 fn it225_session_daemon() {
@@ -16563,6 +16564,8 @@ fn it225_session_daemon() {
             .arg(&socket)
             // Held sends go on the agent's key, as before the user's yes was asked (D-50).
             .args(["--approval", "sends=allow"])
+            // The fixture server's other name: a site no session's agent may open.
+            .args(["--site-policy", "localhost=block"])
             .env("PUROWSER_BACKGROUND", "1")
             .env("PUROWSER_NO_DIALOGS", "1")
             .stderr(std::process::Stdio::null())
@@ -16641,6 +16644,16 @@ fn it225_session_daemon() {
         .unwrap()
         .to_string();
     assert!(text.contains("InSession"), "{text}");
+    // The daemon's rule for a site holds in its sessions.
+    let blocked = fx
+        .url("/page?title=Blocked")
+        .replace("127.0.0.1", "localhost");
+    let refused = rpc(&mut c, "page.open", json!({"url": blocked})).unwrap_err();
+    assert_eq!(refused["data"]["kind"], "forbidden", "{refused}");
+    assert!(
+        refused["message"].as_str().unwrap().contains("localhost"),
+        "{refused}"
+    );
     drop(c);
 
     // Hot durability: the daemon dies, the host doesn't; a new daemon carries on.

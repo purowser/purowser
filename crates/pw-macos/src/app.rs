@@ -1594,6 +1594,12 @@ fn parse_args() -> Result<Args, String> {
                     &it.next().ok_or("--approval needs <name>=<answer>")?,
                 )?;
             }
+            // What agents may do on a site, for this host (read by `site_policy`).
+            s if s == pw_core::site_policies::FLAG => {
+                pw_core::site_policies::parse_flag(
+                    &it.next().ok_or("--site-policy needs <site>=<policy>")?,
+                )?;
+            }
             s if !s.starts_with('-') => url = Some(s.to_string()),
             other => return Err(format!("unknown argument: {other}")),
         }
