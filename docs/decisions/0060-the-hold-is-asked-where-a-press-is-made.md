@@ -46,8 +46,9 @@ isn't held is the fault.**
   method, the address and the body, and a key for exactly those; with the key, the user's `sends` answer is asked
   as for a button. A read: GET, HEAD or OPTIONS to an address that doesn't name an action, or a POST whose body is
   a GraphQL query.
-- A page's own request that isn't a read is not rewritten on its way: `net.resolve` changes only reads, and a
-  rule that changes requests names a reading method.
+- A page's own request that isn't a read is not rewritten unseen on its way: changed with `net.resolve`, it is the
+  agent's own send, shown and asked as one; a rule, which changes requests later and unseen, names a reading
+  method.
 - A workflow's request step that isn't a read sends on every run without another question, so the question is
   asked once, when the workflow is saved.
 - The page's own "are you sure?" (`confirm()`): answering yes is the send, and asks the same answer. A site's

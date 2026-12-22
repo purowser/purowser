@@ -78,7 +78,14 @@ with Browser(agent="py-smoke", profile=profile) as browser:
     form.close()
 
     d = browser.open(base + "/dialogs")
-    act = d.click(d.find("button", "confirm", exact=True))
+    # A button whose name says it confirms something is held first: looked at, then pressed with its key.
+    button = d.find("button", "confirm", exact=True)
+    try:
+        d.click(button)
+        raise AssertionError("expected the click to be held")
+    except PurowserError as held:
+        assert held.kind == "needs_confirmation" and "confirm" in held.data["preview"], (held, held.data)
+        act = d.click(button, confirm=held.data["confirm"])
     assert act.dialogs == ["confirm: sure?"], act.dialogs
     d.dialog(accept=False)
     # The page resumes after the answer; its title change lands a moment later.

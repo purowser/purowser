@@ -8727,13 +8727,14 @@ fn with_secrets(
         .map_err(|e| RpcError::new(ErrorKind::Forbidden, e))
 }
 
-/// A page's request that isn't a read goes on as the page made it, or not at all: an agent doesn't rewrite it on its
-/// way (the user may have said yes to what the page showed).
+/// A rule changes requests later, unseen: only ones that read. A page's request that isn't a read is changed on its
+/// way only one at a time, shown first (`net.resolve` with `confirm`): the user may have said yes to what the page
+/// showed, not to what an agent made of it.
 fn changes_a_send() -> RpcError {
     RpcError::new(
         ErrorKind::Forbidden,
-        "only a request that reads (GET, HEAD, OPTIONS, to an address that doesn't act) can be changed on its way; \
-         for a rule, give `method` as one of them. What changes a site is sent by you with net.send, shown first",
+        "a rule changes only requests that read: give `method` as GET, HEAD or OPTIONS, and don't change it. A \
+         request that changes a site is held (`hold`) and changed one at a time with net.resolve, shown first",
     )
 }
 
@@ -8754,10 +8755,11 @@ fn net_resolve(agent: &AgentId, mut p: m::NetResolveParams) -> Rpc<m::Empty> {
             m.url.as_deref().unwrap_or(&was.summary.url),
             m.body.as_deref().or(body),
         );
+        // Changed on its way, a request that isn't a read is the agent's own send: shown first, then asked.
         if !request_reads(&was.summary.method, &was.summary.url, body)
             || !request_reads(after.0, after.1, after.2)
         {
-            return Err(changes_a_send());
+            hold_request(agent, after.0, after.1, after.2, p.confirm.as_deref())?;
         }
     }
     if let pw_protocol::net::Decision::Continue(m) = &p.decision

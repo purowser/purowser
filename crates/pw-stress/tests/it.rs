@@ -1812,6 +1812,13 @@ fn it258_script_actions_are_idempotent() {
     // A request an agent sends (`net.send`) is a side effect too: the same id twice posts once.
     let send =
         json!({"method": "POST", "url": fx.url("/net/order"), "body": "x", "request_id": "send-1"});
+    // A POST is shown first; the key and the same id then send it once.
+    assert_eq!(
+        a.call_raw("net.send", send.clone()),
+        Err("needs_confirmation".into())
+    );
+    let mut send = send;
+    send["confirm"] = a.last_error["data"]["confirm"].clone();
     let first = a.ok("net.send", send.clone());
     assert_eq!(a.ok("net.send", send.clone()), first);
     std::thread::sleep(Duration::from_millis(300));
@@ -17448,7 +17455,12 @@ fn it231_network_capture() {
 
     // Rules on the agent's own page.
     a.ok("net.intercept", json!({"url": "*/net/api/mock*", "action": {"type": "fulfill", "body": "mocked by the agent"}}));
-    a.ok("net.intercept", json!({"url": "*/net/api/modify*", "action": {"type": "modify", "set_headers": [{"name": "x-test", "value": "m1"}]}}));
+    // A rule changes requests unseen, so only ones that read: it names a reading method.
+    assert_eq!(
+        a.call("net.intercept", json!({"url": "*/net/api/modify*", "action": {"type": "modify", "set_headers": [{"name": "x-test", "value": "m1"}]}})),
+        Err("forbidden".into())
+    );
+    a.ok("net.intercept", json!({"url": "*/net/api/modify*", "method": "GET", "action": {"type": "modify", "set_headers": [{"name": "x-test", "value": "m1"}]}}));
     a.ok(
         "net.intercept",
         json!({"url": "*/net/api/drop*", "action": {"type": "drop"}}),
@@ -17516,10 +17528,23 @@ fn it231_network_capture() {
             .any(|l| l.starts_with("POST /net/api/hold")),
         "not sent while held"
     );
-    a.ok(
-        "net.resolve",
-        json!({"id": held["id"], "decision": {"type": "continue", "body": "changed"}}),
+    // Changed on its way, the page's POST is the agent's own send: shown first, then let go with the key.
+    let change = json!({"id": held["id"], "decision": {"type": "continue", "body": "changed"}});
+    assert_eq!(
+        a.call_raw("net.resolve", change.clone()),
+        Err("needs_confirmation".into())
     );
+    assert!(
+        a.last_error["data"]["preview"]
+            .as_str()
+            .unwrap()
+            .contains("changed"),
+        "{}",
+        a.last_error
+    );
+    let mut confirmed = change;
+    confirmed["confirm"] = a.last_error["data"]["confirm"].clone();
+    a.ok("net.resolve", confirmed);
     a.ok(
         "wait.text",
         json!({"page": p, "text": "body=changed", "timeout_ms": 10_000}),
@@ -17530,10 +17555,16 @@ fn it231_network_capture() {
     );
 
     // Replay the XHR with a header added: the server sees it again.
-    let replay = a.ok(
-        "net.replay",
-        json!({"id": xhr["id"], "modify": {"set_headers": [{"name": "x-test", "value": "r1"}]}}),
+    let again =
+        json!({"id": xhr["id"], "modify": {"set_headers": [{"name": "x-test", "value": "r1"}]}});
+    assert_eq!(
+        a.call_raw("net.replay", again.clone()),
+        Err("needs_confirmation".into()),
+        "a POST sent again is a send"
     );
+    let mut confirmed = again;
+    confirmed["confirm"] = a.last_error["data"]["confirm"].clone();
+    let replay = a.ok("net.replay", confirmed);
     assert_eq!(replay["replay_of"], xhr["id"]);
     assert!(
         replay["response_body"]["text"]
@@ -36154,13 +36185,13 @@ fn refused(a: &mut Agent, method: &str, params: Value) -> (String, String) {
     }
 }
 
-/// IT-507: the hold is asked where a press is made, not by the call that makes it. A button that sends is not
+/// IT-514: the hold is asked where a press is made, not by the call that makes it. A button that sends is not
 /// pressed by typing "into" it, by a key aimed at it, by a drag that ends where it began, by a click at a point or on
 /// the text inside it, nor by Enter, Space, a typed space or a typed line break once it has the keys. The way that
 /// works stays: a click (or the key) with the key for what was shown.
 #[test]
 #[ignore]
-fn it507_a_press_is_asked_about_wherever_it_lands() {
+fn it514_a_press_is_asked_about_wherever_it_lands() {
     use serde_json::json;
     let fx = Fixtures::start();
     let mut app = App::launch(&["--headless", &fx.url("/page?title=Around")]);

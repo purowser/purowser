@@ -1297,6 +1297,11 @@ export interface NetReplayParams {
 }
 
 export interface NetResolveParams {
+  /**
+   * The key a held change answered with (`needs_confirmation`, `data.confirm`): a request that isn't a read is
+   * changed on its way only with it, for exactly the method, address and body it would go with.
+   */
+  confirm?: string | null;
   decision: Decision;
   id: number;
 }

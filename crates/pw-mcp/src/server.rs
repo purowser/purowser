@@ -790,6 +790,10 @@ struct ResolveArgs {
     body: Option<String>,
     #[serde(default)]
     mock_status: Option<u16>,
+    /// Send it on changed: after the first try showed what would go and it matches the task. Only a changed request
+    /// that isn't a read (not a GET) needs it.
+    #[serde(default)]
+    confirm: bool,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -2299,8 +2303,21 @@ const TOOLS: &[Tool] = &[
                 ResolveDo::Drop => Decision::Drop,
                 ResolveDo::Mock => Decision::Fulfill(mock(a.mock_status, a.headers, a.body)),
             };
-            c.call::<m::NetResolve>(&m::NetResolveParams { id: a.id, decision })?;
-            Out::ok(format!("request {} resolved", a.id))
+            let mut params = m::NetResolveParams {
+                id: a.id,
+                decision,
+                confirm: None,
+            };
+            match held_by_host(a.confirm, |key| {
+                params.confirm = key;
+                c.call::<m::NetResolve>(&params)
+            })? {
+                Ok(_) => Out::ok(format!("request {} resolved", a.id)),
+                Err(preview) => Out::ok(format!(
+                    "not sent on yet: changed, this request isn't a read, and what it changes can't be taken back.\n\
+                     {preview}\nIf that matches the task, resolve it again with confirm: true."
+                )),
+            }
         },
     },
     Tool {

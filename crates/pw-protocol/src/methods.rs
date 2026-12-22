@@ -1698,6 +1698,10 @@ pub struct NetIdParams {
 pub struct NetResolveParams {
     pub id: u64,
     pub decision: crate::net::Decision,
+    /// The key a held change answered with (`needs_confirmation`, `data.confirm`): a request that isn't a read is
+    /// changed on its way only with it, for exactly the method, address and body it would go with.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confirm: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

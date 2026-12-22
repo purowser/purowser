@@ -633,6 +633,7 @@ class NetReplayParams(TypedDict, total=False):
 
 
 class NetResolveParams(TypedDict, total=False):
+    confirm: Optional[str]
     decision: Decision
     id: int
 

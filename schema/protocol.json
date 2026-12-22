@@ -3030,6 +3030,13 @@
     },
     "NetResolveParams": {
       "properties": {
+        "confirm": {
+          "description": "The key a held change answered with (`needs_confirmation`, `data.confirm`): a request that isn't a read is\nchanged on its way only with it, for exactly the method, address and body it would go with.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "decision": {
           "$ref": "#/$defs/Decision"
         },
