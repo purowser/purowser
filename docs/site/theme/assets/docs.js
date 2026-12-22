@@ -124,7 +124,7 @@ for (const s of sets) {
 /* ---- Words that name something in the picture point at it ---- */
 for (const w of $$('.at-word')) {
   const pics = $$('.shot'), pic = pics.filter((p) => p.compareDocumentPosition(w) & 4).pop() || pics[0], ring = pic && $('.ring', pic); if (!ring) continue;
-  const own = ring.style.cssText, on = () => { const v = w.dataset.at.split(' '); ['left', 'top', 'width', 'height'].forEach((k, i) => { ring.style[k] = v[i] + '%'; }); }, off = () => { ring.style.cssText = own; };
+  const on = () => { const v = w.dataset.at.split(' '); ['left', 'top', 'width', 'height'].forEach((k, i) => { ring.style[k] = v[i] + '%'; }); ring.classList.add('on'); }, off = () => ring.classList.remove('on');
   w.tabIndex = 0; w.onpointerenter = w.onfocus = on; w.onpointerleave = w.onblur = off;
 }
 

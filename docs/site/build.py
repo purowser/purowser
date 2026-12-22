@@ -205,7 +205,7 @@ def bits(markup):
     return list(BeautifulSoup(markup, "html.parser").contents)
 
 
-# How big a window each picture shows, and whose colour rings its part.
+# How big a window each picture shows, and the colour that marks a part of it.
 SIZE = {"agent-watched": (900, 640), "agent-taken-over": (900, 640), "paw-chart": (900, 700)}
 RING = {"agent-watched": "var(--agent)", "order-3-question": "var(--needs)", "workflows": "var(--agent)"}
 
@@ -232,12 +232,11 @@ def picture(img):
     style = {"own": f"{w}/{h}", "who": RING.get(name, "var(--ink)"), "lx": f"{12 / w * 100:.2f}%", "ly": f"{13 / h * 100:.2f}%", "lw": f"{52 / w * 100:.2f}%"}
     for keys, room, shape, whole in (("w x y", 720, 1.78, False), ("zw zx zy", 720, 1.78, True), ("mw mx my", 354, 1.45, False), ("nw nx ny", 354, 1.45, True)):
         style.update(zip(keys.split(), frame((w, h), look, room, shape, whole)))
-    ring = "".join(f"{k}:{v}%;" for k, v in zip(("left", "top", "width", "height"), look)) if img.get("data-look") else ""
     alt = html.escape(img["alt"], quote=True)
     both = "".join(f'<img class="{l}" src="{img["src"].replace("-light.", f"-{l}.")}" alt="" width="{w}" height="{h}" loading="lazy">' for l in ("light", "dark"))
     return bits(
         f'<button class="shot" type="button" aria-label="{alt} Press to see the whole window." style="{"".join(f"--{k}:{v};" for k, v in style.items())}">'
-        f'<span class="in">{both}<span class="lights"><i></i><i></i><i></i></span>{f"""<span class="ring" style="{ring}"></span>""" if ring else ""}</span></button>'
+        f'<span class="in">{both}<span class="lights"><i></i><i></i><i></i></span><span class="ring"></span></span></button>'
     )
 
 
