@@ -194,6 +194,7 @@ for f, page in built.items():
                 continue
             link = link.replace(ADDRESS, site, 1)
         to, _, part = link.partition("#")
+        to = to.partition("?")[0]
         target = f if not to else (SITE / to.removeprefix(site) if to.startswith(site) else f.parent / to)
         target = target.resolve()
         if target.is_dir():

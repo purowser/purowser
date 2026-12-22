@@ -25,7 +25,7 @@
 <a class="skip" href="#page">Skip to the page</a>
 <header class="head">
   <div class="strip">
-    <a class="mark" href="{{ '.' | url }}"><i data-i="paw"></i><b>Purowser docs</b></a>
+    <a class="mark" href="{{ '.' | url }}" aria-label="Purowser docs"><i data-i="paw"></i><b>Docs</b></a>
     <nav class="tabs not-narrow" aria-label="Parts of the docs">
       {% for a in nav.items %}{% set first = a.children[0].children[0] %}<a class="tab" href="{{ first.url | url }}"{% if a.active %} aria-current="true"{% endif %}>{% if a.active %}<span class="plate"></span>{% endif %}<b>{{ a.title }}</b></a>{% endfor %}
     </nav>

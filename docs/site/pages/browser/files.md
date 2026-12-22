@@ -1,5 +1,5 @@
 ---
-title: Downloads, saving and printing
+title: Downloads and saving
 description: "Where downloads go, and how to keep a page as a file, as a PDF or on paper."
 icon: folder
 ---

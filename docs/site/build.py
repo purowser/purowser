@@ -6,6 +6,7 @@ pages, so that they read whole without a script: parameters as lists, type names
 to the part the text is about, icons, the contents, the search's words, and a copy of every page as Markdown.
 """
 import functools
+import hashlib
 import html
 import json
 import os
@@ -426,6 +427,8 @@ def as_markdown(path, a):
 
 def finish(about):
     search, every = [], pages_in_order()
+    # The style and the script carry a mark of what is in them: after a change no one is served the old ones.
+    marks = {n: hashlib.sha256((SITE / "assets" / n).read_bytes()).hexdigest()[:8] for n in ("docs.css", "docs.js")}
     for f in sorted(SITE.rglob("*.html")):
         where = f.relative_to(SITE).as_posix()
         path = "index.md" if where == "index.html" else where.removesuffix("/index.html") + ".md"
@@ -451,6 +454,9 @@ def finish(about):
                 if not re.match(r"https?:|#|/", e[k]):
                     e[k] = top + os.path.normpath(e[k]).lstrip("./") + ("/" if e[k].endswith("/") and os.path.normpath(e[k]) != "." else "")
             soup.html["data-base"] = top
+        for e in soup.select("link[rel=stylesheet],script[src]"):
+            k = "src" if e.has_attr("src") else "href"
+            e[k] += f"?v={marks[e[k].rsplit('/', 1)[-1]]}"
         for i in soup.select("i[data-i]"):
             i.replace_with(*bits(icon(i["data-i"], " ".join(i.get("class", [])))))
         f.write_text(str(soup))
