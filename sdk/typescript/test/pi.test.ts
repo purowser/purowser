@@ -82,7 +82,7 @@ test("a server's instructions are asked of the server", { skip: !mac }, async ()
   await assert.rejects(mcpInstructions({ command: "/bin/sleep", args: ["30"] }, 200), (e: unknown) => e instanceof PurowserError && /no answer/.test(e.message));
 });
 
-test("the extension registers the server, offers the skill and adds the instructions", { skip: !mac }, async () => {
+test("the extension registers the server and adds the instructions, from the start", { skip: !mac }, async () => {
   const bundle = app();
   const host = pi();
   purowser({ app: bundle, profile: "/tmp/p", tools: "core" })(host.api);
@@ -97,7 +97,8 @@ test("the extension registers the server, offers the skill and adds the instruct
       },
     },
   ]);
-  assert.deepEqual(await host.fire("resources_discover", { reason: "startup" }), { skillPaths: [skillsPath()] });
+  // Nothing is listed for later by default: no skill folder is given to Pi.
+  assert.equal(await host.fire("resources_discover", { reason: "startup" }), undefined);
   await host.fire("session_start");
   const changed = await host.fire("before_agent_start", { systemPrompt: "You are Pi." });
   assert.equal(changed.systemPrompt, "You are Pi.\n\nPurowser (its tools are named mcp__purowser__<tool> here):\nStand-in instructions.");
@@ -114,6 +115,21 @@ test("the extension's options", { skip: !mac }, async () => {
   assert.equal(host.servers[0].config.exposure, "codemode");
   // Neither the skill nor the instructions: only the watch on its own tools' answers is left.
   assert.deepEqual(Object.keys(host.handlers).sort(), ["tool_call", "tool_result"]);
+  // The skill asked for: its text follows the instructions in the system prompt, from the first prompt.
+  const direct = pi();
+  purowser({ app: bundle, skill: true })(direct.api);
+  assert.equal(await direct.fire("resources_discover", {}), undefined);
+  const prompt: string = (await direct.fire("before_agent_start", { systemPrompt: "You are Pi." })).systemPrompt;
+  assert.ok(prompt.startsWith("You are Pi.\n\nPurowser (its tools are named mcp__purowser__<tool> here):\nStand-in instructions.\n\n# Working in Purowser\n"), prompt.slice(0, 200));
+  // Without the instructions, the skill alone.
+  const alone = pi();
+  purowser({ app: bundle, skill: true, instructions: false })(alone.api);
+  assert.ok((await alone.fire("before_agent_start", { systemPrompt: "" })).systemPrompt.includes("here):\n# Working in Purowser\n"));
+  // Pi's own way, by name: the folder is given to Pi, and the text stays out of the prompt.
+  const listed = pi();
+  purowser({ app: bundle, skill: "listed" })(listed.api);
+  assert.deepEqual(await listed.fire("resources_discover", { reason: "startup" }), { skillPaths: [skillsPath()] });
+  assert.ok(!(await listed.fire("before_agent_start", { systemPrompt: "" })).systemPrompt.includes("# Working in Purowser"));
   // A server that gives no instructions changes no prompt; the name in the note is as Pi writes it.
   const quiet = pi();
   purowser({ app: app(null) })(quiet.api);

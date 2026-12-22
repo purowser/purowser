@@ -86,6 +86,7 @@ def pydantic_ai():
         return None
 
     seen = run(Purowser("it-pydantic", app=APP, profile=PROFILE), first)
+    # Eager: the tools and the instructions are in the first request, and nothing is there to be loaded later.
     check(seen[0]["tools"] == CODE_TOOLS, f"tools at the start: {sorted(seen[0]['tools'])}")
     check(OPENING in seen[0]["text"], "the server's instructions are not in the model's")
     check(SKILL_HEADING not in seen[0]["text"], "the skill without being asked for")
@@ -174,21 +175,25 @@ def pydantic_ai():
     across(keep=False)
     notes["pydantic-ai across runs"] = measured
 
-    # The skill, on demand: listed by its description, loaded by the model.
+    # The skill asked for: in the instructions from the first request, with nothing to load later; and no
+    # instructions when turned off.
+    seen = run(Purowser("it-pydantic", app=APP, profile=PROFILE, skill=True), lambda step, seen: None)
+    check(OPENING in seen[0]["text"] and SKILL_HEADING in seen[0]["text"], "instructions and skill from the start")
+    check("load_capability" not in seen[0]["tools"], sorted(seen[0]["tools"]))
+    seen = run(Purowser("it-pydantic", app=APP, profile=PROFILE, skill=True, instructions=False),
+               lambda step, seen: None)
+    check(SKILL_HEADING in seen[0]["text"] and OPENING not in seen[0]["text"], "skill on, instructions off")
+
+    # The skill on demand, by name: listed by its description, loaded by the model.
     def loads(step, seen):
         if step == 0:
             return [("load_capability", {"id": "purowser-skill"})]
         return None
 
-    seen = run(Purowser("it-pydantic", app=APP, profile=PROFILE, skill=True), loads)
+    seen = run(Purowser("it-pydantic", app=APP, profile=PROFILE, skill="on_demand"), loads)
     check("load_capability" in seen[0]["tools"], sorted(seen[0]["tools"]))
     check("purowser-skill" in seen[0]["text"] and SKILL_HEADING not in seen[0]["text"], "the skill's listing")
     check(SKILL_HEADING in seen[1]["text"], "the skill's text after it was loaded")
-
-    # The skill from the start, and no instructions when turned off.
-    seen = run(Purowser("it-pydantic", app=APP, profile=PROFILE, skill="always", instructions=False),
-               lambda step, seen: None)
-    check(SKILL_HEADING in seen[0]["text"] and OPENING not in seen[0]["text"], "skill always, instructions off")
     import pydantic_ai as module
     return module.__version__
 

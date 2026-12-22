@@ -98,8 +98,11 @@ with PurowserMiddleware(agent="research") as browser:     # one server until the
 - Tools the model turns on later (`more_tools`) are in its next request.
 - A step that sends, buys or deletes is held first: the tool answers "not done yet" with what would go out, and the
   same call with `confirm: true` sends it.
-- `skill=True` offers Purowser's skill (how to do web tasks with its tools): in Pydantic AI as a capability the
-  model loads when a task needs it, in LangChain as text after the instructions. `purowser.skill()` reads it
+- Eager: the tools and the server's instructions are in the model's first request; nothing is loaded later unless
+  you name that way.
+- `skill=True` adds Purowser's skill (how to do web tasks with its tools) as text after the instructions, from the
+  start (`skill="on_demand"` in Pydantic AI: a capability the model loads when a task needs it). `purowser.skill()`
+  reads it
   (`name`, `description`, `text`), `purowser.skills_path()` is the folder for a host that loads skills from folders.
 - Tested with Pydantic AI 2.83 and LangChain 1.7.
 

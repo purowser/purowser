@@ -37393,7 +37393,7 @@ fn it518_back_from_a_collapsed_column_the_top_row_is_whole() {
 /// LangChain middleware, each with a scripted model (`sdk/python/tests/integrations_live.py`). The server's tools
 /// and instructions reach the model, a page opens, tools turned on later reach the next request and run, a held
 /// step goes with `confirm: true` (in the same run, in a later one, through another server), and the skill is
-/// offered each framework's way.
+/// in nothing unless asked for (then from the first request, or on demand when named).
 /// Run where `PUROWSER_SDK_PYTHON` names a Python that has both frameworks (`pip install
 /// "purowser[pydantic-ai,langchain]"` gives them); without it the test does nothing.
 #[test]
@@ -37437,8 +37437,9 @@ fn it519_python_framework_integrations() {
 }
 
 /// IT-520: the TypeScript SDK's Pi extension, in Pi itself, against the browser (`sdk/typescript/test/pi_live.ts`):
-/// Pi declares the server's tools to a scripted model, the server's instructions and the skill's listing are in the
-/// system prompt, a page opens through Pi's own MCP support, and tools turned on later are in the next request. Run
+/// Pi declares the server's tools to a scripted model in the first request, the server's instructions are in that
+/// request's system prompt, a page opens through Pi's own MCP support, and tools turned on later are in the next
+/// request; the skill is text from the first request when asked for, listed Pi's way when that is named. Run
 /// where `PUROWSER_PI` names Pi's program (1.11 is what it was written against); without it the test does nothing. Pi's settings are a
 /// folder of the test's own. `PUROWSER_PI_FORM=dist` loads the built extension (`npm run build` first), as the
 /// package ships it, in place of the source.

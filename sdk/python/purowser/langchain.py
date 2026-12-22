@@ -7,10 +7,10 @@
         agent = create_agent("your-provider:your-model", middleware=[browser])
         agent.invoke({"messages": [("user", "What does example.com say?")]})
 
-The middleware registers Purowser's MCP server (``purowser-mcp`` in the app): it starts it once, over stdio, and keeps
-it for its own life; the server's tools are the agent's tools, the instructions the server gives every client are added
-to the system prompt of every model call, and tools the server turns on later (``more_tools``, a group a page brings)
-reach the next model call. One server for the middleware's life matters: which tool groups are on, and what the
+The middleware registers Purowser's MCP server (``purowser-mcp`` in the app), eagerly: it starts it as it is made,
+over stdio, and keeps it for its own life; the server's tools are the agent's tools from the first model call, the
+instructions the server gives every client are in the system prompt of every model call, and tools the server turns
+on later (``more_tools``, a group a page brings) reach the next model call. One server for the middleware's life matters: which tool groups are on, and what the
 server knows of a page between two calls, live in the server; one started for each call would forget both.
 
 Works with ``invoke`` and ``ainvoke``. Needs LangChain 1.0 or later: ``pip install "purowser[langchain]"``. This
@@ -41,8 +41,7 @@ class PurowserMiddleware(AgentMiddleware):
     start. Raises ``PurowserError`` (``unsupported``) when Purowser isn't installed.
 
     ``instructions``: the server's own instructions follow the agent's system prompt (on by default).
-    ``skill``: Purowser's skill follows them too (off by default; LangChain has no skills of its own, so its text is
-    there from the start).
+    ``skill``: Purowser's skill follows them, as text, from the first model call (off by default).
     ``tool_prefix``: the tools are named ``<prefix>_<tool>``, for an agent that has a tool of the same name.
 
     The server is started here and lives until ``close()`` (or the end of a ``with`` block, or of the program)."""

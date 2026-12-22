@@ -1,7 +1,9 @@
 # Agent frameworks
 
 An agent built in a framework gets the browser through Purowser's MCP server: the same tools, answers and
-instructions any MCP client gets, registered the framework's own way. The SDKs do the wiring.
+instructions any MCP client gets, registered the framework's own way. The SDKs do the wiring, and they do it
+eagerly: the server's tools and its instructions are in the model's first request, never left to be found or loaded
+later.
 
 | Framework | Package | What to use |
 |---|---|---|
@@ -23,8 +25,9 @@ from purowser.pydantic_ai import Purowser
 agent = Agent("your-provider:your-model", capabilities=[Purowser(agent="research")])
 result = await agent.run("What is the newest release on example.com/releases?")
 ```
-The server is Pydantic AI's to start and stop, as with any MCP toolset. `skill=True` offers the skill as a capability the model loads when a task needs it; `skill="always"` puts its text in
-the instructions from the start. `instructions=False` leaves the server's own instructions out.
+The server is Pydantic AI's to start and stop, as with any MCP toolset. `skill=True` puts the skill's text in the
+instructions from the start; `skill="on_demand"` offers it as a capability the model loads when a task needs it.
+`instructions=False` leaves the server's own instructions out.
 
 ## LangChain
 ```python
@@ -44,8 +47,8 @@ names the tools `web_<tool>` for an agent that already has a tool of the same na
 ```sh
 pi install npm:purowser      # or, for one run: pi -e npm:purowser
 ```
-Pi then has the browser's tools (`mcp__purowser__<tool>`), the server's instructions in its system prompt, and the
-skill (`/skill:purowser`; the model reads it when a task needs it).
+Pi then has the browser's tools (`mcp__purowser__<tool>`, declared to the model like Pi's own) and the server's
+instructions in its system prompt, from the first prompt.
 
 With options, use an extension of your own in place of the installed package (both together fail: Pi refuses a
 second server of the same name). In `~/.pi/agent/extensions/purowser/`, run `npm install purowser` and write
@@ -54,8 +57,10 @@ second server of the same name). In `~/.pi/agent/extensions/purowser/`, run `npm
 import { purowser } from "purowser/pi";
 export default purowser({ agent: "research", tools: "core", exposure: "direct" });
 ```
-`exposure` is Pi's: `direct` (the default) declares the tools to the model, `codemode` leaves them to Pi's scripts,
-`deferred` to its tool search. Needs a Pi whose extensions can register MCP servers (tested with 1.11); with an
+`exposure` is Pi's: `direct` (the default) declares the tools to the model; `codemode` leaves them to Pi's scripts
+and `deferred` to its tool search, both later than the first request. `skill: true` adds the skill's text to the
+system prompt after the instructions; `skill: "listed"` offers it Pi's own way (`/skill:purowser`: listed, read when
+a task needs it). Needs a Pi whose extensions can register MCP servers (tested with 1.11); with an
 older Pi, or where Purowser isn't installed, the extension does nothing.
 
 ## The skill
@@ -66,9 +71,12 @@ to do. A host that reads Agent Skills from the repository's folder has it as it 
 host that loads skills from folders takes.
 
 ## What reaches the model
-- **Tools:** the server's, by its names. With `tools="code"` (the default) a few tools and `run_script`; the model
-  turns on others with `more_tools`, and they are in its next request.
-- **Instructions:** the server's own, from the installed app.
+- **Tools:** the server's, by its names, from the first request. Which ones is the server's `tools` option: `code`
+  (the default) is a few tools and `run_script`, and the model turns on other groups with `more_tools` (they are in
+  its next request); `core` is one tool per action; `all` lists every tool from the start.
+- **Instructions:** the server's own, from the installed app, from the first request.
+- **The skill:** nowhere unless asked for; then as text from the first request, or the framework's on-demand way
+  when named.
 - **Held steps:** a tool that would send, buy or delete answers "not done yet" with what would go out; the same call
   with `confirm: true` sends it ([approvals](approvals.md)). The browser holds the step, so the yes may come in a
   later run.

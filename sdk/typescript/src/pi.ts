@@ -9,15 +9,16 @@
 //   import { purowser } from "purowser/pi";
 //   export default purowser({ agent: "research", tools: "core" });
 //
-// The extension registers Purowser's MCP server with Pi (`pi.registerMcpServer`), so Pi starts it, keeps it for the
-// session and follows the tools it turns on later; it adds the instructions the server gives every client to the
-// system prompt; and it offers Purowser's skill (`/skill:purowser`), which the model loads when a task needs it.
+// The extension registers Purowser's MCP server with Pi (`pi.registerMcpServer`), eagerly: its tools are declared to
+// the model like Pi's own (not left to Pi's scripts or its tool search), Pi starts the server with the session,
+// keeps it and follows the tools it turns on later; and the instructions the server gives every client are in the
+// system prompt from the first prompt on. Purowser's skill is added the same way when asked for.
 // Needs a Pi whose extensions can register MCP servers (tested with 1.11) and Purowser for macOS; where either is
 // missing it does nothing.
 // Nothing of Pi's is imported here.
 
 import { mcpCommand, mcpInstructions, type McpCommand, type McpCommandOptions } from "./mcp.ts";
-import { skillsPath } from "./skill.ts";
+import { skill as readSkill, skillsPath } from "./skill.ts";
 
 /** What this extension takes of Pi's extension API. */
 export interface PiApi {
@@ -30,14 +31,18 @@ export interface PurowserPiOptions extends McpCommandOptions {
   /** The server's name in Pi; its tools are `mcp__<name>__<tool>`. Default `purowser`. */
   name?: string;
   /**
-   * How Pi gives the tools to the model: `direct` (the default: declared like Pi's own tools), `codemode` (called
-   * from Pi's scripts) or `deferred` (found by Pi's tool search).
+   * How Pi gives the tools to the model: `direct` (the default: declared like Pi's own tools, from the first
+   * request). The others put them off until asked for: `codemode` (called from Pi's scripts) and `deferred` (found
+   * by Pi's tool search).
    */
   exposure?: "direct" | "codemode" | "deferred";
   /** The server's own instructions are added to the system prompt. Default true. */
   instructions?: boolean;
-  /** Purowser's skill is offered: its description is listed, the model reads it when a task needs it. Default true. */
-  skill?: boolean;
+  /**
+   * Purowser's skill: `true` adds its text to the system prompt after the instructions; `"listed"` offers it Pi's
+   * own way (`/skill:purowser`: its description is listed, the model reads it when a task needs it). Default false.
+   */
+  skill?: boolean | "listed";
 }
 
 const DESCRIPTION = "The Purowser browser: open pages in tabs of your own, read them, act on them";
@@ -50,7 +55,7 @@ const CAME_ON_BY_ITSELF = "turned on for you: ";
  * between sessions).
  */
 export function purowser(options: PurowserPiOptions = {}): (pi: PiApi) => void {
-  const { name = "purowser", exposure = "direct", instructions = true, skill = true, ...server } = options;
+  const { name = "purowser", exposure = "direct", instructions = true, skill = false, ...server } = options;
   return (pi) => {
     // A Pi from before its MCP support: nothing to register with.
     if (typeof pi.registerMcpServer !== "function") return;
@@ -62,7 +67,7 @@ export function purowser(options: PurowserPiOptions = {}): (pi: PiApi) => void {
       return;
     }
     pi.registerMcpServer(name, { command: command.command, args: command.args, exposure, description: DESCRIPTION });
-    if (skill) {
+    if (skill === "listed") {
       pi.on("resources_discover", () => ({ skillPaths: [skillsPath()] }));
     }
     // The server says when tools came on (`more_tools`, or a group a page brought), and Pi lists them a moment
@@ -86,19 +91,21 @@ export function purowser(options: PurowserPiOptions = {}): (pi: PiApi) => void {
       }
       return undefined;
     });
-    if (instructions) {
-      // Asked of the server once per session, when the first prompt needs them.
+    if (instructions || skill === true) {
+      // What goes into the system prompt: the server's instructions, asked of the server as the session starts (so
+      // the first prompt has them without waiting), and the skill's text when asked for.
+      const ask = () => (instructions ? mcpInstructions(command).catch(() => undefined) : Promise.resolve(undefined));
       let asked: Promise<string | undefined> | undefined;
       pi.on("session_start", () => {
-        asked = undefined;
+        asked = ask();
       });
       pi.on("before_agent_start", async (event) => {
-        asked ??= mcpInstructions(command).catch(() => undefined);
-        const text = await asked;
+        asked ??= ask();
+        const parts = [await asked, skill === true ? readSkill().text.trim() : undefined].filter(Boolean) as string[];
         const prompt: string = event?.systemPrompt ?? "";
-        if (!text || prompt.includes(text)) return undefined;
+        if (parts.length === 0 || prompt.includes(parts[0])) return undefined;
         const head = `Purowser (its tools are named ${prefix}<tool> here):`;
-        return { systemPrompt: `${prompt}\n\n${head}\n${text}` };
+        return { systemPrompt: `${prompt}\n\n${head}\n${parts.join("\n\n")}` };
       });
     }
   };

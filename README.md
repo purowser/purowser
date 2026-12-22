@@ -39,8 +39,8 @@ it sends the order. (A practice shop: nothing is sold there.)*
   approvals for anything hard to undo, a journal of every action.
 - **Every client.** MCP (`purowser-mcp`), a command line (`pw`), and SDKs for Python, TypeScript and Rust, all on one
   documented protocol ([reference](docs/reference/protocol.md)). Agents built in a framework take the MCP server
-  through the SDKs: a Pydantic AI capability, a LangChain middleware, a Pi extension
-  ([guide](docs/guides/agent-frameworks.md)).
+  through the SDKs, with its tools and instructions there from the first request: a Pydantic AI capability, a
+  LangChain middleware, a Pi extension ([guide](docs/guides/agent-frameworks.md)).
 
 Design language: [docs/design.md](docs/design.md) · Decisions: [docs/decisions/](docs/decisions/) ·
 Guides: [docs/guides/](docs/guides/) · Protocol: [docs/reference/](docs/reference/)
