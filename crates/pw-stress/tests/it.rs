@@ -36858,7 +36858,9 @@ fn it513_loading_a_posted_page_again_is_a_send() {
     // A page that was read: its reload asks nobody.
     a.ok("page.reload", json!({"page": p}));
     let profile = app.profile().to_path_buf();
-    // A call the user is asked about in the bar, answered there.
+    // The bar asks each kind of send in its own words (pictures of it with PW_BAR_SHOTS=<folder>).
+    let shots = std::env::var_os("PW_BAR_SHOTS").map(std::path::PathBuf::from);
+    let pictured = std::cell::Cell::new(0);
     let asked = |app: &mut App, method: &'static str, params: Value, says: &str, answer: &str| {
         let profile = profile.clone();
         let call = std::thread::spawn(move || {
@@ -36868,10 +36870,8 @@ fn it513_loading_a_posted_page_again_is_a_send() {
         });
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {
-            if app.state()["windows"][0]["agent_bar"]
-                .as_str()
-                .is_some_and(|b| b.contains(says))
-            {
+            let bar = app.state()["windows"][0]["agent_bar"].clone();
+            if bar.as_str().is_some_and(|b| b.contains(says)) {
                 break;
             }
             if call.is_finished() {
@@ -36882,15 +36882,61 @@ fn it513_loading_a_posted_page_again_is_a_send() {
             }
             assert!(
                 Instant::now() < deadline,
-                "no question for {method} ({says})"
+                "no question for {method} ({says}): {bar}"
             );
             std::thread::sleep(Duration::from_millis(50));
+        }
+        if let Some(dir) = &shots {
+            pictured.set(pictured.get() + 1);
+            std::thread::sleep(Duration::from_millis(400));
+            app.call(Command::Screenshot {
+                path: dir
+                    .join(format!(
+                        "bar-{}-{}.png",
+                        pictured.get(),
+                        method.replace('.', "-")
+                    ))
+                    .display()
+                    .to_string(),
+            });
         }
         app.call(Command::Click {
             control: answer.into(),
         });
         call.join().unwrap()
     };
+    // A request the agent sends itself: its method and address, and its body.
+    let post = json!({"method": "POST", "url": fx.url("/hit?what=n-bar"), "body": "note=hello"});
+    assert_eq!(
+        a.call_raw("net.send", post.clone()),
+        Err("needs_confirmation".into())
+    );
+    let mut confirmed = post;
+    confirmed["confirm"] = a.last_error["data"]["confirm"].clone();
+    asked(
+        &mut app,
+        "net.send",
+        confirmed,
+        "wants to send POST",
+        "agent_bar",
+    )
+    .expect("the user's yes");
+    assert_eq!(sends_got(&fx, "n-bar"), 1);
+    // A yes to the page's own question: the question itself is shown.
+    a.ok(
+        "act.click",
+        json!({"page": p, "target": {"selector": "#d-ask"}}),
+    );
+    asked(
+        &mut app,
+        "page.dialog",
+        json!({"page": p, "accept": true}),
+        "wants to answer OK to what",
+        "agent_bar_secondary",
+    )
+    .expect_err("the user's no");
+    a.ok("page.dialog", json!({"page": p, "accept": false}));
+    assert_eq!(sends_got(&fx, "d-ask"), 0);
     let click = json!({"page": p, "target": {"selector": "#p-top-go"}});
     assert_eq!(
         a.call_raw("act.click", click.clone()),
@@ -36919,5 +36965,101 @@ fn it513_loading_a_posted_page_again_is_a_send() {
     )
     .expect("the user's yes");
     assert_eq!(sends_got(&fx, "p-top"), 2);
+    app.quit();
+}
+
+/// IT-515: a card number the user gave a page is not read back by an agent from the request that carries it: one
+/// the page held when it loaded, and one typed into a field that says nothing of a card. A number the agent typed
+/// itself is its own.
+#[test]
+#[ignore]
+fn it515_a_card_number_is_not_read_back_from_the_network() {
+    use serde_json::json;
+    let fx = Fixtures::start();
+    let host = format!("fixture.test:{}", fx.port());
+    let hosts = format!("{host}=127.0.0.1:{}", fx.port());
+    let mut app = App::launch_env(
+        &["--control", &fx.url("/page?title=Human")],
+        &[("PUROWSER_NET_HOSTS", &hosts)],
+    );
+    app.wait(None, "finished", 0);
+    let mut a = Agent::connect(app.profile());
+    a.ok("hello", json!({"protocol": "0.1", "token": "reader"}));
+    let p = a.ok("page.open", json!({"url": format!("http://{host}/sends")}))["page"].clone();
+    let sel = |s: &str| json!({"selector": s});
+    let press = |a: &mut Agent, target: Value| {
+        let click = json!({"page": p, "target": target});
+        assert_eq!(
+            a.call_raw("act.click", click.clone()),
+            Err("needs_confirmation".into())
+        );
+        // What is shown first holds no card number either.
+        let shown = a.last_error.to_string();
+        assert!(
+            !shown.contains("5555555555554444") && !shown.contains("3155"),
+            "{shown}"
+        );
+        let mut confirmed = click;
+        confirmed["confirm"] = a.last_error["data"]["confirm"].clone();
+        a.ok("act.click", confirmed);
+    };
+    // The request an agent reads in full, once the page has sent it.
+    let sent = |a: &mut Agent, what: &str| -> String {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let list = a.ok("net.list", json!({"url": what}))["exchanges"].clone();
+            if let Some(e) = list
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|e| e["method"] == "POST" || e["url"].as_str().unwrap().contains("q="))
+            {
+                return format!("{e}\n{}", a.ok("net.get", json!({"id": e["id"]})));
+            }
+            assert!(Instant::now() < deadline, "no request for {what}: {list}");
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    };
+    // A card the page held when it loaded.
+    press(&mut a, sel("#v-go"));
+    let kept = sent(&mut a, "what=v-form");
+    assert!(
+        !kept.contains("5555555555554444") && kept.contains("cardnumber="),
+        "{kept}"
+    );
+    // A number the agent typed itself is its own: it reads it back.
+    a.ok(
+        "act.type",
+        json!({"page": p, "target": sel("#u-isearch-field"), "text": "378282246310005"}),
+    );
+    a.ok(
+        "act.press",
+        json!({"page": p, "target": sel("#u-isearch-field"), "key": "Enter"}),
+    );
+    let own = sent(&mut a, "what=u-isearch");
+    assert!(own.contains("378282246310005"), "{own}");
+    // A card the user types into a field that says nothing of a card, in the agent's tab.
+    let tab = app
+        .tabs()
+        .iter()
+        .find(|t| t["owner"] != "human")
+        .and_then(|t| t["id"].as_u64())
+        .expect("the agent's tab");
+    app.call(Command::Eval {
+        tab: Some(tab),
+        js: "(() => { const f = document.querySelector('#p-top [name=note]'); f.focus(); f.value = '4000 0025 0000 3155'; f.dispatchEvent(new Event('change', { bubbles: true })); return 'typed'; })()".into(),
+    });
+    std::thread::sleep(Duration::from_millis(300));
+    press(&mut a, sel("#p-top-go"));
+    let typed = sent(&mut a, "what=p-top");
+    for form in [
+        "4000002500003155",
+        "4000+0025+0000+3155",
+        "4000 0025 0000 3155",
+        "4000%200025",
+    ] {
+        assert!(!typed.contains(form), "{form} in {typed}");
+    }
+    assert!(typed.contains("note="), "{typed}");
     app.quit();
 }

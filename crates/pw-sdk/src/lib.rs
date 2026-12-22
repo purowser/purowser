@@ -36,6 +36,28 @@ pub use pw_protocol::{self as protocol, ErrorKind};
 pub type Error = RpcError;
 pub type Result<T> = std::result::Result<T, Error>;
 
+/// What a step that sends showed before it went (`needs_confirmation`): check `preview` against the task, then make
+/// the same call with `confirm` (a click: [`Page::click_confirmed`]; a request: its `confirm` field).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Held {
+    /// What would go out, in words.
+    pub preview: String,
+    /// The key that lets exactly this go.
+    pub confirm: String,
+}
+
+impl Held {
+    /// The held step an error stands for, if it is one.
+    pub fn of(e: &Error) -> Option<Self> {
+        let text = |key: &str| e.data.detail.get(key)?.as_str().map(str::to_owned);
+        (e.kind() == ErrorKind::NeedsConfirmation).then_some(())?;
+        Some(Self {
+            preview: text("preview").unwrap_or_default(),
+            confirm: text("confirm")?,
+        })
+    }
+}
+
 /// A connection to the browser as one agent.
 #[derive(Clone)]
 pub struct Browser {
@@ -193,9 +215,19 @@ impl Page {
         Ok(v["text"].as_str().unwrap_or_default().to_string())
     }
 
-    /// A trusted click on an element from [`Page::view`] / [`Page::find`].
+    /// A trusted click on an element from [`Page::view`] / [`Page::find`]. A click that sends (posts, buys,
+    /// deletes) is held first: the error is `needs_confirmation`, [`Held::of`] reads what it shows, and
+    /// [`Page::click_confirmed`] presses it.
     pub fn click(&self, node: &Node) -> Result<ActionResult> {
         self.act("act.click", json!({ "target": { "ref": node.node } }))
+    }
+
+    /// The click a held one showed first, with its key ([`Held::confirm`]).
+    pub fn click_confirmed(&self, node: &Node, confirm: &str) -> Result<ActionResult> {
+        self.act(
+            "act.click",
+            json!({ "target": { "ref": node.node }, "confirm": confirm }),
+        )
     }
 
     /// Clicks into the field and types `text` (`clear`: replace what it holds).
@@ -209,6 +241,12 @@ impl Page {
     /// A key on the focused element: `Enter`, `Tab`, `Escape`, `Shift+Tab`, …
     pub fn press(&self, key: &str) -> Result<ActionResult> {
         self.act("act.press", json!({ "key": key }))
+    }
+
+    /// The key a held press showed first (Enter in a form that sends, Space on its button), with its key
+    /// ([`Held::confirm`]).
+    pub fn press_confirmed(&self, key: &str, confirm: &str) -> Result<ActionResult> {
+        self.act("act.press", json!({ "key": key, "confirm": confirm }))
     }
 
     pub fn navigate(&self, url: &str) -> Result<Value> {

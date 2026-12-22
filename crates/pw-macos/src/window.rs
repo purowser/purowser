@@ -4621,7 +4621,11 @@ impl BrowserWindow {
                     bar.more.setHidden(!send_cut(fields));
                     (
                         send_words(&req.agent, site, button, fields, *files, *how),
-                        pw_i18n::AGENT_REQUEST_SEND_GO(),
+                        // A press or a request is sent; a reload or a yes to the page is allowed.
+                        match how {
+                            SendHow::Press | SendHow::Request => pw_i18n::AGENT_REQUEST_SEND_GO(),
+                            SendHow::Reload | SendHow::Answer => pw_i18n::AGENT_REQUEST_ALLOW(),
+                        },
                     )
                 }
             };

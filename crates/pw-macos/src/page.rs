@@ -1068,6 +1068,11 @@ define_class!(
                 }
                 return;
             }
+            if channel == CARD_CHANNEL {
+                // From any frame: the browser checks the digits itself.
+                crate::net::add_card(&d.to_string());
+                return;
+            }
             if channel == ICON_CHANNEL {
                 if own() {
                     (self.ivars().sink)(PageEvent::IconChanged(d.to_string()));
@@ -2183,6 +2188,20 @@ impl Page {
                     ucc.addUserScript(&s);
                 }
             }
+            // A card number given to a page, in every frame (`card_watch.js`): masked in what agents read.
+            ucc.addScriptMessageHandler_contentWorld_name(
+                handler,
+                &ours,
+                &NSString::from_str(CARD_CHANNEL),
+            );
+            let s = WKUserScript::initWithSource_injectionTime_forMainFrameOnly_inContentWorld(
+                WKUserScript::alloc(mtm),
+                &NSString::from_str(include_str!("card_watch.js")),
+                WKUserScriptInjectionTime::AtDocumentStart,
+                false,
+                &ours,
+            );
+            ucc.addUserScript(&s);
             if scripts.hold_media {
                 let s = WKUserScript::initWithSource_injectionTime_forMainFrameOnly_inContentWorld(
                     WKUserScript::alloc(mtm),
@@ -2684,6 +2703,7 @@ fn remove_scripts(
             PASSWORD_CHANNEL,
             ICON_CHANNEL,
             LOOP_CHANNEL,
+            CARD_CHANNEL,
         ] {
             ucc.removeScriptMessageHandlerForName_contentWorld(&NSString::from_str(channel), ours);
         }
@@ -2851,6 +2871,7 @@ impl std::fmt::Debug for PasswordMessage {
 const PASSWORD_CHANNEL: &str = "pwPasswords";
 const ICON_CHANNEL: &str = "pwIcon";
 const LOOP_CHANNEL: &str = "pwLoop";
+const CARD_CHANNEL: &str = "pwCard";
 
 /// Settings → the loop guard: pages made from now on get `loop_guard.js`.
 static LOOP_GUARD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);

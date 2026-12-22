@@ -92,6 +92,13 @@ are.
 What the user typed into such a field is not in an agent's picture of the page either: `page.screenshot` draws it
 as dots, as a password is drawn.
 
+Nor is a card number read back from the request that carries it. In every frame of every page, a field's value
+that is a card number by its digits (14 to 19 of them, the check digit right) is told to the browser when the
+field is left or its form is sent, and once for what the page held when it loaded; from then on it is masked in
+everything agents read of pages and of the traffic, as a typed password is. This asks nothing of the field's
+name, so it holds for a card field that says nothing of itself and for one in a payment provider's frame. A number
+of that shape the agent typed itself (a parcel's number) is its own and stays readable.
+
 ## Consequences
 - A call that used to press as a side effect answers `not_actionable` (`would_send`) where the thing pressed is
   held; a request that isn't a read answers `needs_confirmation` once. Clients that drive the protocol directly pass
@@ -107,4 +114,7 @@ as dots, as a password is drawn.
   that says nothing of itself in words, code or place is not known.
 - A card's or a code's field in a frame of another site is guarded there, but a picture of the page shows what the
   frame draws.
+- A card's security code and a one-time code are too short to mask by their digits: the request that carries one
+  shows it to an agent that reads its pages' requests. A card number sent piece by piece as it is typed shows its
+  first digits the same way.
 - Opening an address that acts (`page.open` of `…/delete?id=3`) is not held; a site's policy (D-49) can refuse it.

@@ -501,10 +501,13 @@ fn field_guard(agent: &AgentId, page: &PageId, target: Option<&Target>) -> Rpc<b
 }
 
 /// Text an agent puts into a password field is masked wherever the network shows it to agents, as a given secret
-/// is (`act.fill_secret`): the sign-in request that carries it too.
+/// is (`act.fill_secret`): the sign-in request that carries it too. A number it types anywhere else is its own (never
+/// taken for the user's card).
 fn mask_password(password_field: bool, text: &str) {
     if password_field {
         crate::net::add_secret(text);
+    } else {
+        crate::net::agent_typed(text);
     }
 }
 
@@ -6546,7 +6549,7 @@ fn page_dialog(agent: &AgentId, p: m::DialogParams) -> Rpc<m::Empty> {
                 return Err(RpcError::new(
                     ErrorKind::Forbidden,
                     "a site's permission (camera, microphone, notifications) is the user's to give: answer it with \
-                     `accept` false, or ask them (page.ask_help)",
+                     `accept` false, or ask them (page.ask_help; as a tool, ask_user_help)",
                 ));
             }
             // The page's own "are you sure?": the yes is the send. Asked of the user as a held button is (the
@@ -12085,7 +12088,7 @@ fn no_send(
 /// How a call without `confirm` is told to press something that sends.
 const CLICK_INSTEAD: &str = "press it with a click: what would go out is shown first, and the click then goes with `confirm`";
 /// How a choice that acts as it is made is handed to the user.
-const USER_CHOOSES: &str = "it is the user's to choose: hand them the tab (ask_user_help)";
+const USER_CHOOSES: &str = "it is the user's to choose: ask them to do it in the tab (page.ask_help; as a tool, ask_user_help)";
 
 /// A key that changes a choice (a letter or an arrow in a list, an arrow on a radio button) makes it: refused where
 /// making it sends its form, as picking it is; elsewhere the keys go, watched for a form they send after all.

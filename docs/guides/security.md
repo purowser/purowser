@@ -37,6 +37,9 @@ enforced, and what is out of its reach. Each point links to the decision that re
   ([D-39](../decisions/0039-secrets-in-traffic-an-agent-sees.md)).
 - Payment card and one-time code fields are refused to agents unless you set that setting to allow; the agent hands
   them to you to fill ([guide](approvals.md)).
+- What you type into such a field is not shown back to an agent: not in what it reads of the page, not in its
+  picture of it (drawn as dots), and a card number not in the request that carries it either (masked, like a typed
+  password, by its digits alone, so also where the field is in a payment provider's frame).
 - Purowser never solves a CAPTCHA or a one-time code check for an agent: it hands the page to a challenge handler,
   which can ask you to do it in the agent's tab ([guide](challenges.md)).
 

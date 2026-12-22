@@ -625,6 +625,8 @@ pub(super) fn script_started(id: &str) {
 // ── Spawning ────────────────────────────────────────────────────────────────────────────────────────────────────
 
 /// Path segments (and `action=` values) that change something when asked for: a run that would reach one is refused.
+/// Wider than the hold's own list (`pw_protocol::sends::address_acts`, asked too): a run meant only to read also
+/// leaves likes, follows and votes alone.
 /// A heuristic: a GET can change state anyway, so a spawned run is "meant to read", never called
 /// side-effect-free.
 const SIDE_EFFECT_WORDS: &[&str] = &[
@@ -669,6 +671,8 @@ fn side_effect_word(url: &str) -> Option<&'static str> {
         .iter()
         .copied()
         .find(|w| words.iter().any(|seg| seg == w))
+        // And whatever the hold on sends calls an address that acts (`?do=trash`, `/revoke`).
+        .or_else(|| pw_protocol::sends::address_acts(url))
 }
 
 /// `{name}` replaced by the item's parameters (other references stay: they are known only while it runs).
@@ -1659,6 +1663,10 @@ mod tests {
             "reading posts"
         );
         assert_eq!(side_effect_word("https://a.test/orders"), None);
+        assert_eq!(
+            side_effect_word("https://a.test/keys?do=revoke&id=4"),
+            Some("revoke")
+        );
         assert_eq!(
             side_effect_word("https://a.test/likes"),
             None,

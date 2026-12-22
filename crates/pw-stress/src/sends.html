@@ -63,6 +63,7 @@
 <section id="filled"><h2>Filled in by the user</h2>
   <p><label>Card <input id="v-auto" autocomplete="cc-number" value="4242424242424242"></label></p>
   <p><label>Card number <input id="v-label" name="g1" value="4000056655665556"></label></p>
+  <form id="v-form" method="post" action="/form?what=v-form" target="sink"><label>Card number <input id="v-sent" name="cardnumber" autocomplete="cc-number" value="5555555555554444"></label> <label>Security code <input id="v-cvc" name="cvc" autocomplete="cc-csc" value="7391"></label> <button id="v-go">Keep</button></form>
 </section>
 <script>
 const hit = (what) => fetch('/hit?what=' + encodeURIComponent(what), { method: 'POST', keepalive: true });

@@ -236,6 +236,85 @@ pub fn add_secret(value: &str) {
 
 const MIN_SECRET: usize = 4;
 
+/// The digits of a card number: 14 to 19 of them, between spaces, dots or dashes at most, the check digit right.
+fn card_digits(value: &str) -> Option<String> {
+    let digits: String = value
+        .chars()
+        .filter(|c| !matches!(c, ' ' | '.' | '-'))
+        .collect();
+    if !(14..=19).contains(&digits.len()) || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let sum: u32 = digits
+        .bytes()
+        .rev()
+        .enumerate()
+        .map(|(i, b)| {
+            let d = u32::from(b - b'0');
+            match (i % 2, d * 2) {
+                (0, _) => d,
+                (_, twice) if twice > 9 => twice - 9,
+                (_, twice) => twice,
+            }
+        })
+        .sum();
+    sum.is_multiple_of(10).then_some(digits)
+}
+
+/// Numbers an agent typed itself: it knows them, and they are no secret from it (a parcel's number, a barcode).
+static AGENT_TYPED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+/// Text an agent types into a page: a number of a card's shape in it is its own, not the user's card.
+pub fn agent_typed(text: &str) {
+    let Some(digits) = card_digits(text.trim()) else {
+        return;
+    };
+    let mut typed = AGENT_TYPED.lock().unwrap_or_else(|e| e.into_inner());
+    if !typed.contains(&digits) {
+        if typed.len() >= 64 {
+            typed.remove(0);
+        }
+        typed.push(digits);
+    }
+}
+
+/// A card number a page holds that no agent typed (`card_watch.js`: the user typed it, or the page kept it): masked
+/// in everything agents read, in the forms a request carries it in.
+pub fn add_card(value: &str) {
+    let value = value.trim();
+    let Some(digits) = card_digits(value) else {
+        return;
+    };
+    if AGENT_TYPED
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .contains(&digits)
+    {
+        return;
+    }
+    // As typed, bare, and in groups of four as a form or a script would send them.
+    let groups = |between: &str| {
+        digits
+            .as_bytes()
+            .chunks(4)
+            .map(|c| String::from_utf8_lossy(c).into_owned())
+            .collect::<Vec<_>>()
+            .join(between)
+    };
+    for form in [
+        value.to_string(),
+        value.replace(' ', "+"),
+        value.replace(' ', "%20"),
+        groups(" "),
+        groups("+"),
+        groups("%20"),
+        groups("-"),
+        digits.clone(),
+    ] {
+        add_secret(&form);
+    }
+}
+
 /// Secrets the browser typed into pages (saved passwords, the user's secrets for agents): never in what an agent
 /// reads of a page either.
 static TYPED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
@@ -720,6 +799,29 @@ impl Hooks for HostHooks {
 
 #[cfg(test)]
 mod tests {
+    /// A card number is known by its digits alone: 14 to 19, the check digit right, however it is grouped.
+    #[test]
+    fn a_card_number_is_known_by_its_digits() {
+        for card in [
+            "5555555555554444",
+            "4242 4242 4242 4242",
+            "3782-822463-10005",
+            "6011.1111.1111.1117",
+        ] {
+            assert!(super::card_digits(card).is_some(), "{card}");
+        }
+        for other in [
+            "4242 4242 4242 4241",
+            "9780306406157",
+            "1234567890123",
+            "42424242424242424242",
+            "4242 4242 4242 424x",
+            "",
+        ] {
+            assert!(super::card_digits(other).is_none(), "{other}");
+        }
+    }
+
     use super::*;
 
     #[test]

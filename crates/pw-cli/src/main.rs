@@ -8,6 +8,8 @@
 //!   view <page> [--all]           interactive elements with refs
 //!   read <page> [--text]          main content as Markdown (or all visible text)
 //!   click <page> <ref|css>        trusted click
+//!                                 (a step that sends is shown first; it goes with --confirm <the key shown>: click,
+//!                                 press, type --enter, net-replay)
 //!   type <page> <ref|css> <text>  click into a field and type; --clear replaces its content, --enter submits
 //!   fill-form <page> <ref|css> <text> … [--select <ref|css> <option>] [--check|--uncheck <ref|css>]
 //!                                 several fields as one action, in the order given
@@ -353,13 +355,32 @@ fn run(o: &Opts) -> Result<Value, String> {
     if cmd == "workflow-run" {
         return workflow_run(&mut c, r);
     }
+    // A step that sends is shown first: the key it is shown with goes back as `--confirm <key>`.
+    let confirm = r
+        .iter()
+        .position(|a| a == "--confirm")
+        .and_then(|i| r.get(i + 1))
+        .cloned();
+    let confirmed = |mut params: Value| {
+        if let Some(key) = &confirm {
+            params["confirm"] = json!(key);
+        }
+        params
+    };
     let mut call = |method: &str, params: Value| {
         c.call_raw(method, params).map_err(|e| {
             let kind = serde_json::to_value(e.kind())
                 .ok()
                 .and_then(|k| k.as_str().map(str::to_owned))
                 .unwrap_or_default();
-            format!("{kind}: {}", e.message)
+            let held = |key: &str| e.data.detail.get(key).and_then(Value::as_str);
+            match (kind.as_str(), held("preview"), held("confirm")) {
+                ("needs_confirmation", Some(preview), Some(key)) => format!(
+                    "{kind}: {}\n{preview}\nIf that is what you mean, run it again with --confirm {key}",
+                    e.message
+                ),
+                _ => format!("{kind}: {}", e.message),
+            }
         })
     };
     // The CLI's own agent saves into the agents' shared vault; with `--agent <name>`, into that agent's own.
@@ -404,7 +425,9 @@ fn run(o: &Opts) -> Result<Value, String> {
         }
         "click" => call(
             "act.click",
-            json!({ "page": arg(r, 1, "page")?, "target": target(arg(r, 2, "ref or selector")?) }),
+            confirmed(
+                json!({ "page": arg(r, 1, "page")?, "target": target(arg(r, 2, "ref or selector")?) }),
+            ),
         ),
         "type" => {
             let page = arg(r, 1, "page")?;
@@ -413,7 +436,10 @@ fn run(o: &Opts) -> Result<Value, String> {
                 json!({ "page": page, "target": target(arg(r, 2, "ref or selector")?), "text": arg(r, 3, "text")?, "clear": r.iter().any(|a| a == "--clear") }),
             )?;
             if r.iter().any(|a| a == "--enter") {
-                call("act.press", json!({ "page": page, "key": "Enter" }))
+                call(
+                    "act.press",
+                    confirmed(json!({ "page": page, "key": "Enter" })),
+                )
             } else {
                 Ok(res)
             }
@@ -424,7 +450,7 @@ fn run(o: &Opts) -> Result<Value, String> {
         ),
         "press" => call(
             "act.press",
-            json!({ "page": arg(r, 1, "page")?, "key": arg(r, 2, "key")? }),
+            confirmed(json!({ "page": arg(r, 1, "page")?, "key": arg(r, 2, "key")? })),
         ),
         "wait" => call(
             "wait.text",
@@ -544,7 +570,7 @@ fn run(o: &Opts) -> Result<Value, String> {
             call("net.list", p)
         }
         "net-get" => call("net.get", json!({ "id": id_arg(r)? })),
-        "net-replay" => call("net.replay", json!({ "id": id_arg(r)? })),
+        "net-replay" => call("net.replay", confirmed(json!({ "id": id_arg(r)? }))),
         "net-block" => call(
             "net.intercept",
             json!({ "url": arg(r, 1, "url glob")?, "action": {"type": "drop"} }),
@@ -663,6 +689,7 @@ fn wait_for_run(
 }
 
 const HELP: &str = "commands: pages | open <url> | view <page> [--all] | read <page> [--text] | click <page> <ref|css>
+  (a step that sends is shown first; it then goes with --confirm <the key shown>: click, press, type --enter, net-replay)
   | type <page> <ref|css> <text> [--clear] [--enter]
   | fill-form <page> <ref|css> <text> … [--select <ref|css> <option>] [--check|--uncheck <ref|css>]
   | press <page> <key> | wait <page> <text> | shot <page> <file>
