@@ -13706,15 +13706,43 @@ fn it474_the_game_runs_and_keeps_its_best_and_its_look() {
         app.eval("document.getElementById('hint').textContent"),
         "Press Space to start"
     );
-    // The screen fills the page, in whole pixels, at least 288 of them across.
+    // The screen fills the page, in whole pixels, at least 272 of them across.
     assert_eq!(
         app.eval(
             "(() => { const r = canvas.getBoundingClientRect(); const w = innerWidth, h = innerHeight; \
              return String(r.left === 0 && r.top === 0 && r.width >= w && r.width < w + scale \
              && r.height >= h && r.height < h + scale && canvas.width * scale === r.width \
-             && Number.isInteger(scale) && (canvas.width >= 288 || scale === 1)); })()"
+             && Number.isInteger(scale) && (canvas.width >= 272 || scale === 1)); })()"
         ),
         "true"
+    );
+    // The smallest window still shows each of them as two points: the cat and the 404 can be read.
+    app.call(Command::WindowSize {
+        w: 560.0,
+        h: 600.0,
+        steps: Some(1),
+    });
+    // (`fit` has run for the new size once the screen is as many pixels across as the page takes.)
+    app.until_eval(
+        None,
+        "innerWidth < 600 && canvas.width === Math.ceil(innerWidth / scale)",
+        "the smallest window",
+    );
+    assert_eq!(
+        app.eval("scale + ' ' + (canvas.width * scale >= innerWidth)"),
+        "2 true",
+        "two points a pixel in the smallest window: {}",
+        app.eval("innerWidth + ' wide, ' + canvas.width + ' across'")
+    );
+    app.call(Command::WindowSize {
+        w: 1200.0,
+        h: 800.0,
+        steps: Some(1),
+    });
+    app.until_eval(
+        None,
+        "innerWidth > 1000 && canvas.width === Math.ceil(innerWidth / scale)",
+        "a wide window again",
     );
     assert_eq!(
         app.eval("String(document.getElementById('connection').hidden)"),

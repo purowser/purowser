@@ -2,12 +2,13 @@
 // the ground catching meteors as they drift down. Space, Up or a click jumps (held, higher), and once more in the
 // air it pounces. Yarn, a mug, the router and a pile of books are in the way. Everything is drawn here, pixel by
 // pixel, in colour or in black and white: no picture file, no network. The screen fills the page: whole pixels,
-// as many as the width takes (at least 288 across), the sky growing to the page's height.
+// as many as the width takes (at least 272 across), the sky growing to the page's height.
 'use strict';
 // (After shell.js: $, S, api, el, hostOf, loadStrings.)
 
-/// The fewest of the game's pixels across: a narrower page shows them smaller, never fewer.
-const ACROSS = 288;
+/// The fewest of the game's pixels across: a narrower page shows them smaller, never fewer. Half of what the
+/// smallest window gives a page (544 points), so that window still shows each pixel as two.
+const ACROSS = 272;
 /// Ground under the floor line (pixels).
 const GROUND = 22;
 const CAT_X = 28;

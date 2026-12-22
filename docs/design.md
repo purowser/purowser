@@ -206,7 +206,7 @@ again each second; hidden, nothing is read. All of Purowser's use is on its own 
 - Play (`purowser://play`): a small game, for when the connection is gone or any time. Out in space, a tabby cat
   runs along the ground catching meteors as they drift down, past a ball of yarn, a mug, the router (its light
   blinking) and a pile of books; harder things come as the run speeds up. The screen fills the page: whole pixels,
-  as many as the width takes (at least 288 across, never smoothed), the sky growing to the page's height and the
+  as many as the width takes (at least 272 across, never smoothed), the sky growing to the page's height and the
   page around it in the sky's colour. The sky is plain: a ringed planet and a small blue one drift slower than
   the ground (not at all for those who asked for less motion); the ground is a line and its grain, on the sky's
   colour. Space, ↑ or a click jumps (held,
