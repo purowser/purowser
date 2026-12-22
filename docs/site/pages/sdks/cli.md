@@ -59,7 +59,7 @@ A step that sends is shown first. It then goes with `--confirm` and the key show
 | `pw click <page> <ref or css>` | clicks |
 | `pw type <page> <ref or css> <text> [--clear] [--enter]` | types with real keys |
 | `pw press <page> <key>` | presses a key |
-| `pw fill-form <page> <ref or css> <text> … [--select <ref or css> <option>] [--check <ref or css>] [--uncheck <ref or css>]` | a whole form in one call |
+| `pw fill-form <page> <field> <text> …` | a whole form in one call, in the order you give. A field is a ref or a CSS selector. For a list, write `--select <field> <option>`, and for a box `--check <field>` or `--uncheck <field>` |
 | `pw script <file.js or -> [--args JSON] [--timeout S]` | runs a [script](../agents/scripts.md) |
 
 ## Files and pictures

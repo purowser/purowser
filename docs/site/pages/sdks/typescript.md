@@ -54,11 +54,11 @@ An action resolves to an `Action`: `trusted`, `navigatedTo`, `dialogs` and more.
 **A whole form in one action.** A text is typed, `true` or `false` sets a box, and `{ label }` or `{ value }` picks an option:
 
 ```ts
-await page.fillForm({
-  "#name": "Alex Doe",
-  "#country": { label: "Germany" },
-  "#terms": true,
-});
+await page.fillForm([
+  ["#name", "Alex Doe"],
+  ["#country", { label: "Germany" }],
+  ["#terms", true],
+]);
 ```
 
 **A page's dialog** is in `dialogs`. Answer it with `page.dialog(accept, text)`.

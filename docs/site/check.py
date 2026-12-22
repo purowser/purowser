@@ -42,15 +42,20 @@ for name in re.findall(r'Approval::\w+ => "([a-z-]+)"', code("crates/pw-core/src
 for kind, number in re.findall(r"^\| `(\w+)` \| (-\d+) \|$", code("docs/reference/protocol.md"), re.M):
     if f"| `{kind}` | {number} |" not in pages["reference/errors.md"]:
         say("reference/errors.md", f"no row for {kind} {number}")
-for program, source in (("pw", "crates/pw-cli/src/main.rs"), ("purowser-mcp", "crates/pw-mcp/src/main.rs"), ("purowserd", "crates/pw-daemon/src/main.rs"), ("purowser", "crates/pw-macos/src/app.rs")):
+for program, source, home in (
+    ("pw", "crates/pw-cli/src/main.rs", "sdks/cli.md"),
+    ("purowser-mcp", "crates/pw-mcp/src/main.rs", "agents/connect.md"),
+    ("purowserd", "crates/pw-daemon/src/main.rs", "agents/sessions.md"),
+    ("purowser", "crates/pw-macos/src/app.rs", "reference/options.md"),
+):
     text = code(source)
     text = text[: text.find("#[cfg(test)]")] if "#[cfg(test)]" in text else text
     for option in sorted(set(re.findall(r'^\s*\(?"(--[a-z-]+)"(?:, Some\(v\)\))? =>', text, re.M))):
-        if option not in every and option not in ("--help", "--remove-data"):
-            say("pages", f"{program} {option} is on no page")
+        if not re.search(rf"{option}(?![\w-])", pages[home]) and option not in ("--help", "--remove-data"):
+            say(home, f"no word of `{program} {option}`")
 for name in re.findall(r'^        name: "(\w+)"', code("crates/pw-macos/src/internal_pages.rs"), re.M):
-    if name != "play" and f"purowser://{name}" not in every and labels.get(f"menu.app.{name}", labels.get(f"{name}.title", "?")).strip("…") not in every:
-        say("pages", f"the browser's page {name} is on no page")
+    if f"`purowser://{name}`" not in pages["browser/address.md"]:
+        say("browser/address.md", f"no word of the browser's own page {name}")
 for name in set(re.findall(r'"(PUROWSER_(?:CONTROL|PACE|JOURNAL_SYNC|SESSIONS|APP|UI_LANG))"', "".join(p.read_text() for p in ROOT.glob("crates/*/src/*.rs")))):
     if name not in pages["reference/options.md"]:
         say("reference/options.md", f"no word of {name}")
@@ -107,7 +112,12 @@ for step in json.loads(code("schema/protocol.json"))["$defs"]["Step"]["oneOf"]:
         if not re.search(rf"`{field}\b", told[1]):
             say("agents/workflow-steps.md", f"`{kind}` without its field `{field}`")
 
-INSIDE = re.compile(r"\b(?:D-\d+|IT-\d+|S\d-\d+|ST-\d+)\b|\bdocs/(?!decisions\b)\w+/|github\.com/purowser/(?!purowser\b)|/Users/(?!you\b)\w+|(?<![&\w])#\d{2,}\b")
+INSIDE = re.compile(
+    r"\b(?:D-\d+|IT-\d+|S\d-\d+|ST-\d+)\b|/Users/(?!you\b)\w+|(?<![&\w])#\d{2,}\b"
+    # Folders of this repository a page may name, and the only repository: any other is not for readers.
+    r"|(?<![\w/])docs/(?!decisions\b|site\b)[a-z]+|\bpurowser/purowser-\w+|github\.com/purowser/(?!purowser(?![\w-]))"
+    r"|(?<![\w-])purowser-(?!mcp\b|work\b)[a-z]+"
+)
 for page, text in pages.items():
     for n, line in enumerate(text.split("\n"), 1):
         if INSIDE.search(line):
@@ -176,7 +186,7 @@ for f, page in built.items():
     for s in page.stray:
         say(where, f"words outside a paragraph: {s}")
     text = f.read_text()
-    for left in re.findall(r"data-i=|data-chart=|\{ ?[.#:][\w-]+|\{ ?data-|!!! |=== \"|\]\([^)]{1,80}\)", re.sub(r"<pre.*?</pre>|<code.*?</code>", "", text, flags=re.S)):
+    for left in re.findall(r"data-i=|data-chart=|\{:? ?[.#:][\w-]+|\{ ?data-|!!! |=== \"|\]\([^)]{1,80}\)", re.sub(r"<pre.*?</pre>|<code.*?</code>", "", text, flags=re.S)):
         say(where, f"left over from the Markdown: {left}")
     for link in page.links:
         if re.match(r"https?:|mailto:", link):

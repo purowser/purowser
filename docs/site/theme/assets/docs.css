@@ -316,8 +316,10 @@ td:first-child code.long{white-space:normal}
 .bar{grid-template-columns:auto minmax(0,1fr) auto}.bar>div{padding:0 6px}
 .tool{align-items:center;justify-content:center}
 .field{width:100%;padding:0 12px 0 15px}
-.parts .part{color:var(--soft);overflow:hidden;text-overflow:ellipsis}
-.parts svg{margin-left:auto;width:16px;height:16px;color:var(--soft)}
+/* The page's name keeps its room, and the part takes what is left. */
+.parts b{flex:none;max-width:calc(100% - 24px);overflow:hidden;text-overflow:ellipsis}
+.parts .part{flex:0 1 auto;min-width:0;color:var(--soft);overflow:hidden;text-overflow:ellipsis}
+.parts svg{flex:none;margin-left:auto;width:16px;height:16px;color:var(--soft)}
 [data-open=toc] .parts svg{transform:rotate(180deg)}
 .tool::after{display:none}
 .under{display:block}main{padding:26px 18px 0}

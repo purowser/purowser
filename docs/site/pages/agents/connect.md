@@ -65,8 +65,8 @@ A tab with a purple bar appears among yours. Open it and [you are watching](watc
     - `person`: a person's own pace.
     - `instant`: nothing waits. For sites of your own, and for measuring the browser.
 
-`--profile <dir>`
-:   Drives the browser of another profile.
+`--profile <dir>` or `--socket <path>`
+:   Drives another browser than the one of your own profile: by its profile's folder, or by its [socket](../reference/options.md#sockets).
 
 `--session <id>`
 :   Drives a [headless session](sessions.md) of `purowserd`.

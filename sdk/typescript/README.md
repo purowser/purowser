@@ -90,7 +90,7 @@ export default purowser({ agent: "research", tools: "core", exposure: "direct" }
   `page.read()` gives the page's text.
 - **Act**: `click`, `type`, `press`, `select`, `check`, `scroll`, `hover`, `drag`. A target is a `Node`, a ref
   (`number`), a CSS selector (`string`) or a point in the viewport (`[x, y]`).
-- **Forms in one action**: `page.fillForm({ "#name": "Alex Doe", "#country": { label: "Germany" }, "#terms": true })`.
+- **Forms in one action**: `page.fillForm([["#name", "Alex Doe"], ["#country", { label: "Germany" }], ["#terms", true]])`.
 - **Results**: actions resolve to an `Action` (`trusted`, `navigatedTo`, `dialogs`, …). JavaScript dialogs are
   answered with `page.dialog(accept, text)`.
 - **Events**: `browser.events()` polls; `await browser.subscribe()` then `for await (const e of browser.stream())`

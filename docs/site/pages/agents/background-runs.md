@@ -9,7 +9,7 @@ These are also called *speculative workflows*. The workflow is a draft, made on 
 
 ## Turn it on
 
-| Where the agent comes in | How |
+| From | How |
 |---|---|
 | MCP | `purowser-mcp --speculative-workflows` |
 | Command line | `pw --speculative-workflows workflow-spawn`, `workflow-status`, `workflow-cancel`, `workflow-resume` |
