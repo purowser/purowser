@@ -38081,13 +38081,25 @@ fn inspected(look: &Value, name: &str) -> (u64, f64, f64) {
     )
 }
 
-/// IT-522: the Agent Inspector over the user's own page. Its page is drawn smaller beside the list and hears of
-/// nothing: no size, no pointer, no key, whatever the user points at, presses or scrolls to while picking. Pointing
-/// lights the element in the list and the other way round; a press keeps it; where the list has nothing, the panel
-/// says what is there. The user's own scroll still scrolls it. Closed, the page has its area and the keyboard back.
+/// The middle of an element of the inspector's list, where it shows in the window.
+fn inspected_middle(app: &mut App, node: u64) -> (f64, f64) {
+    let at = inspector(app, &format!("place:{node}"));
+    let at: [f64; 4] = serde_json::from_value(at).unwrap();
+    (at[0] + at[2] / 2.0, at[1] + at[3] / 2.0)
+}
+
+/// The inspector's button with the pointer: a click on the page keeps the element there, and back.
+const PICK: &str = "press:Pick an element on the page";
+
+/// IT-522: the Agent Inspector over the user's own page. Its page is drawn smaller beside the list and hears nothing of
+/// that. It is the user's to use: pointing lights the element in the list, and presses, keys (⌥ with one too) and Esc
+/// are the page's. While the user picks, it hears nothing at all, whatever they point at, press or scroll to: a press
+/// keeps the element; where the list has nothing, the panel says what is there. The user's own scroll still scrolls it.
+/// Closed, the page has its area and the keyboard back.
 #[test]
 #[ignore]
 fn it522_inspector_over_the_users_page() {
+    use serde_json::json;
     let fx = Fixtures::start();
     let mut app = App::launch(&["--control", "sends=ask", &fx.url("/inspect")]);
     app.wait(None, "finished", 0);
@@ -38148,16 +38160,67 @@ fn it522_inspector_over_the_users_page() {
         "false,undefined"
     );
 
+    // The page is the user's to use. The pointer over an element lights it, and comes into the page as it always does.
+    let mode = |s: &Value| (s["picking"].clone(), s["catching"].clone());
+    assert_eq!(mode(&s), (json!(false), json!(false)), "{s}");
+    let look = inspector(&mut app, "look");
+    let (search, x, y) = inspected(&look, "Search");
+    let (wx, wy) = inspected_middle(&mut app, search);
+    inspector(&mut app, &format!("move:{wx},{wy}"));
+    assert_eq!(inspector(&mut app, "state")["hot"], search);
+    let enters = inspector(&mut app, "enters");
+    let page = enters[0].as_array().unwrap();
+    assert!(
+        !page.is_empty() && page.iter().all(|t| *t == false),
+        "the page doesn't hear the pointer come in: {enters}"
+    );
+    // A press lands where it is aimed and keeps nothing; the keys after it, Esc too, are the page's.
+    app.call(Command::AppClick { x, y });
+    app.until_eval(None, "document.activeElement.id === 'q'", "the press");
+    let at: Value =
+        serde_json::from_str(&eval_text(&mut app, None, "JSON.stringify(pressed)")).unwrap();
+    let off = |i: usize, to: f64| (at[0][i].as_f64().unwrap() - to).abs();
+    assert!(off(0, x) < 2.0 && off(1, y) < 2.0, "{at} for {x},{y}");
+    let key = |app: &mut App, key: &str, modifiers: &str, code: u16| {
+        app.call(Command::Key {
+            key: key.into(),
+            modifiers: modifiers.into(),
+            key_code: Some(code),
+        })
+    };
+    key(&mut app, "k", "", 40);
+    app.until_eval(None, "document.getElementById('q').value === 'k'", "a key");
+    eval_text(&mut app, None, "saw.splice(0); ''");
+    key(&mut app, "\u{1b}", "", 53);
+    app.until_eval(None, "saw.includes('keydown')", "Esc");
+    // ⌥ is a part of typing there: with another key it is a sign and nothing goes dark, held alone it darkens.
+    inspector(&mut app, "option:on");
+    key(&mut app, "@", "alt", 12);
+    app.until_eval(
+        None,
+        "document.getElementById('q').value === 'k@'",
+        "a sign typed with ⌥",
+    );
+    std::thread::sleep(Duration::from_millis(600));
+    assert_eq!(inspector(&mut app, "state")["xray"], false);
+    inspector(&mut app, "option:on");
+    inspector_settled(&mut app, |s| s["xray"] == true);
+    inspector(&mut app, "option:off");
+    assert_eq!(inspector(&mut app, "state")["xray"], false);
+    assert!(inspector(&mut app, "told")["pinned"].is_null());
+
+    // The button with the pointer: from here on the page hears nothing.
+    assert_eq!(inspector(&mut app, PICK), "1");
+    let s = inspector_settled(&mut app, |s| s["catching"] == true);
+    assert_eq!(s["picking"], true);
+    inspector(&mut app, "over:off");
+    eval_text(&mut app, None, "saw.splice(0); pressed.splice(0); ''");
+    let quiet = eval_text(&mut app, None, heard);
+
     // A real move of the pointer over an element: the frame and the row light, the page hears nothing.
     let look = inspector(&mut app, "look");
     let (order, x, y) = inspected(&look, "Place order");
-    let place: Vec<f64> = inspector(&mut app, &format!("place:{order}"))
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|v| v.as_f64().unwrap())
-        .collect();
-    let (wx, wy) = (place[0] + place[2] / 2.0, place[1] + place[3] / 2.0);
+    let (wx, wy) = inspected_middle(&mut app, order);
     inspector(&mut app, &format!("move:{wx},{wy}"));
     assert_eq!(inspector(&mut app, "state")["hot"], order);
     let t = inspector_told(&mut app, "its row and its card", |t| t["hot"] == order);
@@ -38176,8 +38239,7 @@ fn it522_inspector_over_the_users_page() {
         drag_to_y: None,
         hold_ms: None,
     });
-    let t = inspector_told(&mut app, "kept by a click", |t| t["pinned"] == order);
-    assert_eq!(t["state"]["picking"], true);
+    inspector_told(&mut app, "kept by a click", |t| t["pinned"] == order);
     inspector(&mut app, "over:off");
     let t = inspector_told(&mut app, "the pointer gone", |t| t["hot"].is_null());
     assert!(t["under"].as_str().unwrap().contains("Place order"));
@@ -38287,11 +38349,11 @@ fn it522_inspector_over_the_users_page() {
     app.quit();
 }
 
-/// IT-523: the inspector on an agent's tab, watched through its stage. It opens on the last answer the agent got and
-/// follows the next ones; an earlier one stays while it is looked at; the element the agent touched last is told. The
+/// IT-523: the inspector on an agent's tab, watched through its stage. Last answer is what the agent got, and the next
+/// ones are followed; an earlier one stays while it is looked at; the element the agent touched last is told. The
 /// agent's presses land where they are aimed on the page drawn smaller, and its session answers the same, byte for
-/// byte, as with no inspector: opened, pointed at, kept and closed between every two calls. The user's press on the
-/// page never gets there.
+/// byte, as with no inspector: opened, pointed at, kept, turned to its answers and closed between every two calls. The
+/// user's press on the page never gets there: the agent's bar says how to use the page.
 #[test]
 #[ignore]
 fn it523_inspector_on_an_agents_tab() {
@@ -38319,9 +38381,10 @@ fn it523_inspector_on_an_agents_tab() {
     inspector(&mut app, "toggle");
     let s = inspector_settled(&mut app, |_| true);
     assert_eq!(s["glass"], tab, "{s}");
-    assert_eq!(s["live"], false, "on what the agent got last: {s}");
     assert_eq!(s["catching"], true);
-    let t = inspector_told(&mut app, "the answer it got", |t| t["answers"] == 1);
+    inspector_told(&mut app, "the switch", |t| t["answers"] == 1);
+    assert_eq!(inspector(&mut app, "press:Last answer"), "1");
+    let t = inspector_told(&mut app, "the answer it got", |t| t["live"] == false);
     assert_eq!(t["text"], pw_mcp_words(&first));
     assert!(t["side"].as_str().unwrap().contains("watched got this at"));
 
@@ -38358,21 +38421,20 @@ fn it523_inspector_on_an_agents_tab() {
     eval_text(&mut app, Some(tab), "pressed.splice(0); ''");
     let look = inspector(&mut app, "look");
     let (home, ..) = inspected(&look, "Home");
-    let place: Vec<f64> = inspector(&mut app, &format!("place:{home}"))
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|v| v.as_f64().unwrap())
-        .collect();
+    let (x, y) = inspected_middle(&mut app, home);
     app.call(Command::WindowClick {
-        x: place[0] + place[2] / 2.0,
-        y: place[1] + place[3] / 2.0,
+        x,
+        y,
         clicks: None,
         drag_to: None,
         drag_to_y: None,
         hold_ms: None,
     });
     inspector_told(&mut app, "kept", |t| t["pinned"] == home);
+    assert_eq!(
+        app.state()["windows"][0]["agent_bar"],
+        "watched is working here. Take Over to use this page."
+    );
     assert_eq!(
         eval_text(&mut app, Some(tab), "JSON.stringify(pressed)"),
         "[]"
@@ -38451,7 +38513,7 @@ fn it523_inspector_on_an_agents_tab() {
                 "over:60,20",
                 "keep:60,20",
                 "over:400,300",
-                "press:Live",
+                "press:Last answer",
                 "over:off",
             ] {
                 inspector(app, at);
@@ -38527,7 +38589,9 @@ fn it524_the_inspectors_text_is_the_agents() {
     std::thread::sleep(Duration::from_millis(300));
     inspector(&mut app, "toggle");
     inspector_settled(&mut app, |_| true);
-    // Opened on what the tab was opened with: the page's part of that answer.
+    inspector_told(&mut app, "the switch", |t| t["answers"] == 1);
+    assert_eq!(inspector(&mut app, "press:Last answer"), "1");
+    // What the tab was opened with: the page's part of that answer.
     let given = |t: &Value| {
         t["text"]
             .as_str()
@@ -38635,10 +38699,14 @@ fn it524_the_inspectors_text_is_the_agents() {
             "{what}: the panel's page"
         );
     };
+    // (Last answer was picked on the other agent's tab: it is what shows here too, once there is one.)
+    inspector_told(&mut app, "its answers", |t| {
+        t["answers"] == 2 && t["live"] == false
+    });
     secret_free(&mut app, "the reading it got");
-    inspector(&mut app, "press:Earlier answer");
+    assert_eq!(inspector(&mut app, "press:Earlier answer"), "1");
     secret_free(&mut app, "the elements it got");
-    inspector(&mut app, "press:Live");
+    assert_eq!(inspector(&mut app, "press:Live"), "1");
     inspector_told(&mut app, "live", |t| t["live"] == true);
     secret_free(&mut app, "the page now");
     let look = inspector(&mut app, "look").to_string();
@@ -38826,7 +38894,6 @@ fn it525_inspector_where_agents_see_nothing() {
 #[ignore]
 fn it526_inspector_on_a_magnified_page_and_beside_the_web_inspector() {
     use serde_json::json;
-    const POINTING: &str = "press:Point at the page to inspect it";
     let fx = Fixtures::start();
     let mut app = App::launch(&["--control", &fx.url("/inspect")]);
     app.wait(None, "finished", 0);
@@ -38835,12 +38902,8 @@ fn it526_inspector_on_a_magnified_page_and_beside_the_web_inspector() {
     });
     std::thread::sleep(Duration::from_millis(500));
     inspector(&mut app, "toggle");
-    inspector_settled(&mut app, |s| s["looks"] == true);
     // The page is the user's to use: the pinch is theirs.
-    inspector(&mut app, POINTING);
-    inspector_settled(&mut app, |s| {
-        s["picking"] == false && s["catching"] == false
-    });
+    inspector_settled(&mut app, |s| s["looks"] == true && s["catching"] == false);
     app.call(Command::Pinch {
         steps: vec![0.2; 4],
         at: Some((0.1, 0.35)),
@@ -38880,8 +38943,8 @@ fn it526_inspector_on_a_magnified_page_and_beside_the_web_inspector() {
         node
     };
     let node = same(&mut app, &s, "Show more", "more");
-    // Pointing again: what lies under the pointer is the element that shows there.
-    inspector(&mut app, POINTING);
+    // Picking: what lies under the pointer is the element that shows there.
+    inspector(&mut app, PICK);
     inspector_settled(&mut app, |s| s["catching"] == true);
     let at: [f64; 4] =
         serde_json::from_value(inspector(&mut app, &format!("place:{node}"))).unwrap();
@@ -38895,7 +38958,7 @@ fn it526_inspector_on_a_magnified_page_and_beside_the_web_inspector() {
         modifiers: "cmd".into(),
         key_code: Some(29),
     });
-    inspector(&mut app, POINTING);
+    inspector(&mut app, PICK);
     let s = inspector_settled(&mut app, |s| s["seen"] == json!([0.0, 0.0, 1.0]));
     same(&mut app, &s, "Show more", "more");
 
@@ -38931,6 +38994,220 @@ fn it526_inspector_on_a_magnified_page_and_beside_the_web_inspector() {
         size.starts_with(&format!("{}x", page.round())),
         "{size} {s}"
     );
+    app.quit();
+}
+
+/// IT-537: what the inspector shows on an agent's tab, and who has the page. It opens on the page as it is now and stays
+/// there, whatever the agent is given; once the user picks Last answer, that stays, over the agent's next pages and
+/// other tabs, until the inspector is closed. A press on the page keeps the element and the bar says how to use the page.
+/// Taken over with the inspector open, the page has the user's presses and keys at once; given back, it is the agent's
+/// again.
+#[test]
+#[ignore]
+fn it537_the_inspector_shows_the_page_now_and_lets_it_be_used() {
+    use serde_json::json;
+    let fx = Fixtures::start();
+    let mut app = App::launch(&["--control", &fx.url("/page?title=Human")]);
+    app.wait(None, "finished", 0);
+    let mine = tab_id(&app.active_tab());
+    let mut agent = Agent::connect(app.profile());
+    agent.ok(
+        "hello",
+        json!({"protocol": pw_protocol::PROTOCOL_VERSION, "token": "keeper"}),
+    );
+    let p = agent.ok("page.open", json!({"url": fx.url("/inspect")}))["page"].clone();
+    let tab = page_tab(&p);
+    let there = "document.readyState === 'complete' && frames.length === 1";
+    app.until_eval(Some(tab), there, "the page with its frame");
+    std::thread::sleep(Duration::from_millis(700));
+    app.call(Command::SelectTab { tab });
+    std::thread::sleep(Duration::from_millis(400));
+
+    // The page now: before the agent was given anything, with its first answer and its later ones, on its next page.
+    inspector(&mut app, "toggle");
+    assert_eq!(inspector_settled(&mut app, |_| true)["live"], true);
+    for (n, call) in ["tree.view", "tree.read"].into_iter().enumerate() {
+        agent.ok(call, json!({"page": p}));
+        inspector_told(&mut app, "one more answer", |t| t["answers"] == n + 1);
+        let s = inspector_settled(&mut app, |_| true);
+        assert_eq!(s["live"], true, "after {call}: {s}");
+    }
+    agent.ok("page.navigate", json!({"page": p, "url": fx.url("/cards")}));
+    let now = |t: &Value| t["text"].as_str().is_some_and(|t| t.contains("All phones"));
+    let t = inspector_told(&mut app, "the next page", now);
+    assert_eq!(t["live"], true, "{t:#}");
+
+    // Last answer, picked: it stays on the agent's next page and follows what it is given there.
+    assert_eq!(inspector(&mut app, "press:Last answer"), "1");
+    inspector_told(&mut app, "what it got", |t| t["live"] == false);
+    agent.ok(
+        "page.navigate",
+        json!({"page": p, "url": fx.url("/inspect")}),
+    );
+    app.until_eval(Some(tab), there, "the first page again");
+    let words = pw_mcp_words(&agent.ok("tree.view", json!({"page": p})));
+    inspector_told(&mut app, "the newest", |t| {
+        t["live"] == false && t["text"] == words
+    });
+    // The user's own tab has only the page now; back on the agent's, it is Last answer still. So does Live stay.
+    for (pick, live) in [(None, false), (Some("press:Live"), true)] {
+        if let Some(pick) = pick {
+            assert_eq!(inspector(&mut app, pick), "1");
+            inspector_settled(&mut app, |s| s["live"] == live);
+        }
+        app.call(Command::SelectTab { tab: mine });
+        let s = inspector_settled(&mut app, |s| s["tab"] == mine);
+        assert_eq!(s["live"], true, "{s}");
+        app.call(Command::SelectTab { tab });
+        let s = inspector_settled(&mut app, |s| s["tab"] == tab);
+        assert_eq!(s["live"], live, "{s}");
+    }
+    inspector(&mut app, "press:Last answer");
+    inspector_settled(&mut app, |s| s["live"] == false);
+    inspector(&mut app, "toggle");
+    inspector_closed(&mut app);
+    inspector(&mut app, "toggle");
+    let s = inspector_settled(&mut app, |_| true);
+    assert_eq!(s["live"], true, "opened again: {s}");
+
+    // The agent's page: a press keeps the element there, and the bar says how to use the page.
+    let pressed = |app: &mut App| eval_text(app, Some(tab), "JSON.stringify(pressed)");
+    let says = "keeper is working here. Take Over to use this page.";
+    let look = inspector(&mut app, "look");
+    let (more, mx, my) = inspected(&look, "Show more");
+    let (_, sx, sy) = inspected(&look, "Search");
+    let kept = |app: &mut App, node: u64| {
+        let (x, y) = inspected_middle(app, node);
+        app.call(Command::WindowClick {
+            x,
+            y,
+            clicks: None,
+            drag_to: None,
+            drag_to_y: None,
+            hold_ms: None,
+        });
+        inspector_told(app, "kept", |t| t["pinned"] == node);
+        assert_eq!(app.state()["windows"][0]["agent_bar"], says);
+    };
+    kept(&mut app, more);
+    assert_eq!(pressed(&mut app), "[]");
+    let button = "eval:String(document.querySelector('.head .icon').hidden)";
+    assert_eq!(inspector(&mut app, button), "true", "nothing to turn off");
+
+    // Taken over with the inspector open: the user's at once, and the button with the pointer is there.
+    let bar_button = |app: &mut App| {
+        app.call(Command::Click {
+            control: "agent_bar".into(),
+        })
+    };
+    bar_button(&mut app);
+    let s = inspector_settled(&mut app, |s| s["catching"] == false);
+    assert_eq!(s["picking"], false);
+    inspector_told(&mut app, "the user's", |t| t["state"]["usable"] == true);
+    assert_eq!(inspector(&mut app, button), "false");
+    app.call(Command::AppClick { x: mx, y: my });
+    inspector_told(&mut app, "what the press brought", |t| {
+        t["side"].as_str().unwrap().contains("Late offer")
+    });
+    let at: Value = serde_json::from_str(&pressed(&mut app)).unwrap();
+    let off = |i: usize, to: f64| (at[0][i].as_f64().unwrap() - to).abs();
+    assert!(off(0, mx) < 2.0 && off(1, my) < 2.0, "{at} for {mx},{my}");
+    app.call(Command::AppClick { x: sx, y: sy });
+    app.until_eval(Some(tab), "document.activeElement.id === 'q'", "a press");
+    app.call(Command::Key {
+        key: "k".into(),
+        modifiers: String::new(),
+        key_code: Some(40),
+    });
+    let typed = "document.getElementById('q').value === 'k'";
+    app.until_eval(Some(tab), typed, "a key");
+
+    // Given back: the agent's.
+    bar_button(&mut app);
+    inspector_settled(&mut app, |s| s["catching"] == true);
+    inspector_told(&mut app, "the agent's", |t| t["state"]["usable"] == false);
+    eval_text(&mut app, Some(tab), "pressed.splice(0); ''");
+    let (home, ..) = inspected(&inspector(&mut app, "look"), "Home");
+    kept(&mut app, home);
+    assert_eq!(pressed(&mut app), "[]");
+    app.quit();
+}
+
+/// IT-538: the box around what an agent touched last stays for ten seconds, then fades and is gone, also with the
+/// inspector opened again. The list goes on saying which element it was. The next touch has its box again, on the same
+/// element too.
+#[test]
+#[ignore]
+fn it538_the_box_around_an_agents_touch_goes() {
+    use serde_json::json;
+    let fx = Fixtures::start();
+    let mut app = App::launch_env(
+        &["--control", &fx.url("/page?title=Human")],
+        &[("PUROWSER_TEST_MOTION", "1")],
+    );
+    app.wait(None, "finished", 0);
+    let mut agent = Agent::connect(app.profile());
+    agent.ok(
+        "hello",
+        json!({"protocol": pw_protocol::PROTOCOL_VERSION, "token": "keeper"}),
+    );
+    let p = agent.ok("page.open", json!({"url": fx.url("/inspect")}))["page"].clone();
+    let tab = page_tab(&p);
+    app.until_eval(
+        Some(tab),
+        "document.readyState === 'complete' && frames.length === 1",
+        "the page with its frame",
+    );
+    app.call(Command::SelectTab { tab });
+    std::thread::sleep(Duration::from_millis(400));
+    inspector(&mut app, "toggle");
+    let s = inspector_settled(&mut app, |s| s["looks"] == true);
+    assert_eq!(s["touched_drawn"], 0.0, "nothing touched yet: {s}");
+    let search = node(
+        &agent.ok("tree.view", json!({"page": p})),
+        "textbox",
+        "Search",
+    )["ref"]
+        .as_u64()
+        .unwrap();
+    let touch = |app: &mut App, agent: &mut Agent| {
+        let before = Instant::now();
+        agent.ok("act.click", json!({"page": p, "target": {"ref": search}}));
+        let after = Instant::now();
+        inspector_settled(app, |s| s["touched"] == search && s["touched_drawn"] == 1.0);
+        (before, after)
+    };
+    let (before, after) = touch(&mut app, &mut agent);
+    // As it is for ten seconds, then paler with every step, then gone.
+    let mut drawn = vec![(0.0, 1.0)];
+    while drawn.last().unwrap().1 > 0.0 {
+        let ink = inspector(&mut app, "state")["touched_drawn"]
+            .as_f64()
+            .unwrap();
+        if ink != drawn.last().unwrap().1 {
+            drawn.push((before.elapsed().as_secs_f64(), ink));
+        }
+        assert!(
+            after.elapsed() < Duration::from_secs(14),
+            "still there: {drawn:.2?}"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(drawn[1].0 >= 10.0, "gone too soon: {drawn:.2?}");
+    assert!(
+        drawn.len() > 2 && drawn.is_sorted_by(|a, b| a.1 > b.1),
+        "it fades: {drawn:.2?}"
+    );
+    let sign = format!(
+        "eval:document.querySelector('.list [data-ref=\"{search}\"] .mine') ? 'there' : 'none'"
+    );
+    assert_eq!(inspector(&mut app, &sign), "there", "its row still says so");
+    inspector(&mut app, "toggle");
+    inspector_closed(&mut app);
+    inspector(&mut app, "toggle");
+    let s = inspector_settled(&mut app, |s| s["touched"] == search);
+    assert_eq!(s["touched_drawn"], 0.0, "opened again: {s}");
+    touch(&mut app, &mut agent);
     app.quit();
 }
 

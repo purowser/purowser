@@ -35,11 +35,12 @@ remembers are as they were. An agent's session answers the same, byte for byte, 
 at and closed between every two calls. The page hears nothing of it, but for the shortcut's keys, as it hears every key
 while it has the keyboard; what the browser puts into it is in a world of its own, which the page can't see.
 
-**What an agent was given is kept apart from what the page is now.** On an agent's tab it opens on what the agent was
-last told of the page, word for word: a look, a search, a reading, or what changed after its action (the answer's line
-about the action itself isn't there). The ones before it are kept too, twelve at most, in memory, gone with the tab.
-What a client reads for itself (`peek`) was never an answer and isn't shown as one. **Live** is the page now. On the
-user's own tab there is only the page now, as an agent's first look would have it.
+**What an agent was given is kept apart from what the page is now.** It opens on the page now, as an agent's first
+look would have it. On an agent's tab that is **Live**, and **Last answer** is what the agent was last told of the page,
+word for word: a look, a search, a reading, or what changed after its action (the answer's line about the action itself
+isn't there). The ones before it are kept too, twelve at most, in memory, gone with the tab. What a client reads for
+itself (`peek`) was never an answer and isn't shown as one. Which of the two the user picks holds for every page until
+the inspector is closed. (At first it opened on the last answer, which by itself didn't say what it was for.)
 
 **Looking gives nobody access.** What it finds on the user's tab goes to the panel and nowhere else. A private
 window, the browser's own pages and sites the user blocks for agents are not looked at: the panel says why. Secrets
@@ -48,9 +49,15 @@ the browser knows are masked in it as they are for agents.
 **The panel is a page of the browser's own**, served from the app at its own address, with nothing kept between two
 times, able to load nothing, heard only from its main frame. What sites wrote is set as text.
 
-**Pointing inspects, it doesn't press.** The pointer over the page picks elements, a click keeps one, ⌥ held darkens
-what isn't in the list. The user can switch that off on their own tab and use the page. An agent's tab stays
-read-only until it is taken over. Pointing doesn't reach the page: it hears no pointer.
+**The page stays the user's to use.** Pointing at it lights an element in the list; presses, keys and scrolls go to
+the page, as with no inspector. A button in the panel makes a click pick instead: it keeps the element it lands on, and
+the page hears no pointer. (At first picking was on, and had to be turned off before the page could be used.) An agent's
+tab stays read-only until it is taken over: until then a click on it picks too, and the agent's bar says how to use the
+page. ⌥ held darkens what isn't in the list. While keys are typed somewhere that waits a moment, since ⌥ is also a part
+of typing.
+
+**What an agent touched last has a frame for ten seconds**, with the agent's name on it. Then it fades: what the agent
+did a while ago isn't what the page is about. The list goes on saying which element it was.
 
 **It is careful with a page's time.** A page that changes by itself is looked at again after ten times as long as the
 last look took. A scroll hides the frames and looks again once it stops.

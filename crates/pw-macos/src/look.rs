@@ -567,12 +567,12 @@ const GIVEN_BYTES: usize = 512 << 10;
 
 static GIVEN: Mutex<Option<HashMap<PageId, VecDeque<Given>>>> = Mutex::new(None);
 
-/// What an agent's action last aimed at on a page.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+/// What an agent's action last aimed at on a page, and when.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Touched {
     pub agent: String,
-    #[serde(rename = "ref")]
     pub node: u32,
+    pub when: Instant,
 }
 
 static TOUCHED: Mutex<Option<HashMap<PageId, Touched>>> = Mutex::new(None);
@@ -638,6 +638,7 @@ pub(super) fn note(agent: &AgentId, name: &str, params: &Value, result: &Value, 
                 Touched {
                     agent: agent.0.clone(),
                     node: node as u32,
+                    when: Instant::now(),
                 },
             );
     } else {

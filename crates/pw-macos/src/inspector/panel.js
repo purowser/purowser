@@ -16,7 +16,7 @@
   let place = null;
   let tab = 'elements';
   let query = '';
-  let picking = true;
+  let picking = false;
   // Rows for elements past the first answer: many on a big page, shown in parts.
   const PART = 200;
   let parts = 1;
@@ -73,6 +73,8 @@
   const listed = () => (look ? look.elements.filter((e) => e.kind !== 'group') : []);
   const byRef = (ref) => (look && ref !== null ? look.elements.find((e) => e.ref === ref) : undefined);
   const agent = () => (state && state.agent) || '';
+  // Whether a click on the page keeps an element here. Else the page is the user's to use, and has their clicks.
+  const keeps = () => picking || !(state && state.usable);
   const live = () => given.live;
   const kindName = (e) => {
     const name = { combobox: w('popup'), listbox: w('popup'), searchbox: w('search_field'), textbox: w('text_field'), radio: w('radio'), checkbox: w('checkbox'), tab: w('tab'), frame: w('frame'), alert: w('message'), status: w('message'), log: w('message') }[e.role] || w(e.kind);
@@ -121,7 +123,7 @@
     ways.firstChild.disabled = isReading();
     const pick = button('icon', w('pick'), 'pick', () => { picking = !picking; say('pick', { on: picking }); draw(); });
     pick.setAttribute('aria-pressed', String(picking));
-    // A page an agent works on is never the user's to press: pointing is all there is.
+    // A page an agent works on isn't the user's to press until they take it over: a click there always keeps.
     pick.hidden = !state || !state.usable;
     return el('div', 'head', el('h1', '', w('title')), ways, pick, button('icon', w('close'), 'close', () => say('close')));
   };
@@ -136,7 +138,7 @@
     back.disabled = at <= 0;
     next.disabled = at < 0 || at >= given.list.length - 1;
     return el('div', 'source',
-      segment(w('source'), [['last', w('last_answer')], ['live', w('live')]], live() ? 'live' : 'last', (v) => say('mode', { live: v === 'live' })),
+      segment(w('source'), [['live', w('live')], ['last', w('last_answer')]], live() ? 'live' : 'last', (v) => say('mode', { live: v === 'live' })),
       !live() && el('div', 'steps', back, el('span', '', w('answer_of', { n: number(at + 1), all: number(given.list.length) })), next));
   };
 
@@ -301,7 +303,7 @@
     // The key stands where the pack put it.
     const [before, after] = w('hint_xray').split('{key}');
     alt.append(before, el('kbd', '', '⌥'), after || '');
-    return el('div', 'hint', key, el('p', '', w('hint_point')), alt);
+    return el('div', 'hint', key, el('p', '', w(keeps() ? 'hint_point' : 'hint_use')), alt);
   };
   const drawUnder = () => {
     const e = byRef(pinned) || byRef(hot);

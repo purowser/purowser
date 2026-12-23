@@ -6181,6 +6181,7 @@ impl BrowserWindow {
         {
             self.window.makeFirstResponder(Some(page.webview()));
         }
+        self.inspected_lock_changed(tab);
         let kind = if taken { "tab.takeover" } else { "tab.return" };
         crate::events::publish(
             &agent,

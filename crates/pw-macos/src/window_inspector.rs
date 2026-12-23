@@ -21,6 +21,8 @@ const REST_LEAST: Duration = Duration::from_millis(160);
 /// site the user blocks for agents, whose setting may change, after the second.
 const REST_WAITING: Duration = Duration::from_millis(500);
 const REST_BLOCKED: Duration = Duration::from_secs(2);
+/// ⌥ darkens the page after this long while keys are typed somewhere: held to type a sign, it doesn't.
+const OPTION_WAITS: Duration = Duration::from_millis(300);
 /// Escape's key code.
 const ESCAPE: u16 = 53;
 
@@ -82,12 +84,18 @@ pub struct Inspector {
     marks: Retained<PwView>,
     scene: Rc<RefCell<Scene>>,
     on: Option<On>,
-    /// Pointing at the page inspects it. Off, the page is the user's to use (their own tab only).
+    /// What agents were given is shown on a page that has any, not the page as it is now: what the user picked last,
+    /// for as long as the inspector is open.
+    answers: bool,
+    /// A click on the page keeps the element there and doesn't press it. Off, the page is the user's to use, but for an
+    /// agent's they haven't taken over. Pointing lights an element either way.
     picking: bool,
     /// The pointer is over the page (what it points at was said last by the page, not by the list).
     over: bool,
     /// ⌥ counts once every modifier key was let go of: not the one of the shortcut that opened the inspector.
     option_ready: bool,
+    /// Bumped with every change of the modifier keys: a wait for ⌥ that isn't over by then is void.
+    option_turn: u64,
     found: Option<Found>,
     /// Bumped with what is to be shown: a look that comes back for something else is dropped.
     turn: u64,
@@ -97,6 +105,8 @@ pub struct Inspector {
     scrolled: bool,
     /// When a timer will ask.
     waiting: Option<Instant>,
+    /// When a timer draws the frames again, for the box around what an agent touched last.
+    fading: Option<Instant>,
     looked_at: Instant,
     rest_until: Instant,
     /// What the panel was told last, so that the same isn't told twice.
@@ -159,15 +169,18 @@ impl BrowserWindow {
             marks,
             scene,
             on: None,
-            picking: true,
+            answers: false,
+            picking: false,
             over: false,
             option_ready: false,
+            option_turn: 0,
             found: None,
             turn: 0,
             looking: false,
             again: false,
             scrolled: false,
             waiting: None,
+            fading: None,
             looked_at: Instant::now(),
             rest_until: Instant::now(),
             told: String::new(),
@@ -444,8 +457,7 @@ impl BrowserWindow {
             page: id,
             why,
             note: None,
-            // What the agent was given is what the user came for; a page no agent was given shows itself.
-            live: given.is_empty(),
+            live: !i.answers || given.is_empty(),
             at: given.last().map(|g| g.id),
             given,
         });
@@ -602,8 +614,10 @@ impl BrowserWindow {
                 scene.moving = false;
                 let [x, y, k] = look.seen;
                 scene.seen = Seen { x, y, k };
-                scene.touched = look::touched(&on.page)
-                    .map(|t| (t.node, crate::control::agent_name(&t.agent).to_string()));
+                scene.touched = look::touched(&on.page).map(|t| look::Touched {
+                    agent: crate::control::agent_name(&t.agent).to_string(),
+                    ..t
+                });
                 scene.touched_at = look.touched_at;
                 scene.dark = ground.is_some_and(|c| inspector::is_dark_ground(&c));
                 drop(scene);
@@ -621,6 +635,7 @@ impl BrowserWindow {
             }
             Err(None) => {
                 on.live = true;
+                i.answers = false;
                 i.again = true;
             }
             Err(Some(e)) => {
@@ -647,9 +662,33 @@ impl BrowserWindow {
             }
         }
         self.redraw_marks();
+        self.fade_touched();
         if self.inspector.as_ref().is_some_and(|i| i.again) {
             self.look_again();
         }
+    }
+
+    /// The box around what an agent touched last goes after a while: drawn again when it begins to, and as it does.
+    fn fade_touched(&mut self) {
+        let me = self.me.clone();
+        let Some(i) = self.inspector.as_mut() else {
+            return;
+        };
+        let changes = i.scene.borrow().touched_changes_in();
+        let (None, Some(rest)) = (i.fading, changes) else {
+            return;
+        };
+        let due = Instant::now() + rest;
+        i.fading = Some(due);
+        after(rest.as_secs_f64(), move || {
+            with(&me, move |w| {
+                if let Some(i) = w.inspector.as_mut().filter(|i| i.fading == Some(due)) {
+                    i.fading = None;
+                    w.redraw_marks();
+                    w.fade_touched();
+                }
+            });
+        });
     }
 
     /// What the page says of itself while the inspector is open on it (`look::watch`).
@@ -686,27 +725,21 @@ impl BrowserWindow {
 
     /// An agent was given something about `page`, or acted on it.
     fn agent_was_on(&mut self, page: &PageId) {
-        let Some(on) = self.inspector.as_mut().and_then(|i| i.on.as_mut()) else {
+        let Some(i) = self.inspector.as_mut() else {
             return;
         };
-        if on.page != *page {
+        let Some(on) = i.on.as_mut().filter(|on| on.page == *page) else {
             return;
-        }
+        };
         let last = on.given.last().map(|g| g.id);
         on.given = look::given(page);
-        let first = last.is_none();
-        // On the last answer: on to the new one. On an earlier one, or on the page itself: it stays, unless this is
-        // the first answer there is.
-        if (!on.live && on.at == last) || (first && !on.given.is_empty()) {
-            on.live = false;
-            let newest = on.given.last().map(|g| g.id);
-            if on.at != newest {
-                on.at = newest;
-                if let Some(i) = self.inspector.as_mut() {
-                    i.turn += 1;
-                    i.rest_until = Instant::now();
-                }
-            }
+        let newest = on.given.last().map(|g| g.id);
+        // On the last answer, or waiting for the first: on to the new one. On an earlier one, or on the page itself: it
+        // stays.
+        if i.answers && on.at == last && on.at != newest {
+            (on.live, on.at) = (newest.is_none(), newest);
+            i.turn += 1;
+            i.rest_until = Instant::now();
         }
         self.tell_look();
         self.look_again();
@@ -762,7 +795,11 @@ impl BrowserWindow {
         };
         let Some(on) = i.on.as_mut() else { return };
         let at = id.or_else(|| on.given.last().map(|g| g.id));
-        if (on.live, on.at) == (live, at) || (!live && at.is_none()) {
+        if !live && at.is_none() {
+            return;
+        }
+        i.answers = !live;
+        if (on.live, on.at) == (live, at) {
             return;
         }
         (on.live, on.at) = (live, at);
@@ -773,10 +810,24 @@ impl BrowserWindow {
 
     // ── The pointer and the keys ──
 
-    /// Where an event is on the page (its CSS pixels), if it is over the page while pointing inspects it.
+    /// Whether the pointer over the page is the inspector's: while the user picks elements, and on an agent's page they
+    /// haven't taken over. Else the page has it.
+    fn inspector_has_pointer(&self) -> bool {
+        self.inspector
+            .as_ref()
+            .is_some_and(|i| !i.catcher.isHidden())
+    }
+
+    /// Where an event is on the page (its CSS pixels), if it is over the page and the page is looked at.
     fn on_inspected_page(&self, event: &NSEvent) -> Option<(f64, f64)> {
         let i = self.inspector.as_ref()?;
-        if i.catcher.isHidden() || !self.event_hits(&i.catcher, event) {
+        let page = self.active_page();
+        let over: &NSView = match &page {
+            _ if !i.catcher.isHidden() => &i.catcher,
+            Some(page) if i.on.as_ref().is_some_and(|on| on.why.is_none()) => page.webview(),
+            _ => return None,
+        };
+        if !self.event_hits(over, event) {
             return None;
         }
         let p = i
@@ -792,6 +843,10 @@ impl BrowserWindow {
             return false;
         }
         let ty = event.r#type();
+        let mine = self.inspector_has_pointer();
+        if ty == T::KeyDown && event.modifierFlags().contains(NSEventModifierFlags::Option) {
+            self.option_spent();
+        }
         match ty {
             T::FlagsChanged => {
                 let keys = NSEventModifierFlags::Shift
@@ -805,8 +860,7 @@ impl BrowserWindow {
                 // While the page or nothing has the keyboard: a field of the browser's keeps its own Escape, and so
                 // does a page the user uses.
                 let page = self.active_page();
-                let i = self.inspector.as_ref().expect("checked");
-                let mine = !i.catcher.isHidden()
+                let mine = mine
                     && self.window.attachedSheet().is_none()
                     && (page.is_some_and(|p| self.first_responder_in(p.webview()))
                         || self.window.firstResponder().is_some_and(|r| {
@@ -822,7 +876,7 @@ impl BrowserWindow {
             T::MouseMoved => {
                 let at = self.on_inspected_page(event);
                 self.point_at(at);
-                at.is_some()
+                mine && at.is_some()
             }
             T::MouseEntered | T::MouseExited | T::CursorUpdate => {
                 // The page's own tracking areas hear the pointer through whatever lies over the page.
@@ -830,27 +884,26 @@ impl BrowserWindow {
                     return false;
                 };
                 let i = self.inspector.as_ref().expect("checked");
-                if i.catcher.isHidden() {
-                    return false;
-                }
-                if ty == T::MouseExited && tracked_by(&i.catcher, event) {
+                let over: &NSView = if mine { &i.catcher } else { page.webview() };
+                if ty == T::MouseExited && tracked_by(over, event) {
                     self.point_at(None);
                     return false;
                 }
-                tracked_by(page.webview(), event)
+                mine && tracked_by(page.webview(), event)
             }
-            T::LeftMouseDown => {
+            // The page's own, from here on, while it is the user's to use.
+            _ if !mine => false,
+            T::LeftMouseDown | T::RightMouseDown | T::OtherMouseDown => {
                 let Some((x, y)) = self.on_inspected_page(event) else {
                     return false;
                 };
                 self.dropped_press = true;
-                self.keep_at(x, y);
+                if ty == T::LeftMouseDown {
+                    self.keep_at(x, y);
+                }
+                // An agent's page: how to use it is said, as with the inspector closed.
+                self.refuse_if_locked();
                 true
-            }
-            T::RightMouseDown | T::OtherMouseDown => {
-                let on = self.on_inspected_page(event).is_some();
-                self.dropped_press |= on;
-                on
             }
             T::ScrollWheel => {
                 if self.on_inspected_page(event).is_none() {
@@ -871,8 +924,21 @@ impl BrowserWindow {
         }
     }
 
+    /// Whether what is typed now goes somewhere: into the page while it is the user's to use, or into the browser's own
+    /// fields.
+    fn is_typing(&self) -> bool {
+        let page = self.active_page();
+        if page.is_some_and(|p| self.first_responder_in(p.webview())) {
+            return !self.inspector_has_pointer();
+        }
+        let first = self.window.firstResponder();
+        first.is_some_and(|r| r.downcast_ref::<NSView>().is_some())
+    }
+
     /// The modifier keys changed: ⌥ alone darkens what an agent can't press or fill in, for as long as it is held.
     fn option_changed(&mut self, keys: NSEventModifierFlags) {
+        let typing = self.is_typing();
+        let me = self.me.clone();
         let Some(i) = self.inspector.as_mut() else {
             return;
         };
@@ -881,18 +947,54 @@ impl BrowserWindow {
         } else if keys != NSEventModifierFlags::Option {
             i.option_ready = false;
         }
-        let xray = i.option_ready && keys == NSEventModifierFlags::Option;
+        i.option_turn += 1;
+        let (held, turn) = (
+            i.option_ready && keys == NSEventModifierFlags::Option,
+            i.option_turn,
+        );
+        if held && typing {
+            return after(OPTION_WAITS.as_secs_f64(), move || {
+                with(&me, move |w| {
+                    if w.inspector.as_ref().is_some_and(|i| i.option_turn == turn) {
+                        w.darken(true);
+                    }
+                });
+            });
+        }
+        self.darken(held);
+    }
+
+    /// ⌥ came with another key (a sign typed, a shortcut): it counts again once it was let go of.
+    fn option_spent(&mut self) {
+        if let Some(i) = self.inspector.as_mut() {
+            i.option_ready = false;
+            i.option_turn += 1;
+        }
+        self.darken(false);
+    }
+
+    fn darken(&mut self, xray: bool) {
+        let Some(i) = self.inspector.as_mut() else {
+            return;
+        };
         let changed = std::mem::replace(&mut i.scene.borrow_mut().xray, xray) != xray;
         if changed {
             self.redraw_marks();
         }
     }
 
+    /// The user took this tab over from its agent, or gave it back: whose the page is to use is another.
+    pub(super) fn inspected_lock_changed(&mut self, tab: TabId) {
+        if self.inspects(tab) {
+            self.point_at(None);
+            self.tell_state(true);
+            self.place_inspector();
+        }
+    }
+
     /// The window no longer has the keyboard: a key held then is let go of somewhere else.
     pub(super) fn inspector_lost_keys(&mut self) {
-        if self.inspector.is_some() {
-            self.option_changed(NSEventModifierFlags::Shift);
-        }
+        self.option_spent();
     }
 
     /// The pointer is over the page at a point of it, or has left it.
@@ -1032,8 +1134,9 @@ impl BrowserWindow {
             "frames": scene.frames(),
             "hot": scene.hot,
             "pinned": scene.pinned,
-            "touched": scene.touched.as_ref().map(|(n, _)| n),
+            "touched": scene.touched.as_ref().map(|t| t.node),
             "touched_at": scene.touched_at.map(|(at, _)| at),
+            "touched_drawn": scene.touched_drawn.get(),
             "xray": scene.xray,
             "lit": scene.lit(),
             "moving": scene.moving,

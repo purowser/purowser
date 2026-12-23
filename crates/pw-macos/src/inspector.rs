@@ -9,6 +9,7 @@
 //! nothing else, only its main frame is heard, and what sites wrote reaches it as data it sets as text.
 
 use std::cell::Cell;
+use std::time::Duration;
 
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject};
@@ -30,7 +31,7 @@ use objc2_web_kit::{
 };
 use pw_protocol::types::PageId;
 
-use crate::control::look::{Element, Kind};
+use crate::control::look::{Element, Kind, Touched};
 
 const SCHEME: &str = "purowser-inspector";
 const HOME: &str = "purowser-inspector://panel/";
@@ -427,6 +428,7 @@ pub fn words() -> serde_json::Value {
         ("key_covered", l::INSPECTOR_KEY_COVERED()),
         ("key_asks", l::INSPECTOR_KEY_ASKS()),
         ("hint_point", l::INSPECTOR_HINT_POINT()),
+        ("hint_use", l::INSPECTOR_HINT_USE()),
         ("hint_xray", l::INSPECTOR_HINT_XRAY()),
         ("why_private", l::INSPECTOR_WHY_PRIVATE()),
         ("why_internal_page", l::INSPECTOR_WHY_INTERNAL_PAGE()),
@@ -478,9 +480,12 @@ pub struct Scene {
     pub hot: Option<u32>,
     /// The element the user keeps.
     pub pinned: Option<u32>,
-    /// What an agent touched last, and its name; where it shows, if it does (`Look::touched_at`).
-    pub touched: Option<(u32, String)>,
+    /// What an agent touched last; where it shows, if it does (`Look::touched_at`).
+    pub touched: Option<Touched>,
     pub touched_at: Option<([f64; 4], f64)>,
+    /// How strongly the box around it was drawn last (test hooks).
+    #[cfg(feature = "test-hooks")]
+    pub touched_drawn: Cell<f64>,
     /// ⌥ is held: everything an agent can't press or fill in goes dark.
     pub xray: bool,
     /// The page moves (it is being scrolled): the frames would be off.
@@ -492,6 +497,25 @@ pub struct Scene {
     pub zoom: f64,
     /// The part of the page's viewport that shows (`Look::seen`): a pinch magnifies the page.
     pub seen: Seen,
+}
+
+/// The box around what an agent touched last stays this long, then fades. The list goes on saying which it was.
+const TOUCHED_STAYS: Duration = Duration::from_secs(10);
+const TOUCHED_FADES: Duration = Duration::from_millis(600);
+/// A step of the fade.
+const FADE_STEP: Duration = Duration::from_millis(16);
+
+/// How strongly that box is drawn so long after the touch, and when that is another: `None` once it is gone.
+fn touched_box(since: Duration, fades: bool) -> (f64, Option<Duration>) {
+    let Some(fading) = since.checked_sub(TOUCHED_STAYS) else {
+        return (1.0, Some(TOUCHED_STAYS - since));
+    };
+    if !fades || fading >= TOUCHED_FADES {
+        return (0.0, None);
+    }
+    // Slow to begin, as the app's other fades.
+    let gone = fading.as_secs_f64() / TOUCHED_FADES.as_secs_f64();
+    (1.0 - gone * gone, Some(FADE_STEP))
 }
 
 /// A part of the viewport: its corner, and how much larger than laid out it is drawn.
@@ -694,6 +718,19 @@ impl Scene {
         self.touched_at = None;
     }
 
+    /// How strongly the box around what an agent touched last is drawn now, and when that changes.
+    fn touched_now(&self) -> (f64, Option<Duration>) {
+        match &self.touched {
+            Some(t) => touched_box(t.when.elapsed(), crate::ui::motion_allowed()),
+            None => (0.0, None),
+        }
+    }
+
+    /// When the frames are to be drawn again for that box alone: it begins to fade, or fades.
+    pub fn touched_changes_in(&self) -> Option<Duration> {
+        self.touched_now().1
+    }
+
     /// How many points of the screen one of the page's CSS pixels takes.
     fn scale(&self) -> f64 {
         self.shown_at * self.zoom * self.seen.k
@@ -882,14 +919,19 @@ impl Scene {
         }
     }
 
-    /// What the agent touched last: a line around it, with the agent's name on it.
+    /// What the agent touched last: a line around it, with the agent's name on it. It goes after a while.
     fn draw_touched(&self, pen: &Pen, page: objc2_foundation::NSRect) {
-        let (Some((node, agent)), Some(([x, y, w, h], radius))) = (&self.touched, self.touched_at)
-        else {
+        let (ink, _) = self.touched_now();
+        #[cfg(feature = "test-hooks")]
+        self.touched_drawn.set(ink);
+        let (Some(touched), Some(([x, y, w, h], radius))) = (&self.touched, self.touched_at) else {
             return;
         };
+        if ink <= 0.0 {
+            return;
+        }
         // Around its own frame, if it has one.
-        let own = self.framed.iter().find(|f| f.node == *node);
+        let own = self.framed.iter().find(|f| f.node == touched.node);
         let b = own
             .and_then(|f| f.frames.first().copied())
             .unwrap_or(Frame { x, y, w, h, radius });
@@ -901,21 +943,21 @@ impl Scene {
             h: b.h + 3.0,
             radius: b.radius + 1.0,
         };
-        pen.line(&grown.path(), &self.halo(0.85), 5.0, &[]);
-        pen.line(&grown.path(), &color(purple, 1.0), 3.0, &[]);
+        pen.line(&grown.path(), &self.halo(0.85 * ink), 5.0, &[]);
+        pen.line(&grown.path(), &color(purple, ink), 3.0, &[]);
         let font = NSFont::systemFontOfSize_weight(10.5 * pen.point, unsafe {
             objc2_app_kit::NSFontWeightSemibold
         });
-        let ink = NSColor::whiteColor();
+        let white = color(0xffffff, ink);
         let keys = unsafe {
             [
                 objc2_app_kit::NSFontAttributeName,
                 objc2_app_kit::NSForegroundColorAttributeName,
             ]
         };
-        let values: [&AnyObject; 2] = [&font, &ink];
+        let values: [&AnyObject; 2] = [&font, &white];
         let how = NSDictionary::from_slices(&keys, &values);
-        let name = NSString::from_str(agent);
+        let name = NSString::from_str(&touched.agent);
         let size = unsafe { name.sizeWithAttributes(Some(&how)) };
         let (w, h) = (size.width + 10.0 * pen.point, size.height + 3.0 * pen.point);
         let left = page.origin.x;
@@ -929,7 +971,7 @@ impl Scene {
         crate::ui::fill_rounded(
             crate::ui::rect(x, y, w, h),
             4.0 * pen.point,
-            &color(purple, 1.0),
+            &color(purple, ink),
         );
         unsafe {
             name.drawAtPoint_withAttributes(
@@ -990,4 +1032,28 @@ pub fn is_dark_ground(c: &NSColor) -> bool {
     let light =
         0.2126 * c.redComponent() + 0.7152 * c.greenComponent() + 0.0722 * c.blueComponent();
     light * c.alphaComponent() + (1.0 - c.alphaComponent()) < 0.4
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_box_around_a_touch_stays_then_fades() {
+        let at = |ms: u64, fades: bool| touched_box(Duration::from_millis(ms), fades);
+        assert_eq!(at(0, true), (1.0, Some(TOUCHED_STAYS)));
+        // Drawn again when it begins to go, not before.
+        assert_eq!(at(9_000, true), (1.0, Some(Duration::from_secs(1))));
+        let inks: Vec<f64> = (10_000..=10_600)
+            .step_by(100)
+            .map(|ms| at(ms, true).0)
+            .collect();
+        assert_eq!((inks[0], inks[6]), (1.0, 0.0));
+        assert!(inks.is_sorted_by(|a, b| a > b), "{inks:?}");
+        assert_eq!(at(10_300, true).1, Some(FADE_STEP));
+        assert_eq!(at(10_600, true).1, None);
+        // Where nothing may move, it is gone at once.
+        assert_eq!(at(9_999, false).0, 1.0);
+        assert_eq!(at(10_000, false), (0.0, None));
+    }
 }
