@@ -180,12 +180,10 @@ user's screen, keyboard or pointer.**
 - **Push** is not offered either, for the same reason. Switched on, a page found `PushManager`; allowed to notify,
   its subscription failed with "no connection to push daemon": the system's push service serves Safari, and an
   app's web view has none, however it is signed. Asking to notify, and notifications themselves, work as before.
-- On a secure page the interfaces switched on answer as Safari's do (24 of 27 answers the same; the others are
-  the platform authenticator, conditional mediation with it, and `window.safari`). Used by a person in both: Digital
-  Credentials answers as Safari's does. **Push**: the permission is asked and given as in Safari, but a
-  subscription fails ("no connection to push daemon") where Safari's succeeds: the system's push daemon takes only
-  apps with a private entitlement of Apple's own. Kept on, by decision: a page that looks for the interface finds
-  it, as in Safari; only a subscription after a granted permission tells, which an agent's page never has.
+- On a secure page, 27 answers were compared with Safari's while Apple Pay and Push were still on. Nine of them were
+  about those two. Of the other 18, 15 were the same; the three that weren't are the platform authenticator,
+  conditional mediation with it, and `window.safari`. Used by a person in both, Digital Credentials answers as
+  Safari's does.
 
 ## Consequences
 - An action takes longer than back-to-back events did: a click by the pointer's way and its hold (tens of
