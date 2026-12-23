@@ -208,28 +208,27 @@ export class Browser {
     } catch (e) {
       throw new PurowserError("engine_crashed", `browser not reachable (${e}); turn on Purowser → Allow Agent Control`);
     }
-    const raw = async (method: string, params: unknown) => unwrap(await transport.call(method, params));
-    if (options.session !== undefined) await raw("session.attach", { session: options.session });
-    const agent = options.agent ?? "node";
-    const hello = (await raw("hello", clean({
-      protocol: PROTOCOL_VERSION,
-      token: options.secret === false ? agent : agentToken(agent),
-      client: { name: "purowser-node", version: PROTOCOL_VERSION },
-      pace: options.pace,
-    }))) as P.HelloResult;
-    return new Browser(transport, hello);
+    try {
+      if (options.session !== undefined) await ask(transport, "session.attach", { session: options.session });
+      const agent = options.agent ?? "node";
+      const hello = await ask(transport, "hello", clean({
+        protocol: PROTOCOL_VERSION,
+        token: options.secret === false ? agent : agentToken(agent),
+        client: { name: "purowser-node", version: PROTOCOL_VERSION },
+        pace: options.pace,
+      }));
+      return new Browser(transport, hello as P.HelloResult);
+    } catch (e) {
+      // A connection that failed to say hello is closed here: nobody gets a browser to close, and the process would
+      // stay up for it.
+      transport.close();
+      throw e;
+    }
   }
 
   /** A protocol call, typed by method; resolves with `result` or rejects with `PurowserError`. */
   async call<M extends P.MethodName>(method: M, params: P.Methods[M]["params"]): Promise<P.Methods[M]["result"]> {
-    let reply;
-    try {
-      reply = await this.transport.call(method, params);
-    } catch (e) {
-      if (e instanceof ConnectionClosed) throw new PurowserError("engine_crashed", "the browser closed the connection");
-      throw e;
-    }
-    return unwrap(reply) as P.Methods[M]["result"];
+    return (await ask(this.transport, method, params)) as P.Methods[M]["result"];
   }
 
   close(): void {
@@ -420,6 +419,18 @@ export class Browser {
       max_actions: options.maxActions,
     }) as P.ScriptRunParams);
   }
+}
+
+/** One call: its result, or a `PurowserError`. */
+async function ask(transport: Transport, method: string, params: unknown): Promise<unknown> {
+  let reply;
+  try {
+    reply = await transport.call(method, params);
+  } catch (e) {
+    if (e instanceof ConnectionClosed) throw new PurowserError("engine_crashed", "the browser closed the connection");
+    throw e;
+  }
+  return unwrap(reply);
 }
 
 function unwrap(reply: { result?: unknown; error?: { message: string; data?: Record<string, unknown> } }): unknown {

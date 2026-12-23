@@ -6,6 +6,7 @@ import { createServer, type Socket } from "node:net";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { Browser, PurowserError } from "../src/index.ts";
 import { Transport, ConnectionClosed } from "../src/transport.ts";
 
 function server(handle: (msg: { id: number; method: string; params: Record<string, unknown> }, sock: Socket) => void) {
@@ -66,4 +67,25 @@ test("a closed connection fails what waits", async () => {
   const waiting = t.call("hello", {});
   s.close();
   await assert.rejects(waiting, ConnectionClosed);
+});
+
+test("a refused connection is closed: nobody got a browser to close", async () => {
+  let gone = () => {};
+  const left = new Promise<boolean>((resolve) => (gone = () => resolve(true)));
+  const s = await server((m, sock) => {
+    sock.on("close", gone);
+    const error = { code: -32001, message: "claimed with another secret", data: { kind: "forbidden" } };
+    sock.write(JSON.stringify({ jsonrpc: "2.0", id: m.id, error }) + "\n");
+  });
+  const refused = (e: unknown) => e instanceof PurowserError && e.kind === "forbidden";
+  await assert.rejects(Browser.connect({ agent: "a", socketPath: s.path, secret: false }), refused);
+  assert.ok(await Promise.race([left, new Promise((no) => setTimeout(() => no(false), 1000))]), "it stayed open");
+  s.close();
+});
+
+test("a browser that goes away while an agent connects is an error like any other", async () => {
+  const s = await server((_, sock) => sock.destroy());
+  const crashed = (e: unknown) => e instanceof PurowserError && e.kind === "engine_crashed";
+  await assert.rejects(Browser.connect({ agent: "a", socketPath: s.path, secret: false }), crashed);
+  s.close();
 });
