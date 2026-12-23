@@ -136,11 +136,11 @@ body {
 
 /* A block of its own on the sheet: code, a table, a drawing. */
 .answer .code, .answer .table, .answer .drawing { margin: 0 0 11px; border-radius: 9px; background: var(--sheet); box-shadow: 0 0 0 0.5px var(--rule); }
-.answer .tool {
+.talk .tool {
   appearance: none; border: 0; border-radius: 5px; padding: 3px 6px; background: none; color: var(--ink-soft);
   font: 500 11px/1.2 var(--ui); -webkit-user-select: none; cursor: default;
 }
-.answer .tool:hover { background: var(--press); color: var(--ink); }
+.talk .tool:hover { background: var(--press); color: var(--ink); }
 .answer .code-head { display: flex; align-items: center; justify-content: space-between; min-height: 27px; padding: 0 5px 0 11px; border-bottom: 0.5px solid var(--rule); }
 .answer .language { color: var(--ink-soft); font: 500 11px/1.2 var(--ui); -webkit-user-select: none; }
 .answer .code pre { max-height: 420px; }
@@ -161,14 +161,14 @@ body {
 
 /* A table: the browser's own face, dense, scrolled sideways where it is wider than the chat. */
 .answer .table { position: relative; }
-.answer .sideways { overflow-x: auto; border-radius: inherit; }
-.answer table { min-width: 100%; border-collapse: collapse; font: 400 12.5px/1.4 var(--ui); font-variant-numeric: tabular-nums; }
-.answer th, .answer td { padding: 6px 10px; text-align: left; vertical-align: top; max-width: 240px; min-width: 44px; overflow-wrap: break-word; }
-.answer th { color: var(--ink-soft); font-weight: 600; font-size: 11.5px; white-space: nowrap; vertical-align: bottom; border-bottom: 1px solid var(--rule); }
-.answer td { border-top: 0.5px solid var(--rule); }
-.answer tbody tr:first-child td { border-top: 0; }
-.answer th.right, .answer td.right { text-align: right; }
-.answer th.center, .answer td.center { text-align: center; }
+.talk .sideways { overflow-x: auto; border-radius: inherit; }
+.talk table { min-width: 100%; border-collapse: collapse; font: 400 12.5px/1.4 var(--ui); font-variant-numeric: tabular-nums; }
+.talk th, .talk td { padding: 6px 10px; text-align: left; vertical-align: top; max-width: 240px; min-width: 44px; overflow-wrap: break-word; }
+.talk th { color: var(--ink-soft); font-weight: 600; font-size: 11.5px; white-space: nowrap; vertical-align: bottom; border-bottom: 1px solid var(--rule); }
+.talk td { border-top: 0.5px solid var(--rule); }
+.talk tbody tr:first-child td { border-top: 0; }
+.talk th.right, .talk td.right { text-align: right; }
+.talk th.center, .talk td.center { text-align: center; }
 .answer td code { font-size: 11.5px; }
 
 /* Asides. */
@@ -193,10 +193,10 @@ body {
 .answer .drawing .why { margin: 0; padding: 10px 12px; color: var(--ink-soft); font: 400 12px/1.4 var(--ui); }
 .answer .stage .why { padding: 0 2px 8px; }
 .answer .drawing.waiting .why { animation: steps-pulse 1.4s ease-in-out infinite; }
-.answer .tools { position: absolute; top: 5px; right: 5px; display: flex; gap: 1px; padding: 1px; border-radius: 7px; background: var(--sheet); box-shadow: 0 0 0 0.5px var(--rule); opacity: 0; transition: opacity 0.12s ease; }
-.answer figure:hover > .tools, .answer figure:focus-within > .tools { opacity: 1; }
+.talk .tools { position: absolute; top: 5px; right: 5px; display: flex; gap: 1px; padding: 1px; border-radius: 7px; background: var(--sheet); box-shadow: 0 0 0 0.5px var(--rule); opacity: 0; transition: opacity 0.12s ease; }
+.talk figure:hover > .tools, .talk figure:focus-within > .tools { opacity: 1; }
 .answer .drawing.waiting .tools { display: none; }
-@media (prefers-reduced-motion: reduce) { .answer .drawing.waiting .why { animation: none; } .answer .tools { transition: none; } }
+@media (prefers-reduced-motion: reduce) { .answer .drawing.waiting .why { animation: none; } .talk .tools { transition: none; } }
 
 /* Formulas: MathML in the Mac's own face for it. The rules after the first are the formula library's (MIT; see the
    notices), only those this engine needs. */
@@ -344,13 +344,6 @@ body {
 .chats .none { color: var(--ink-soft); font: 400 13px/1.4 var(--ui); }
 .icon[aria-pressed="true"] { background: var(--press); color: var(--ink); }
 
-/* A chart Paw drew from data. */
-.chart { margin: 6px 0 12px; padding: 10px 10px 6px; border-radius: 10px; background: var(--sheet); box-shadow: 0 0 0 0.5px var(--rule); }
-.chart figcaption { margin: 0 2px 6px; font: 600 12px/1.3 var(--ui); color: var(--ink); }
-.chart svg { display: block; width: 100%; height: auto; overflow: visible; }
-.chart .grid { stroke: var(--rule); stroke-width: 1; }
-.chart .tick, .chart .legend, .chart .axis { fill: var(--ink-soft); font: 400 9px/1 var(--ui); font-variant-numeric: tabular-nums; }
-.chart .legend { fill: var(--ink); }
 .compose .setup .key { margin-left: 6px; }
 
 /* Files for the next question, and those a question was asked with. */
@@ -365,10 +358,138 @@ body {
 .chip .remove:hover { background: var(--press); color: var(--ink); }
 .asked .files { display: flex; flex-wrap: wrap; gap: 4px; justify-content: flex-end; margin-top: 4px; }
 .asked > p { margin: 0; }
-.chart .day.unknown { fill: none; stroke: var(--rule); stroke-width: 1; stroke-dasharray: 2 1.5; }
+
+/* Blocks drawn from data (blocks.js). The eight colours of a chart stay apart for every kind of sight, any of them next
+   to the one after it, on the light sheet and on the dark one. */
+:root {
+  --c1: #386dd5; --c2: #d38002; --c3: #016a31; --c4: #f3597e; --c5: #029ddd; --c6: #8b7503; --c7: #6a30b0; --c8: #8d909a;
+  --none: color-mix(in srgb, var(--ink) 6%, var(--sheet));
+  --good: #1d7a48; --bad: #b8392c;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --c1: #6d9df5; --c2: #cb7d01; --c3: #72c880; --c4: #c75372; --c5: #14ceff; --c6: #dab328; --c7: #9267c9; --c8: #b0b7c0;
+    --good: #6fce9a; --bad: #ff9184;
+  }
+}
+.chart, .stats, .cards, .timeline, .progress, .proscons { margin: 6px 0 12px; border-radius: 10px; background: var(--sheet); box-shadow: 0 0 0 0.5px var(--rule); font: 400 12.5px/1.4 var(--ui); }
+.chart { position: relative; padding: 10px 10px 9px; }
+.chart figcaption { margin: 0 2px 8px; font: 600 12px/1.3 var(--ui); color: var(--ink); }
+.chart .measured { margin: -4px 2px 7px; color: var(--ink-soft); font: 400 10.5px/1.3 var(--ui); }
+.chart .plot { position: relative; }
+.chart .plot > svg { display: block; width: 100%; height: auto; overflow: visible; border-radius: 4px; }
+.chart text { font: 400 10px/1 var(--ui); fill: var(--ink-soft); font-variant-numeric: tabular-nums; }
+.chart .name { font-size: 11px; fill: var(--ink); }
+/* (Its own ground around it: a line behind a number doesn't strike it out.) */
+.chart .said { fill: var(--ink); font-weight: 500; stroke: var(--sheet); stroke-width: 3px; stroke-linejoin: round; paint-order: stroke; }
+.chart .soft { fill: var(--ink-soft); font-weight: 400; }
+.chart .in { fill: var(--ink); }
+.chart .in.deepest { fill: #ffffff; }
+.chart .total { font: 600 19px/1 var(--ui); fill: var(--ink); }
+.chart .grid { stroke: var(--rule); stroke-width: 1; }
+.chart .grid.zero { stroke: color-mix(in srgb, var(--ink) 32%, transparent); }
+.chart .grid.web { fill: none; }
+.chart .cross { stroke: color-mix(in srgb, var(--ink) 30%, transparent); stroke-width: 1; }
+.chart .line { fill: none; stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+.chart .under { opacity: 0.15; }
+.chart .under.stacked { opacity: 0.8; }
+.chart .point { stroke: var(--sheet); stroke-width: 1.4; }
+.chart .point.quiet { visibility: hidden; }
+.chart .point.lit { visibility: visible; r: 4px; }
+.chart .more, .stats .more, .cards .more, .progress .more, .timeline .more { margin: 0; padding: 6px 12px 8px; color: var(--ink-soft); font: 400 11.5px/1.3 var(--ui); }
+.stats .more { grid-column: 1 / -1; background: var(--sheet); }
+.chart .more { padding: 6px 2px 0; }
+.chart .slice, .chart .stage { stroke: var(--sheet); stroke-width: 1.5; stroke-linejoin: round; }
+.chart .web-shape { fill-opacity: 0.13; stroke-width: 1.8; stroke-linejoin: round; }
+.chart .field.lit, .chart .day.lit { stroke: var(--ink); stroke-width: 1.2; stroke-dasharray: none; }
+.chart .field.unknown, .chart .day.unknown { fill: none; stroke: var(--rule); stroke-width: 1; stroke-dasharray: 2 1.5; }
+.chart .pointed .bar:not(.lit), .chart .pointed .slice:not(.lit), .chart .pointed .stage:not(.lit) { opacity: 0.42; }
 .chart .day.level0 { fill: color-mix(in srgb, var(--ink) 9%, transparent); }
 .chart .day.level1 { fill: color-mix(in srgb, #2ea043 30%, transparent); }
 .chart .day.level2 { fill: color-mix(in srgb, #2ea043 55%, transparent); }
 .chart .day.level3 { fill: color-mix(in srgb, #2ea043 78%, transparent); }
 .chart .day.level4 { fill: #2ea043; }
-.chart.calendar svg { width: auto; max-width: 100%; height: auto; }
+.chart.calendar .plot > svg { width: auto; max-width: 100%; height: auto; }
+.chart .swatch { flex: none; display: inline-block; width: 9px; height: 9px; margin: 0; border-radius: 2.5px; box-shadow: none; }
+.chart .swatch.line { width: 12px; height: 3px; border-radius: 2px; }
+.chart .keys { display: flex; flex-wrap: wrap; gap: 3px 13px; margin: 8px 2px 0; padding: 0; list-style: none; font: 400 11px/1.4 var(--ui); }
+.chart .keys li { display: flex; align-items: center; gap: 5px; min-width: 0; margin: 0; }
+.chart .keys em, .chart .tip em { font-style: normal; font-variant-numeric: tabular-nums; }
+.chart .keys em { flex: none; color: var(--ink-soft); white-space: nowrap; }
+.chart.round .plot { display: flex; align-items: center; gap: 18px; }
+.chart.round .plot > svg { flex: none; width: 150px; }
+.chart.round .keys { flex: 1; flex-direction: column; flex-wrap: nowrap; gap: 5px; margin: 0; min-width: 0; font-size: 11.5px; }
+.chart.round .keys em { margin-left: auto; padding-left: 8px; }
+.chart .tip { position: absolute; left: 0; top: 0; z-index: 3; width: max-content; max-width: 230px; padding: 5px 8px 6px; border-radius: 7px; background: color-mix(in srgb, var(--ink) 94%, var(--ground)); color: var(--ground); box-shadow: 0 2px 9px rgba(0, 0, 0, 0.28); font: 400 11px/1.45 var(--ui); pointer-events: none; }
+.chart .tip b { display: block; font-weight: 600; }
+.chart .tip-line { display: flex; align-items: center; gap: 5px; }
+.chart .tip em { margin-left: auto; padding-left: 9px; }
+.chart .tip-line > em:first-child { margin-left: 0; padding-left: 0; }
+.chart > .sideways { margin: 0 -10px; max-height: 320px; overflow: auto; }
+
+/* Key figures. */
+.stats { display: grid; grid-template-columns: 1fr 1fr; gap: 0.5px; overflow: hidden; background: color-mix(in srgb, var(--ink) 13%, var(--sheet)); }
+.stats.three { grid-template-columns: repeat(3, 1fr); }
+.stat { min-width: 0; padding: 9px 12px 10px; background: var(--sheet); }
+.stats:not(.three) > .stat:last-child:nth-child(odd) { grid-column: 1 / -1; }
+.stats .stat-label { margin: 0; color: var(--ink-soft); font: 400 11.5px/1.3 var(--ui); }
+.stats .stat-line { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.stats b { font: 600 19px/1.35 var(--ui); letter-spacing: -0.012em; }
+.stats .stat-note { display: flex; flex-wrap: wrap; gap: 0 6px; margin: 1px 0 0; color: var(--ink-soft); font: 400 11.5px/1.35 var(--ui); }
+.stats .change { color: var(--ink); font-weight: 500; }
+.stats .change.good { color: var(--good); }
+.stats .change.bad { color: var(--bad); }
+.spark { flex: none; width: 64px; height: 18px; overflow: visible; }
+.spark polyline { fill: none; stroke: var(--c1); stroke-width: 1.6; stroke-linejoin: round; stroke-linecap: round; }
+.spark circle { fill: var(--c1); }
+
+/* Things to choose between. */
+.card { padding: 10px 12px 11px; }
+.card + .card { border-top: 0.5px solid var(--rule); }
+.cards .badge { display: table; margin: 0 0 5px; padding: 1.5px 7px; border-radius: 9px; background: color-mix(in srgb, var(--accent) 13%, var(--sheet)); color: color-mix(in srgb, var(--accent) 72%, var(--ink)); font: 600 10.5px/1.4 var(--ui); }
+.card-head { display: flex; align-items: baseline; justify-content: space-between; gap: 14px; }
+.cards h4 { min-width: 0; margin: 0; font: 600 13.5px/1.35 var(--ui); }
+.cards h4 .link { text-align: left; text-decoration: none; }
+.cards h4 .link:hover { text-decoration: underline; }
+.card-head > b { flex: none; font: 600 13.5px/1.35 var(--ui); font-variant-numeric: tabular-nums; }
+.cards .card-note { margin: 1px 0 0; color: var(--ink-soft); font: 400 12px/1.4 var(--ui); }
+.cards .card-text { margin: 5px 0 0; font: 400 12.5px/1.45 var(--ui); }
+.cards dl { display: grid; grid-template-columns: 1fr 1fr; gap: 2px 16px; margin: 7px 0 0; font: 400 12px/1.45 var(--ui); }
+.cards dl > div { display: flex; justify-content: space-between; gap: 8px; min-width: 0; }
+.cards dl > div.long { grid-column: 1 / -1; }
+.cards dt { flex: none; max-width: 60%; color: var(--ink-soft); }
+.cards dd { min-width: 0; margin: 0; text-align: right; font-variant-numeric: tabular-nums; }
+
+/* What happened, and what comes. */
+.timeline { padding: 11px 13px 3px; list-style: none; }
+.timeline li { position: relative; margin: 0; padding: 0 0 9px 19px; }
+.timeline .mark { position: absolute; left: 0; top: 4px; width: 9px; height: 9px; border-radius: 50%; box-shadow: inset 0 0 0 1.5px var(--ink-soft); }
+.timeline li:not(:last-child)::after { content: ""; position: absolute; left: 4px; top: 16px; bottom: -2px; width: 1px; background: color-mix(in srgb, var(--ink) 20%, transparent); }
+.timeline li.done .mark { background: var(--accent); box-shadow: none; }
+.timeline li.now .mark { box-shadow: inset 0 0 0 2.6px var(--accent), 0 0 0 3px color-mix(in srgb, var(--accent) 22%, transparent); }
+.timeline time { display: block; color: var(--ink-soft); font: 400 11px/1.55 var(--ui); font-variant-numeric: tabular-nums; }
+.timeline h4 { margin: 0; font: 600 12.5px/1.4 var(--ui); }
+.timeline li.next h4 { font-weight: 500; }
+.timeline p { margin: 1px 0 0; font: 400 12.5px/1.45 var(--ui); }
+
+/* How far. */
+.progress { display: grid; gap: 9px; padding: 10px 12px 12px; }
+.progress .row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 10px; }
+.progress .row-value { color: var(--ink-soft); font-variant-numeric: tabular-nums; }
+.progress .row-bar { grid-column: 1 / -1; height: 5px; border-radius: 3px; background: color-mix(in srgb, var(--ink) 9%, transparent); overflow: hidden; }
+.progress .row-bar i { display: block; height: 100%; border-radius: inherit; background: var(--c1); }
+.progress .whole .row-bar i { background: var(--good); }
+
+/* For and against. */
+.proscons { display: flex; }
+.proscons section { flex: 1; min-width: 0; padding: 9px 12px 10px; }
+.proscons section + section { border-left: 0.5px solid var(--rule); }
+.proscons h4 { margin: 0 0 4px; font: 600 12px/1.4 var(--ui); }
+.proscons ul { margin: 0; padding: 0; list-style: none; }
+.proscons li { position: relative; margin: 0 0 4px; padding-left: 14px; }
+.proscons li::before { position: absolute; left: 0; font-weight: 600; }
+.proscons .pros h4, .proscons .pros li::before { color: var(--good); }
+.proscons .cons h4, .proscons .cons li::before { color: var(--bad); }
+.proscons .pros li::before { content: "+"; }
+.proscons .cons li::before { content: "–"; }
+@media (prefers-color-scheme: dark) { .chart .in.deep, .chart .in.deepest { fill: #15171a; } }

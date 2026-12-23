@@ -551,6 +551,13 @@ assistant.rich.tip = İpucu
 assistant.rich.important = Önemli
 assistant.rich.warning = Uyarı
 assistant.rich.caution = Dikkat
+assistant.rich.chart = Grafik
+assistant.rich.table = Tablo
+assistant.rich.value = Değer
+assistant.rich.rest = Diğerleri
+assistant.rich.now = Şimdi
+assistant.rich.pros = Artılar
+assistant.rich.cons = Eksiler
 
 notes.button = Bu Sitenin Notları
 notes.private = Bu notları yalnızca siz görürsünüz; ajanlar asla görmez.

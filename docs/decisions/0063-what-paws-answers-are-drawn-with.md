@@ -18,7 +18,8 @@ needs a page to measure its words in.
 **The rule stays.** The panel reads the Markdown itself and builds nodes whose text is set: headings, nested and
 numbered lists, task lists, tables, quotes, asides, folded parts, code. A tag in an answer is text, but for a dozen
 that only style words, taken without their attributes. A link is a button that asks the browser to open an address, and
-the address is in its tooltip. A picture from elsewhere is a link as well: showing it would tell its server that the answer was
+the address is in its tooltip. Words that read as an address are shown only on a link that goes there; on any other the
+address itself is shown. A picture from elsewhere is a link as well: showing it would tell its server that the answer was
 read, and with an address made for the purpose, what was in it.
 
 **Formulas become MathML**, which WebKit draws by itself, in the Mac's own face for it. The library builds nodes;
@@ -33,6 +34,12 @@ way.
 
 The other ways were to clean the markup before it goes into the panel, which has to be right every time, and to draw
 in a frame without an address, which is a whole page more, with a page's abilities.
+
+**Data has blocks of its own**: charts, key figures, cards, timelines, progress, pros and cons. The model writes JSON in
+a fence and the panel draws it, so the model gives names, numbers and addresses and nothing about how they look: no
+colour, no size, no markup. A chart is also a tool, for numbers the model's code has found: those are drawn as they are
+and never written out again by a model. What isn't known is left out of a drawing and never drawn as zero, and what is
+left out for want of room is counted. Every chart can be read as a table.
 
 **What can't be drawn shows its source, and why.** A drawing that takes longer than eight seconds is given up and its
 worker ended. Text that would take the reader deeper than a dozen blocks in each other is left as text.
@@ -56,4 +63,7 @@ often better.
 - The library's kinds of diagram are all there. Eighteen of them were looked at in the panel, in its colours, light and
   dark. They are drawn again when the Mac changes between the two.
 - A chat kept earlier is drawn with what is new when it is opened again: what is kept is the model's text.
+- A chart has eight colours in a fixed order. They were chosen by computing: neighbours differ clearly in normal sight and
+  with each of the three kinds of colour blindness, on the light sheet and on the dark one. A ninth series is in the
+  table only, and the chart says so.
 - Code is coloured in 36 languages; in any other it is shown plain.

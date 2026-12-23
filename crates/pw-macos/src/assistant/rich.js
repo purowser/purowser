@@ -4,6 +4,7 @@
 //   number, a colour that was checked, and a drawing, as a picture's data.
 // - A link is a button that asks the browser to open it. A picture from elsewhere is a link too: showing it would tell
 //   its server that the answer was read.
+// - Data in a block of its own (a chart, cards, a timeline) becomes nodes too (blocks.js).
 // - Formulas become MathML nodes (math.js). A diagram's source goes to a worker that can reach nothing
 //   (diagramworker.js); what comes back is shown as a picture, where nothing runs and nothing is loaded.
 // - A block that didn't change is left alone while the rest is being written: what the user scrolled or opened stays.
@@ -88,10 +89,12 @@ globalThis.pwRich = ({ s, el, send, grew, room }) => {
 
   // Only web addresses become links, and they open in the browser, on the user's click.
   const web = (address) => /^https?:\/\//i.test(address);
-  // Words that read as an address are shown only where the link goes to that place.
+  // An address as it is shown: without a name before its host, which would read as the host.
+  const shown = (address) => address.replace(/^(https?:\/\/)[^/?#]*@/i, '$1');
+  // Words that read as an address are shown only where the link goes to that place: an address anywhere in them, or
+  // nothing but a site's name (and no file's).
+  const FILE = /\.(?:c|cpp|css|csv|dmg|docx?|gif|gz|h|html?|java|jpe?g|js|json|jsx|kt|lock|md|mov|mp[34]|pdf|php|png|pptx?|py|rb|rs|sh|svg|swift|tex|toml|tsx?|txt|webp|xlsx?|xml|ya?ml|zip)$/i;
   const honest = (words, address) => {
-    const said = /^\W*((?:https?:\/\/|www\.)[^\s/?#]+)/i.exec(words);
-    if (!said) return true;
     const host = (x) => {
       try {
         return new URL(/^http/i.test(x) ? x : 'https://' + x).hostname.replace(/^www\./, '');
@@ -99,7 +102,11 @@ globalThis.pwRich = ({ s, el, send, grew, room }) => {
         return null;
       }
     };
-    return host(said[1]) === host(address);
+    const seen = words.replace(/\p{Default_Ignorable_Code_Point}/gu, '').normalize('NFKC');
+    const said = Array.from(seen.matchAll(/(?:https?:\/\/|www\.)[^\s/?#]+/gi), (m) => m[0].replace(/[^\p{L}\p{N}]+$/u, ''));
+    const site = /^[^\p{L}\p{N}]*((?:[\p{L}\p{N}-]+\.)+\p{L}{2,})(?:[:/?#]\S*)?[^\p{L}\p{N}]*$/u.exec(seen);
+    if (site && !FILE.test(site[1])) said.push(site[1]);
+    return said.every((x) => !x.includes('@') && host(x) === host(address));
   };
   // (A link has no other in it.)
   let within = false;
@@ -112,6 +119,18 @@ globalThis.pwRich = ({ s, el, send, grew, room }) => {
     node.append(...content);
     return node;
   };
+  // An address' words, or the address where they say another.
+  const said = (words, address) => {
+    const node = document.createDocumentFragment();
+    const outer = within;
+    within = true;
+    inline(node, words);
+    within = outer;
+    // (As they are drawn: a tag or a mark between the letters hides nothing.)
+    if (!honest(node.textContent, address)) node.replaceChildren(shown(address));
+    return node;
+  };
+  const linked = (words, address) => (web(address) ? link(address, words ? said(words, address) : shown(address)) : null);
   const codeNode = (code) => {
     const plain = /^ .*[^ ].* $/s.test(code) ? code.slice(1, -1) : code;
     const node = el('code', null, plain);
@@ -147,22 +166,17 @@ globalThis.pwRich = ({ s, el, send, grew, room }) => {
       if (note) return { end: i + note[0].length, node: el('sup', 'mark-note', note[1]) };
       const at = linkAt(text, i);
       if (!at) return null;
-      const words = document.createDocumentFragment();
-      const outer = within;
-      within = true;
-      if (honest(at.words, at.address)) inline(words, at.words);
-      else words.append(at.address);
-      within = outer;
+      const words = said(at.words, at.address);
       return { end: at.end, node: web(at.address) ? link(at.address, words) : words };
     }
     if (c === '!') {
       const at = next === '[' ? linkAt(text, i + 1) : null;
       if (!at) return null;
-      return { end: at.end, node: web(at.address) ? link(at.address, icon(PICTURE), honest(at.words, at.address) && at.words || at.address) : at.words };
+      return { end: at.end, node: web(at.address) ? link(at.address, icon(PICTURE), honest(at.words, at.address) && at.words || shown(at.address)) : at.words };
     }
     if (c === '<') {
       const auto = /^<(https?:\/\/[^\s<>]+)>/i.exec(text.slice(i));
-      if (auto) return { end: i + auto[0].length, node: link(auto[1], auto[1]) };
+      if (auto) return { end: i + auto[0].length, node: link(auto[1], shown(auto[1])) };
       const tag = /^<([a-z]{1,6})\s*(\/?)>/i.exec(text.slice(i, i + 12));
       if (!tag) return null;
       const name = tag[1].toLowerCase();
@@ -199,7 +213,7 @@ globalThis.pwRich = ({ s, el, send, grew, room }) => {
           address = address.slice(0, -1);
         } else break;
       }
-      return /^https?:\/\/[^/?#]/.test(address) ? { end: i + address.length, node: link(address, address) } : null;
+      return /^https?:\/\/[^/?#]/.test(address) ? { end: i + address.length, node: link(address, shown(address)) } : null;
     }
     return null;
   };
@@ -311,6 +325,8 @@ globalThis.pwRich = ({ s, el, send, grew, room }) => {
 
   // ---- Blocks ---------------------------------------------------------------------------------------------------
   const FENCE = /^( {0,3})(`{3,}|~{3,})[ \t]*([^`]*)$/;
+  // (One of Paw's own blocks on a single line, as a model may write it.)
+  const LINE = /^ {0,3}(`{3,}|~{3,})\s*([a-z]+)[\s:]*([[{].*[\]}])\s*\1\s*$/;
   const HEADING = /^ {0,3}(#{1,6})[ \t]+(.*?)(?:[ \t]+#+)?[ \t]*$/;
   const RULE = /^ {0,3}(?:(?:-[ \t]*){3,}|(?:\*[ \t]*){3,}|(?:_[ \t]*){3,})$/;
   const QUOTE = /^ {0,3}> ?/;
@@ -384,6 +400,8 @@ globalThis.pwRich = ({ s, el, send, grew, room }) => {
       let m;
       if (!line.trim()) {
         i++;
+      } else if ((m = LINE.exec(line)) && OWN.has(m[2])) {
+        put('fence', i + 1, { info: m[2], body: m[3], open: false });
       } else if ((m = FENCE.exec(line))) {
         const [, pad, mark, info] = m;
         const shut = new RegExp(`^ {0,3}\\${mark[0]}{${mark.length},}[ \\t]*$`);
@@ -625,8 +643,11 @@ globalThis.pwRich = ({ s, el, send, grew, room }) => {
     const image = new Image();
     image.alt = name;
     if (width) {
-      // At its own size, smaller where that makes it fit and it can still be read; what is wider scrolls sideways.
-      image.style.width = Math.round(width * Math.max(Math.min(1, room() / width), least)) + 'px';
+      // At its own size, smaller where that makes it fit and it can still be read; what is wider scrolls sideways. Told
+      // as limits: the chat gets narrower when its scroll bar appears.
+      image.style.width = width + 'px';
+      image.style.maxWidth = '100%';
+      image.style.minWidth = Math.round(width * least) + 'px';
     }
     image.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg);
     return image;
@@ -762,20 +783,37 @@ globalThis.pwRich = ({ s, el, send, grew, room }) => {
     }
     return figure;
   };
+  // Data in a block of its own (blocks.js). Of a list that is being written, what is whole of it is shown.
+  const blocks = pwBlocks({ s, el, inline, linked, copyButton, grew });
+  const OWN = new Set(['chart', 'stats', 'cards', 'timeline', 'progress', 'proscons']);
+  const own = (name, source) => {
+    try {
+      return blocks[name](blocks.read(source));
+    } catch (e) {
+      return drawing(name, source, '', (_, failed) => failed(String((e && e.message) || '').slice(0, 200)));
+    }
+  };
   // A block between fences: what is drawn, by the word after them; anything else is code.
   const FENCED = { mermaid: diagram, svg: sketch };
   const fenced = ({ info, body, open }) => {
-    const name = info.split(/[\s{:,]/)[0].toLowerCase();
+    const name = info.split(/[\s{[:,]/)[0].toLowerCase();
+    // (Its data may begin on the fence's own line.)
+    const begun = OWN.has(name) && /^[\s:]*([[{][\s\S]*)$/.exec(info.slice(name.length));
+    if (begun) body = begun[1] + '\n' + body;
     if (name === 'math') {
       const node = el('div', 'formula-line');
       node.append(open ? pending(body) : formula(body, true));
       return node;
     }
-    if (!Object.hasOwn(FENCED, name) || !body.trim()) return codeBlock(info, body, open);
-    if (!open) return FENCED[name](body);
+    if (!(OWN.has(name) || Object.hasOwn(FENCED, name)) || !body.trim()) return codeBlock(info, body, open);
+    if (!open) return OWN.has(name) ? own(name, body) : FENCED[name](body);
     // Being written: that something is coming, not its source.
+    try {
+      const some = OWN.has(name) && blocks.soFar(body);
+      if (some) return blocks[name](some);
+    } catch (_) {}
     const node = el('figure', 'drawing waiting');
-    node.append(el('p', 'why', (name === 'mermaid' ? s.rich_diagram : s.rich_picture) + '…'));
+    node.append(el('p', 'why', ({ mermaid: s.rich_diagram, chart: s.rich_chart }[name] || s.rich_picture) + '…'));
     return node;
   };
 
@@ -961,5 +999,5 @@ globalThis.pwRich = ({ s, el, send, grew, room }) => {
     had = new Map();
     drawn.set(parent, kept);
   };
-  return { render, inline };
+  return { render, inline, chart: blocks.chart };
 };

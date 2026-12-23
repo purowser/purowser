@@ -555,6 +555,13 @@ assistant.rich.tip = Tip
 assistant.rich.important = Important
 assistant.rich.warning = Warning
 assistant.rich.caution = Caution
+assistant.rich.chart = Chart
+assistant.rich.table = Table
+assistant.rich.value = Value
+assistant.rich.rest = Others
+assistant.rich.now = Now
+assistant.rich.pros = Pros
+assistant.rich.cons = Cons
 
 notes.button = Notes for This Site
 notes.private = Only you see these notes; agents never do.

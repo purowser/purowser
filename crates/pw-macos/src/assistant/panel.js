@@ -20,6 +20,7 @@
   const boot = await (await fetch('strings.json')).json();
   const s = boot.strings;
   if (boot.accent) document.documentElement.style.setProperty('--accent', boot.accent);
+  if (boot.language) document.documentElement.lang = boot.language;
   document.title = s.title;
   const panel = document.getElementById('panel');
 
@@ -505,171 +506,30 @@
     },
   }));
   // ---- Charts, drawn here from data the model gives (never markup of the model's) ------------------------------
-  const SVG = 'http://www.w3.org/2000/svg';
-  const svg = (tag, attrs, text) => {
-    const n = document.createElementNS(SVG, tag);
-    for (const [k, v] of Object.entries(attrs || {})) n.setAttribute(k, String(v));
-    if (text != null) n.textContent = String(text);
-    return n;
-  };
-  const PALETTE = ['var(--accent)', '#e8833a', '#3aa76d', '#c94f7c', '#8a6fd1', '#c9a227', '#3a9ec9', '#7f8c8d'];
-  const short = (v) => {
-    const n = Number(v);
-    if (!isFinite(n)) return String(v);
-    const a = Math.abs(n);
-    return a >= 1e9 ? (n / 1e9).toFixed(1) + 'B' : a >= 1e6 ? (n / 1e6).toFixed(1) + 'M' : a >= 1e4 ? (n / 1e3).toFixed(0) + 'k' : String(Math.round(n * 100) / 100);
-  };
-  // A calendar of days, a column a week (as a code host shows contributions): a day's shade is its value; a day
-  // with no value (null, or not given) is outlined only, so "unknown" never reads as zero.
-  const drawCalendar = (spec, figure) => {
-    const day = (d) => {
-      const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(d));
-      return m ? Date.UTC(+m[1], +m[2] - 1, +m[3]) : NaN;
-    };
-    const values = new Map();
-    const labels = (spec.labels || []).slice(0, 800);
-    const vals = ((spec.series || [])[0] || {}).values || [];
-    labels.forEach((d, i) => {
-      const t = day(d);
-      if (isFinite(t) && vals[i] !== null && vals[i] !== undefined && isFinite(Number(vals[i]))) values.set(t, Number(vals[i]));
-    });
-    const days = labels.map(day).filter(isFinite);
-    if (!days.length) throw new Error('A calendar needs labels that are dates (YYYY-MM-DD).');
-    const DAY = 86400000;
-    const first = Math.min(...days), last = Math.max(...days);
-    const start = first - new Date(first).getUTCDay() * DAY;
-    const weeks = Math.min(60, Math.floor((last - start) / DAY / 7) + 1);
-    const cell = 11, gap = 2, L = 22, T = 14;
-    // At its own size (a few weeks stay small), never wider than the chat; room for the key below.
-    const W = Math.max(L + weeks * (cell + gap), 130), H = T + 7 * (cell + gap) + 18;
-    const root = svg('svg', { viewBox: `0 0 ${W} ${H}`, width: W * 1.5, height: H * 1.5, role: 'img', 'aria-label': String(spec.title || 'calendar') });
-    const top = Math.max(1, ...values.values());
-    const shade = (v) => (v <= 0 ? 0 : Math.min(4, Math.ceil((v / top) * 4)));
-    const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-    let shownMonth = -1;
-    for (let w = 0; w < weeks; w++) {
-      for (let d = 0; d < 7; d++) {
-        const t = start + (w * 7 + d) * DAY;
-        if (t < first || t > last) continue;
-        const known = values.has(t);
-        const x = L + w * (cell + gap), y = T + d * (cell + gap);
-        const r = svg('rect', { x, y, width: cell, height: cell, rx: 2, class: known ? 'day level' + shade(values.get(t)) : 'day unknown' });
-        r.append(svg('title', null, new Date(t).toISOString().slice(0, 10) + ': ' + (known ? values.get(t) : '?')));
-        root.append(r);
-        const month = new Date(t).getUTCMonth();
-        if (d === 0 || t === first) {
-          if (month !== shownMonth && new Date(t).getUTCDate() <= 7) {
-            root.append(svg('text', { x, y: T - 4, class: 'tick' }, months[month]));
-            shownMonth = month;
-          }
-        }
-      }
-    }
-    for (const [d, name] of [[1, 'Mon'], [3, 'Wed'], [5, 'Fri']]) root.append(svg('text', { x: 0, y: T + d * (cell + gap) + 9, class: 'tick' }, name));
-    // The key: unknown, then less to more.
-    const ky = H - 9;
-    root.append(svg('rect', { x: L, y: ky - 8, width: 9, height: 9, rx: 2, class: 'day unknown' }));
-    root.append(svg('text', { x: L + 12, y: ky, class: 'legend' }, '?'));
-    for (let k = 0; k <= 4; k++) root.append(svg('rect', { x: L + 30 + k * 12, y: ky - 8, width: 9, height: 9, rx: 2, class: 'day level' + k }));
-    figure.append(root);
-  };
+  // A chart the model asked for with its tool, or with code (blocks.js draws it).
   const drawChart = (spec) => {
-    if (spec.type === 'calendar') {
-      const figure = el('figure', 'chart calendar');
-      if (spec.title) figure.append(el('figcaption', null, String(spec.title).slice(0, 120)));
-      drawCalendar(spec, figure);
-      const was = atBottom();
-      talk.append(figure);
-      follow(was);
-      return figure;
-    }
-    const type = ['bar', 'line', 'scatter', 'pie'].includes(spec.type) ? spec.type : 'bar';
-    const labels = (spec.labels || []).map(String).slice(0, 200);
-    const series = (spec.series || []).slice(0, 8).map((s) => ({ name: String(s.name || ''), values: (s.values || []).slice(0, 200).map(Number) }));
-    if (!series.length || !series[0].values.length) throw new Error('A chart needs at least one series with values.');
-    // (The value axis' own words stand above its top mark.)
-    const named = !!spec.y_label && type !== 'pie';
-    const W = 340, H = named ? 234 : 220, L = 44, R = 10, T = named ? 26 : 12, B = 38;
-    const figure = el('figure', 'chart');
-    if (spec.title) figure.append(el('figcaption', null, String(spec.title).slice(0, 120)));
-    const root = svg('svg', { viewBox: `0 0 ${W} ${H}`, role: 'img', 'aria-label': String(spec.title || type) });
-    if (type === 'pie') {
-      const values = series[0].values.map((v) => Math.max(0, v || 0));
-      const total = values.reduce((a, b) => a + b, 0) || 1;
-      let at = -Math.PI / 2;
-      const cx = 110, cy = H / 2, r = 90;
-      values.forEach((v, i) => {
-        const a = (v / total) * Math.PI * 2;
-        const x1 = cx + r * Math.cos(at), y1 = cy + r * Math.sin(at);
-        const x2 = cx + r * Math.cos(at + a), y2 = cy + r * Math.sin(at + a);
-        root.append(svg('path', { d: `M${cx},${cy} L${x1},${y1} A${r},${r} 0 ${a > Math.PI ? 1 : 0} 1 ${x2},${y2} Z`, fill: PALETTE[i % PALETTE.length], stroke: 'var(--ground)', 'stroke-width': 1.5 }));
-        at += a;
-        root.append(svg('rect', { x: 220, y: 20 + i * 18, width: 10, height: 10, rx: 2, fill: PALETTE[i % PALETTE.length] }));
-        root.append(svg('text', { x: 236, y: 29 + i * 18, class: 'legend' }, `${labels[i] ?? i + 1} · ${Math.round((v / total) * 100)}%`));
-      });
-    } else {
-      const all = series.flatMap((s) => s.values).filter((v) => isFinite(v));
-      let lo = Math.min(0, ...all), hi = Math.max(...all);
-      if (hi === lo) hi = lo + 1;
-      // The axis runs between round numbers, a round step apart.
-      const raw = (hi - lo) / 4;
-      const ten = 10 ** Math.floor(Math.log10(raw));
-      const step = [1, 2, 2.5, 5, 10].map((m) => m * ten).find((v) => v >= raw * 0.999);
-      lo = Math.floor(lo / step + 1e-9) * step;
-      hi = Math.ceil(hi / step - 1e-9) * step;
-      const marks = Math.round((hi - lo) / step);
-      const n = Math.max(...series.map((s) => s.values.length));
-      const pw = W - L - R, ph = H - T - B;
-      const y = (v) => T + ph - ((v - lo) / (hi - lo)) * ph;
-      const x = (i) => L + (type === 'bar' ? (i + 0.5) * (pw / n) : n === 1 ? pw / 2 : (i / (n - 1)) * pw);
-      for (let k = 0; k <= marks; k++) {
-        const v = lo + k * step;
-        root.append(svg('line', { x1: L, x2: W - R, y1: y(v), y2: y(v), class: 'grid' }));
-        root.append(svg('text', { x: L - 6, y: y(v) + 3, 'text-anchor': 'end', class: 'tick' }, short(v)));
-      }
-      const every = Math.ceil(n / 8);
-      for (let i = 0; i < n; i += every) root.append(svg('text', { x: x(i), y: H - B + 14, 'text-anchor': 'middle', class: 'tick' }, (labels[i] ?? String(i + 1)).slice(0, 10)));
-      series.forEach((s, si) => {
-        const color = PALETTE[si % PALETTE.length];
-        if (type === 'bar') {
-          const slot = pw / n, bw = Math.max(2, (slot * 0.7) / series.length);
-          s.values.forEach((v, i) => {
-            const top = y(Math.max(v, 0)), bottom = y(Math.min(v, 0));
-            root.append(svg('rect', { x: L + i * slot + slot * 0.15 + si * bw, y: top, width: bw, height: Math.max(1, bottom - top), rx: 2, fill: color, class: 'bar' }));
-          });
-        } else {
-          const points = s.values.map((v, i) => `${x(i)},${y(v)}`);
-          if (type === 'line') root.append(svg('polyline', { points: points.join(' '), fill: 'none', stroke: color, 'stroke-width': 2, 'stroke-linejoin': 'round' }));
-          s.values.forEach((v, i) => root.append(svg('circle', { cx: x(i), cy: y(v), r: type === 'scatter' ? 3.5 : 2.5, fill: color, class: 'point' })));
-        }
-      });
-      if (series.length > 1) series.forEach((s, si) => {
-        root.append(svg('rect', { x: L + si * 80, y: H - 14, width: 10, height: 10, rx: 2, fill: PALETTE[si % PALETTE.length] }));
-        root.append(svg('text', { x: L + si * 80 + 14, y: H - 5, class: 'legend' }, s.name.slice(0, 12)));
-      });
-      if (named) root.append(svg('text', { x: 4, y: 10, class: 'axis' }, String(spec.y_label).slice(0, 30)));
-    }
-    figure.append(root);
+    const figure = rich.chart(spec);
     const was = atBottom();
     talk.append(figure);
     follow(was);
-    return figure;
   };
   const chartTool = {
     name: 'draw_chart',
     label: s.chart_drawn,
-    description: 'Draws a chart in the chat from data: bar, line, scatter, pie, or calendar (days in weekly columns, shaded by ' +
-      'value, as a code host shows activity). Give labels (the x values, slice names, or for a calendar the days as YYYY-MM-DD) ' +
-      'and one or more series of numbers; in a calendar a day you have no data for is null (shown as unknown, not as zero). ' +
-      'The user sees it; you get back that it was drawn.',
+    description: 'Draws a chart in the chat from data: bar, line, area, scatter, pie, ring, radar, heatmap (rows are the series, ' +
+      'columns the labels), funnel, or calendar (days in weekly columns, shaded by value, as a code host shows activity). Give ' +
+      'labels (the x values, slice or stage names, a radar\'s axes, or for a calendar the days as YYYY-MM-DD) and one or more ' +
+      'series of numbers; what you have no number for is null, never zero. The user sees it; you get back that it was drawn.',
     parameters: {
       type: 'object',
       properties: {
-        type: { type: 'string', enum: ['bar', 'line', 'scatter', 'pie', 'calendar'] },
+        type: { type: 'string', enum: ['bar', 'line', 'area', 'scatter', 'pie', 'ring', 'radar', 'heatmap', 'funnel', 'calendar'] },
         title: { type: 'string' },
         labels: { type: 'array', items: { type: ['string', 'number'] } },
         series: { type: 'array', items: { type: 'object', properties: { name: { type: 'string' }, values: { type: 'array', items: { type: ['number', 'null'] } } }, required: ['values'] } },
+        x_label: { type: 'string' },
         y_label: { type: 'string' },
+        stacked: { type: 'boolean' },
       },
       required: ['type', 'series'],
     },
@@ -955,6 +815,7 @@
     check: 'M3.5 8.5l3 3 6-7',
   };
   const icon = (name) => {
+    const SVG = 'http://www.w3.org/2000/svg';
     const svg = document.createElementNS(SVG, 'svg');
     svg.setAttribute('viewBox', '0 0 16 16');
     svg.setAttribute('class', 'ico');

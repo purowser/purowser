@@ -5875,7 +5875,7 @@ fn it366_assistant_runs_code_and_draws_charts() {
             &mut app,
             "return [...document.querySelectorAll('.talk .chart text.tick[text-anchor=end]')].slice(0, 9).map((t) => t.textContent).join(' ');"
         ),
-        "0 2 4 6"
+        "0 1 2 3 4 5"
     );
     let transcript: Value =
         serde_json::from_str(&ask(&mut app, "return window.pwAssistant.transcript();")).unwrap();
@@ -38962,6 +38962,15 @@ flowchart LR
 ```html
 <script>window.pwned = 14</script>
 ```
+
+```cards
+[{{"title": "<img src=x onerror='window.pwned=15'>", "url": "javascript:window.pwned=16", "value": "<script>window.pwned=17</script>", "facts": {{"<b onclick='window.pwned=18'>k</b>": "![pixel]({out}/x-fact)"}}}},
+ {{"title": "bank.example", "url": "{out}/x-elsewhere"}}, {{"title": "ba\u200bnk.example/login", "url": "{out}/x-elsewhere"}}, {{"title": "Sign in at <b>https://bank.example</b>", "url": "{out}/x-elsewhere"}}]
+```
+
+```chart
+{{"type": "bar", "title": "<img src=x onerror='window.pwned=19'>", "labels": ["<svg onload='window.pwned=20'>", "url({out}/x-label)"], "series": [{{"name": "</text><script>window.pwned=21</script>", "values": [1, 2]}}]}}
+```
 "##
     );
     let script =
@@ -38978,7 +38987,8 @@ flowchart LR
          return JSON.stringify({ pwned: String(window.pwned), made: all.filter((n) => /^(script|iframe|object|embed|link|style|base|form|a)$/i.test(n.localName)).length,
            handlers: all.flatMap((n) => [...n.attributes]).filter((x) => /^on/i.test(x.name) || /javascript:/i.test(x.value)).length,
            pictures: [...a.querySelectorAll('img')].filter((n) => !n.src.startsWith('data:image/svg+xml')).length, drawn: a.querySelectorAll('.diagram img').length,
-           links: [...a.querySelectorAll('.link')].map((x) => x.textContent), cells: [...a.querySelectorAll('th, td')].map((x) => x.textContent), text: a.textContent.includes('<script>window.pwned = 2</script>') });",
+           links: [...a.querySelectorAll('.link')].map((x) => x.textContent), cells: [...a.querySelectorAll('th, td')].map((x) => x.textContent), text: a.textContent.includes('<script>window.pwned = 2</script>'),
+           cards: a.querySelectorAll('.card').length, bars: a.querySelectorAll('rect.bar').length });",
     ))
     .unwrap();
     assert_eq!(seen["pwned"], "undefined", "{seen:#}");
@@ -38987,10 +38997,13 @@ flowchart LR
     assert_eq!(seen["pictures"], 0, "{seen:#}");
     assert_eq!(seen["text"], true, "it is shown as written: {seen:#}");
     // Words that name another place than the link's don't stand on it.
+    let named = seen["links"].to_string();
     assert!(
-        !seen["links"].to_string().contains("bank.example"),
+        !named.contains("bank.example") && !named.contains("nk.example"),
         "{seen:#}"
     );
+    assert_eq!(seen["cards"], 4, "{seen:#}");
+    assert_eq!(seen["bars"], 2, "{seen:#}");
     assert!(seen["drawn"].as_u64().unwrap() >= 1, "{seen:#}");
     let asked: Vec<String> = fx
         .requests()
@@ -39026,6 +39039,203 @@ flowchart LR
         assert_eq!(what, want, "{name}: {tried:#}");
     }
     assert!(fx.requests_matching("/worker-").is_empty());
+    app.quit();
+}
+
+/// Data in blocks of its own, as a model writes it.
+const DATA_ANSWER: &str = r##"The kettles in numbers.
+
+```chart
+{"type": "bar", "title": "Sold", "y_label": "Pieces", "labels": ["Mon", "Tue", "Wed"], "series": [{"name": "sold", "values": [12045, null, 12.5]}]}
+```
+
+```chart
+{"type": "radar", "labels": ["Speed", "Weight", "Price", "Noise"], "series": [{"name": "K-417", "values": [3, null, 4, 5]}, {"name": "K-9", "values": [2, 3, 1, 0]}]}
+```
+
+```stats
+[{"label": "Price", "value": "€37", "change": "+€3", "good": false, "trend": [31, 34, 37]}, {"label": "Holds", "value": 1.7, "note": "litres"}]
+```
+
+```cards
+[{"title": "K-417", "url": "https://shop.example/k-417", "value": "€37", "badge": "Cheapest", "text": "Boils in **two** minutes.", "facts": {"Holds": "1.7 l", "In stock": true}},
+ {"title": "bank.example", "url": "https://shop.example/k-9"},
+ {"title": "No address", "url": "javascript:alert(1)"}]
+```
+
+```timeline
+[{"when": "Mon", "title": "Ordered", "state": "done"}, {"when": "Tue", "title": "Sent", "state": "now"}, {"title": "Here", "state": "next"},]
+```
+
+```progress [{"label": "Read", "value": 3, "of": 4}, {"label": "Paid", "value": 100}]
+```
+
+```proscons
+{"pros": ["Cheap", "Light"], "cons": ["Loud"]}
+```
+
+```cards
+[{"title": "broken]
+```
+"##;
+
+/// IT-532: data in an answer is drawn: charts, key figures, cards, a timeline, progress, pros and cons. What isn't
+/// known is no bar and no corner, a chart is read by pointing, by the arrow keys and as a table, a list appears item by
+/// item while it is written, and a block that can't be read shows its source.
+#[test]
+#[ignore]
+fn it532_paws_blocks_of_data() {
+    use serde_json::json;
+    let fx = Fixtures::start();
+    let mut app = App::launch(&[&fx.url("/kettle-shop")]);
+    app.wait(None, "finished", 0);
+    let cards: Vec<Value> = (1..=60)
+        .map(|n| json!({ "title": format!("Kettle {n}"), "value": format!("€{n}"), "text": "It boils water, and it does so in a few minutes." }))
+        .collect();
+    let long = format!("```cards\n{}\n```", serde_json::to_string(&cards).unwrap());
+    let script = json!({ "tokens_per_second": 1500, "responses": [
+        { "blocks": [{ "text": DATA_ANSWER }] },
+        { "blocks": [{ "text": long }] },
+    ] });
+    app.call(Command::AssistantScript { script });
+    let mut paw = Paw::open(&mut app);
+    paw.say("Compare the kettles.", 1);
+    let seen: Value = serde_json::from_str(&paw.ask(
+        "const a = document.querySelector('.talk .answer'); const all = (q) => [...a.querySelectorAll(q)]; const texts = (q) => all(q).map((x) => x.textContent);
+         return JSON.stringify({ bars: all('rect.bar').length, corners: all('.radar .web-shape').map((n) => n.getAttribute('points').split(' ').length), keys: texts('.radar .keys li'),
+           figures: texts('.stat b'), change: texts('.stat .change.bad'), trend: all('.stat .spark').length,
+           names: texts('.card h4'), links: all('.card .link').map((n) => n.title), badge: texts('.badge'), strong: texts('.card strong'), facts: texts('.card dl > div'),
+           steps: all('.timeline li').map((n) => n.className), marks: all('.timeline .mark').map((n) => n.getAttribute('aria-label')),
+           rows: texts('.progress .row-value'), widths: all('.progress i').map((n) => n.style.width), pros: texts('.pros li'), cons: texts('.cons li'),
+           why: texts('.undrawn .why'), source: texts('.undrawn code'), fits: a.scrollWidth <= a.clientWidth });",
+    ))
+    .unwrap();
+    assert_eq!(seen["bars"], 2, "an unknown value has no bar: {seen:#}");
+    assert_eq!(
+        seen["corners"],
+        json!([3, 4]),
+        "an unknown value has no corner: {seen:#}"
+    );
+    assert_eq!(seen["keys"], json!(["K-417", "K-9"]));
+    assert_eq!(seen["figures"], json!(["€37", "1.7"]));
+    assert_eq!(seen["change"], json!(["+€3"]));
+    assert_eq!(seen["trend"], 1);
+    assert_eq!(
+        seen["names"],
+        json!(["K-417", "https://shop.example/k-9", "No address"]),
+        "{seen:#}"
+    );
+    assert_eq!(
+        seen["links"],
+        json!(["https://shop.example/k-417", "https://shop.example/k-9"]),
+        "{seen:#}"
+    );
+    assert_eq!(seen["badge"], json!(["Cheapest"]));
+    assert_eq!(seen["strong"], json!(["two"]));
+    assert_eq!(seen["facts"], json!(["Holds1.7 l", "In stock✓"]));
+    assert_eq!(seen["steps"], json!(["done", "now", "next"]));
+    assert_eq!(seen["marks"], json!(["Done", "Now", "Not done"]));
+    assert_eq!(seen["rows"], json!(["3 / 4", "100%"]));
+    assert_eq!(seen["widths"], json!(["75%", "100%"]));
+    assert_eq!(seen["pros"], json!(["Cheap", "Light"]));
+    assert_eq!(seen["cons"], json!(["Loud"]));
+    assert_eq!(seen["source"], json!(["[{\"title\": \"broken]"]));
+    assert!(
+        seen["why"][0]
+            .as_str()
+            .unwrap()
+            .starts_with("This couldn't be drawn. Its source: JSON"),
+        "{seen:#}"
+    );
+    assert_eq!(seen["fits"], true, "nothing sticks out: {seen:#}");
+
+    // Pointing at a bar, stepping on with the keys, and away.
+    let read: Value = serde_json::from_str(&paw.ask(
+        "const c = document.querySelector('.answer .chart.bar'), v = c.querySelector('.plot > svg'), tip = c.querySelector('.tip'); const out = [];
+         const said = () => out.push(tip.hidden ? '' : [...tip.querySelectorAll('b, span, em')].map((n) => n.textContent).join(' | '));
+         const r = v.querySelector('rect.bar').getBoundingClientRect(); said();
+         v.dispatchEvent(new PointerEvent('pointermove', { clientX: r.left + r.width / 2, clientY: r.top + 9, bubbles: true })); said();
+         const box = tip.getBoundingClientRect(), plot = c.getBoundingClientRect(); out.push(box.left >= plot.left && box.right <= plot.right);
+         v.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true })); said();
+         v.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); said();
+         return JSON.stringify(out);",
+    ))
+    .unwrap();
+    assert_eq!(
+        read,
+        json!([
+            "",
+            "Mon | sold | 12\u{202f}045",
+            true,
+            "Wed | sold | 12.5",
+            ""
+        ])
+    );
+    // Its numbers as a table, the chart again, and the numbers on the Mac's clipboard (the test build's own).
+    let turned: Value = serde_json::from_str(&paw.ask(
+        "const c = document.querySelector('.answer .chart.bar'), b = c.querySelector('.tool'); const out = [];
+         for (let i = 0; i < 2; i++) { b.click(); out.push([...c.querySelectorAll('th, td')].map((n) => n.textContent), !!c.querySelector('rect.bar'), b.textContent); }
+         c.querySelector('.copy').click(); return JSON.stringify(out);",
+    ))
+    .unwrap();
+    assert_eq!(
+        turned,
+        json!([
+            [
+                "",
+                "sold",
+                "Mon",
+                "12\u{202f}045",
+                "Tue",
+                "–",
+                "Wed",
+                "12.5"
+            ],
+            false,
+            "Chart",
+            [],
+            true,
+            "Table"
+        ])
+    );
+    paw.until("document.querySelector('.answer .chart.bar .copy').textContent === 'Copied'");
+    assert_eq!(
+        paw.app.call(Command::TestClipboardText { set: None }),
+        "\tsold\nMon\t12045\nTue\t\nWed\t12.5"
+    );
+
+    if let Some(dir) = std::env::var_os("PW_SHOTS").map(std::path::PathBuf::from) {
+        for tone in ["light", "dark"] {
+            paw.app.call(Command::Theme {
+                appearance: Some(tone.into()),
+                accent: None,
+                tint: None,
+            });
+            std::thread::sleep(Duration::from_millis(1200));
+            for part in 0..3 {
+                paw.ask(&format!("const t = document.querySelector('.talk'); t.scrollTop = {part} * (t.clientHeight - 40); return 'ok';"));
+                std::thread::sleep(Duration::from_millis(250));
+                paw.app.call(Command::Screenshot {
+                    path: dir
+                        .join(format!("data-{tone}-{part}.png"))
+                        .display()
+                        .to_string(),
+                });
+            }
+        }
+    }
+
+    // A list being written: its items one by one, before the answer's end.
+    paw.ask("window.counts = []; new MutationObserver(() => { const all = document.querySelectorAll('.talk .answer'), n = all[1] ? all[1].querySelectorAll('.card').length : 0; if (n !== window.counts.at(-1)) window.counts.push(n); }).observe(document.querySelector('.talk'), { childList: true, subtree: true }); return 'ok';");
+    paw.say("And sixty more?", 2);
+    let counts: Vec<u64> =
+        serde_json::from_str(&paw.ask("const all = [...document.querySelectorAll('.talk .answer')]; return JSON.stringify([...window.counts, all.at(-1).querySelectorAll('.card').length]);"))
+            .unwrap();
+    assert_eq!(counts.last(), Some(&60), "{counts:?}");
+    assert!(
+        counts.iter().any(|n| (1..60).contains(n)),
+        "the items came one by one: {counts:?}"
+    );
     app.quit();
 }
 
