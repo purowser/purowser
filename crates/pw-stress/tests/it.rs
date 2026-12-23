@@ -38571,3 +38571,89 @@ fn pw_mcp_words(answer: &Value) -> Value {
         None,
     ))
 }
+
+/// IT-527: a card is listed under its own title, also what stands on it before the title: a link around the title, a
+/// star or a picture ahead of it. Under the title of the card before it, a press on "Star" was aimed at another one,
+/// and a search for a title brought two cards. What follows a title stays under it.
+#[test]
+#[ignore]
+fn it527_a_card_stands_under_its_own_title() {
+    use serde_json::json;
+    let fx = Fixtures::start();
+    let mut app = App::launch(&["--control", &fx.url("/page?title=Human")]);
+    app.wait(None, "finished", 0);
+    let mut a = Agent::connect(app.profile());
+    a.ok("hello", json!({"protocol": "0.1", "token": "cards"}));
+    let p = a.ok("page.open", json!({"url": fx.url("/cards")}))["page"].clone();
+    let view = a.ok("tree.view", json!({"page": p}));
+    let under = |view: &Value, name: &str| -> Option<String> {
+        let n = view["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|n| n["role"] != "listitem" && n["name"].as_str().unwrap().starts_with(name))
+            .unwrap_or_else(|| panic!("no {name}: {view:#}"));
+        let h = n["heading"].as_u64()?;
+        Some(view["headings"][h as usize].as_str().unwrap().to_string())
+    };
+    for (name, heading) in [
+        // The box around the whole page is no card.
+        ("Settings", None),
+        // A menu's own link isn't one of the part it opens.
+        ("Shop", None),
+        ("All phones", Some("Phones")),
+        ("Ethiopia Guji", Some("Ethiopia Guji")),
+        ("Kenya Nyeri", Some("Kenya Nyeri")),
+        ("Star one", Some("Colombia Huila")),
+        ("A red bag", Some("Colombia Huila")),
+        ("Colombia Huila", Some("Colombia Huila")),
+        ("Add one", Some("Colombia Huila")),
+        ("Star two", Some("Yirgacheffe")),
+        ("A blue bag", Some("Yirgacheffe")),
+        ("Add two", Some("Yirgacheffe")),
+        ("Kona", Some("Kona")),
+        ("Buy the first", Some("Kona")),
+        // Around two headings: the first.
+        ("Harrar", Some("Harrar")),
+        ("Buy the second", Some("Dry")),
+        // In the link, before its title.
+        ("Heart it", Some("Sumatra")),
+        ("Heart that", Some("Java")),
+        ("Back", Some("How we roast")),
+        // Only the article's first heading reaches back.
+        ("Ada", Some("How we roast")),
+        ("About drums", Some("The drum")),
+        ("Imprint", Some("The drum")),
+    ] {
+        assert_eq!(under(&view, name).as_deref(), heading, "{name}: {view:#}");
+    }
+    // The items stand with what is in them.
+    let items: Vec<String> = view["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|n| n["role"] == "listitem")
+        .filter_map(|n| Some(view["headings"][n["heading"].as_u64()? as usize].to_string()))
+        .collect();
+    assert_eq!(
+        items,
+        [
+            "Ethiopia Guji",
+            "Kenya Nyeri",
+            "Colombia Huila",
+            "Yirgacheffe"
+        ]
+        .map(|t| format!("\"{t}\""))
+    );
+    // A search for a title: its card, and no other.
+    let found = a.ok("tree.view", json!({"page": p, "find": "Ethiopia Guji"}));
+    let links: Vec<&str> = found["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|n| n["role"] == "link")
+        .filter_map(|n| n["name"].as_str())
+        .collect();
+    assert_eq!(links, ["Ethiopia Guji Washed"], "{found:#}");
+    app.quit();
+}

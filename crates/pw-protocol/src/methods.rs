@@ -1065,7 +1065,8 @@ pub struct Node {
     pub bounds: [f64; 4],
     /// What `act.*` accepts on this node: `click`, `fill`, `focus`, …
     pub ops: Vec<String>,
-    /// Index into `TreeViewResult.headings`: the nearest heading before this node.
+    /// Index into `TreeViewResult.headings`: the heading this node stands under, the nearest one before it, or its
+    /// card's own title where that comes later (a link around its title, a star button before it).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub heading: Option<u32>,
     /// The form this control belongs to (its accessible name, `name` or `id`; `"form"` if it has none).

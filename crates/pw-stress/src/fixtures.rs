@@ -1493,6 +1493,32 @@ fn serve(
                 ),
             )
         }
+        // IT-527: cards whose title comes after some of what is on them.
+        "/cards" => (
+            200,
+            page(
+                "Cards",
+                r#"<div tabindex=0 class=app><button type=button>Settings</button>
+                   <nav><ul><li><a href="/page?title=Shop">Shop</a>
+                     <div><h3>Phones</h3><a href="/page?title=Phones">All phones</a></div></li></ul></nav>
+                   <h1>Coffees</h1>
+                   <ul><li><a href="/page?title=Guji"><h3>Ethiopia Guji</h3>Washed</a></li>
+                     <li><a href="/page?title=Nyeri"><h3>Kenya Nyeri</h3>Washed too</a></li></ul>
+                   <h2>On sale</h2>
+                   <ul><li><button type=button>Star one</button> <a href="/page?title=Huila"><img alt="A red bag" width=40 height=40></a>
+                       <h3><a href="/page?title=Huila">Colombia Huila</a></h3> <button type=button>Add one</button></li>
+                     <li><button type=button>Star two</button> <a href="/page?title=Yirga"><img alt="A blue bag" width=40 height=40></a>
+                       <h3><a href="/page?title=Yirga">Yirgacheffe</a></h3> <button type=button>Add two</button></li></ul>
+                   <h2>Loose ones</h2>
+                   <div><a href="/page?title=A"><h3>Kona</h3></a> <button type=button>Buy the first</button>
+                     <div onclick="void 0" role=button tabindex=0><h3>Harrar</h3><h4>Dry</h4></div> <button type=button>Buy the second</button>
+                     <a href="/page?title=C"><button type=button>Heart it</button><h3>Sumatra</h3></a>
+                     <a href="/page?title=D"><button type=button>Heart that</button><h3>Java</h3></a></div>
+                   <article><a href="/page?title=Back">Back</a> <h2>How we roast</h2> <a href="/page?title=Ada">Ada</a>
+                     <h3>The drum</h3> <a href="/page?title=Drum">About drums</a></article>
+                   <p><a href="/page?title=End">Imprint</a></p></div>"#,
+            ),
+        ),
         "/frames/inner" => (
             200,
             page(

@@ -951,7 +951,6 @@ if (!globalThis.__pw) {
     return el.childNodes;
   };
 
-  // Interactive nodes in document order, each with the text of the nearest heading before it (`_h`).
   // An item that elements say they are `within`: listed (once, before its first element) so its text is there.
   const itemNode = (item) => {
     const n = node(item);
@@ -996,12 +995,50 @@ if (!globalThis.__pw) {
     return input && connectedOf(input) ? input : null;
   };
 
+  // Interactive nodes in document order, each with the heading it stands under (`_h`): the nearest one before it, as
+  // a rule. A card is named further on, though: a link or a button around a heading stands under that one, and so does
+  // what a list item or an article shows before its first heading (a picture, a star button before the title). The
+  // nearest before those is the title of the card before.
   const all = () => {
     // Changes not delivered yet drop the names kept (none should be: they arrive before this task runs).
     seen(observer.takeRecords());
     const out = [];
+    // The element of each, and the heading it stands under.
+    const at = [];
+    const by = [];
     const listed = new Set();
     let heading;
+    let words;
+    const list = (n, el) => {
+      if (heading) n._h = words;
+      out.push(n);
+      at.push(el);
+      by.push(heading);
+    };
+    // The boxes whose first heading was met: a later one doesn't reach back.
+    const titled = new Set();
+    const headed = (h, text) => {
+      heading = h;
+      words = text;
+      const item = itemOf(h, drops);
+      const boxes = item ? [item] : [];
+      for (let e = closestOf(h, INTERACTIVE); e; e = closestOf(parentOf(e), INTERACTIVE)) {
+        // (A plain box that hears clicks or takes the keyboard may be the whole page, and an editor holds a document.)
+        if (!/^(generic|textbox)$/.test(role(e))) boxes.push(e);
+      }
+      for (const box of boxes) {
+        if (titled.has(box)) continue;
+        titled.add(box);
+        // (In document order, all that was listed since the box began is in it.)
+        for (let k = out.length - 1; k >= 0 && containsOf(box, at[k]); k--) {
+          if (by[k] && containsOf(box, by[k])) continue;
+          // What opens a part of a menu stands before that part's heading.
+          if (box === item && out[k].region === 'nav') continue;
+          out[k]._h = text;
+          by[k] = h;
+        }
+      }
+    };
     const drops = dnd();
     const found = deepQuery(HEADING + ',' + ALERT + ',' + INTERACTIVE + (drops ? ',' + DROP_ZONES : '') + ',iframe,frame');
     findUploadTriggers(found);
@@ -1016,8 +1053,7 @@ if (!globalThis.__pw) {
         n.name = clean(attrOf(el, 'title') || attrOf(el, 'aria-label')) ||
           (() => { try { return new URL(el.src).host; } catch (e) { return ''; } })();
         n.ops = [];
-        if (heading) n._h = heading;
-        out.push(n);
+        list(n, el);
         continue;
       }
       if (matchesOf(el, ALERT) && !matchesOf(el, INTERACTIVE)) {
@@ -1028,8 +1064,7 @@ if (!globalThis.__pw) {
         n.role = 'alert';
         n.name = said.slice(0, 300);
         n.ops = [];
-        if (heading) n._h = heading;
-        out.push(n);
+        list(n, el);
         continue;
       }
       if (drops && matchesOf(el, DROP_ZONES) && !matchesOf(el, INTERACTIVE)) {
@@ -1039,14 +1074,14 @@ if (!globalThis.__pw) {
         const n = itemNode(el);
         n.role = attrOf(el, 'role') || 'region';
         n.name = name(el) || n.name;
-        if (heading) n._h = heading;
         listed.add(n.ref);
-        out.push(n);
+        list(n, el);
         continue;
       }
       if (matchesOf(el, HEADING) && !matchesOf(el, INTERACTIVE)) {
         const r = rectOf(el);
-        if (r.width > 0 && r.height > 0) heading = clean(innerTextOf(el)) || heading;
+        const text = r.width > 0 && r.height > 0 && clean(innerTextOf(el));
+        if (text) headed(el, text);
         continue;
       }
       // A link without an address is a control when the page makes it one (a script's click: a sort menu, a
@@ -1056,16 +1091,15 @@ if (!globalThis.__pw) {
       const n = node(el);
       if (!n.state.visible) continue;
       if (n.role === 'generic' && !n.name && !editable(el)) continue;
-      if (heading) n._h = heading;
       if (n.within !== undefined && !listed.has(n.within)) {
-        const i = itemNode(itemOf(el, drops));
+        const item = itemOf(el, drops);
+        const i = itemNode(item);
         i._item = true;
-        if (heading) i._h = heading;
         listed.add(n.within);
-        out.push(i);
+        list(i, item);
       }
       listed.add(n.ref);
-      out.push(n);
+      list(n, el);
     }
     return out;
   };

@@ -1412,7 +1412,8 @@ export interface Node {
    */
   frame?: string | null;
   /**
-   * Index into `TreeViewResult.headings`: the nearest heading before this node.
+   * Index into `TreeViewResult.headings`: the heading this node stands under, the nearest one before it, or its
+   * card's own title where that comes later (a link around its title, a star button before it).
    */
   heading?: number | null;
   /**
