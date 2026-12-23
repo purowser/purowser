@@ -423,7 +423,8 @@
       },
     };
     const made = new pi.Agent({
-      initialState: { systemPrompt: boot.prompt, model, ...(thinking ? { thinkingLevel: thinking } : {}) },
+      // What it is told is not here: `instruct` gives it with the question.
+      initialState: { model, ...(thinking ? { thinkingLevel: thinking } : {}) },
       // The conversation's id: providers that cache prompts keep one cache for its requests (OpenAI's prompt cache key).
       sessionId: chatId,
       streamFn: (m, context, options) => models.streamSimple(m, context, { ...options, ...extra }),
@@ -458,7 +459,6 @@
     pageTools = [readPage, pageLinks];
     seesImages = (model.input || []).includes('image');
     made.state.tools = toolsFor(mode);
-    made.state.systemPrompt = promptFor(mode);
     made.subscribe(onEvent);
     return made;
   };
@@ -773,7 +773,21 @@
     codeTool,
     ...(m === 'ask' ? [] : browserTools.filter((t) => seesImages || t.name !== 'view_image')),
   ];
-  const promptFor = (m) => (m === 'ask' ? boot.prompt : boot.prompt + '\n\n' + boot.acting);
+  // What the model is told (the browser's words) is the conversation's first message: that is where pi takes it from,
+  // and `agent.state.systemPrompt` only reads it back. Seen to before every question, so it is there however the
+  // conversation came to be: a new one, one opened again (kept without it, `saveChat`; or by an earlier build, with
+  // that build's words), one whose mode changed. Nothing changes while it is right: the provider's cache of the
+  // conversation holds. The tools go with it; pi says what changes of them after that.
+  const instruct = () => {
+    const told = mode === 'ask' ? boot.prompt : boot.prompt + '\n\n' + boot.acting;
+    const { messages, tools } = agent.state;
+    if (messages[0] && messages[0].role === 'system' && messages[0].content === told) return;
+    const toolsAdded = tools.map(({ name, description, parameters }) => ({ name, description, parameters }));
+    agent.state.messages = [
+      { role: 'system', content: told, toolsAdded, timestamp: Date.now() },
+      ...messages.filter((m) => m.role !== 'system'),
+    ];
+  };
   // A tool call of the browser's, in the user's words.
   const actLine = (name, args) => {
     let url = (args && args.url) || '';
@@ -788,10 +802,7 @@
     for (const b of modeButtons) b.setAttribute('aria-pressed', String(b.dataset.mode === m));
     emptyBody.textContent = m === 'ask' ? s.empty_body : s['mode_' + m + '_hint'] + '.';
     send({ kind: 'mode', mode: m });
-    if (agent) {
-      agent.state.tools = toolsFor(m);
-      agent.state.systemPrompt = promptFor(m);
-    }
+    if (agent) agent.state.tools = toolsFor(m);
     refresh();
     // A conversation with words in it keeps its mode at once (opened again, it has it).
     if (!always) saveChat();
@@ -1228,6 +1239,7 @@
     spent = emptyUsage();
     try {
       const images = files.filter((a) => a.kind === 'image').map((a) => ({ type: 'image', data: a.data, mimeType: a.mimeType }));
+      instruct();
       await agent.prompt(withFiles(question, files), images.length ? images : undefined);
     } catch (e) {
       note(s.failed + ' ' + String((e && e.message) || e));
@@ -1439,7 +1451,8 @@
   // Kept by the browser after each turn.
   let unsavedSaid = false;
   const saveChat = async () => {
-    const messages = agent ? agent.state.messages : [];
+    // What was said, not what the model was told: that is this build's, given again when it is asked something.
+    const messages = agent ? agent.state.messages.filter((m) => m.role !== 'system') : [];
     if (!messages.some((m) => m.role === 'user')) return;
     let kept = false;
     try {

@@ -6162,6 +6162,23 @@ fn it367_assistant_openrouter_key() {
     );
     assert_eq!(got[0].model, "openai/gpt-6.1-terra");
     assert_eq!(got[0].effort, "medium");
+    // What Paw is told goes with it on this path too: in this conversation, and in a new one in Agent mode.
+    assert_eq!(paw_was_told("the other provider"), (1, 0));
+    ask(
+        &mut app,
+        "document.querySelector('.head [title=\"New Chat\"]').click(); document.querySelector('.modes [data-mode=agent]').click(); \
+         const input = document.querySelector('.compose textarea'); input.value = 'Order one.'; input.dispatchEvent(new Event('input')); document.querySelector('.compose .send').click(); return 'asked';",
+    );
+    let t = Instant::now();
+    while pw_stress::fixtures::assistant_seen().len() < before + 2 {
+        assert!(t.elapsed() < Duration::from_secs(20), "no second request");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert_eq!(
+        paw_was_told("the other provider, a new conversation in Agent mode"),
+        (1, 1)
+    );
+    std::thread::sleep(Duration::from_millis(600));
     let profile = app.profile().to_path_buf();
     let kept = std::fs::read_to_string(profile.join("assistant-keys.json")).expect("kept");
     assert!(!kept.contains("CANARY"), "kept sealed: {kept}");
@@ -39097,6 +39114,175 @@ fn it530_a_picture_says_what_it_shows() {
     assert_eq!(shot["state"], peeked["state"], "{shot}");
     assert_eq!(shot["viewport"], peeked["viewport"], "{shot}");
     app.quit();
+}
+
+/// IT-533: what Paw is told goes with every request, once, however the conversation came to be: the panel's first one,
+/// a new one, one opened again (also one kept by an earlier build, with that build's instructions in it), after another
+/// model was chosen. What it is told for Agent mode goes with it in Agent mode, and only there. A kept conversation
+/// holds what was said, not the instructions. (IT-367 has the same check for the other provider's path.)
+#[test]
+#[ignore]
+fn it533_paws_instructions_are_in_every_request() {
+    use pw_stress::fixtures::assistant_seen;
+    let told = paw_was_told;
+    let fx = Fixtures::start();
+    let key = "eyJhbGciOiJub25lIn0.eyJodHRwczovL2FwaS5vcGVuYWkuY29tL2F1dGgiOnsiY2hhdGdwdF9hY2NvdW50X2lkIjoiYWNjdC10ZXN0LTcifX0.REAL-SECRET-533";
+    let upstream = fx.url("/assistant/chatgpt");
+    let env = [
+        ("PUROWSER_ASSISTANT", "1"),
+        ("PUROWSER_ASSISTANT_TEST_PROVIDER", "chatgpt"),
+        ("PUROWSER_ASSISTANT_TEST_MODEL", "gpt-6.1-terra"),
+        ("PUROWSER_ASSISTANT_TEST_KEY", key),
+        ("PUROWSER_ASSISTANT_UPSTREAM", upstream.as_str()),
+    ];
+    // While nothing changed, a request is the one before it with more at its end: a provider's cache of it holds.
+    let goes_on = |what: &str| {
+        let seen = assistant_seen();
+        let [.., before, last] = &seen[..] else {
+            panic!("{what}: {}", seen.len())
+        };
+        let items = |r: &pw_stress::fixtures::AssistantRequest| {
+            r.body["input"].as_array().cloned().unwrap_or_default()
+        };
+        let (before, last) = (items(before), items(last));
+        for (n, item) in before.iter().enumerate() {
+            assert_eq!(last.get(n), Some(item), "{what}: item {n} changed");
+        }
+        assert!(last.len() > before.len(), "{what}");
+    };
+    let mode = |paw: &mut Paw, m: &str| {
+        paw.ask(&format!(
+            "document.querySelector('.modes [data-mode={m}]').click(); return 'set';"
+        ));
+    };
+    let fresh = |paw: &mut Paw| {
+        paw.ask("document.querySelector('.head [title=\"New Chat\"]').click(); return 'new';");
+        paw.until("!document.querySelector('.talk .answer')");
+    };
+    let mut app = App::launch_env(&[&fx.url("/page?title=Shop")], &env);
+    app.wait(None, "finished", 0);
+    let mut paw = Paw::open(&mut app);
+
+    paw.say("What does this page sell?", 1);
+    assert_eq!(told("the first conversation"), (1, 0));
+    paw.say("And what does it cost?", 2);
+    assert_eq!(told("its second question"), (1, 0));
+    goes_on("the second question");
+    mode(&mut paw, "agent");
+    paw.say("Order one.", 3);
+    assert_eq!(told("Agent mode, in the middle"), (1, 1));
+    paw.say("And another.", 4);
+    assert_eq!(told("Agent mode, the next question"), (1, 1));
+    goes_on("Agent mode, the next question");
+    mode(&mut paw, "ask");
+    paw.say("What did you do?", 5);
+    assert_eq!(told("Ask mode again"), (1, 0));
+
+    fresh(&mut paw);
+    paw.say("What are kettles for?", 1);
+    assert_eq!(told("a new conversation"), (1, 0));
+    paw.say("And teapots?", 2);
+    assert_eq!(told("the new one's second question"), (1, 0));
+    goes_on("the new one's second question");
+    fresh(&mut paw);
+    mode(&mut paw, "agent");
+    paw.say("Order a teapot.", 1);
+    assert_eq!(told("a new conversation in Agent mode"), (1, 1));
+
+    // Kept: what was said, without the instructions. Opened again, today's go with it.
+    let kept = paw.ask(
+        "const all = await (await fetch('sessions')).json(); const out = []; \
+         for (const c of all) { const k = await (await fetch('sessions/' + c.id)).json(); out.push({ id: c.id, title: c.title, roles: k.messages.map((m) => m.role) }); } \
+         return JSON.stringify(out);",
+    );
+    let kept: Value = serde_json::from_str(&kept).unwrap();
+    assert_eq!(kept.as_array().map(Vec::len), Some(3), "{kept}");
+    assert!(!kept.to_string().contains("\"system\""), "{kept}");
+    let reopen = |paw: &mut Paw, title: &str, answers: usize| {
+        paw.ask("document.querySelector('.head [title=\"Chats\"]').click(); return 'list';");
+        let row = format!(
+            "[...document.querySelectorAll('.chats .chat')].find((c) => c.textContent.includes({title:?}))"
+        );
+        paw.until(&row);
+        paw.ask(&format!("{row}.click(); return 'open';"));
+        paw.until(&format!(
+            "document.querySelectorAll('.talk .answer').length === {answers}"
+        ));
+    };
+    reopen(&mut paw, "What are kettles for?", 2);
+    paw.say("Once more: kettles?", 3);
+    assert_eq!(told("a kept conversation, opened again"), (1, 0));
+    reopen(&mut paw, "Order a teapot.", 1);
+    paw.say("And a cup.", 2);
+    assert_eq!(told("a kept one in Agent mode"), (1, 1));
+
+    // One an earlier build kept: its first message is what that build told the model.
+    let posted = paw.ask(
+        "const old = { title: 'From before', created: 1, updated: Date.now(), mode: 'ask', approvals: 'ask', took: {}, messages: [ \
+           { role: 'system', content: 'You are Paw, the assistant built into the Purowser web browser. OLD WORDS.', timestamp: 1 }, \
+           { role: 'user', content: [{ type: 'text', text: 'From before' }], timestamp: 2 }, \
+           { role: 'assistant', content: [{ type: 'text', text: 'An old answer.' }], api: 'x', provider: 'y', model: 'z', stopReason: 'stop', timestamp: 3, \
+             usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 2, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } } } ] }; \
+         const res = await fetch('sessions/00000000-0000-4000-8000-000000000533', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(old) }); \
+         return String(res.ok);",
+    );
+    assert_eq!(posted, "true");
+    reopen(&mut paw, "From before", 1);
+    paw.say("Still there?", 2);
+    assert_eq!(told("one kept by an earlier build"), (1, 0));
+    let last = assistant_seen().last().unwrap().body.to_string();
+    assert!(
+        !last.contains("OLD WORDS") && last.contains("An old answer."),
+        "today's instructions, and what was said then: {last}"
+    );
+
+    // Another model takes the conversation over.
+    paw.ask("const m = document.querySelector('.account .model'); m.value = 'gpt-6.2-sol'; m.dispatchEvent(new Event('change')); return 'chosen';");
+    paw.until("document.querySelector('.account .model').value === 'gpt-6.2-sol'");
+    std::thread::sleep(Duration::from_millis(300));
+    paw.say("And with another model?", 3);
+    assert_eq!(
+        assistant_seen().last().unwrap().model,
+        "gpt-6.2-sol",
+        "the other model"
+    );
+    assert_eq!(told("another model"), (1, 0));
+    mode(&mut paw, "agent");
+    paw.say("Act with it.", 4);
+    assert_eq!(told("another model, Agent mode"), (1, 1));
+    app.quit();
+}
+
+/// How often the last request a model got holds what Paw is told, and what it is told for Agent mode. They are the
+/// browser's words: never in what the user, a page or a tool said, and they come before it.
+fn paw_was_told(what: &str) -> (usize, usize) {
+    const TOLD: &str = "You are Paw, the assistant built into the Purowser web browser.";
+    const ACTING: &str = "You can also act in the browser, in tabs of your own";
+    let seen = pw_stress::fixtures::assistant_seen();
+    let body = &seen.last().expect("a request").body;
+    let said = body["input"].as_array().or(body["messages"].as_array());
+    let said = said.unwrap_or_else(|| panic!("{what}: {body}"));
+    let count = |words: &str| -> usize {
+        said.iter()
+            .map(|item| {
+                let n = item.to_string().matches(words).count();
+                let role = item["role"].as_str().unwrap_or_default();
+                assert!(
+                    n == 0 || role == "developer" || role == "system",
+                    "{what}: {words:?} in what {role:?} said"
+                );
+                n
+            })
+            .sum()
+    };
+    let first = |here: &dyn Fn(&Value) -> bool| said.iter().position(here);
+    let told = first(&|item| item.to_string().contains(TOLD));
+    let asked = first(&|item| item["role"] == "user");
+    assert!(
+        told < asked,
+        "{what}: before anything was said, not {told:?} after {asked:?}"
+    );
+    (count(TOLD), count(ACTING))
 }
 
 /// The assistant's panel, as a test talks to it.
