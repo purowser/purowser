@@ -4,9 +4,9 @@
   "description": "The pinned packages Paw's panel is bundled from: its agent (pi) and what its answers are drawn with. Build: cargo xtask assistant-pi",
   "type": "module",
   "dependencies": {
-    "@earendil-works/pi-agent-core": "1.7.0",
-    "@earendil-works/pi-ai": "1.7.0",
-    "@earendil-works/pi-codemode": "1.7.0",
+    "@earendil-works/pi-agent-core": "1.11.0",
+    "@earendil-works/pi-ai": "1.11.0",
+    "@earendil-works/pi-codemode": "1.11.0",
     "highlight.js": "11.13.0",
     "mermaid": "13.0.0",
     "temml": "0.14.1"

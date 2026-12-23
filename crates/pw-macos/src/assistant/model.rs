@@ -110,6 +110,8 @@ impl Setup {
         serde_json::json!({
             "provider": self.provider,
             "id": self.model,
+            // The one to use while the provider doesn't have that one.
+            "start": default_model(self.provider),
             "thinking": self.thinking,
             "stand_in": self.stand_in(),
             "signed_in": self.signed_in,

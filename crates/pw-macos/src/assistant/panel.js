@@ -217,6 +217,12 @@
     }
     return p.codex.models;
   };
+  // The model that answers: the one the user chose or, while the provider doesn't have it (any more), the one it
+  // starts with. The choice stays as it was.
+  const inUse = () => {
+    const models = modelsOf(modelInfo.provider);
+    return models[modelInfo.id] || models[modelInfo.start] || Object.values(models)[0];
+  };
   const LEVELS = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
   // The levels a model takes: those its own map names.
   const levelsOf = (m) => LEVELS.filter((l) => m && m.thinkingLevelMap && m.thinkingLevelMap[l] != null);
@@ -244,17 +250,15 @@
       providerPick.append(o);
     }
     providerPick.value = provider;
-    const models = modelsOf(provider);
-    const id = modelInfo && modelInfo.id;
-    const list = Object.values(models).sort((a, b) => String(a.name || a.id).localeCompare(String(b.name || b.id)));
-    if (id && !models[id]) list.unshift({ id, name: id });
+    const list = Object.values(modelsOf(provider)).sort((a, b) => String(a.name || a.id).localeCompare(String(b.name || b.id)));
+    const used = inUse();
     modelPick.replaceChildren(...list.map((m) => {
       const o = el('option', null, m.name || m.id);
       o.value = m.id;
       return o;
     }));
-    modelPick.value = id || '';
-    const levels = levelsOf(models[id]);
+    modelPick.value = used.id;
+    const levels = levelsOf(used);
     const shown = levels.length ? levels : [modelInfo && modelInfo.thinking].filter(Boolean);
     effortPick.replaceChildren(...shown.map((l) => {
       const o = el('option', null, s['effort_' + l] || l);
@@ -354,7 +358,7 @@
           api: pi.codex.api(),
         })
       );
-      const found = models.getModel('openai-codex', modelInfo.id);
+      const found = inUse();
       if (found) {
         model = { ...found, baseUrl: base };
         // A page can't open the socket pi would rather use (it can't set the headers): a streamed answer instead.
@@ -379,7 +383,7 @@
       models.setProvider(
         pi.createProvider({ id: 'openrouter', name: 'OpenRouter', baseUrl: base, auth: { apiKey: keyed }, models: list, api: pi.openrouter.api() })
       );
-      const found = models.getModel('openrouter', modelInfo.id);
+      const found = inUse();
       if (found) {
         model = { ...found, baseUrl: base };
         standIn = modelInfo.stand_in;
@@ -1378,7 +1382,7 @@
           title: titleOf(messages),
           created: chatCreated,
           updated: Date.now(),
-          model: modelInfo && modelInfo.id,
+          model: modelInfo && inUse().id,
           // How far it may go and whether acting asks first: the conversation's own, back when it is opened again.
           mode,
           approvals: approvalsPick.value,

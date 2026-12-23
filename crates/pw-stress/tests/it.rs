@@ -4484,6 +4484,55 @@ fn it360_assistant_model_and_effort_are_the_users() {
     app.quit();
 }
 
+/// IT-541: the model the user chose is one the provider doesn't have (any more): Paw answers with the one the provider
+/// starts with, and its menus are there to choose another. (Without that there was no model at all, and no way to one:
+/// neither signing in nor a new key takes the old choice back.)
+#[test]
+#[ignore]
+fn it541_a_chosen_model_that_is_gone() {
+    use pw_stress::fixtures::assistant_seen;
+    let fx = Fixtures::start();
+    let chatgpt = "eyJhbGciOiJub25lIn0.eyJodHRwczovL2FwaS5vcGVuYWkuY29tL2F1dGgiOnsiY2hhdGdwdF9hY2NvdW50X2lkIjoiYWNjdC10ZXN0LTcifX0.REAL-SECRET-541";
+    for (provider, key, start) in [
+        ("chatgpt", chatgpt, "gpt-6.1-terra"),
+        ("openrouter", "sk-or-541", "openai/gpt-6.1-terra"),
+    ] {
+        let upstream = fx.url(&format!("/assistant/{provider}"));
+        let env = [
+            ("PUROWSER_ASSISTANT_TEST_PROVIDER", provider),
+            ("PUROWSER_ASSISTANT_TEST_MODEL", start),
+            ("PUROWSER_ASSISTANT_TEST_KEY", key),
+            ("PUROWSER_ASSISTANT_UPSTREAM", upstream.as_str()),
+        ];
+        let mut app = App::launch_env(&[&fx.url("/page?title=Shop")], &env);
+        app.wait(None, "finished", 0);
+        let mut paw = Paw::open(&mut app);
+        paw.ask(&format!(
+            "webkit.messageHandlers.pwAssistant.postMessage(JSON.stringify({{ kind: 'choose_model', provider: '{provider}', id: 'gone-4', thinking: 'high' }})); return 'sent';"
+        ));
+        std::thread::sleep(Duration::from_millis(400));
+        let profile = app.quit_keep_profile();
+        let kept = std::fs::read_to_string(profile.path().join("settings.json")).unwrap();
+        assert!(kept.contains("gone-4"), "the choice was kept: {kept}");
+
+        let mut app = App::launch_env_in(profile, &[&fx.url("/page?title=Shop")], &env);
+        app.wait(None, "finished", 0);
+        let mut paw = Paw::open(&mut app);
+        let shown = paw.ask(
+            "return JSON.stringify([document.querySelector('.compose textarea').disabled, document.querySelector('.account').hidden, document.querySelector('.account .model').value, document.querySelector('.account .effort').value]);",
+        );
+        assert_eq!(
+            shown,
+            format!(r#"[false,false,"{start}","high"]"#),
+            "{provider}"
+        );
+        let before = assistant_seen().len();
+        paw.say("What does this page sell?", 1);
+        assert_eq!(assistant_seen()[before].model, start, "{provider}");
+        app.quit();
+    }
+}
+
 /// IT-361: Paw acts in tabs of its own, with every tool outside agents get, and asks first only for what can't be
 /// taken back. Ask mode only reads. In Agent mode with approvals "Ask First" (the default) ordinary steps go
 /// without a question (clicks, typing, forms); a post, an upload, a request that sends data each wait for the user's
