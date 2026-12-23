@@ -9,7 +9,7 @@
 //! nothing else, only its main frame is heard, and what sites wrote reaches it as data it sets as text.
 
 use std::cell::Cell;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject};
@@ -719,15 +719,17 @@ impl Scene {
     }
 
     /// How strongly the box around what an agent touched last is drawn now, and when that changes.
-    fn touched_now(&self) -> (f64, Option<Duration>) {
-        match &self.touched {
-            Some(t) => touched_box(t.when.elapsed(), crate::ui::motion_allowed()),
-            None => (0.0, None),
-        }
+    fn touched_now(&self) -> (f64, Option<Instant>) {
+        let Some(t) = &self.touched else {
+            return (0.0, None);
+        };
+        let since = t.when.elapsed();
+        let (ink, rest) = touched_box(since, crate::ui::motion_allowed());
+        (ink, rest.map(|rest| t.when + since + rest))
     }
 
     /// When the frames are to be drawn again for that box alone: it begins to fade, or fades.
-    pub fn touched_changes_in(&self) -> Option<Duration> {
+    pub fn touched_changes_at(&self) -> Option<Instant> {
         self.touched_now().1
     }
 

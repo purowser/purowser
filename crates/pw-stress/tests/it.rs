@@ -39135,7 +39135,7 @@ fn it537_the_inspector_shows_the_page_now_and_lets_it_be_used() {
 
 /// IT-538: the box around what an agent touched last stays for ten seconds, then fades and is gone, also with the
 /// inspector opened again. The list goes on saying which element it was. The next touch has its box again, on the same
-/// element too.
+/// element too. Each tab's box goes in its own time, whichever is looked at.
 #[test]
 #[ignore]
 fn it538_the_box_around_an_agents_touch_goes() {
@@ -39163,41 +39163,45 @@ fn it538_the_box_around_an_agents_touch_goes() {
     inspector(&mut app, "toggle");
     let s = inspector_settled(&mut app, |s| s["looks"] == true);
     assert_eq!(s["touched_drawn"], 0.0, "nothing touched yet: {s}");
-    let search = node(
-        &agent.ok("tree.view", json!({"page": p})),
-        "textbox",
-        "Search",
-    )["ref"]
-        .as_u64()
-        .unwrap();
-    let touch = |app: &mut App, agent: &mut Agent| {
+    let touch = |app: &mut App, agent: &mut Agent, page: &Value| {
+        let search = node(
+            &agent.ok("tree.view", json!({"page": page})),
+            "textbox",
+            "Search",
+        )["ref"]
+            .as_u64()
+            .unwrap();
         let before = Instant::now();
-        agent.ok("act.click", json!({"page": p, "target": {"ref": search}}));
+        agent.ok(
+            "act.click",
+            json!({"page": page, "target": {"ref": search}}),
+        );
         let after = Instant::now();
         inspector_settled(app, |s| s["touched"] == search && s["touched_drawn"] == 1.0);
-        (before, after)
+        (search, before, after)
     };
-    let (before, after) = touch(&mut app, &mut agent);
     // As it is for ten seconds, then paler with every step, then gone.
-    let mut drawn = vec![(0.0, 1.0)];
-    while drawn.last().unwrap().1 > 0.0 {
-        let ink = inspector(&mut app, "state")["touched_drawn"]
-            .as_f64()
-            .unwrap();
-        if ink != drawn.last().unwrap().1 {
-            drawn.push((before.elapsed().as_secs_f64(), ink));
+    let goes = |app: &mut App, before: Instant, after: Instant| {
+        let mut drawn = vec![(0.0, 1.0)];
+        while drawn.last().unwrap().1 > 0.0 {
+            let ink = inspector(app, "state")["touched_drawn"].as_f64().unwrap();
+            if ink != drawn.last().unwrap().1 {
+                drawn.push((before.elapsed().as_secs_f64(), ink));
+            }
+            assert!(
+                after.elapsed() < Duration::from_secs(14),
+                "still there: {drawn:.2?}"
+            );
+            std::thread::sleep(Duration::from_millis(10));
         }
+        assert!(drawn[1].0 >= 10.0, "gone too soon: {drawn:.2?}");
         assert!(
-            after.elapsed() < Duration::from_secs(14),
-            "still there: {drawn:.2?}"
+            drawn.len() > 2 && drawn.is_sorted_by(|a, b| a.1 > b.1),
+            "it fades: {drawn:.2?}"
         );
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    assert!(drawn[1].0 >= 10.0, "gone too soon: {drawn:.2?}");
-    assert!(
-        drawn.len() > 2 && drawn.is_sorted_by(|a, b| a.1 > b.1),
-        "it fades: {drawn:.2?}"
-    );
+    };
+    let (search, before, after) = touch(&mut app, &mut agent, &p);
+    goes(&mut app, before, after);
     let sign = format!(
         "eval:document.querySelector('.list [data-ref=\"{search}\"] .mine') ? 'there' : 'none'"
     );
@@ -39207,7 +39211,21 @@ fn it538_the_box_around_an_agents_touch_goes() {
     inspector(&mut app, "toggle");
     let s = inspector_settled(&mut app, |s| s["touched"] == search);
     assert_eq!(s["touched_drawn"], 0.0, "opened again: {s}");
-    touch(&mut app, &mut agent);
+    // This tab is touched while another is looked at, which is touched three seconds later: the box waited for is the
+    // other's then, and goes later than this one.
+    let q = agent.ok("page.open", json!({"url": fx.url("/inspect?second")}))["page"].clone();
+    app.call(Command::SelectTab { tab: page_tab(&q) });
+    inspector_settled(&mut app, |s| s["looks"] == true && s["touched"].is_null());
+    let before = Instant::now();
+    agent.ok("act.click", json!({"page": p, "target": {"ref": search}}));
+    let after = Instant::now();
+    std::thread::sleep(Duration::from_secs(3));
+    touch(&mut app, &mut agent, &q);
+    app.call(Command::SelectTab { tab });
+    inspector_settled(&mut app, |s| {
+        s["touched"] == search && s["touched_drawn"] == 1.0
+    });
+    goes(&mut app, before, after);
     app.quit();
 }
 

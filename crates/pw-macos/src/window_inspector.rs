@@ -674,12 +674,15 @@ impl BrowserWindow {
         let Some(i) = self.inspector.as_mut() else {
             return;
         };
-        let changes = i.scene.borrow().touched_changes_in();
-        let (None, Some(rest)) = (i.fading, changes) else {
+        let Some(due) = i.scene.borrow().touched_changes_at() else {
             return;
         };
-        let due = Instant::now() + rest;
+        // (The box of a tab touched earlier goes sooner than the one waited for.)
+        if i.fading.is_some_and(|waited| waited <= due) {
+            return;
+        }
         i.fading = Some(due);
+        let rest = due.saturating_duration_since(Instant::now());
         after(rest.as_secs_f64(), move || {
             with(&me, move |w| {
                 if let Some(i) = w.inspector.as_mut().filter(|i| i.fading == Some(due)) {
