@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
 mod font_service;
+mod power;
 mod sweep;
 
 fn main() -> ExitCode {
@@ -845,9 +846,18 @@ fn stay_awake() {
     }
 }
 
+/// What of the Mac's own can fail a run that measures, as it is now.
+fn mac_warnings() -> Vec<String> {
+    font_service::warning()
+        .map(String::from)
+        .into_iter()
+        .chain(power::warning())
+        .collect()
+}
+
 /// Before a run that measures: the Mac stays awake for it, and a Mac whose own trouble would fail it is named first.
 fn before_measuring() {
-    if let Some(warning) = font_service::warning() {
+    for warning in mac_warnings() {
         eprintln!("xtask: warning: {warning}");
     }
     stay_awake();
@@ -855,10 +865,9 @@ fn before_measuring() {
 
 /// What a measuring run that failed says: with the Mac's own trouble again, when it has one.
 fn failed(what: &str) -> String {
-    match font_service::warning() {
-        Some(warning) => format!("{what}\nxtask: {warning}"),
-        None => what.into(),
-    }
+    mac_warnings().iter().fold(what.into(), |said, warning| {
+        format!("{said}\nxtask: {warning}")
+    })
 }
 
 /// Integration tests (IT-1xx): bundle with test hooks, then run the ignored `it` tests serially (Cocoa main-thread
