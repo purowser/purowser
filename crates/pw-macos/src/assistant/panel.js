@@ -1,7 +1,7 @@
 // The assistant's panel. A page of the browser's own, served from its own scheme.
 // - Every word shown comes from the browser (strings.json); none is written here.
-// - Nothing the model writes is ever turned into markup: its text is read as a small Markdown subset and built into
-//   nodes whose text is set, never parsed. A link is a button that asks the browser to open it.
+// - Nothing the model writes is ever turned into markup: its text is read and built into nodes by `rich.js`, whose rules
+//   stand there. A link is a button that asks the browser to open it.
 // - The page asks the browser for everything (what it may read, the model's answer); it holds no credential.
 // - The agent itself is pi's (pi.js): its loop, its events. This file draws them.
 (async () => {
@@ -22,85 +22,6 @@
   if (boot.accent) document.documentElement.style.setProperty('--accent', boot.accent);
   document.title = s.title;
   const panel = document.getElementById('panel');
-
-  // ---- The model's text, as nodes -------------------------------------------------------------------------------
-  // Inline: `code`, **strong**, *emphasis*, [text](address). Anything else is text.
-  const inline = (parent, text) => {
-    // (An address may hold one level of brackets of its own.)
-    const pattern = /`([^`\n]+)`|\*\*([^*\n]+)\*\*|\*([^*\n]+)\*|\[([^\]\n]+)\]\(((?:[^()\s]|\([^()\s]*\))+)\)/g;
-    let at = 0;
-    for (let m; (m = pattern.exec(text)); ) {
-      if (m.index > at) parent.append(text.slice(at, m.index));
-      if (m[1] != null) parent.append(el('code', null, m[1]));
-      else if (m[2] != null) parent.append(el('strong', null, m[2]));
-      else if (m[3] != null) parent.append(el('em', null, m[3]));
-      else {
-        const address = m[5];
-        // Only web addresses become links, and they open in the browser, on the user's click.
-        if (/^https?:\/\//i.test(address)) {
-          const link = el('button', 'link', m[4]);
-          link.type = 'button';
-          link.title = address;
-          link.addEventListener('click', () => send({ kind: 'open', url: address }));
-          parent.append(link);
-        } else {
-          parent.append(m[4]);
-        }
-      }
-      at = pattern.lastIndex;
-    }
-    if (at < text.length) parent.append(text.slice(at));
-  };
-  // Blocks: fenced code, headings, lists, paragraphs.
-  const render = (parent, text) => {
-    parent.replaceChildren();
-    const lines = text.split('\n');
-    let list = null;
-    let para = null;
-    const flush = () => {
-      list = null;
-      para = null;
-    };
-    for (let i = 0; i < lines.length; i++) {
-      const line = lines[i];
-      if (/^```/.test(line)) {
-        flush();
-        const code = [];
-        for (i++; i < lines.length && !/^```/.test(lines[i]); i++) code.push(lines[i]);
-        const pre = el('pre');
-        pre.append(el('code', null, code.join('\n')));
-        parent.append(pre);
-        continue;
-      }
-      if (!line.trim()) {
-        flush();
-        continue;
-      }
-      const heading = /^(#{1,4})\s+(.*)$/.exec(line);
-      if (heading) {
-        flush();
-        inline(parent.appendChild(el('h3')), heading[2]);
-        continue;
-      }
-      const item = /^\s*(?:[-*+]|(\d+)[.)])\s+(.*)$/.exec(line);
-      if (item) {
-        const kind = item[1] ? 'OL' : 'UL';
-        if (!list || list.tagName !== kind) {
-          para = null;
-          list = parent.appendChild(el(kind.toLowerCase()));
-        }
-        inline(list.appendChild(el('li')), item[2]);
-        continue;
-      }
-      if (!para) {
-        list = null;
-        para = parent.appendChild(el('p'));
-      } else {
-        para.append(el('br'));
-      }
-      inline(para, line);
-    }
-  };
 
   // ---- The panel ------------------------------------------------------------------------------------------------
   const head = el('header', 'head');
@@ -364,10 +285,11 @@
   let running = false;
   // The files for the next question (see Attachments below).
   let attached = [];
-  // The answer being written: its node, its text so far, and whether a redraw is due.
+  // The answer being written: its node, its text so far, whether a redraw is due, and how long one waits.
   let answer = null;
   let written = '';
   let due = false;
+  let pace = 30;
   // The lines of tool calls under way, by call, and when each started.
   const toolNotes = new Map();
   const toolStarts = new Map();
@@ -879,6 +801,19 @@
   const follow = (was) => {
     if (was) talk.scrollTop = talk.scrollHeight;
   };
+  // The model's answers, drawn (`rich.js`). What is drawn later than its text (a diagram) keeps the end in view too.
+  const rich = pwRich({
+    s,
+    el,
+    send,
+    grew: (change) => {
+      const was = atBottom();
+      change();
+      follow(was);
+    },
+    // The talk's width without its padding and a drawing's own.
+    room: () => (talk.clientWidth || 380) - 48,
+  });
   // A talk read at its end stays at its end when the room for it changes (a smaller window, a longer question).
   // (A scroll told of once the size has changed says where the old end is, not where it was read.)
   let ended = true, size = '';
@@ -975,11 +910,15 @@
     follow(was);
     return line;
   };
-  const redraw = () => {
+  // `whole`: nothing more is written to it.
+  const redraw = (whole) => {
     due = false;
     if (!answer) return;
     const was = atBottom();
-    render(answer, written);
+    const from = performance.now();
+    rich.render(answer, written, whole !== true);
+    // One that takes long to draw is drawn less often while it is written.
+    pace = Math.max(30, 4 * (performance.now() - from));
     follow(was);
   };
 
@@ -1130,11 +1069,11 @@
       // Drawn at most every 30 ms, by a timer: a frame callback never comes while the page isn't being shown.
       if (!due) {
         due = true;
-        setTimeout(redraw, 30);
+        setTimeout(redraw, pace);
       }
     } else if (event.type === 'message_end') {
       // One message of the model's is whole: what follows (after a tool) is another.
-      if (answer) redraw();
+      if (answer) redraw(true);
       answer = null;
       const m = event.message;
       if (spent && m && m.role === 'assistant' && m.usage) {
@@ -1621,7 +1560,7 @@
         for (const c of m.content || []) {
           if (c.type === 'text' && c.text) {
             endSteps();
-            render(talk.appendChild(el('div', 'answer')), c.text);
+            rich.render(talk.appendChild(el('div', 'answer')), c.text);
           } else if (c.type === 'toolCall' && c.name === 'draw_chart') {
             // A chart is drawn again from the data it was drawn from.
             stepStart(c.id, el('p', 'note', s.chart_drawn), c.name, c.arguments);

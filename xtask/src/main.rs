@@ -120,7 +120,8 @@ fn assistant_pi() -> Result<(), String> {
         "npm",
         &["ci", "--ignore-scripts", "--no-audit", "--no-fund"],
     )?;
-    run("node", &["build.mjs"])
+    run("node", &["build.mjs"])?;
+    run("node", &["rich.mjs"])
 }
 
 /// The skill (`.agents/skills/purowser/SKILL.md`) is kept in one place and shipped in both SDK packages: this copies

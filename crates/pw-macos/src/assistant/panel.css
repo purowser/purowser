@@ -106,12 +106,129 @@ body {
 .answer > :first-child { margin-top: 0; }
 .answer > :last-child { margin-bottom: 0; }
 .answer p { margin: 0 0 9px; }
-.answer h3 { margin: 12px 0 4px; font: 600 15px/1.35 var(--voice); }
-.answer ul, .answer ol { margin: 0 0 9px; padding-left: 20px; }
-.answer li { margin: 2px 0; }
+.answer h3 { margin: 14px 0 4px; font: 600 15px/1.35 var(--voice); }
+.answer h3.level1 { font-size: 18px; letter-spacing: -0.01em; }
+.answer h3.level2 { font-size: 16.5px; letter-spacing: -0.005em; }
+.answer h4 { margin: 11px 0 3px; font: 600 13px/1.35 var(--ui); }
+.answer ul, .answer ol { margin: 0 0 9px; padding-left: 21px; }
+.answer li { margin: 3px 0; }
+.answer li > ul, .answer li > ol { margin: 2px 0 4px; }
+.answer li > p { margin: 0 0 5px; }
+.answer li::marker { color: var(--ink-soft); font-variant-numeric: tabular-nums; }
+.answer li.task { display: grid; grid-template-columns: 14px minmax(0, 1fr); column-gap: 8px; margin-left: -21px; list-style: none; }
+.answer .box { width: 13px; height: 13px; margin-top: 5px; border-radius: 4px; box-shadow: inset 0 0 0 1.2px var(--ink-soft); }
+.answer .box.done { position: relative; background: var(--accent); box-shadow: none; }
+.answer .box.done::after { content: ""; position: absolute; left: 4.4px; top: 1.8px; width: 3px; height: 6px; border: solid #fff; border-width: 0 1.6px 1.6px 0; transform: rotate(42deg); }
+.answer hr { height: 0; margin: 14px 0; border: 0; border-top: 1px solid var(--rule); }
+.answer blockquote { margin: 0 0 9px; padding: 1px 0 1px 12px; border-left: 2px solid var(--rule); color: var(--ink-soft); }
+.answer blockquote > :last-child, .answer .callout > :last-child, .answer .fold > :last-child { margin-bottom: 0; }
+.answer mark { background: color-mix(in srgb, #f2c037 42%, transparent); color: inherit; border-radius: 3px; padding: 0 2px; }
+.answer kbd { padding: 1px 5px; border-radius: 4px; background: var(--sheet); box-shadow: 0 0 0 0.5px var(--rule), 0 1px 0 var(--rule); font: 500 11.5px/1.4 var(--ui); }
+.answer small { font-size: 0.86em; }
+.answer sup, .answer sub { font-size: 0.72em; line-height: 0; }
+.answer .mark-note, .answer .foot-note { color: var(--ink-soft); }
+.answer .foot-note { margin: 0 0 3px; font: 400 12.5px/1.45 var(--voice); }
 .answer code { font: 12px/1.45 ui-monospace, "SF Mono", Menlo, monospace; background: var(--press); border-radius: 4px; padding: 1px 4px; }
-.answer pre { max-width: 100%; margin: 0 0 9px; padding: 9px 11px; border-radius: 8px; background: var(--sheet); box-shadow: 0 0 0 0.5px var(--rule); overflow-x: auto; }
-.answer pre code { background: none; padding: 0; white-space: pre; }
+.answer .swatch { display: inline-block; width: 9px; height: 9px; margin-right: 4px; border-radius: 2.5px; box-shadow: inset 0 0 0 0.5px color-mix(in srgb, var(--ink) 35%, transparent); }
+.answer pre { max-width: 100%; margin: 0; padding: 9px 11px; overflow: auto; font: 12px/1.5 ui-monospace, "SF Mono", Menlo, monospace; }
+.answer pre code { display: block; width: max-content; min-width: 100%; background: none; padding: 0; font: inherit; white-space: pre; }
+.answer .link .ico { margin-right: 4px; vertical-align: -2px; }
+
+/* A block of its own on the sheet: code, a table, a drawing. */
+.answer .code, .answer .table, .answer .drawing { margin: 0 0 11px; border-radius: 9px; background: var(--sheet); box-shadow: 0 0 0 0.5px var(--rule); }
+.answer .tool {
+  appearance: none; border: 0; border-radius: 5px; padding: 3px 6px; background: none; color: var(--ink-soft);
+  font: 500 11px/1.2 var(--ui); -webkit-user-select: none; cursor: default;
+}
+.answer .tool:hover { background: var(--press); color: var(--ink); }
+.answer .code-head { display: flex; align-items: center; justify-content: space-between; min-height: 27px; padding: 0 5px 0 11px; border-bottom: 0.5px solid var(--rule); }
+.answer .language { color: var(--ink-soft); font: 500 11px/1.2 var(--ui); -webkit-user-select: none; }
+.answer .code pre { max-height: 420px; }
+.answer .code .key { color: #9b2d8f; }
+.answer .code .string { color: #0b6e4f; }
+.answer .code .number { color: #974a00; }
+.answer .code .name { color: #1f5fbf; }
+.answer .code .comment { color: var(--ink-soft); }
+.answer .code .added, .answer .code .removed { display: inline-block; width: 100%; }
+.answer .code .added { background: rgba(46, 160, 67, 0.16); }
+.answer .code .removed { background: rgba(207, 34, 46, 0.13); }
+@media (prefers-color-scheme: dark) {
+  .answer .code .key { color: #e59bd8; }
+  .answer .code .string { color: #7fd1a7; }
+  .answer .code .number { color: #f0b27a; }
+  .answer .code .name { color: #8db9ff; }
+}
+
+/* A table: the browser's own face, dense, scrolled sideways where it is wider than the chat. */
+.answer .table { position: relative; }
+.answer .sideways { overflow-x: auto; border-radius: inherit; }
+.answer table { min-width: 100%; border-collapse: collapse; font: 400 12.5px/1.4 var(--ui); font-variant-numeric: tabular-nums; }
+.answer th, .answer td { padding: 6px 10px; text-align: left; vertical-align: top; max-width: 240px; min-width: 44px; overflow-wrap: break-word; }
+.answer th { color: var(--ink-soft); font-weight: 600; font-size: 11.5px; white-space: nowrap; vertical-align: bottom; border-bottom: 1px solid var(--rule); }
+.answer td { border-top: 0.5px solid var(--rule); }
+.answer tbody tr:first-child td { border-top: 0; }
+.answer th.right, .answer td.right { text-align: right; }
+.answer th.center, .answer td.center { text-align: center; }
+.answer td code { font-size: 11.5px; }
+
+/* Asides. */
+.answer .callout { --tone: var(--accent); margin: 0 0 11px; padding: 8px 12px 9px; border-radius: 9px; background: color-mix(in srgb, var(--tone) 9%, var(--sheet)); box-shadow: inset 0 0 0 0.5px color-mix(in srgb, var(--tone) 40%, transparent); }
+.answer .callout.tip { --tone: #2f9460; }
+.answer .callout.important { --tone: #7657c4; }
+.answer .callout.warning { --tone: #b7791f; }
+.answer .callout.caution { --tone: #c4352b; }
+.answer .callout-title { display: flex; align-items: center; gap: 6px; margin: 0 0 3px; color: color-mix(in srgb, var(--tone) 78%, var(--ink)); font: 600 12px/1.4 var(--ui); }
+.answer .ico { flex: none; width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.3; stroke-linecap: round; stroke-linejoin: round; }
+.answer .fold { margin: 0 0 11px; padding: 6px 11px; border-radius: 9px; background: var(--sheet); box-shadow: 0 0 0 0.5px var(--rule); }
+.answer .fold summary { font: 500 13px/1.5 var(--ui); cursor: default; -webkit-user-select: none; }
+.answer .fold summary::marker { color: var(--ink-soft); }
+.answer .fold[open] summary { margin-bottom: 5px; }
+
+/* A drawing: a diagram or a picture made here from the answer's text. */
+.answer .drawing { position: relative; }
+.answer .stage { overflow-x: auto; padding: 10px; }
+.answer .stage img { display: block; margin: 0 auto; max-width: none; }
+.answer .sketch .stage img { max-width: 100%; max-height: 360px; background: #fff; border-radius: 5px; }
+.answer .stage pre { padding: 2px; }
+.answer .drawing .why { margin: 0; padding: 10px 12px; color: var(--ink-soft); font: 400 12px/1.4 var(--ui); }
+.answer .stage .why { padding: 0 2px 8px; }
+.answer .drawing.waiting .why { animation: steps-pulse 1.4s ease-in-out infinite; }
+.answer .tools { position: absolute; top: 5px; right: 5px; display: flex; gap: 1px; padding: 1px; border-radius: 7px; background: var(--sheet); box-shadow: 0 0 0 0.5px var(--rule); opacity: 0; transition: opacity 0.12s ease; }
+.answer figure:hover > .tools, .answer figure:focus-within > .tools { opacity: 1; }
+.answer .drawing.waiting .tools { display: none; }
+@media (prefers-reduced-motion: reduce) { .answer .drawing.waiting .why { animation: none; } .answer .tools { transition: none; } }
+
+/* Formulas: MathML in the Mac's own face for it. The rules after the first are the formula library's (MIT; see the
+   notices), only those this engine needs. */
+.answer .formula-line { margin: 0 0 9px; overflow-x: auto; overflow-y: hidden; padding: 2px 0; text-align: center; }
+.answer .formula.wide { display: block; overflow-x: auto; overflow-y: hidden; text-align: center; }
+.answer .formula-line .formula.wide { display: inline; }
+.answer .formula.undrawn, .answer .being-written { font: 12px/1.45 ui-monospace, "SF Mono", Menlo, monospace; white-space: pre-wrap; color: var(--ink-soft); }
+.answer math { font-family: "STIX Two Math", math; font-size: 1.07em; line-height: normal; font-style: normal; font-weight: normal; letter-spacing: normal; }
+.answer math * { border-color: currentColor; }
+.answer math .mathscr { font-feature-settings: "ss01"; }
+.answer math mfrac > :nth-child(2), .answer math msqrt, .answer math mover > :first-child { math-shift: compact; }
+.answer math mo.tml-prime { transform: translateY(0.13em) scale(1.2); }
+.answer math .tml-sml-pad { padding-left: 0.05em; }
+.answer math .tml-med-pad { padding-left: 0.1em; }
+.answer math .tml-lrg-pad { padding-left: 0.15em; }
+.answer math .wbk-acc { transform: translate(0, 0.431em); }
+.answer math .wbk-sml { transform: translate(0.07em, 0); }
+.answer math .wbk-sml-acc { transform: translate(0.07em, 0.431em); }
+.answer math .wbk-sml-vec { transform: scale(0.75) translate(0.07em, 0); }
+.answer math .wbk-med { transform: translate(0.14em, 0); }
+.answer math .wbk-med-acc { transform: translate(0.14em, 0.431em); }
+.answer math .wbk-med-vec { transform: scale(0.75) translate(0.14em, 0); }
+.answer math .wbk-lrg { transform: translate(0.21em, 0); }
+.answer math .wbk-lrg-acc { transform: translate(0.21em, 0.431em); }
+.answer math .wbk-lrg-vec { transform: scale(0.75) translate(0.21em, 0); }
+.answer math .menclose { display: inline-block; position: relative; padding: 0.5ex 0; }
+.answer math .tml-right { text-align: right; }
+.answer math .tml-left { text-align: left; }
+.answer math .tml-shift-left { margin-left: -200%; }
+.answer math > mrow { padding: 0.5ex 0; }
+.answer math mtable.tml-jot > mtr > mtd { padding-top: 0.7ex; padding-bottom: 0.7ex; }
+.answer math mtable.tml-small mtd { padding-top: 0.35ex; padding-bottom: 0.35ex; }
 .answer .link {
   appearance: none; border: 0; background: none; padding: 0; font: inherit; color: var(--accent);
   text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 2px; cursor: pointer;

@@ -38657,3 +38657,354 @@ fn it527_a_card_stands_under_its_own_title() {
     assert_eq!(links, ["Ethiopia Guji Washed"], "{found:#}");
     app.quit();
 }
+
+/// Every kind of thing Paw's answers are drawn with, as a model writes them.
+const RICH_ANSWER: &str = r##"# Kettles compared
+Three **good** ones, *one* cheap and `K-417`. It costs $5 and $10, ~~not $12~~; see [the shop](https://example.com/a_(b)).
+
+| Kettle | Price | Score |
+|---|--:|:-:|
+| **K-417** | €37.00 | 4.5 |
+| Long name with `a|b` | €129.90 | 3 |
+
+> [!TIP]
+> Descale it **monthly**.
+
+> A quote.
+
+1. First
+   - nested
+     - deeper
+2. Second:
+   ```js
+   const a = 1; // one
+   ```
+
+- [x] Read
+- [ ] Order
+
+So $E = mc^2$ and:
+
+$$
+\int_0^\infty e^{-x^2}\,dx = \frac{\sqrt{\pi}}{2}
+$$
+
+---
+
+```python
+def pour(ml=200):
+    return ml  # all of it
+```
+
+```mermaid
+flowchart LR
+  A[Open the page] --> B{Signed in?}
+  B -->|Yes| C[Add to cart]
+  B -->|No| D[Sign in]
+```
+
+<details><summary>More</summary>
+
+Hidden **text**.
+
+</details>
+"##;
+
+/// IT-528: what the model writes is drawn: headings, tables, nested and task lists, quotes, asides, code with colours
+/// and a copy button, formulas, diagrams. While it is written, at once and opened again from the kept chats it looks
+/// the same. Money stays money.
+#[test]
+#[ignore]
+fn it528_paws_answers_are_drawn() {
+    use serde_json::json;
+    let fx = Fixtures::start();
+    let script = json!({ "tokens_per_second": 1500, "responses": [
+        { "blocks": [{ "text": RICH_ANSWER }] },
+        { "blocks": [{ "text": "Too bad:\n\n```mermaid\nflowchart LR\n  A --> ]]]\n```\n\nand $\\frac{1}{$ too." }] },
+    ] });
+    let mut app = App::launch(&[&fx.url("/kettle-shop")]);
+    app.wait(None, "finished", 0);
+    app.call(Command::AssistantScript { script });
+    let mut paw = Paw::open(&mut app);
+    paw.say("Compare the kettles.", 1);
+    // (The diagram and the libraries' first use come a moment after the text.)
+    paw.until("document.querySelector('.answer .diagram img')?.naturalWidth > 0 && !!document.querySelector('.answer .formula math') && !!document.querySelector('.answer .code .key')");
+    let seen: Value = serde_json::from_str(&paw.ask(
+        "const a = document.querySelector('.talk .answer'); const n = (q) => a.querySelectorAll(q).length; const t = (q) => (a.querySelector(q) || {}).textContent;
+         return JSON.stringify({ title: t('h3.level1'), strong: t('p strong'), struck: t('s'), money: t('p').includes('It costs $5 and $10, not $12;'),
+           link: a.querySelector('button.link').title, head: [...a.querySelectorAll('th')].map((x) => x.textContent), cells: [...a.querySelectorAll('td')].map((x) => x.textContent),
+           right: n('td.right'), center: n('td.center'), tip: t('.callout.tip'), quote: t('blockquote'), nested: t('ol > li > ul > li > ul > li'), second: t('ol > li:nth-child(2) .language'),
+           done: n('.box.done'), open: n('.box:not(.done)'), inline: n('p .formula math'), block: n('.formula-line math mfrac'), rule: n('hr'),
+           python: t('.answer > .code .key'), comment: t('.answer > .code .comment'), diagrams: n('.diagram img'), fold: t('details summary'), hidden: t('details strong'),
+           width: Math.round(a.querySelector('.diagram img').getBoundingClientRect().width), wide: a.scrollWidth <= a.clientWidth });",
+    ))
+    .unwrap();
+    assert_eq!(seen["title"], "Kettles compared", "{seen:#}");
+    assert_eq!(seen["strong"], "good", "{seen:#}");
+    assert_eq!(seen["struck"], "not $12", "{seen:#}");
+    assert_eq!(seen["money"], true, "{seen:#}");
+    assert_eq!(seen["link"], "https://example.com/a_(b)", "{seen:#}");
+    assert_eq!(seen["head"], json!(["Kettle", "Price", "Score"]));
+    assert_eq!(
+        seen["cells"],
+        json!([
+            "K-417",
+            "€37.00",
+            "4.5",
+            "Long name with a|b",
+            "€129.90",
+            "3"
+        ])
+    );
+    assert_eq!((&seen["right"], &seen["center"]), (&json!(2), &json!(2)));
+    assert_eq!(seen["tip"], "TipDescale it monthly.", "{seen:#}");
+    assert_eq!(seen["quote"], "A quote.", "{seen:#}");
+    assert_eq!(seen["nested"], "deeper", "{seen:#}");
+    assert_eq!(seen["second"], "JavaScript", "{seen:#}");
+    assert_eq!((&seen["done"], &seen["open"]), (&json!(1), &json!(1)));
+    assert_eq!((&seen["inline"], &seen["block"]), (&json!(1), &json!(1)));
+    assert_eq!(seen["rule"], 1, "{seen:#}");
+    assert_eq!(seen["python"], "def", "{seen:#}");
+    assert_eq!(seen["comment"], "# all of it", "{seen:#}");
+    assert_eq!(seen["diagrams"], 1, "{seen:#}");
+    assert_eq!(seen["fold"], "More", "{seen:#}");
+    assert_eq!(seen["hidden"], "text", "{seen:#}");
+    let width = seen["width"].as_u64().unwrap();
+    assert!((120..=332).contains(&width), "it fits: {seen:#}");
+    assert_eq!(seen["wide"], true, "nothing sticks out: {seen:#}");
+
+    if let Some(dir) = std::env::var_os("PW_SHOTS").map(std::path::PathBuf::from) {
+        for tone in ["light", "dark"] {
+            paw.app.call(Command::Theme {
+                appearance: Some(tone.into()),
+                accent: None,
+                tint: None,
+            });
+            std::thread::sleep(Duration::from_millis(1200));
+            for part in 0..3 {
+                paw.ask(&format!("const t = document.querySelector('.talk'); t.scrollTop = {part} * (t.clientHeight - 40); return 'ok';"));
+                std::thread::sleep(Duration::from_millis(250));
+                paw.app.call(Command::Screenshot {
+                    path: dir
+                        .join(format!("answer-{tone}-{part}.png"))
+                        .display()
+                        .to_string(),
+                });
+            }
+        }
+    }
+
+    // Copy: the code as it stands, on the Mac's clipboard (the test build's own).
+    paw.ask("[...document.querySelectorAll('.answer > .code .copy')].pop().click(); return 'ok';");
+    paw.until(
+        "[...document.querySelectorAll('.answer > .code .copy')].pop().textContent === 'Copied'",
+    );
+    assert_eq!(
+        paw.app.call(Command::TestClipboardText { set: None }),
+        "def pour(ml=200):\n    return ml  # all of it"
+    );
+    // A diagram shows its source, and itself again.
+    let turned: Value = serde_json::from_str(&paw.ask(
+        "const f = document.querySelector('.answer .diagram'); const b = f.querySelector('.tool'); const out = [];
+         for (let i = 0; i < 2; i++) { b.click(); out.push([!!f.querySelector('.stage img'), (f.querySelector('.stage code') || {}).textContent || '', b.textContent]); }
+         return JSON.stringify(out);",
+    ))
+    .unwrap();
+    assert_eq!(turned[0][0], false, "{turned:#}");
+    assert!(turned[0][1].as_str().unwrap().starts_with("flowchart LR\n"));
+    assert_eq!(turned[1], json!([true, "", "Source"]), "{turned:#}");
+
+    // What can't be drawn shows its source and says so.
+    paw.say("Now something broken.", 2);
+    paw.until(
+        "!![...document.querySelectorAll('.talk .answer')].pop().querySelector('.diagram.undrawn')",
+    );
+    let broken = paw.ask(
+        "const a = [...document.querySelectorAll('.talk .answer')].pop(); return JSON.stringify([a.querySelector('.diagram .why').textContent, a.querySelector('.diagram code').textContent, a.querySelector('.formula.undrawn').textContent]);",
+    );
+    let broken: Value = serde_json::from_str(&broken).unwrap();
+    assert!(
+        broken[0]
+            .as_str()
+            .unwrap()
+            .starts_with("This couldn't be drawn. Its source: Error at line 2"),
+        "{broken:#}"
+    );
+    assert_eq!(broken[1], "flowchart LR\n  A --> ]]]");
+    assert_eq!(broken[2], "\\frac{1}{");
+
+    // Opened again from the list of chats: the same drawing.
+    let shape = "[...document.querySelectorAll('.talk .answer')].map((a) => a.innerHTML.replace(/ aria-pressed=\"\\w+\"/g, '')).join('\\n')";
+    let before = paw.ask(&format!("return {shape};"));
+    paw.ask(
+        "document.querySelector('.icon.list').click(); for (let i = 0; i < 80 && !document.querySelector('.chats .chat-row'); i++) await new Promise((r) => setTimeout(r, 25));
+         document.querySelector('.chats .chat-row .title').click(); return 'opened';",
+    );
+    paw.until("document.querySelector('.chats').hidden && document.querySelectorAll('.talk .answer').length === 2 && document.querySelector('.answer .diagram img')?.naturalWidth > 0");
+    let after = paw.ask(&format!("return {shape};"));
+    assert!(
+        before.replace("Copied", "Copy") == after,
+        "kept and drawn again:\n{before}\n---\n{after}"
+    );
+    app.quit();
+}
+
+/// IT-529: nothing an answer says becomes markup, runs, or loads anything: not in a table, a list, a formula, a
+/// diagram's words or a drawing. The worker that draws diagrams can reach neither the browser nor the network.
+#[test]
+#[ignore]
+fn it529_an_answer_cant_run_or_load_anything() {
+    use serde_json::json;
+    let fx = Fixtures::start();
+    let out = fx.url("");
+    let out = out.trim_end_matches('/');
+    let evil = format!(
+        r##"<img src="{out}/x-img" onerror="window.pwned = 1"> <script>window.pwned = 2</script> <iframe src="{out}/x-frame"></iframe>
+
+| <img src=x onerror="window.pwned = 3"> | [go](javascript:window.pwned=4) |
+|---|---|
+| <b onclick="window.pwned = 5">b</b> | ![pixel]({out}/x-pixel?told=secret) |
+
+- [x](data:text/html,<script>window.pwned=6</script>) &lt;script&gt;
+- [https://bank.example/login]({out}/x-elsewhere) and [**www.bank.example**]({out}/x-elsewhere)
+
+$\href{{javascript:window.pwned=7}}{{x}}$ and $\includegraphics{{{out}/x-formula}}$ and $\style{{background:url({out}/x-style)}}{{y}}$
+
+```mermaid
+flowchart LR
+  A["<img src='{out}/x-diagram' onerror='window.pwned=8'>"] --> B["<script>window.pwned=9</script>"]
+  click A "javascript:window.pwned=10"
+  style B fill:url({out}/x-fill)
+```
+
+```mermaid
+%%{{init: {{"themeCSS": "@import url({out}/x-theme); * {{ background: url({out}/x-themebg) }}", "securityLevel": "loose"}}}}%%
+flowchart LR
+  C --> D
+```
+
+```svg
+<svg width="80" height="40" onload="window.pwned=11"><script>window.pwned=12</script><image href="{out}/x-svg" width="9" height="9"/><style>@import url({out}/x-css); rect {{ fill: url({out}/x-paint) }}</style><foreignObject width="50" height="20"><img xmlns="http://www.w3.org/1999/xhtml" src="{out}/x-foreign" onerror="window.pwned=13"/></foreignObject><rect width="20" height="20"/></svg>
+```
+
+```html
+<script>window.pwned = 14</script>
+```
+"##
+    );
+    let script =
+        json!({ "tokens_per_second": 4000, "responses": [{ "blocks": [{ "text": evil }] }] });
+    let mut app = App::launch(&[&fx.url("/kettle-shop")]);
+    app.wait(None, "finished", 0);
+    app.call(Command::AssistantScript { script });
+    let mut paw = Paw::open(&mut app);
+    paw.say("What does it say?", 1);
+    paw.until("document.querySelectorAll('.answer .diagram img').length + document.querySelectorAll('.answer .diagram.undrawn').length === 2 && document.querySelector('.answer .sketch img')?.naturalWidth > 0");
+    std::thread::sleep(Duration::from_millis(700));
+    let seen: Value = serde_json::from_str(&paw.ask(
+        "const a = document.querySelector('.talk .answer'); const all = [...a.querySelectorAll('*')];
+         return JSON.stringify({ pwned: String(window.pwned), made: all.filter((n) => /^(script|iframe|object|embed|link|style|base|form|a)$/i.test(n.localName)).length,
+           handlers: all.flatMap((n) => [...n.attributes]).filter((x) => /^on/i.test(x.name) || /javascript:/i.test(x.value)).length,
+           pictures: [...a.querySelectorAll('img')].filter((n) => !n.src.startsWith('data:image/svg+xml')).length, drawn: a.querySelectorAll('.diagram img').length,
+           links: [...a.querySelectorAll('.link')].map((x) => x.textContent), cells: [...a.querySelectorAll('th, td')].map((x) => x.textContent), text: a.textContent.includes('<script>window.pwned = 2</script>') });",
+    ))
+    .unwrap();
+    assert_eq!(seen["pwned"], "undefined", "{seen:#}");
+    assert_eq!(seen["made"], 0, "{seen:#}");
+    assert_eq!(seen["handlers"], 0, "{seen:#}");
+    assert_eq!(seen["pictures"], 0, "{seen:#}");
+    assert_eq!(seen["text"], true, "it is shown as written: {seen:#}");
+    // Words that name another place than the link's don't stand on it.
+    assert!(
+        !seen["links"].to_string().contains("bank.example"),
+        "{seen:#}"
+    );
+    assert!(seen["drawn"].as_u64().unwrap() >= 1, "{seen:#}");
+    let asked: Vec<String> = fx
+        .requests()
+        .into_iter()
+        .filter(|r| r.contains("/x-") || r.contains("worker-"))
+        .collect();
+    assert!(asked.is_empty(), "the answer asked for {asked:?}");
+
+    // The worker's own policy, and what a worker under it can do.
+    let policy =
+        paw.ask("return (await fetch('diagramworker.js')).headers.get('content-security-policy');");
+    assert_eq!(policy, "default-src 'none'");
+    let mut probe = |script: &str| -> Value {
+        serde_json::from_str(&paw.ask(&format!(
+            "const w = new Worker('test/{script}.js'); const said = await new Promise((ok, no) => {{ w.onmessage = (e) => ok(e.data); w.onerror = (e) => no(new Error(e.message)); w.postMessage('{out}'); }}); return JSON.stringify(said);"
+        )))
+        .unwrap()
+    };
+    // (The same tries under the panel's own policy reach the browser: they do try.)
+    let control = probe("openprobe");
+    assert_eq!(control["strings"], "worked: 200", "{control:#}");
+    assert!(
+        control["tool"].as_str().unwrap().starts_with("worked"),
+        "{control:#}"
+    );
+    let tried = probe("drawingprobe");
+    for (name, what) in tried.as_object().unwrap() {
+        let want = if name == "page" {
+            "undefined undefined"
+        } else {
+            "refused"
+        };
+        assert_eq!(what, want, "{name}: {tried:#}");
+    }
+    assert!(fx.requests_matching("/worker-").is_empty());
+    app.quit();
+}
+
+/// The assistant's panel, as a test talks to it.
+struct Paw<'a> {
+    app: &'a mut App,
+}
+
+impl<'a> Paw<'a> {
+    /// Opens the panel and allows it to read.
+    fn open(app: &'a mut App) -> Self {
+        app.call(Command::Click {
+            control: "assistant".into(),
+        });
+        app.until("the panel's page is ready", |s| {
+            s["windows"][0]["assistant"]["ready"] == true
+        });
+        let mut paw = Self { app };
+        paw.ask("const c = document.querySelector('.empty .permit [data-choice=always]'); if (c) c.click(); return 'ok';");
+        paw
+    }
+
+    /// Runs `js` in the panel's page: what it returns.
+    fn ask(&mut self, js: &str) -> String {
+        self.app
+            .call(Command::AssistantCall { js: js.into() })
+            .as_str()
+            .unwrap_or_default()
+            .to_string()
+    }
+
+    /// Waits until `what` (an expression) is true in the panel's page.
+    fn until(&mut self, what: &str) {
+        let started = Instant::now();
+        while self.ask(&format!("return String(!!({what}));")) != "true" {
+            assert!(
+                started.elapsed() < Duration::from_secs(30),
+                "never: {what}\n{}",
+                self.ask("return document.querySelector('.talk').innerHTML;")
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    /// Asks `text` and waits for the turn's end, with `answers` answers in the chat by then.
+    fn say(&mut self, text: &str, answers: usize) {
+        self.ask(&format!(
+            "const input = document.querySelector('.compose textarea'); input.value = {text:?}; input.dispatchEvent(new Event('input')); document.querySelector('.compose .send').click(); return 'asked';"
+        ));
+        self.until(&format!(
+            "document.querySelector('.compose .send').dataset.state === 'send' && document.querySelectorAll('.talk .answer').length === {answers}"
+        ));
+    }
+}

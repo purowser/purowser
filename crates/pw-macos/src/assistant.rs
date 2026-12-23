@@ -16,6 +16,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
+use std::io::Read as _;
 
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject};
@@ -131,6 +132,43 @@ pub const WIDTH: f64 = 380.0;
 const CONTENT_POLICY: &str = "default-src 'none'; script-src purowser-assistant: 'wasm-unsafe-eval'; style-src purowser-assistant:; \
      connect-src purowser-assistant:; img-src purowser-assistant: data:; base-uri 'none'; form-action 'none'";
 
+/// What the worker that draws diagrams may load: nothing. It reads what a model wrote (and a model reads pages), with
+/// a large library: whatever a diagram's source could make run there can't even ask the browser (`/tool/…`,
+/// `/sessions`, `/model/…` are on the panel's own scheme, which `CONTENT_POLICY` allows).
+const DRAWING_POLICY: &str = "default-src 'none'";
+
+/// The policy the answer for `path` carries.
+fn policy(path: &str) -> &'static str {
+    match path {
+        "/diagramworker.js" => DRAWING_POLICY,
+        #[cfg(feature = "test-hooks")]
+        "/test/drawingprobe.js" => DRAWING_POLICY,
+        _ => CONTENT_POLICY,
+    }
+}
+
+/// Test builds: a worker that tries all it could do harm with and says what worked, served under the diagrams' policy
+/// and (`openprobe.js`, the test's control) under the panel's.
+#[cfg(feature = "test-hooks")]
+const DRAWING_PROBE: &str = r#"onmessage = async ({ data: outside }) => {
+  const said = {};
+  const attempt = async (name, f) => {
+    try { said[name] = 'worked: ' + String(await f()).slice(0, 80); } catch (e) { said[name] = 'refused'; }
+  };
+  await attempt('strings', async () => (await fetch('/strings.json')).status);
+  await attempt('tool', async () => (await fetch('/tool/browser', { method: 'POST', body: '{"name":"list_pages"}' })).status);
+  await attempt('model', async () => (await fetch('/model/chatgpt/responses', { method: 'POST', body: '{}' })).status);
+  await attempt('sessions', async () => (await fetch('/sessions')).status);
+  await attempt('outside', async () => (await fetch(outside + '/worker-fetch')).status);
+  await attempt('socket', () => new Promise((ok, no) => { const w = new WebSocket(outside.replace('http', 'ws') + '/worker-socket'); w.onopen = () => ok('open'); w.onerror = no; }));
+  await attempt('import', () => importScripts('/pi.js') || 'imported');
+  await attempt('worker', () => new Promise((ok, no) => { const w = new Worker('/codeworker.js'); w.onerror = no; setTimeout(() => no(), 1500); }));
+  await attempt('eval', () => (0, eval)('1 + 1'));
+  await attempt('function', () => new Function('return 2')());
+  said.page = typeof document + ' ' + typeof webkit;
+  postMessage(said);
+};"#;
+
 /// What the model is told in Agent mode, after `PROMPT`.
 const ACTING: &str = "You can also act in the browser, in tabs of your own, with the browser's tools: pages, \
      looking, actions and forms, waiting, screenshots, research, files (upload, save, copy an image, paste), the \
@@ -238,7 +276,12 @@ const PROMPT: &str = "You are Paw, the assistant built into the Purowser web bro
      description or headings, or to collect repeated items, page.find in run_code reads just that; for anything \
      else, or when it finds nothing, read_page. To compute, transform data or call your tools many times \
      in one go, write JavaScript for run_code; to show numbers as a chart, give them to draw_chart (it draws in the \
-     chat).";
+     chat). Your answer is drawn from Markdown: besides headings, lists, links, bold and code in fences with its \
+     language, tables, task lists, quotes, asides (> [!NOTE], [!TIP], [!IMPORTANT], [!WARNING], [!CAUTION]), \
+     <details> with a <summary>, formulas in LaTeX (\\( … \\) in a line, $$ … $$ on lines of their own), diagrams (a \
+     ```mermaid block: flowchart, sequenceDiagram, stateDiagram-v2, classDiagram, erDiagram, gantt, timeline, \
+     mindmap, quadrantChart, sankey-beta and its other kinds) and small pictures (an ```svg block). The chat is \
+     narrow: few columns, short labels. Use these where they say it better than a sentence, not for show.";
 
 /// The prompt's line about `page.find` (left out with it, `page_find`).
 const PAGE_FIND_LINE: &str = " For the page's title, description or headings, or to collect repeated items, page.find in \
@@ -459,6 +502,12 @@ define_class!(
                     };
                     (self.ivars().events)(Event::Mode(mode));
                 }
+                // A copy button in an answer, pressed by the user.
+                Some("copy") => {
+                    if let Some(text) = v["text"].as_str() {
+                        crate::clipboard::put_text(text);
+                    }
+                }
                 Some("tool_done") => journal_tool(&v),
                 Some("turn_end") => (self.ivars().events)(Event::TurnEnded),
                 Some("approvals") => {
@@ -640,6 +689,22 @@ impl Host {
                 "text/javascript; charset=utf-8",
                 include_str!("assistant/panel.js"),
             ),
+            // How the model's answers are drawn, and the libraries it takes formulas and code colours from.
+            "/rich.js" => file(
+                "text/javascript; charset=utf-8",
+                include_str!("assistant/rich.js"),
+            ),
+            "/math.js" => file(
+                "text/javascript; charset=utf-8",
+                include_str!("assistant/math.js"),
+            ),
+            "/highlight.js" => file(
+                "text/javascript; charset=utf-8",
+                include_str!("assistant/highlight.js"),
+            ),
+            "/diagramworker.js" => {
+                return self.unpacked(task, &url, include_bytes!("assistant/diagramworker.js.br"));
+            }
             // pi's agent loop and model layer, bundled from the pinned packages (`cargo xtask assistant-pi`).
             "/pi.js" => file(
                 "text/javascript; charset=utf-8",
@@ -658,6 +723,10 @@ impl Host {
             )),
             #[cfg(feature = "test-hooks")]
             "/test/pieces" => return self.pieces(task, &url),
+            #[cfg(feature = "test-hooks")]
+            "/test/drawingprobe.js" | "/test/openprobe.js" => {
+                file("text/javascript; charset=utf-8", DRAWING_PROBE)
+            }
             // The model asked to read the page beside the panel. The page only asks: whether it may, and what it
             // gets, is the window's to say (`Event::Read`), now or once the user has answered.
             // One of the browser's tools (Agent and Auto mode): `{"name", "arguments"}`. The window decides.
@@ -763,6 +832,35 @@ impl Host {
         }
     }
 
+    /// Answers with a script the app carries packed (brotli), unpacked off the main thread.
+    fn unpacked(
+        &self,
+        task: &ProtocolObject<dyn WKURLSchemeTask>,
+        url: &NSURL,
+        packed: &'static [u8],
+    ) {
+        let (me, task, url) = (self.retain(), task.retain(), url.retain());
+        crate::passwords::off_main(
+            false,
+            move || {
+                let mut out = Vec::new();
+                brotli_decompressor::Decompressor::new(packed, 8192)
+                    .read_to_end(&mut out)
+                    .map(|_| out)
+            },
+            move |script| {
+                let Ok(script) = script else {
+                    return me.fail(&task);
+                };
+                me.respond(&task, &url, 200, "text/javascript; charset=utf-8");
+                if me.live(&task) {
+                    unsafe { task.didReceiveData(&NSData::with_bytes(&script)) };
+                }
+                me.finish(&task);
+            },
+        );
+    }
+
     /// The page's words and what it starts with. The words are the language pack's: the page writes none.
     fn boot(&self) -> serde_json::Value {
         // The browser's tools, with the assistant's own (`ASSISTANT_OWN_TOOLS`) after them.
@@ -803,7 +901,8 @@ impl Host {
             "Content-Security-Policy",
             "X-Content-Type-Options",
         ];
-        let values = [kind, "no-store", CONTENT_POLICY, "nosniff"];
+        let path = url.path().map(|p| p.to_string()).unwrap_or_default();
+        let values = [kind, "no-store", policy(&path), "nosniff"];
         let names: Vec<Retained<NSString>> = names.iter().map(|n| NSString::from_str(n)).collect();
         let values: Vec<Retained<NSString>> =
             values.iter().map(|v| NSString::from_str(v)).collect();
@@ -1332,6 +1431,21 @@ fn strings() -> serde_json::Value {
         ("effort_high", l::ASSISTANT_EFFORT_HIGH()),
         ("effort_xhigh", l::ASSISTANT_EFFORT_XHIGH()),
         ("effort_max", l::ASSISTANT_EFFORT_MAX()),
+        ("rich_copy", l::ASSISTANT_RICH_COPY()),
+        ("rich_copied", l::ASSISTANT_RICH_COPIED()),
+        ("rich_source", l::ASSISTANT_RICH_SOURCE()),
+        ("rich_drawing", l::ASSISTANT_RICH_DRAWING()),
+        ("rich_undrawn", l::ASSISTANT_RICH_UNDRAWN()),
+        ("rich_diagram", l::ASSISTANT_RICH_DIAGRAM()),
+        ("rich_picture", l::ASSISTANT_RICH_PICTURE()),
+        ("rich_details", l::ASSISTANT_RICH_DETAILS()),
+        ("rich_done", l::ASSISTANT_RICH_DONE()),
+        ("rich_not_done", l::ASSISTANT_RICH_NOT_DONE()),
+        ("rich_note", l::ASSISTANT_RICH_NOTE()),
+        ("rich_tip", l::ASSISTANT_RICH_TIP()),
+        ("rich_important", l::ASSISTANT_RICH_IMPORTANT()),
+        ("rich_warning", l::ASSISTANT_RICH_WARNING()),
+        ("rich_caution", l::ASSISTANT_RICH_CAUTION()),
     ];
     serde_json::Value::Object(
         words

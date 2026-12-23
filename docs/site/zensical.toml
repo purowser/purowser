@@ -9,7 +9,7 @@ nav = [
     { "Browsing" = ["browser/tabs.md", "browser/address.md", "browser/bookmarks-history.md", "browser/files.md", "browser/private.md"] },
     { "Sites and passwords" = ["browser/sites.md", "browser/passwords.md"] },
     { "Your setup" = ["browser/settings.md", "browser/usage.md", "browser/shortcuts.md"] },
-    { "Paw" = ["paw/meet-paw.md", "paw/asks-first.md"] },
+    { "Paw" = ["paw/meet-paw.md", "paw/answers.md", "paw/asks-first.md"] },
   ] },
   { "Agents" = [
     { "Connecting" = ["agents/quick-start.md", "agents/connect.md", "agents/watch.md", "agents/sessions.md"] },

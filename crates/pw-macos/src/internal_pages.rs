@@ -567,7 +567,11 @@ fn about_post(route: &str, _body: &serde_json::Value) -> Option<serde_json::Valu
                 "profile": profile,
                 "icon": icon,
                 "licence": include_str!("../../../LICENSE"),
-                "notices": include_str!("assistant/pi.licenses.txt"),
+                "notices": concat!(
+                    include_str!("assistant/pi.licenses.txt"),
+                    "\n",
+                    include_str!("assistant/rich.licenses.txt")
+                ),
                 "source": "https://github.com/purowser/purowser",
                 "report": "https://github.com/purowser/purowser/issues/new",
             }))

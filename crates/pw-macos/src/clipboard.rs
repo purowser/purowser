@@ -135,6 +135,15 @@ struct Saved {
     ours: isize,
 }
 
+/// Puts text on the Mac clipboard: the user pressed a copy button of the browser's own. Main thread.
+pub fn put_text(text: &str) {
+    let board = NSPasteboard::generalPasteboard();
+    board.clearContents();
+    board.setString_forType(&NSString::from_str(text), unsafe {
+        objc2_app_kit::NSPasteboardTypeString
+    });
+}
+
 /// Puts an image on the Mac clipboard (as PNG, and in its own type when the clipboard knows it), keeping what was
 /// there for `restore`. Main thread.
 pub fn put_image(bytes: &[u8], mime: &str) -> Result<(), String> {
@@ -363,14 +372,10 @@ mod test_board {
 /// Test builds: the text on the build's own clipboard; `set` puts text there first.
 #[cfg(feature = "test-hooks")]
 pub fn test_text(set: Option<&str>) -> String {
-    let board = NSPasteboard::generalPasteboard();
     if let Some(text) = set {
-        board.clearContents();
-        board.setString_forType(&NSString::from_str(text), unsafe {
-            objc2_app_kit::NSPasteboardTypeString
-        });
+        put_text(text);
     }
-    board
+    NSPasteboard::generalPasteboard()
         .stringForType(unsafe { objc2_app_kit::NSPasteboardTypeString })
         .map(|s| s.to_string())
         .unwrap_or_default()

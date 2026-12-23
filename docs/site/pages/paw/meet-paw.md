@@ -35,7 +35,7 @@ The menus under the box you type in choose the provider, the model and the effor
 
 ## Files, code and charts
 
-Attach up to six files at a time: pictures, and text files. For a question with numbers in it, Paw can run code and draw a chart from what the page says.
+Attach up to six files at a time: pictures, and text files. For a question with numbers in it, Paw can run code and draw a chart from what the page says. Tables, diagrams and formulas are on [What an answer can show](answers.md).
 
 ![Paw drew a bar chart of the cups of coffee per day from the table on the page.](../img/paw-chart-light.webp){ data-look="57.5 29 40.5 47" }
 
