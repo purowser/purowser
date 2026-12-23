@@ -1130,6 +1130,8 @@ pub enum ReadFormat {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct TreeReadParams {
     pub page: PageId,
+    /// `text`: all the page shows. `markdown`: its main content, with headings, lists, tables, links and pictures, and
+    /// formulas as TeX.
     #[serde(default)]
     pub format: ReadFormat,
     /// Inline up to this many bytes; larger content comes back as a blob.

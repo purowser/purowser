@@ -5755,7 +5755,8 @@
         },
         "format": {
           "$ref": "#/$defs/ReadFormat",
-          "default": "text"
+          "default": "text",
+          "description": "`text`: all the page shows. `markdown`: its main content, with headings, lists, tables, links and pictures, and\nformulas as TeX."
         },
         "max_bytes": {
           "description": "Inline up to this many bytes; larger content comes back as a blob.",

@@ -67,3 +67,4 @@ One record per decision. Change a decision in its record and in this table; a ne
 | [D-61](0061-agent-frameworks-take-the-mcp-server.md) | Agent frameworks take the MCP server | Decided |
 | [D-62](0062-the-agent-inspector.md) | The Agent Inspector | Decided |
 | [D-63](0063-what-paws-answers-are-drawn-with.md) | What Paw's answers are drawn with | Decided |
+| [D-64](0064-formulas-are-read-as-tex.md) | Formulas are read as TeX | Decided |

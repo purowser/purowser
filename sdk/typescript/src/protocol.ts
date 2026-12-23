@@ -2201,6 +2201,10 @@ export interface TreeReadParams {
    * visible text that have them. `max_bytes` applies to what is found.
    */
   find?: string | null;
+  /**
+   * `text`: all the page shows. `markdown`: its main content, with headings, lists, tables, links and pictures, and
+   * formulas as TeX.
+   */
   format?: ReadFormat;
   /**
    * Inline up to this many bytes; larger content comes back as a blob.

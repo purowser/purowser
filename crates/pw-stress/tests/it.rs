@@ -15061,6 +15061,61 @@ fn it211_markdown_reading_mode() {
     app.quit();
 }
 
+/// IT-531: a paper reads whole. Its formulas are TeX in their sentences, whichever library set them, from the MathML
+/// beside the drawing; equations stand on a line of their own with their number. The notes a formula carries, parts
+/// that are hidden and a formula that isn't drawn are not read. The title block of the main content is (its journal
+/// and authors), the site's header and a header without the title are not, and the title is said once.
+#[test]
+#[ignore]
+fn it531_formulas_and_title_block() {
+    use serde_json::json;
+    let fx = Fixtures::start();
+    let mut app = App::launch(&["--control", &fx.url("/page?title=Human")]);
+    app.wait(None, "finished", 0);
+    let mut agent = Agent::connect(app.profile());
+    agent.ok("hello", json!({"protocol": pw_protocol::PROTOCOL_VERSION}));
+    let p = agent.ok("page.open", json!({"url": fx.url("/formulas")}))["page"].clone();
+    let md = agent.ok("tree.read", json!({"page": p, "format": "markdown"}))["text"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert_eq!(md, GOLDEN_FORMULAS.trim_end());
+    app.quit();
+}
+
+const GOLDEN_FORMULAS: &str = r#"Journal of Night Birds, March 2026
+
+# How owls hear
+
+Ada Finch, Bo Wren
+
+## The slope $f'$
+
+Queries of dimension $d_k$, and values of dimension $d_v$.
+$$\hat{θ}=∑_{i=1}^n\frac{-b±\sqrt{b^2-4ac}}{2a}$$
+The rest of the paragraph.
+
+$$\mathrm{Attention}(Q,K)=\mathrm{softmax}(\frac{QK^T}{\sqrt{d_k}})$$ (1)
+
+$$◻A→A \quad\text{(M)}$$
+
+An equation of the form $ax^2+bx=0$, with a $\mathbf{x}∈\mathbb{R}^d$ in it, set in normalized_shape.
+
+- Cases: $f(x)=\begin{cases} 1 & \text{if }x>0 \\ 0 & \text{otherwise} \end{cases}$
+- A matrix: $[\begin{matrix} a & b \\ c & d \end{matrix}]$
+- Letters of their own: $\mathbf{x}∼\mathcal{N}(\mathbf{0},\mathbf{I})$
+- Scripts: $({n \atop k})+{}_a^{12}C_6+{x^2}^3+\lim_{x→∞}g+\sqrt[3]{y}$
+- Marks: $\overline{ab}+\underline{3}+\underbrace{u+v}_{\text{small}}$
+- Signs TeX keeps for itself: $\$5+10\%\sim x\text{\textasciicircum}\overset{\mathrm{constructor}}{y}$, in words ~a_b^c
+
+| Name | Size |
+| --- | --- |
+| Length | $\vert x\vert$ |
+| Rate | $\frac{1}{2}$ |
+
+Nothing here, nothing here, and $y$ alone.
+"#;
+
 const GOLDEN_ARTICLE: &str = r#"# Owls at night
 
 Owls are **silent** hunters with *keen* hearing. See [the owl page](/page?title=Owls) or run `owl --hoot`.

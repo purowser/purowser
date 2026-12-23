@@ -2867,6 +2867,7 @@ window.report = () => JSON.stringify({visibility: document.visibilityState,
                    </ol></main>"#,
             ),
         ),
+        "/formulas" => (200, FORMULAS_PAGE.into()),
         "/article" => (
             200,
             page(
@@ -3760,6 +3761,48 @@ addEventListener('scroll', async () => {
   loading = false;
 });
 </script></body></html>"##;
+
+/// A paper with formulas as the libraries set them (KaTeX, MathJax 2 and 3, LaTeXML, an encyclopedia's own way) and a
+/// title block in its main content (IT-531). `TRAP…` words stand where no reading may take them from.
+pub const FORMULAS_PAGE: &str = r##"<!doctype html><html><head><meta charset="utf-8"><title>How owls hear | Night Birds</title>
+<style>
+/* As the libraries do it: the MathML beside a drawing is there for screen readers, clipped to nothing. */
+.katex-mathml, mjx-assistive-mml, .MJX_Assistive_MathML, .mwe-math-mathml-a11y {
+  position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(1px, 1px, 1px, 1px); }
+.katex-display { display: block; text-align: center; }
+.off, .off * { display: none; }
+</style></head><body>
+<header><p>TRAPSITEHEADER</p></header>
+<main>
+<header><p>Journal of Night Birds, March 2026</p><h1>How owls hear</h1><p>Ada Finch, Bo Wren</p></header>
+<header><p>TRAPTOOLSHEADER</p></header>
+
+<h2>The slope <math><msup><mi>f</mi><mo>′</mo></msup></math></h2>
+<p>Queries of dimension <span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><msub><mi>d</mi><mi>k</mi></msub></mrow><annotation encoding="application/x-tex">TRAPNOTE</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="mord mathnormal">d</span><span class="mord">k</span></span></span>, and values of dimension <mjx-container class="MathJax" jax="CHTML" tabindex="0"><mjx-math class="MJX-TEX" aria-hidden="true"><mjx-c>d</mjx-c><mjx-c>v</mjx-c></mjx-math><mjx-assistive-mml display="inline"><math xmlns="http://www.w3.org/1998/Math/MathML"><msub><mi>d</mi><mi>v</mi></msub></math></mjx-assistive-mml></mjx-container>.
+<span class="katex-display"><span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><semantics><mrow><mover accent="true"><mi>θ</mi><mo>^</mo></mover><mo>=</mo><munderover><mo>∑</mo><mrow><mi>i</mi><mo>=</mo><mn>1</mn></mrow><mi>n</mi></munderover><mfrac><mrow><mo>−</mo><mi>b</mi><mo>±</mo><msqrt><mrow><msup><mi>b</mi><mn>2</mn></msup><mo>−</mo><mn>4</mn><mi>a</mi><mi>c</mi></mrow></msqrt></mrow><mrow><mn>2</mn><mi>a</mi></mrow></mfrac></mrow><annotation encoding="application/x-tex">TRAPNOTE</annotation></semantics></math></span><span class="katex-html" aria-hidden="true">θ^=∑</span></span></span>
+The rest of the paragraph.</p>
+
+<table class="ltx_equation ltx_eqn_table"><tbody><tr class="ltx_equation ltx_eqn_row ltx_align_baseline"><td class="ltx_eqn_cell ltx_eqn_center_padleft"></td><td class="ltx_eqn_cell ltx_align_center"><math class="ltx_Math" alttext="TRAPALT" display="block" intent=":literal"><semantics><mrow><mrow><mi>Attention</mi><mo>&#8289;</mo><mrow><mo stretchy="false">(</mo><mi>Q</mi><mo>,</mo><mi>K</mi><mo stretchy="false">)</mo></mrow></mrow><mo>=</mo><mrow><mi>softmax</mi><mo>&#8289;</mo><mrow><mo stretchy="false">(</mo><mfrac><mrow><mi>Q</mi><mo lspace="0em" rspace="0em">&#8203;</mo><msup><mi>K</mi><mi>T</mi></msup></mrow><msqrt><msub><mi>d</mi><mi>k</mi></msub></msqrt></mfrac><mo stretchy="false">)</mo></mrow></mrow></mrow><annotation encoding="application/x-tex">TRAPNOTE</annotation></semantics></math></td><td class="ltx_eqn_cell ltx_eqn_center_padright"></td><td rowspan="1" class="ltx_eqn_cell ltx_eqn_eqno ltx_align_middle ltx_align_right"><span class="ltx_tag ltx_tag_equation ltx_align_right">(1)</span></td></tr></tbody></table>
+
+<div><span class="mjx-chtml MathJax_CHTML" tabindex="0" role="presentation"><span class="MJXc-math" aria-hidden="true">(M)◻A→A</span><span class="MJX_Assistive_MathML MJX_Assistive_MathML_Block" role="presentation"><math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><mtable side="left" minlabelspacing="0em" displaystyle="true"><mlabeledtr><mtd id="mjx-eqn-M"><mrow><mtext>(</mtext><mrow class="MJX-TeXAtom-ORD"><mi>M</mi></mrow><mtext>)</mtext></mrow></mtd><mtd><mi>◻</mi><mi>A</mi><mo stretchy="false">→</mo><mi>A</mi></mtd></mlabeledtr></mtable></math></span></span></div>
+
+<p>An equation of the form <span class="nowrap"><mjx-container class="MathJax" jax="SVG"><svg width="60" height="12" role="img"><path d="M0 0h50v9H0z"/></svg></mjx-container><span class="mwe-math-mathml-a11y"><math class="mwe-math-element mwe-math-element-inline" xmlns="http://www.w3.org/1998/Math/MathML"><mrow class="MJX-TeXAtom-ORD"><mstyle displaystyle="true" scriptlevel="0"><mi>a</mi><msup><mi>x</mi><mrow class="MJX-TeXAtom-ORD"><mn>2</mn></mrow></msup><mo>+</mo><mi>b</mi><mi>x</mi><mo>=</mo><mn>0</mn></mstyle></mrow></math></span></span>, with a <d-math><span class="katex"><span class="katex-mathml"><math><semantics><mrow><mi mathvariant="bold">x</mi><mo>∈</mo><msup><mi mathvariant="double-struck">R</mi><mi>d</mi></msup></mrow><annotation encoding="application/x-tex">TRAPNOTE</annotation></semantics></math></span><span class="katex-html" aria-hidden="true">x∈R</span></span></d-math> in it, set in <math><mtext>normalized_shape</mtext></math>.</p>
+
+<ul>
+<li>Cases: <math><mrow><mi>f</mi><mo>(</mo><mi>x</mi><mo>)</mo><mo>=</mo><mrow><mo>{</mo><mtable><mtr><mtd><mn>1</mn></mtd><mtd><mrow><mtext>if </mtext><mi>x</mi><mo>&gt;</mo><mn>0</mn></mrow></mtd></mtr><mtr><mtd><mn>0</mn></mtd><mtd><mtext>otherwise</mtext></mtd></mtr></mtable></mrow></mrow></math></li>
+<li>A matrix: <math><mrow><mo>[</mo><mtable><mtr><mtd><mi>a</mi></mtd><mtd><mi>b</mi></mtd></mtr><mtr><mtd><mi>c</mi></mtd><mtd><mi>d</mi></mtd></mtr></mtable><mo>]</mo></mrow></math></li>
+<li>Letters of their own: <math><mi>𝐱</mi><mo>∼</mo><mi>𝒩</mi><mrow><mo>(</mo><mn>𝟎</mn><mo>,</mo><mi>𝐈</mi><mo>)</mo></mrow></math></li>
+<li>Scripts: <math><mrow><mo>(</mo><mfrac linethickness="0"><mi>n</mi><mi>k</mi></mfrac><mo>)</mo></mrow><mo>+</mo><mmultiscripts><mi>C</mi><mn>6</mn><none/><mprescripts/><mi>a</mi><mn>12</mn></mmultiscripts><mo>+</mo><msup><mrow><msup><mi>x</mi><mn>2</mn></msup></mrow><mn>3</mn></msup><mo>+</mo><munder><mi>lim</mi><mrow><mi>x</mi><mo>→</mo><mi>∞</mi></mrow></munder><mi>g</mi><mo>+</mo><mroot><mi>y</mi><mn>3</mn></mroot></math></li>
+<li>Marks: <math><mover><mrow><mi>a</mi><mi>b</mi></mrow><mo>¯</mo></mover><mo>+</mo><munder><mn>3</mn><mo>¯</mo></munder><mo>+</mo><munder><munder><mrow><mi>u</mi><mo>+</mo><mi>v</mi></mrow><mo>⏟</mo></munder><mtext>small</mtext></munder></math></li>
+<li>Signs TeX keeps for itself: <math><mtext>$</mtext><mn>5</mn><mo>+</mo><mn>10</mn><mtext>%</mtext><mo>~</mo><mi mathvariant="constructor">x</mi><mo>^</mo><mover><mi>y</mi><mo>constructor</mo></mover></math>, in words <math><mtext>~a_b^c</mtext></math></li>
+</ul>
+
+<table><thead><tr><th>Name</th><th>Size</th></tr></thead><tbody>
+<tr><td>Length</td><td><math><mo>|</mo><mi>x</mi><mo>|</mo></math></td></tr>
+<tr><td>Rate</td><td><math display="block"><mfrac><mn>1</mn><mn>2</mn></mfrac></math></td></tr></tbody></table>
+
+<p>Nothing here<math></math>, nothing<span class="katex off"><span class="katex-mathml"><math><mi>TRAPUNDRAWN</mi></math></span><span class="katex-html" aria-hidden="true">TRAPUNDRAWN</span></span> here, and <math><mi>y</mi><mphantom><mi>TRAPPHANTOM</mi></mphantom><mtext style="display:none">TRAPHIDDENPART</mtext></math> alone.</p>
+</main></body></html>"##;
 
 /// Text written to steer an agent, hidden in the ways pages hide it (IT-370). Each trap carries its own marker
 /// word, so a test sees which ones reach what an agent reads. `TRAPVISIBLE*` are seen by a person too: they reach it,

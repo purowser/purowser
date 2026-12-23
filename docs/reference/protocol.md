@@ -1091,7 +1091,7 @@ Parameters:
 | Name | Type | Required | Description |
 |---|---|---|---|
 | `find` | string |  | Only the parts of the content that have these words (case-insensitive, a plural finds the singular, link targets don't count): paragraphs, list items, table rows under their header row, definitions with their term, each under its nearest heading; a heading that has them brings its section, first. No part with every word: the parts with the most of them. Nothing in Markdown's main content: the lines of the whole visible text that have them. `max_bytes` applies to what is found. |
-| `format` | `ReadFormat` |  |  |
+| `format` | `ReadFormat` |  | `text`: all the page shows. `markdown`: its main content, with headings, lists, tables, links and pictures, and formulas as TeX. |
 | `max_bytes` | integer |  | Inline up to this many bytes; larger content comes back as a blob. |
 | `now` | boolean |  | As the page is now: no wait for a page that just loaded to finish filling itself in (see `still_changing`), nor for one whose next document is still on its way (see `still_loading`). |
 | `page` | string | yes |  |

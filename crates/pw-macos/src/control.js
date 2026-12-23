@@ -3036,10 +3036,10 @@ if (!globalThis.__pw) {
 
   const INLINE = new Set(['A', 'SPAN', 'STRONG', 'B', 'EM', 'I', 'CODE', 'KBD', 'SAMP', 'VAR', 'SMALL', 'SUB', 'SUP',
     'MARK', 'ABBR', 'CITE', 'Q', 'TIME', 'LABEL', 'S', 'DEL', 'INS', 'U', 'BR', 'IMG', 'WBR', 'DATA', 'BDI', 'BDO',
-    'FONT', 'SLOT']);
+    'FONT', 'SLOT', 'MJX-CONTAINER']);
   const DROP = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE', 'SVG', 'CANVAS', 'IFRAME', 'BUTTON', 'INPUT',
     'SELECT', 'TEXTAREA', 'NAV', 'ASIDE', 'FOOTER', 'DIALOG', 'OBJECT', 'EMBED', 'VIDEO', 'AUDIO', 'MAP', 'FORM',
-    'MATH', 'HEAD']);
+    'HEAD']);
   const DROP_ROLES = new Set(['navigation', 'banner', 'contentinfo', 'complementary', 'dialog', 'alertdialog',
     'search', 'menu', 'menubar', 'toolbar', 'tablist', 'tooltip', 'status']);
   const MAX_ELEMENTS = 60000;
@@ -3049,8 +3049,10 @@ if (!globalThis.__pw) {
     if (DROP.has(tag)) return true;
     if (DROP_ROLES.has(attrOf(el, 'role'))) return true;
     if (el.hidden || attrOf(el, 'aria-hidden') === 'true') return true;
-    // The page header (not an article's or section's own header).
-    if (tag === 'HEADER' && !closestOf(parentOf(el), 'article,section')) return true;
+    // The page header: not an article's or a section's own, and not the one in the main content that holds its title
+    // (a paper's journal, date and authors stand there).
+    if (tag === 'HEADER' && !closestOf(parentOf(el), 'article,section') &&
+      !(qsOf(el, 'h1') && closestOf(el, 'main,[role=main]'))) return true;
     if (!rectsOf(el).length) {
       const d = cs(el).display;
       if (d !== 'contents') return true;
@@ -3063,6 +3065,221 @@ if (!globalThis.__pw) {
 
   const squash = (t) => t.replace(/[ \t\r\n\f]+/g, ' ');
   const escapeCell = (t) => t.replace(/\|/g, '\\|');
+
+  // ── Formulas ───────────────────────────────────────────────────────────────────────────────────────────────
+  // A formula is read from its MathML and given as TeX: its structure as commands, its symbols as they stand there.
+  // What a library draws has no words of its own (glyphs in odd order, a picture), so beside it stands MathML for
+  // screen readers: that is read, but only next to a drawing that is on the page. The notes a formula can carry
+  // (`annotation`, `alttext`) are never read: no one sees them, and they can say anything.
+
+  const DRAWN_FORMULA = '.katex, mjx-container, .MathJax, .MathJax_CHTML, .MathJax_SVG, .mwe-math-element';
+  const FUNCTIONS = new Set(('arccos arcsin arctan arg cos cosh cot coth csc deg det dim exp gcd hom inf ker lg lim ' +
+    'liminf limsup ln log max min Pr sec sin sinh sup tan tanh').split(' '));
+  // The signs that are an accent over a part, or a line under it, and their commands: over one symbol, over more.
+  const OVER = { __proto__: null };
+  for (const [signs, one, more] of [['^ˆ\u0302', 'hat', 'widehat'], ['~˜\u0303', 'tilde', 'widetilde'],
+    ['¯ˉ‾―\u0304\u0305', 'bar', 'overline'], ['→\u20d7', 'vec', 'overrightarrow'], ['˙\u0307', 'dot', 'dot'],
+    ['¨\u0308', 'ddot', 'ddot'], ['ˇ', 'check', 'check'], ['˘', 'breve', 'breve'], ['´', 'acute', 'acute'],
+    ['`', 'grave', 'grave'], ['˚', 'mathring', 'mathring'], ['⏞', 'overbrace', 'overbrace']]) {
+    for (const s of signs) OVER[s] = [one, more];
+  }
+  const UNDER = { __proto__: null, '⏟': 'underbrace', '_': 'underline', '‾': 'underline', '¯': 'underline', '\u0332': 'underline' };
+  const FACES = {
+    __proto__: null, bold: 'mathbf', 'bold-italic': 'boldsymbol', 'double-struck': 'mathbb', script: 'mathcal', 'bold-script': 'mathcal',
+    fraktur: 'mathfrak', 'bold-fraktur': 'mathfrak', 'sans-serif': 'mathsf', 'bold-sans-serif': 'mathsf',
+    'sans-serif-italic': 'mathsf', 'sans-serif-bold-italic': 'mathsf', monospace: 'mathtt',
+  };
+  // The alphabets whose letters are a face by themselves (bold 𝐱, script 𝒩), by where each begins.
+  const LETTERS = [[0x1D400, 'bold'], [0x1D434, ''], [0x1D468, 'bold-italic'], [0x1D49C, 'script'], [0x1D504, 'fraktur'],
+    [0x1D538, 'double-struck'], [0x1D56C, 'fraktur'], [0x1D5A0, 'sans-serif'], [0x1D670, 'monospace'], [0x1D6A4, ''],
+    [0x1D6A8, 'bold'], [0x1D6E2, ''], [0x1D71C, 'bold-italic'], [0x1D756, 'sans-serif'], [0x1D7CE, 'bold'],
+    [0x1D7D8, 'double-struck'], [0x1D7E2, 'sans-serif'], [0x1D7F6, 'monospace']];
+  // The signs TeX keeps for itself: in a formula, and in its words. (Any other gets a backslash.)
+  const SIGNS = { '\\': '\\backslash ', '^': '\\text{\\textasciicircum}', '~': '\\sim ' };
+  const WORD_SIGNS = { '\\': '\\textbackslash ', '^': '\\textasciicircum ', '~': '\\textasciitilde ' };
+  const LARGE = /^(?:[∑∏∐∫-∳⋀-⋃⨀-⨌]|\\(?:lim|max|min|sup|inf|limsup|liminf|det|gcd|Pr|arg)|\\mathrm\{[^{}]*\})$/u;
+  const MOST_PARTS = 20000; // of one formula
+  const DEEPEST_PART = 200;
+
+  // `inCell`: for a table's cell, where a bar would end it.
+  const texOf = (math, inCell) => {
+    let left = MOST_PARTS;
+    let depth = 0;
+    const plain = (t) => t.replace(/[\u2061-\u2064\u200b-\u200d\ufeff]/g, '').replace(/\s+/g, ' ');
+    const escaped = (t) => t.replace(/[\\{}$&#%_^~]/g, (c) => SIGNS[c] || '\\' + c);
+    const inWords = (t) => t.replace(/[\\{}$&#%_^~]/g, (c) => WORD_SIGNS[c] || '\\' + c);
+    // A command's name and a letter after it stay apart.
+    const join = (parts) =>
+      parts.reduce((a, b) => a + (/\\[A-Za-z]+$/.test(a) && /^[A-Za-z]/.test(b) ? ' ' : '') + b, '');
+    const one = (t) => /^(?:[^\\{}^_\s]|\\[A-Za-z]+|\\[^A-Za-z])$/u.test(t);
+    const group = (t) => (one(t) ? t : `{${t}}`);
+    // What a script is put on needs no braces when it is a symbol, a number, a command with what it takes, something
+    // in brackets, or a symbol that has the other script already.
+    const base = (t, script) => (one(t) ||
+      /^(?:[\d.,]+|\\[A-Za-z]+\{(?:[^{}]|\{[^{}]*\})*\}|\([^()]*\)|\[[^[\]]*\])$/.test(t) ||
+      (/^[^\\{}^_\s][_^](?:[^\\{}^_\s]|\{[^{}]*\})$/u.test(t) && t[1] !== script) ? t : `{${t}}`);
+    const faced = (t, face) => (FACES[face] && t ? `\\${FACES[face]}{${t}}` : t);
+    const unfaced = (t) => {
+      let face = '';
+      const letters = Array.from(t, (c) => {
+        const at = c.codePointAt(0);
+        if (at < 0x1D400 || at > 0x1D7FF) return c;
+        face = LETTERS.filter(([from]) => at >= from).pop()[1];
+        return c.normalize('NFKC');
+      });
+      return [letters.join(''), face];
+    };
+    const laid = rectsOf(math).length > 0;
+    // Its parts, without the notes, and without what CSS hides (nowhere else is that read either).
+    const kids = (el) => Array.from(childrenOf(el)).filter((c) => !/^annotation(-xml)?$/.test(tagOf(c)) &&
+      !(laid && !rectsOf(c).length && cs(c).display === 'none'));
+    const wordsOf = (el) => plain(textOf(el)).trim();
+    const all = (el) => join(kids(el).map(write));
+    const letters = (el) => {
+      const [t, own] = unfaced(wordsOf(el));
+      const face = attrOf(el, 'mathvariant') || own;
+      if (!/^\p{L}{2,}/u.test(t)) return faced(escaped(t), face);
+      if (FUNCTIONS.has(t)) return '\\' + t;
+      return FACES[face] ? faced(inWords(t), face) : `\\mathrm{${inWords(t)}}`;
+    };
+    const sign = (el) => {
+      const t = wordsOf(el);
+      if (/^\p{L}{2,}/u.test(t)) return letters(el);
+      return escaped(t).replace(/−/g, '-').replace(/′/g, '\\prime').replace(/″/g, '\\prime\\prime')
+        .replace(/‴/g, '\\prime\\prime\\prime').replace(/[|∣]/g, inCell ? '\\vert ' : '|');
+    };
+    const scripts = (of, sub, sup) => {
+      const primes = /^(?:\\prime ?|')+$/.test(sup) ? "'".repeat(sup.match(/prime|'/g).length) : '';
+      return base(of, sub && !sup ? '_' : '^') + (sub ? '_' + group(sub) : '') + (primes || (sup ? '^' + group(sup) : ''));
+    };
+    // What stands under and over a part: a sum's limits, a brace's words, or anything else.
+    const limits = (of, under, over) => {
+      if (LARGE.test(of)) return scripts(of, under, over);
+      let t = of;
+      if (under) t = /^\\underbrace/.test(t) ? `${t}_${group(under)}` : `\\underset{${under}}{${t}}`;
+      if (over) t = /^\\overbrace/.test(t) ? `${t}^${group(over)}` : `\\overset{${over}}{${t}}`;
+      return t;
+    };
+    const table = (el, cases) => {
+      const rows = [];
+      for (const r of kids(el)) {
+        if (!/^(mtr|mlabeledtr)$/.test(tagOf(r))) continue;
+        const cells = kids(r);
+        const number = tagOf(r) === 'mlabeledtr' && cells.length > 1 ? inWords(wordsOf(cells.shift())) : '';
+        const line = cells.map((c) => all(c).trim()).join(' & ').replace(/(?: &)+ *$/, '');
+        if (line) rows.push(line + (number ? ` \\quad\\text{${number}}` : ''));
+      }
+      // One line is no table: a library's way to set an equation.
+      if (rows.length < 2 && !cases) return (rows[0] || '').replace(/ & ?/g, ' ');
+      const kind = cases ? 'cases' : /^right/.test(attrOf(el, 'columnalign') || '') ? 'aligned' : 'matrix';
+      return `\\begin{${kind}} ${rows.join(' \\\\ ')} \\end{${kind}}`;
+    };
+    // The table an element is, itself or in a wrapper of its own.
+    const tableIn = (el) => {
+      if (tagOf(el) === 'mtable') return el;
+      const own = /^(mrow|mstyle|mpadded)$/.test(tagOf(el)) ? kids(el) : [];
+      return own.length === 1 && tagOf(own[0]) === 'mtable' ? own[0] : null;
+    };
+    const row = (el) => {
+      const items = kids(el);
+      const out = [];
+      for (let i = 0; i < items.length; i++) {
+        // A brace that opens before a table and doesn't close: cases.
+        const set = items[i + 1] && tagOf(items[i]) === 'mo' && wordsOf(items[i]) === '{' && tableIn(items[i + 1]);
+        if (set && !items.slice(i + 2).some((o) => wordsOf(o) === '}')) {
+          out.push(table(set, true));
+          i++;
+        } else {
+          out.push(write(items[i]));
+        }
+      }
+      return join(out);
+    };
+    // Scripts in pairs, a lower and an upper one, before a symbol or after it.
+    const multiscripts = (el) => {
+      const items = kids(el);
+      const cut = items.findIndex((c) => tagOf(c) === 'mprescripts');
+      const put = (of, some) => {
+        const at = (odd) => join(some.filter((_, i) => i % 2 === odd).map((c) => write(c).trim()));
+        return at(0) || at(1) ? scripts(of, at(0), at(1)) : of;
+      };
+      const before = cut < 0 ? [] : items.slice(cut + 1);
+      return put('', before) + put(items.length ? write(items[0]).trim() : '', items.slice(1, cut < 0 ? items.length : cut));
+    };
+    const parts = (el) => {
+      const part = (i) => { const k = kids(el)[i]; return k ? write(k).trim() : ''; };
+      switch (tagOf(el).toLowerCase()) {
+        case 'mi': return letters(el);
+        case 'mn': {
+          const [t, own] = unfaced(wordsOf(el));
+          return faced(escaped(t), attrOf(el, 'mathvariant') || own);
+        }
+        case 'mo': return childrenOf(el).length ? all(el) : sign(el);
+        case 'mtext': case 'ms': {
+          const t = plain(textOf(el));
+          if (!t.trim()) return t ? ' ' : '';
+          return one(t) ? escaped(t) : `\\text{${inWords(t)}}`;
+        }
+        case 'mspace': return /^(?:0?\.9|[1-9])[\d.]*em$/.test(attrOf(el, 'width') || '') ? '\\quad ' : '';
+        case 'mphantom': case 'maligngroup': case 'malignmark': case 'mglyph': case 'none': case 'mprescripts': return '';
+        case 'semantics': case 'maction': return part(0);
+        case 'mfrac':
+          return parseFloat(attrOf(el, 'linethickness') || '1') === 0
+            ? `{${part(0)} \\atop ${part(1)}}` : `\\frac{${part(0)}}{${part(1)}}`;
+        case 'msqrt': return `\\sqrt{${row(el).trim()}}`;
+        case 'mroot': return `\\sqrt[${part(1)}]{${part(0)}}`;
+        case 'msup': return scripts(part(0), '', part(1));
+        case 'msub': return scripts(part(0), part(1), '');
+        case 'msubsup': return scripts(part(0), part(1), part(2));
+        case 'mover': {
+          const mark = kids(el)[1] && OVER[wordsOf(kids(el)[1])];
+          return mark ? `\\${mark[one(part(0)) ? 0 : 1]}{${part(0)}}` : limits(part(0), '', part(1));
+        }
+        case 'munder': {
+          const mark = kids(el)[1] && UNDER[wordsOf(kids(el)[1])];
+          return mark ? `\\${mark}{${part(0)}}` : limits(part(0), part(1), '');
+        }
+        case 'munderover': return limits(part(0), part(1), part(2));
+        case 'mmultiscripts': return multiscripts(el);
+        case 'mtable': return table(el);
+        case 'mfenced': {
+          const between = (attrOf(el, 'separators') ?? ',').replace(/\s/g, '');
+          const inside = kids(el).map((c, i) => (i && between ? between[Math.min(i, between.length) - 1] : '') + write(c));
+          return escaped(attrOf(el, 'open') ?? '(') + inside.join('') + escaped(attrOf(el, 'close') ?? ')');
+        }
+        case 'menclose': {
+          const how = attrOf(el, 'notation') || '';
+          return /strike/.test(how) ? `\\cancel{${row(el)}}` : /box/.test(how) ? `\\boxed{${row(el)}}` : row(el);
+        }
+        case 'merror': return `\\text{${inWords(wordsOf(el))}}`;
+        default: return row(el);
+      }
+    };
+    const write = (el) => {
+      if (left-- <= 0 || depth >= DEEPEST_PART) return '';
+      depth++;
+      const t = parts(el);
+      depth--;
+      return t;
+    };
+    return write(math).replace(/ {2,}/g, ' ').trim();
+  };
+
+  // The MathML to read when an element is a formula: a `math` itself, or the copy a library keeps next to its drawing
+  // (read when the drawing is on the page, also where the copy isn't laid out). An inline element of another kind
+  // that holds a formula and nothing else is that formula (a site's own `<d-math>`), so its sentence stays whole.
+  const formulaOf = (el) => {
+    if (tagOf(el) === 'math') return el;
+    if (matchesOf(el, DRAWN_FORMULA)) {
+      const math = qsOf(el, 'math');
+      const drawn = math && Array.from(childrenOf(el)).some((c) => !containsOf(c, math) && rectsOf(c).length > 0);
+      return drawn ? math : null;
+    }
+    const [only, more] = childrenOf(el);
+    return only && !more && !INLINE.has(tagOf(el).toUpperCase()) &&
+      (tagOf(only) === 'math' || matchesOf(only, DRAWN_FORMULA)) && /^inline/.test(cs(el).display) &&
+      textOf(el).trim() === textOf(only).trim() ? formulaOf(only) : null;
+  };
 
   // The content to read. `<main>` when the page has one. Else, among `<article>`s: the one that holds most of what
   // the articles say (an article page, its teaser cards aside); when none does (a list: every item an `<article>`, as
@@ -3093,12 +3310,34 @@ if (!globalThis.__pw) {
     // Called with nothing, `{}` or `null` (a helper's empty argument).
     const opts = given || {};
     let budget = MAX_ELEMENTS;
+    // In a table's cell or a heading a formula stays in its line.
+    let oneLine = false;
+
+    const formula = (math, inLine = oneLine) => {
+      const tex = texOf(math, inLine);
+      if (!tex) return '';
+      // Words set as a formula are words.
+      if (/^\\text\{[^{}]*\}$/.test(tex)) {
+        return Object.entries(WORD_SIGNS).reduce((t, [sign, name]) => t.replaceAll(name, () => sign), tex.slice(6, -1))
+          .replace(/\\([{}$&#%_])/g, '$1');
+      }
+      return attrOf(math, 'display') === 'block' && !inLine ? `\n$$${tex}$$\n` : `$${tex}$`;
+    };
+    const inOneLine = (el) => {
+      const was = oneLine;
+      oneLine = true;
+      const t = inline(el);
+      oneLine = was;
+      return t;
+    };
 
     const inline = (node) => {
       if (kindOf(node) === 3) return squash(node.data);
       if (kindOf(node) !== 1 || budget-- <= 0) return '';
       const el = node;
       if (dropped(el)) return '';
+      const math = formulaOf(el);
+      if (math) return formula(math);
       const tag = tagOf(el).toUpperCase();
       const inner = () => Array.from(rendered(el), inline).join('');
       switch (tag) {
@@ -3140,9 +3379,9 @@ if (!globalThis.__pw) {
     const blocks = (el, depth = 0) => {
       if (budget-- <= 0 || dropped(el)) return [];
       const tag = tagOf(el).toUpperCase();
-      const text = () => inline(el).replace(/[ \t]+/g, ' ').replace(/ *\n */g, '\n').trim();
+      const text = (t = inline(el)) => t.replace(/[ \t]+/g, ' ').replace(/ *\n */g, '\n').trim();
       if (/^H[1-6]$/.test(tag)) {
-        const t = text().replace(/\n+/g, ' ');
+        const t = text(inOneLine(el)).replace(/\n+/g, ' ');
         return t ? ['#'.repeat(+tag[1]) + ' ' + t] : [];
       }
       switch (tag) {
@@ -3175,6 +3414,8 @@ if (!globalThis.__pw) {
           return items.length ? [items.join('\n')] : [];
         }
         case 'TABLE': {
+          const equations = equationsOf(el);
+          if (equations) return equations;
           // Layout tables (old-style page structure, e.g. Hacker News) convert as plain containers.
           const role = attrOf(el, 'role');
           const layout = role === 'presentation' || role === 'none' || qsOf(el, 'table') ||
@@ -3189,7 +3430,7 @@ if (!globalThis.__pw) {
             if (closestOf(tr, 'table') !== el) continue;
             const cells = Array.from(childrenOf(tr))
               .filter((c) => tagOf(c) === 'TD' || tagOf(c) === 'TH')
-              .map((c) => escapeCell(inline(c).replace(/\s+/g, ' ').trim()));
+              .map((c) => escapeCell(inOneLine(c).replace(/\s+/g, ' ').trim()));
             if (cells.some((c) => c)) rows.push(cells);
           }
           if (!rows.length) return [];
@@ -3203,6 +3444,31 @@ if (!globalThis.__pw) {
       }
     };
 
+    // A table that only sets equations on their lines (each row: one equation in one or more cells, empty cells to
+    // center it, its number): the equations, a line each. Null for any other table.
+    const equationsOf = (el) => {
+      if (!qsOf(el, 'math') || qsOf(el, 'th, table')) return null;
+      const lines = [];
+      let set = /(^| )ltx_eqn_table( |$)/.test(attrOf(el, 'class') || '');
+      for (const row of qsaOf(el, 'tr')) {
+        const maths = [];
+        let words = '';
+        for (const cell of childrenOf(row)) {
+          const own = Array.from(qsaOf(cell, 'math'));
+          if (own.some((m) => attrOf(m, 'display') === 'block')) set = true;
+          maths.push(...own);
+          if (!own.length) words += ' ' + inline(cell);
+          else if (own.length > 1 || inOneLine(cell).trim() !== formula(own[0], true)) return null;
+        }
+        words = words.replace(/\s+/g, ' ').trim();
+        const tex = maths.map((m) => texOf(m)).filter((t) => t).join(' ');
+        if (tex && !/^(\(?[\w.*′-]+\)?)?$/.test(words)) return null;
+        if (tex) lines.push(`$$${tex}$$${words ? ' ' + words : ''}`);
+        else if (words) lines.push(words);
+      }
+      return set && lines.length ? lines : null;
+    };
+
     // Mixed content: inline runs become paragraphs, block children convert on their own.
     const container = (el, depth) => {
       const out = [];
@@ -3213,7 +3479,11 @@ if (!globalThis.__pw) {
         run = '';
       };
       for (const child of rendered(el)) {
-        if (kindOf(child) === 1 && !INLINE.has(tagOf(child).toUpperCase())) {
+        const math = kindOf(child) === 1 ? formulaOf(child) : null;
+        if (math && attrOf(math, 'display') === 'block') {
+          flush();
+          if (!dropped(child)) out.push(formula(math).trim());
+        } else if (!math && kindOf(child) === 1 && !INLINE.has(tagOf(child).toUpperCase())) {
           flush();
           out.push(...blocks(child, depth));
         } else {
@@ -3221,15 +3491,17 @@ if (!globalThis.__pw) {
         }
       }
       flush();
-      return out;
+      return out.filter((b) => b);
     };
 
     const root = pickRoot();
     const title = clean(pageDoc.title);
     const body = blocks(root).join('\n\n');
-    const first = body.split('\n', 1)[0];
-    // Lead with the page title unless the content already starts with a heading.
-    const text = title && !first.startsWith('# ') ? `# ${title}\n\n${body}` : body;
+    // Lead with the page title, unless the content starts with a heading or says the title a few lines further (below
+    // a paper's journal and date).
+    const top = body.split('\n\n', 8);
+    const titled = top[0].startsWith('# ') || top.some((b) => b.startsWith('# ') && title.includes(b.slice(2)));
+    const text = title && !titled ? `# ${title}\n\n${body}` : body;
     return { text: text.replace(/\n{3,}/g, '\n\n') };
   };
 

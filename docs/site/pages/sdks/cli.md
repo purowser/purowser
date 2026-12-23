@@ -43,7 +43,7 @@ pw read <page>                   # the page as Markdown
 | `pw pages` | the agent's tabs |
 | `pw open <url>` | opens a background tab |
 | `pw view <page> [--all] [--peek]` | the elements to act on. `--peek` is for a program that shows the page: the agent’s own next look still tells it every change |
-| `pw read <page> [--text]` | the main content as Markdown, or all text |
+| `pw read <page> [--text]` | the main content as Markdown, with formulas as TeX. `--text`: all text |
 | `pw shot <page> <file>` | a picture of the page. With `--json`, also the state and the viewport it shows |
 | `pw wait <page> <text>` | waits until the text is there |
 | `pw extract <page> [kinds]` | its data as JSON: `tables`, `lists`, `forms`, `jsonld`, `meta`, `images`, with commas between them |
