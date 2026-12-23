@@ -488,6 +488,15 @@ pub enum Command {
     MenuEntry {
         selector: String,
     },
+    /// Presses a toolbar button that opens a menu ("menu", "other_bookmarks") in the window at `window` (as `State` lists
+    /// them) and chooses the item titled `title`, as a person does: from inside the call that opens the menu, once it
+    /// has been open for `open_ms`. Nothing comes on the screen.
+    PickFromMenu {
+        window: usize,
+        control: String,
+        title: String,
+        open_ms: u64,
+    },
     /// Resizes the browser window to `w` × `h` points, animated as a user's drag isn't, in `steps` steps.
     WindowSize {
         w: f64,

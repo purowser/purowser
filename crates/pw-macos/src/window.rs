@@ -484,6 +484,38 @@ fn with(weak: &Weak<RefCell<BrowserWindow>>, f: impl FnOnce(&mut BrowserWindow) 
     }
 }
 
+/// Opens the toolbar's menu under its button.
+fn show_toolbar_menu(me: &Weak<RefCell<BrowserWindow>>) {
+    let Some(window) = me.upgrade() else { return };
+    let (mtm, button) = {
+        let Ok(w) = window.try_borrow() else { return };
+        (w.mtm, w.menu_button.clone())
+    };
+    crate::menu::open_under(&crate::menu::toolbar_menu(mtm), &button);
+}
+
+/// The other bookmarks' menu, under its button at the bar's end: the first `OTHER_MOST` of them, then the bookmarks
+/// page for all.
+fn show_other_bookmarks(me: &Weak<RefCell<BrowserWindow>>) {
+    let Some(window) = me.upgrade() else { return };
+    let others = crate::app::with_state(|s| {
+        s.bookmarks
+            .in_place(pw_core::bookmarks::Place::Other)
+            .take(OTHER_MOST)
+            .cloned()
+            .collect()
+    })
+    .unwrap_or_default();
+    let (menu, button) = {
+        let Ok(w) = window.try_borrow() else { return };
+        (
+            w.other_bookmarks_menu(others),
+            w.other_bookmarks.button.clone(),
+        )
+    };
+    crate::menu::open_under(&menu, &button);
+}
+
 impl BrowserWindow {
     /// Which of the toolbar's own controls show (test hooks).
     #[cfg_attr(not(feature = "test-hooks"), allow(dead_code))]
@@ -504,28 +536,6 @@ impl BrowserWindow {
             "other_bookmarks_frame": [other.origin.x, other.origin.y, other.size.width, other.size.height],
             "bookmarks_bar_width": self.bookmarks_bar.frame().size.width,
         })
-    }
-
-    /// The other bookmarks' menu, under its button at the bar's end: the first `OTHER_MOST` of them, then the
-    /// bookmarks page for all.
-    fn show_other_bookmarks(&mut self) {
-        let others = crate::app::with_state(|s| {
-            s.bookmarks
-                .in_place(pw_core::bookmarks::Place::Other)
-                .take(OTHER_MOST)
-                .cloned()
-                .collect()
-        })
-        .unwrap_or_default();
-        let menu = self.other_bookmarks_menu(others);
-        let b = self.other_bookmarks.button.bounds();
-        let at =
-            objc2_foundation::NSPoint::new(b.size.width - menu.size().width, b.size.height + 4.0);
-        menu.popUpMenuPositioningItem_atLocation_inView(
-            None,
-            at,
-            Some(&self.other_bookmarks.button),
-        );
     }
 
     /// Test hooks: the titles of the other bookmarks' menu, as it would open with `bookmarks`.
@@ -671,9 +681,17 @@ impl BrowserWindow {
                 w.toggle_downloads()
             });
             downloads.setHidden(true);
-            let menu_button = nav_button("ellipsis", pw_i18n::TOOLBAR_MENU(), |w| {
-                w.show_toolbar_menu()
-            });
+            let menu_button = {
+                let weak = me.clone();
+                let (button, target) =
+                    ui::icon_button(mtm, "ellipsis", pw_i18n::TOOLBAR_MENU(), move || {
+                        show_toolbar_menu(&weak)
+                    });
+                targets.push(target);
+                button.setBordered(false);
+                plates.push((button.clone(), ui::hover_plate(mtm, &button, false)));
+                button
+            };
             // The dots stand upright.
             if let Some(dots) =
                 ui::upright(ui::symbol("ellipsis", pw_i18n::TOOLBAR_MENU()).as_deref())
@@ -698,7 +716,7 @@ impl BrowserWindow {
             let other_bookmarks = {
                 let weak = me.clone();
                 let target = Target::new(mtm, move || {
-                    with(&weak, |w| w.show_other_bookmarks());
+                    show_other_bookmarks(&weak);
                 });
                 let button = ui::inset_button(
                     mtm,
@@ -7396,6 +7414,8 @@ impl BrowserWindow {
             "agent_bar" => Some(self.agent_bar.button.clone()),
             "notes" => Some(self.notes_button.clone()),
             "assistant" => Some(self.assistant_button.clone()),
+            "menu" => Some(self.menu_button.clone()),
+            "other_bookmarks" => Some(self.other_bookmarks.button.clone()),
             "agent_bar_secondary" => Some(self.agent_bar.secondary.clone()),
             "agent_bar_always" => Some(self.agent_bar.always.clone()),
             "agent_bar_more" => Some(self.agent_bar.more.clone()),
@@ -7755,16 +7775,6 @@ impl BrowserWindow {
             "assistant": self.assistant_button.frame().origin.x,
             "menu": self.menu_button.frame().origin.x,
         })
-    }
-
-    /// Opens the toolbar's menu under its button.
-    fn show_toolbar_menu(&mut self) {
-        let menu = crate::menu::toolbar_menu(self.mtm);
-        // Its right edge under the button's: the menu opens inward, over the window, not past its edge.
-        let b = self.menu_button.bounds();
-        let at =
-            objc2_foundation::NSPoint::new(b.size.width - menu.size().width, b.size.height + 4.0);
-        menu.popUpMenuPositioningItem_atLocation_inView(None, at, Some(&self.menu_button));
     }
 
     /// The toolbar's end, from `right_edge` inward: the menu, the downloads button while it shows, the assistant's and

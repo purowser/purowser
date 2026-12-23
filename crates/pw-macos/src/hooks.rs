@@ -128,6 +128,101 @@ fn on_main_async(
         .map_err(|_| format!("no reply within {} ms", timeout.as_millis()))?
 }
 
+/// What is chosen in the next menu a toolbar button opens (`Command::PickFromMenu`), and what came of it.
+struct MenuPick {
+    title: String,
+    open: Duration,
+    chosen: Option<Result<(), String>>,
+}
+
+thread_local! {
+    static MENU_PICK: std::cell::RefCell<Option<MenuPick>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Stands in for `menu` on the screen, inside the call that opens it. An expected pick is chosen once the menu has been
+/// open for its time, the run loop turning meanwhile as it does under an open menu. With none expected, a test's menu
+/// closes unchanged (`false`: no test, the menu opens).
+pub fn plays_menu(menu: &objc2_app_kit::NSMenu) -> bool {
+    use objc2_foundation::{NSDate, NSRunLoop};
+    let pick = MENU_PICK.with(|p| {
+        let p = p.borrow();
+        p.as_ref()
+            .filter(|p| p.chosen.is_none())
+            .map(|p| (p.title.clone(), p.open))
+    });
+    let Some((title, open)) = pick else {
+        return crate::app::background_mode();
+    };
+    let until = Instant::now() + open;
+    while Instant::now() < until {
+        let turned = NSRunLoop::mainRunLoop().runMode_beforeDate(
+            unsafe { objc2_app_kit::NSEventTrackingRunLoopMode },
+            &NSDate::dateWithTimeIntervalSinceNow(0.02),
+        );
+        if !turned {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+    menu.update();
+    let index = menu
+        .itemArray()
+        .iter()
+        .position(|i| i.title().to_string() == title && i.isEnabled());
+    if let Some(i) = index {
+        menu.performActionForItemAtIndex(i as isize);
+    }
+    let chosen = index.map(|_| ()).ok_or_else(|| {
+        let items: Vec<String> = menu
+            .itemArray()
+            .iter()
+            .map(|i| format!("{}{}", i.title(), if i.isEnabled() { "" } else { " (off)" }))
+            .collect();
+        format!("no item {title:?} to choose in the menu: {items:?}")
+    });
+    MENU_PICK.with(|p| {
+        if let Some(p) = p.borrow_mut().as_mut() {
+            p.chosen = Some(chosen);
+        }
+    });
+    true
+}
+
+/// Presses `control` in the window at `window` and answers the menu it opens with `title`.
+fn pick_from_menu(
+    mtm: MainThreadMarker,
+    window: usize,
+    control: &str,
+    title: String,
+    open: Duration,
+) -> Reply {
+    // Borrowed only to find the button, as for `Click`.
+    let (button, window) = {
+        let w = crate::app::with_state(|s| s.windows.get(window).cloned())
+            .flatten()
+            .ok_or_else(|| format!("no window {window}"))?;
+        let w = w.try_borrow().map_err(|_| "window busy".to_string())?;
+        let button = w
+            .control(control)
+            .ok_or_else(|| format!("unknown control {control}"))?;
+        (button, w.ns_window().retain())
+    };
+    // The window a person presses in is the key one (with none, the window's own commands can't be chosen).
+    crate::unseen::play_key(mtm, &window);
+    MENU_PICK.with(|p| {
+        *p.borrow_mut() = Some(MenuPick {
+            title,
+            open,
+            chosen: None,
+        });
+    });
+    unsafe { button.performClick(None) };
+    MENU_PICK
+        .with(|p| p.borrow_mut().take())
+        .and_then(|p| p.chosen)
+        .unwrap_or_else(|| Err(format!("{control} opened no menu")))
+        .map(|()| Value::Null)
+}
+
 fn inspector(tab: Option<u64>, action: &str) -> Reply {
     let (verb, about) = action.split_once(':').unwrap_or((action, ""));
     let about = about.to_string();
@@ -1581,6 +1676,19 @@ fn handle(command: Command) -> Reply {
             } else {
                 Err("no responder handled the action".into())
             }
+        }),
+        // Pressed from the run loop, as a mouse does it: under a block of the main queue the queue would stand still while
+        // the menu is open.
+        Command::PickFromMenu {
+            window,
+            control,
+            title,
+            open_ms,
+        } => on_main_async(Duration::from_millis(open_ms + 10_000), move |mtm, tx| {
+            crate::window::defer(move || {
+                let open = Duration::from_millis(open_ms);
+                let _ = tx.send(pick_from_menu(mtm, window, &control, title, open));
+            });
         }),
         Command::MenuEntry { selector } => on_main(move |mtm| {
             let sel = objc2::runtime::Sel::register(

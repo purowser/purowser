@@ -30061,6 +30061,97 @@ fn it423_the_toolbar_ends_with_its_menu() {
     app.quit();
 }
 
+/// IT-536: what is chosen in the toolbar's menu comes in the window it was chosen in. Settings, Passwords, Workflows, the
+/// history and the bookmarks open as tabs there and bring no window of their own, with one window open and with two.
+/// While that menu or the other bookmarks' is open, an agent's work goes on.
+#[test]
+#[ignore]
+fn it536_what_the_toolbars_menu_opens_comes_in_its_window() {
+    use serde_json::json;
+    let fx = Fixtures::start();
+    let profile = tempfile::tempdir().unwrap();
+    let kept = json!({"version": 1, "items": [{"url": fx.url("/page?title=Kept"), "title": "Kept", "place": "other"}]});
+    std::fs::write(profile.path().join("bookmarks.json"), kept.to_string()).unwrap();
+    let mut app = App::launch_env_in(profile, &["--control", &fx.url("/page?title=Human")], &[]);
+    app.wait(None, "finished", 0);
+    let mut a = Agent::connect(app.profile());
+    a.ok("hello", json!({"protocol": "0.1"}));
+    let page = a.ok("page.open", json!({"url": fx.url("/page?title=Work")}))["page"].clone();
+
+    let pick = |app: &mut App, window: usize, control: &str, title: &str, open_ms: u64| {
+        app.call(Command::PickFromMenu {
+            window,
+            control: control.into(),
+            title: title.into(),
+            open_ms,
+        });
+    };
+    // Each window's own pages of the browser, in their tabs' order.
+    let own = |s: &Value| -> Vec<Vec<String>> {
+        let windows = s["windows"].as_array().unwrap();
+        let shown = |w: &Value| {
+            let urls = w["tabs"].as_array().unwrap().iter();
+            urls.filter_map(|t| t["url"].as_str())
+                .filter(|u| u.starts_with("purowser://"))
+                .map(String::from)
+                .collect()
+        };
+        windows.iter().map(shown).collect()
+    };
+
+    // The window's own commands.
+    pick(&mut app, 0, "menu", "Find…", 0);
+    app.until("the find bar", |s| s["windows"][0]["find"]["open"] == true);
+
+    // An agent goes on under an open menu.
+    for (control, title) in [("menu", "Find…"), ("other_bookmarks", "Edit Bookmarks…")] {
+        let (answer, took) = std::thread::scope(|threads| {
+            let picking = threads.spawn(|| pick(&mut app, 0, control, title, 1500));
+            std::thread::sleep(Duration::from_millis(400));
+            let asked = Instant::now();
+            let answer = a.call("tree.view", json!({"page": page}));
+            let took = asked.elapsed();
+            picking.join().unwrap();
+            (answer, took)
+        });
+        let answer = answer.unwrap_or_else(|e| panic!("a look under the open {control}: {e}"));
+        assert_eq!(answer["headings"], json!(["Work"]), "{answer}");
+        assert!(
+            took < Duration::from_millis(900),
+            "a look waited {took:?} for {control} to close"
+        );
+    }
+
+    // One window.
+    let mut want = vec!["purowser://bookmarks".to_string()];
+    app.until("the bookmarks", |s| own(s).concat() == want);
+    for (title, url) in [
+        ("Settings…", "purowser://settings"),
+        ("Passwords…", "purowser://passwords"),
+        ("Workflows…", "purowser://workflows"),
+        ("Show All History", "purowser://history"),
+    ] {
+        pick(&mut app, 0, "menu", title, 0);
+        want.push(url.to_string());
+        let s = app.until(title, |s| own(s).concat().iter().any(|u| u == url));
+        assert_eq!(own(&s), [want.clone()], "{title}: in the only window");
+    }
+
+    // Two: the one it was chosen in.
+    app.call(Command::MenuAction {
+        selector: "newWindow:".into(),
+    });
+    app.until("a second window", |s| {
+        s["windows"].as_array().is_some_and(|w| w.len() == 2)
+    });
+    pick(&mut app, 1, "menu", "Settings…", 0);
+    let s = app.until("the settings in the second window", |s| {
+        own(s).get(1).is_some_and(|w| !w.is_empty())
+    });
+    assert_eq!(own(&s), [want, vec!["purowser://settings".to_string()]]);
+    app.quit();
+}
+
 /// IT-432: each of Paw's conversations keeps how far Paw may go (Ask or Agent) and whether acting asks first (Ask
 /// First or YOLO). A new conversation starts with Ask and Ask First; a kept one opened again has what it had (YOLO
 /// in its own color), and the browser enforces that. A change is kept at once, with no turn after it; and a panel

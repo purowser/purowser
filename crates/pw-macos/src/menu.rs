@@ -5,8 +5,8 @@
 use objc2::rc::Retained;
 use objc2::runtime::Sel;
 use objc2::{MainThreadMarker, MainThreadOnly, sel};
-use objc2_app_kit::{NSApplication, NSEventModifierFlags, NSMenu, NSMenuItem};
-use objc2_foundation::NSString;
+use objc2_app_kit::{NSApplication, NSEventModifierFlags, NSMenu, NSMenuItem, NSView};
+use objc2_foundation::{NSPoint, NSString};
 use pw_i18n as l;
 
 const CMD: NSEventModifierFlags = NSEventModifierFlags::Command;
@@ -98,6 +98,19 @@ pub fn toolbar_menu(mtm: MainThreadMarker) -> Retained<NSMenu> {
         }
     }
     out
+}
+
+/// Opens `menu` under `button`, its right edge under the button's: it opens inward, over the window, not past its edge.
+/// The menu's loop runs inside this call, and the app goes on in it, so nobody calls this with a window held: that one
+/// couldn't take what is chosen, nor what pages and agents ask of it while the menu is open.
+pub fn open_under(menu: &NSMenu, button: &NSView) {
+    #[cfg(feature = "test-hooks")]
+    if crate::hooks::plays_menu(menu) {
+        return;
+    }
+    let b = button.bounds();
+    let at = NSPoint::new(b.size.width - menu.size().width, b.size.height + 4.0);
+    menu.popUpMenuPositioningItem_atLocation_inView(None, at, Some(button));
 }
 
 fn zoom_in_keys(mtm: MainThreadMarker, view: &NSMenu) {
