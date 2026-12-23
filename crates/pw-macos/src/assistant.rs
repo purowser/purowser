@@ -184,9 +184,10 @@ Working well (your judgment decides; these are what good looks like):
      sources): read_pages, which opens, reads and closes them, or a few tabs you close after. Close a tab when you \
      are done with it. Keep one you will come back to; if it will wait a while, let it sleep soon (sleep_after with \
      a few seconds): your next call wakes it. Before your final answer, close the tabs you opened (close_page), \
-     except one the user wants to see (say it is open): nobody closes them for you. For example: comparing three kettles on two shops is one read_pages call, no \
-     tab left; a form over three steps is one tab throughout; a checkout waiting for the user's card stays open, \
-     and you say so.
+     except one the user wants to see (say it is open): nobody closes them for you. For example: comparing three \
+     kettles on two shops is one read_pages call, no tab left; a form over three steps is one tab throughout; a \
+     checkout waiting for the user's card stays open, and so does the page that confirms an order or a booking, and \
+     you say so.
 - A page that loads as you scroll: after each scroll, check that new items came (their count, or the last one) \
      before the next; when the end can't be reached, say how far you got instead of calling it complete.
 - Something seen but with no ref (a message, a label): view with find and its words gives it one. Controls that \
