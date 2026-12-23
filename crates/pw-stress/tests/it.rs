@@ -37909,6 +37909,7 @@ fn it522_inspector_over_the_users_page() {
     // Where the list has nothing: what is there.
     for (at, says) in [
         ("p", "Text. An agent reads it"),
+        ("h1", "A heading. The list shows it only as the title"),
         ("#pic", "A picture."),
         ("#bare", "The page gives this no name and no role."),
     ] {
@@ -37926,9 +37927,18 @@ fn it522_inspector_over_the_users_page() {
         });
     }
 
-    // ⌥ alone darkens; not together with another key.
+    // ⌥ alone darkens; not together with another key. What stays lit is what an agent can press or fill in: not the
+    // button that is switched off, nor the one something lies over.
     inspector(&mut app, "option:on");
-    assert_eq!(inspector(&mut app, "state")["xray"], true);
+    let s = inspector(&mut app, "state");
+    assert_eq!(s["xray"], true);
+    let lit = |name: &str| {
+        let (node, ..) = inspected(&look, name);
+        s["lit"].as_array().unwrap().iter().any(|n| *n == node)
+    };
+    let list = ["Home", "Search", "Show more", "Post", "Place order"];
+    assert!(list.iter().all(|name| lit(name)), "{s}");
+    assert!(!lit("Sold out") && !lit("Hidden deal"), "{s}");
     inspector(&mut app, "option:off");
     assert_eq!(inspector(&mut app, "state")["xray"], false);
     // The pointer coming into the page's tracking areas is kept from it, whoever owns them.
@@ -38283,11 +38293,10 @@ fn it524_the_inspectors_text_is_the_agents() {
     // Another page, whose few words come along: they are read for that, and the elements stay the last answer.
     let answer = call("click", json!({"page": page, "ref": number("\"Home\"")}));
     assert!(answer.contains("\nits text:\n"), "{answer}");
-    let t = inspector_told(&mut app, &answer, |t| t["answers"] == 7);
-    assert!(
-        given(&t).starts_with("state ") && answer.contains(&given(&t)),
-        "{answer}\n{t}"
-    );
+    // (A look under way when the answer came is told first, with the answer before.)
+    inspector_told(&mut app, &answer, |t| {
+        t["answers"] == 7 && given(t).starts_with("state ") && answer.contains(&given(t))
+    });
 
     // A secret the user types for the agent, which the page then writes into its own words.
     let mut a = Agent::connect(app.profile());

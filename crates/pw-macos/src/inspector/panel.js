@@ -287,7 +287,7 @@
   };
   // A place on the page with nothing of the agent's list in it.
   const nothing = (p) => el('div', 'card k-group', el('h2', '', w('nothing_here')),
-    el('div', 'row plain', sign('more'), el('span', '', p.picture ? w('nothing_picture') : p.text ? w('nothing_text') : p.presses ? w('nothing_press') : w('nothing_at_all'))),
+    el('div', 'row plain', sign('more'), el('span', '', w(p.picture ? 'nothing_picture' : p.text ? (p.heading ? 'nothing_heading' : 'nothing_text') : p.presses ? 'nothing_press' : 'nothing_at_all'))),
     p.text ? el('code', '', p.text) : null, p.tag ? el('div', 'row plain', sign('group'), el('span', '', w('nothing_tag', { tag: p.tag }))) : null);
   const hint = () => {
     if (!look) return '';

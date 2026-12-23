@@ -871,7 +871,7 @@ impl BrowserWindow {
         }
     }
 
-    /// The modifier keys changed: ⌥ alone darkens what isn't in the list, for as long as it is held.
+    /// The modifier keys changed: ⌥ alone darkens what an agent can't press or fill in, for as long as it is held.
     fn option_changed(&mut self, keys: NSEventModifierFlags) {
         let Some(i) = self.inspector.as_mut() else {
             return;
@@ -1035,6 +1035,7 @@ impl BrowserWindow {
             "touched": scene.touched.as_ref().map(|(n, _)| n),
             "touched_at": scene.touched_at.map(|(at, _)| at),
             "xray": scene.xray,
+            "lit": scene.lit(),
             "moving": scene.moving,
             "dark": scene.dark,
             "scale": scene.shown_at,

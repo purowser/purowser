@@ -419,6 +419,7 @@ pub fn words() -> serde_json::Value {
         ("nothing_here", l::INSPECTOR_NOTHING_HERE()),
         ("nothing_picture", l::INSPECTOR_NOTHING_PICTURE()),
         ("nothing_text", l::INSPECTOR_NOTHING_TEXT()),
+        ("nothing_heading", l::INSPECTOR_NOTHING_HEADING()),
         ("nothing_press", l::INSPECTOR_NOTHING_PRESS()),
         ("nothing_at_all", l::INSPECTOR_NOTHING_AT_ALL()),
         ("nothing_tag", l::INSPECTOR_NOTHING_TAG()),
@@ -480,7 +481,7 @@ pub struct Scene {
     /// What an agent touched last, and its name; where it shows, if it does (`Look::touched_at`).
     pub touched: Option<(u32, String)>,
     pub touched_at: Option<([f64; 4], f64)>,
-    /// ⌥ is held: everything that isn't in the list goes dark.
+    /// ⌥ is held: everything an agent can't press or fill in goes dark.
     pub xray: bool,
     /// The page moves (it is being scrolled): the frames would be off.
     pub moving: bool,
@@ -601,7 +602,22 @@ fn kind_color(kind: Kind, dark: bool) -> u32 {
     }
 }
 
+impl Framed {
+    /// Whether an agent can press it or fill it in, as the page stands and with the answer it got.
+    fn lit(&self) -> bool {
+        self.told && !self.covered && !self.off
+    }
+}
+
 impl Frame {
+    /// The line through an element the page has switched off.
+    fn strike(&self) -> Retained<NSBezierPath> {
+        let line = NSBezierPath::bezierPath();
+        line.moveToPoint(NSPoint::new(self.x + 3.0, self.y + self.h - 3.0));
+        line.lineToPoint(NSPoint::new(self.x + self.w - 3.0, self.y + 3.0));
+        line
+    }
+
     fn path(&self) -> Retained<NSBezierPath> {
         NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(
             crate::ui::rect(self.x, self.y, self.w, self.h),
@@ -715,6 +731,16 @@ impl Scene {
         best.map(|(_, _, node)| node)
     }
 
+    /// The elements that stay lit while ⌥ is held (test hooks).
+    #[cfg(feature = "test-hooks")]
+    pub fn lit(&self) -> Vec<u32> {
+        self.framed
+            .iter()
+            .filter(|f| f.kind != Kind::Group && f.lit())
+            .map(|f| f.node)
+            .collect()
+    }
+
     /// How many elements have a frame on the page (test hooks).
     #[cfg(feature = "test-hooks")]
     pub fn frames(&self) -> usize {
@@ -819,10 +845,7 @@ impl Scene {
             };
             pen.line(&path, &ink, line, dash);
             if f.off {
-                let strike = NSBezierPath::bezierPath();
-                strike.moveToPoint(NSPoint::new(b.x + 3.0, b.y + b.h - 3.0));
-                strike.lineToPoint(NSPoint::new(b.x + b.w - 3.0, b.y + 3.0));
-                pen.line(&strike, &ink, line, &[]);
+                pen.line(&b.strike(), &ink, line, &[]);
             }
         }
     }
@@ -832,12 +855,11 @@ impl Scene {
         let list = || self.framed.iter().filter(|f| f.kind != Kind::Group);
         color(0x0e1114, 0.8).setFill();
         NSBezierPath::fillRect(page);
-        let lit = |f: &&Framed| f.told && !f.covered;
         if let Some(context) = NSGraphicsContext::currentContext() {
             let was = context.compositingOperation();
             context.setCompositingOperation(NSCompositingOperation::Clear);
             NSColor::blackColor().setFill();
-            for b in list().filter(lit).flat_map(|f| &f.frames) {
+            for b in list().filter(|f| f.lit()).flat_map(|f| &f.frames) {
                 b.path().fill();
             }
             context.setCompositingOperation(was);
@@ -852,6 +874,9 @@ impl Scene {
                     pen.line(&path, &color(0xffffff, 0.9), 1.25, &[]);
                 } else {
                     pen.line(&path, &color(0xffffff, 0.5), 1.1, &[2.5, 2.5]);
+                }
+                if f.off {
+                    pen.line(&b.strike(), &color(0xffffff, 0.9), 1.25, &[]);
                 }
             }
         }

@@ -3739,7 +3739,8 @@ if (!globalThis.__pw) {
   };
 
   // What is at a point that isn't in the list, for the user who pressed there in the browser's own inspector: its tag,
-  // the words it shows, whether it is a picture nobody described, whether it looks like something to press.
+  // the words it shows, whether they are a heading's, whether it is a picture nobody described, whether it looks like
+  // something to press.
   const whatAt = ({ x, y }) => {
     let el = R(document).elementFromPoint(x, y);
     for (let root = el && shadowOf(el); root; root = el && shadowOf(el)) {
@@ -3757,6 +3758,7 @@ if (!globalThis.__pw) {
       tag: tagOf(el).toLowerCase(),
       picture,
       text: own ? clean(innerTextOf(el) || textOf(el) || '').slice(0, 200) : '',
+      heading: !!closestOf(el, HEADING),
       presses: cs(el).cursor === 'pointer',
     };
   };
