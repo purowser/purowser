@@ -18,7 +18,7 @@ Agents never change these settings: no protocol method writes them.
 | `tab-copy` | a copy of the tab you're looking at | ask |
 | `tab-access` | to work in your tab for a while | ask |
 | `sends` | to let something go that it has checked: a post, a message, an order, a deletion. See [Before an agent sends](sends.md) | ask |
-| `sign-in` | to sign in with a shared sign-in, or with one of yours. See [Saved sign-ins](sign-ins.md) | ask |
+| `sign-in` | to sign in with a saved sign-in from the agents' shared vault, or with one of your passwords. See [Saved sign-ins](sign-ins.md) | ask |
 | `own-sign-ins` | to save or remove sign-ins in its own vault | allow |
 | `shared-sign-ins` | to save or remove sign-ins that every agent sees | ask |
 | `card-and-code-fields` | to type into a payment card field (number, expiry, security code) or a one-time code field | refuse |
@@ -72,7 +72,7 @@ A [headless session](sessions.md), or a browser started without dialogs, has no 
 
 | Setting | With no one to ask |
 |---|---|
-| `own-sign-ins`, `shared-sign-ins`, `export-data`, `import-data` | goes ahead: the session's sign-ins and data are its agents' |
+| `own-sign-ins`, `shared-sign-ins`, `export-data`, `import-data` | goes ahead: what is in the session belongs to its agents |
 | `decrypt`, `network-contents` | on |
 | `sign-in` | needs a grant given before: `pw credential-grant <agent> <site>` |
 | `tab-copy`, `tab-access` | refused |

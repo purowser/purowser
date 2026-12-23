@@ -17,7 +17,7 @@ The files you download are yours, and stay in Downloads.
 
 ## What doesn't come in
 
-- **Your profile's sign-ins.** You are signed out everywhere.
+- **The accounts you are signed in to.** You are signed out everywhere.
 - **Saved passwords**, unless you turn on **Fill saved passwords in private windows** in [Settings](settings.md#passwords).
 - **Notes, bookmarks and Paw.** Their buttons aren't there.
 - **Agents.** They can't see, copy or work in a private tab.

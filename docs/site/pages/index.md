@@ -21,7 +21,7 @@ icon: home
 Every program that drives the browser speaks one protocol over a local socket: the MCP server, the SDKs, the command line. Paw, the assistant in the window, passes the same checks they do.
 
 - **Your tabs** are yours. An agent can't list them, read them or close them.
-- **An agent's tabs** open in the background and carry a purple bar. They use your sign-ins, and you can watch or take over any of them.
+- **An agent's tabs** open in the background and carry a purple bar. They work in the accounts you are signed in to, and you can watch or take over any of them.
 - **A step that sends something** waits. The agent is shown what would go out, and you are asked before it goes.
 
 ## Words these pages use
@@ -29,7 +29,8 @@ Every program that drives the browser speaks one protocol over a local socket: t
 | Word | What it means here |
 |---|---|
 | Agent | a program that works in the browser: Claude Code, a script of yours, Paw |
-| Profile | a folder with its own sign-ins, history and settings |
+| Profile | a folder with the accounts you are signed in to, your saved passwords, your history and your settings |
+| Saved sign-in | a user name and a password the browser keeps, and types for an agent that may use it |
 | Session | a browser without a window, with a profile of its own |
 | Ref | the number a view gives an element, so that a call can name it |
 | Held | stopped before it went out, until someone says yes |

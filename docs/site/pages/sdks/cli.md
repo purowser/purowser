@@ -66,7 +66,7 @@ A step that sends is shown first. It then goes with `--confirm` and the key show
 
 | Command | What it does |
 |---|---|
-| `pw save <page> <url> [name]` | downloads a file with the page's sign-in, into the agent's own folder |
+| `pw save <page> <url> [name]` | downloads a file as the page would, also one behind a sign-in, into the agent's own folder |
 | `pw upload <page> <ref or css> <file> …` | gives files to a file field |
 | `pw copy-image <page> <ref, css or url>` | copies a picture to the agent's own clipboard |
 | `pw paste <page> [ref or css]` | pastes it. `--native` pastes your Mac's clipboard instead, if [you allow that](../browser/settings.md#switches-in-the-purowser-menu) |

@@ -16,7 +16,7 @@ They are in `/Applications/Purowser.app/Contents/MacOS`:
 
 ## Profile
 
-A profile is a folder with its own sign-ins, history, settings and agents. Yours is `~/Library/Application Support/Purowser/default`. To open Purowser with another one, next to it:
+A profile is a folder with accounts, saved passwords, history, settings and agents of its own. Yours is `~/Library/Application Support/Purowser/default`. To open Purowser with another one, next to it:
 
 ```sh
 open -n -a Purowser --args --profile ~/purowser-work

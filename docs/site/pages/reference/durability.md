@@ -30,7 +30,7 @@ Two things can go wrong:
 
 - The numbers of recorded requests start over.
 - A place in the events from before (`since`) gets the new events, marked `lagged`.
-- Cookies and storage are kept by the engine. To take them elsewhere, [export them](../agents/sessions.md#take-the-sign-ins-elsewhere).
+- Cookies and storage are kept by the engine. To take them elsewhere, [export them](../agents/sessions.md#take-a-sessions-data-elsewhere).
 
 ## Where it is kept
 

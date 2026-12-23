@@ -22,7 +22,7 @@ There are no folders. Bookmarks imported from another browser come as one list, 
 
 Pages that agents visit are not in your history. What an agent did is in its [journal](../sdks/cli.md#what-happened).
 
-**Clear History…** on that page forgets the last hour, the last 24 hours, the last 7 days, or everything. Open tabs, bookmarks and sign-ins stay.
+**Clear History…** on that page forgets the last hour, the last 24 hours, the last 7 days, or everything. Open tabs, bookmarks and saved passwords stay, and you stay signed in.
 
 ## Clear browsing data
 

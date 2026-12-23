@@ -32,7 +32,7 @@ An agent never sees your tabs by itself. It can ask for the one you are looking 
 
 | What it asks for | What it gets |
 |---|---|
-| a copy | a tab of its own, with the same page, history and sign-ins. Yours isn't touched |
+| a copy | a tab of its own, with the same page and history, signed in as yours is. Yours isn't touched |
 | to work in your tab | that one tab, until the time is up or you revoke it. It works there while you look at another tab, and it can't close it |
 
 What Purowser does when an agent asks is [your setting](approvals.md).

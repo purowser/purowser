@@ -24,7 +24,7 @@ Agents connect to a socket that only your macOS account can open.
 - **Your screen stays yours.** A page in an agent's tab that asks for full screen doesn't get your display.
 - **The browser's own pages are closed to agents**: settings, history, bookmarks, passwords and the others. Web pages can't open them, frame them or ask them anything either.
 
-## Sign-ins and secrets
+## Passwords and secrets
 
 - **An agent never sees a saved password.** It asks the browser to type one, on a page of that site only, and only if you allowed it. See [Saved sign-ins](sign-ins.md).
 - **Saved passwords are sealed** with a key in your macOS Keychain. The profile's files never hold them in plain text.
@@ -43,7 +43,7 @@ Agents connect to a socket that only your macOS account can open.
 
 ## What agents share with you
 
-The tabs of one profile share its sign-ins: a site sees the same account in an agent's tab as in yours. A tab's owner decides who drives it. It doesn't keep cookies apart.
+The tabs of one profile share its cookies: a site sees the same account in an agent's tab as in yours. A tab's owner decides who drives it. It doesn't keep cookies apart.
 
 For accounts or agents that must be kept apart, use [another profile](../reference/options.md#profile) or a [headless session](sessions.md).
 

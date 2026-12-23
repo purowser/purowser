@@ -3,7 +3,7 @@ title: Saved sign-ins
 description: "Agents sign in with saved sign-ins and never see a password. The browser types it, and only on that site."
 icon: key
 ---
-## Three places a sign-in can be
+## Three places a saved sign-in can be
 
 | Vault | Whose | Who can use it |
 |---|---|---|

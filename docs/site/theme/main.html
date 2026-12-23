@@ -29,7 +29,7 @@
     <nav class="tabs not-narrow" aria-label="Parts of the docs">
       {% for a in nav.items %}{% set first = a.children[0].children[0] %}<a class="tab" href="{{ first.url | url }}"{% if a.active %} aria-current="true"{% endif %}>{% if a.active %}<span class="plate"></span>{% endif %}<b>{{ a.title }}</b></a>{% endfor %}
     </nav>
-    <div class="away"><a class="long" href="https://purowser.com/">Download</a><a href="https://github.com/purowser/purowser" aria-label="Purowser on GitHub"><i data-i="github"></i><span class="long">GitHub</span></a></div>
+    <div class="away"><a class="long" href="https://github.com/purowser/purowser/releases/latest/download/Purowser.dmg">Download</a><a href="https://github.com/purowser/purowser" aria-label="Purowser on GitHub"><i data-i="github"></i><span class="long">GitHub</span></a></div>
   </div>
   <div class="bar">
     <div><button class="tool fold not-narrow" type="button" data-tip="Collapse the menu" aria-label="Collapse the menu"><i data-i="side"></i></button><button class="tool only-narrow" type="button" data-sheet="tree" aria-label="All pages"><i data-i="list"></i></button></div>

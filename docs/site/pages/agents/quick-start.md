@@ -51,11 +51,11 @@ In the menu bar, turn on **Purowser → Allow Agent Control**. It stays on for t
     pw read <page>
     ```
 
-The name after `--agent` or `agent=` is the agent's own. Its tabs, sign-ins, workflows and journal belong to that name, and no other agent can see them.
+The name after `--agent` or `agent=` is the agent's own. Its tabs, its workflows, its journal and the sign-ins it saves belong to that name, and no other agent can see them. The accounts are yours: where you are signed in, so is the agent.
 
 ## Watch it work
 
-The agent's tab opens in the background, with a purple bar before its name. Your own tab stays in front. Open the agent's tab, and [you are watching](watch.md).
+Claude Code, or another client, needs something to do: [a first task](connect.md#give-it-a-first-task). The agent's tab opens in the background, with a purple bar before its name. Your own tab stays in front. Open the agent's tab, and [you are watching](watch.md).
 
 ![An agent's tab. The bar above the page says that claude is working in this tab, with the buttons Stop and Take Over.](../img/agent-watched-light.webp){ data-look="33 0.9 25.2 4.5" }
 

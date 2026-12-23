@@ -3,7 +3,7 @@ title: Headless sessions
 description: "A browser without a window, with a profile of its own. For agents that work while nobody watches."
 icon: server
 ---
-Each session has its own sign-ins, its own agents and its own settings. Nothing in it comes from your browser.
+A new session is signed in nowhere. It has accounts, agents and settings of its own, and nothing in it comes from your browser.
 
 ## Start one
 
@@ -53,10 +53,10 @@ One daemon serves one folder of sessions.
 What would be a question in your browser has a fixed answer here. The [list](approvals.md#when-no-one-can-answer) says which. In short:
 
 - **Sends are refused**, unless you started the daemon with `--approval sends=allow`.
-- **A shared sign-in** needs a grant you gave before.
+- **A saved sign-in from the shared vault** needs a grant you gave before.
 - **The session's own data** is its agents' to use.
 
-## Take the sign-ins elsewhere
+## Take a session's data elsewhere
 
 `session.export` gives the session's site data as an encrypted file: cookies, `localStorage` and IndexedDB. `session.import` brings it into another session, on this Mac or another one.
 

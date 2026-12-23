@@ -38,15 +38,18 @@ Install [Purowser](../browser/install.md), open it, and turn on **Purowser → A
     }
     ```
 
-The word after `--agent` is the agent's name. Its tabs, its sign-ins, its workflows and its journal belong to that name, and no other agent can see them.
+The word after `--agent` is the agent's name.
 
-## Check that it works
+- **Its own:** its tabs, its workflows, its journal and the [sign-ins it saves](sign-ins.md). No other agent can see them.
+- **Shared:** the accounts you are signed in to. A site sees the same account in an agent's tab as in yours. To keep an agent out of them, give it a [headless session](sessions.md) or [another profile](../reference/options.md#profile).
 
-Ask for something small:
+## Give it a first task
 
-> Open example.com in Purowser and tell me what the page says.
+There is a shop to practice in. Nothing in it is sold or sent.
 
-A tab with a purple bar appears among yours. Open it and [you are watching](watch.md).
+> Open the Purowser practice shop at https://purowser.com/shop/, find a washed, light-roast coffee under €40 per kilogram, and add it to the cart. Don't place the order.
+
+A tab with a purple bar appears among yours. Open it and [you are watching](watch.md). One coffee fits: in the end, **Ethiopia Guji**, 1 kg for €38, is in the cart.
 
 ![An agent's tab, opened: the bar above the page says that claude is working in it.](../img/agent-watched-light.webp){ data-look="33 0.9 25.2 4.5" }
 

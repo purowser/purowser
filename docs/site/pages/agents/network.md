@@ -41,7 +41,7 @@ A watch ends when the page closes, when the agent hasn't looked for five minutes
 | `net.fetch` | | sends from the page itself, with the site's cookies. The page's own cross-site rules apply |
 | `net.send` | `send_request` | sends a new request through the browser's proxy |
 | `net.replay` | `replay_request` | sends a recorded one again, changed if you like |
-| `net.save` | `save_file` | downloads a file with the page's sign-in into the agent's own folder |
+| `net.save` | `save_file` | downloads a file as the page would, also one behind a sign-in, into the agent's own folder |
 
 A request that isn't a plain read is [held first](sends.md): the agent is shown the method, the address and the body, and then you are asked.
 
@@ -84,7 +84,7 @@ Cookies, credentials and passwords in what an agent reads look like this:
 
 The agent can put a placeholder into a request of its own. The browser puts the real value back only in the same place, for the same site, in a request it sends itself. Anywhere else, the request is refused.
 
-So an agent can use your sign-in on a site, and can't tell anyone what it is.
+So an agent can send a request signed in as you, and can't tell anyone the cookie that did it.
 
 ## Observe mode
 

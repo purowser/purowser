@@ -23,7 +23,7 @@ Right-click a tab for its menu.
 | **Pin Tab** | keeps it small, at the start of the row |
 | **Mute Site** | silences the site's tabs |
 | **Move Tab to New Window** | takes it out of this window. Dragging it out does the same |
-| **Share a Copy with** an agent | gives an agent that is connected a copy of the tab, with its sign-ins |
+| **Share a Copy with** an agent | gives an agent that is connected a copy of the tab, signed in as yours is |
 | **Close Other Tabs**, **Close Tabs to the Right** | closes those and keeps this one |
 | **Reopen Closed Tab** | brings the last closed one back |
 
