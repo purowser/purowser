@@ -24,7 +24,7 @@ p { font-weight: 400 }
 /* Behind the page, whose picture is laid over it. */
 #page { position: absolute; left: 0; top: 0; width: var(--left); height: var(--hole); border-right: 1px solid var(--rule); border-bottom: 1px solid var(--rule) }
 #side { position: absolute; inset: 0 0 0 auto; width: var(--side); display: flex; flex-direction: column; min-height: 0 }
-#under { position: absolute; left: 0; top: var(--hole); width: var(--left); bottom: 0; overflow: auto; padding: 12px 14px 14px }
+#foot { position: absolute; left: 0; top: var(--hole); width: var(--left); bottom: 0; overflow: auto; padding: 12px 14px 14px }
 
 .k-link { --k: var(--link) } .k-button { --k: var(--button) } .k-field { --k: var(--field) } .k-choice { --k: var(--choice) } .k-group { --k: var(--group) }
 
@@ -85,6 +85,16 @@ svg { display: block; flex: none; width: 16px; height: 16px; fill: none; stroke:
 .go { grid-column: 1 / -1; justify-self: start; margin-top: 6px; padding: 4px 11px 5px; border-radius: 7px; background: var(--sheet); box-shadow: 0 0 0 .5px var(--rule), 0 1px 1.5px rgba(0, 0, 0, .1); font-size: 12px; font-weight: 500 }
 .go:active { background: var(--press) }
 
+/* A press was kept from the page: why, and the button that lets presses through. */
+#missed { display: grid; grid-template-rows: 0fr; max-width: 760px; visibility: hidden; opacity: 0 }
+#missed.on { grid-template-rows: 1fr; visibility: visible; opacity: 1 }
+#missed > div { min-height: 0; overflow: hidden }
+.missed { --tint: AccentColor; display: flex; align-items: center; gap: 9px; margin-bottom: 12px; padding: 6px 7px 6px 11px; border-radius: 8px; background: color-mix(in srgb, var(--tint) 13%, transparent) }
+.missed.theirs { --tint: var(--agent) }
+.missed svg { width: 15px; height: 15px; color: var(--tint) }
+.missed span { flex: 1; min-width: 0 }
+.missed .go { flex: none; margin: 0 }
+
 .hint { display: grid; gap: 10px; max-width: 640px; color: var(--soft) }
 .key { display: flex; flex-wrap: wrap; gap: 6px 16px }
 .key span { display: flex; align-items: center; gap: 6px; font-size: 12px }
@@ -95,4 +105,9 @@ svg { display: block; flex: none; width: 16px; height: 16px; fill: none; stroke:
 kbd { padding: 0 5px; border-radius: 4px; background: var(--press); color: var(--ink); font: inherit; font-size: 12px }
 .none { height: 100%; display: grid; place-content: center; justify-items: center; gap: 6px; padding: 24px; text-align: center; color: var(--soft) }
 .none b { color: var(--ink); font-size: 14px }
-@media (prefers-reduced-motion: no-preference) { .item, .icon, .seg button { transition: background-color .1s } }
+@media (prefers-reduced-motion: no-preference) {
+  .item, .icon, .seg button { transition: background-color .1s }
+  /* There at once, to be read out and pressed; hidden once it has gone. */
+  #missed { transition: grid-template-rows .18s ease-out, opacity .18s, visibility 0s .18s }
+  #missed.on { transition: grid-template-rows .18s ease-out, opacity .18s }
+}

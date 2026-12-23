@@ -52,9 +52,10 @@ times, able to load nothing, heard only from its main frame. What sites wrote is
 **The page stays the user's to use.** Pointing at it lights an element in the list; presses, keys and scrolls go to
 the page, as with no inspector. A button in the panel makes a click pick instead: it keeps the element it lands on, and
 the page hears no pointer. (At first picking was on, and had to be turned off before the page could be used.) An agent's
-tab stays read-only until it is taken over: until then a click on it picks too, and the agent's bar says how to use the
-page. ⌥ held darkens what isn't in the list. While keys are typed somewhere that waits a moment, since ⌥ is also a part
-of typing.
+tab stays read-only until it is taken over: until then a click on it picks too. A click that doesn't reach the page says
+so under it for a few seconds, with the button that lets the next ones through (Take Over, or Use the Page), as the
+agent's bar does on an agent's tab: else a page left in picking looks as if it had stopped working. ⌥ held darkens what
+isn't in the list. While keys are typed somewhere that waits a moment, since ⌥ is also a part of typing.
 
 **What an agent touched last has a frame for ten seconds**, with the agent's name on it. Then it fades: what the agent
 did a while ago isn't what the page is about. The list goes on saying which element it was.

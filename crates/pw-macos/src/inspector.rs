@@ -75,6 +75,8 @@ pub enum Event {
     Pin(Option<u32>),
     /// Whether pointing at the page inspects it (else the page is the user's to use).
     Pick(bool),
+    /// The user takes over the agent's page shown, to use it.
+    TakeOver,
     /// Scroll the page to this element.
     Bring(u32),
 }
@@ -90,6 +92,7 @@ impl Event {
             "hover" => Event::Hover(node()),
             "pin" => Event::Pin(node()),
             "pick" => Event::Pick(v["on"].as_bool()?),
+            "take_over" => Event::TakeOver,
             "bring" => Event::Bring(node()?),
             _ => return None,
         })
@@ -430,6 +433,10 @@ pub fn words() -> serde_json::Value {
         ("hint_point", l::INSPECTOR_HINT_POINT()),
         ("hint_use", l::INSPECTOR_HINT_USE()),
         ("hint_xray", l::INSPECTOR_HINT_XRAY()),
+        ("missed_agent", l::INSPECTOR_MISSED_AGENT()),
+        ("missed_picking", l::INSPECTOR_MISSED_PICKING()),
+        ("take_over", l::AGENT_BAR_TAKE_OVER()),
+        ("use_page", l::INSPECTOR_USE_PAGE()),
         ("why_private", l::INSPECTOR_WHY_PRIVATE()),
         ("why_internal_page", l::INSPECTOR_WHY_INTERNAL_PAGE()),
         ("why_internal_page_more", l::INSPECTOR_WHY_INTERNAL_PAGE_MORE()),

@@ -25,9 +25,9 @@ The page gets smaller to make room, and nothing on it moves. An agent that works
 
 ![The same page while the option key is held: all of it has gone dark but its fields, its choices and its button.](../img/inspector-rest-light.webp){ data-look="2.4 45 32.6 25" }
 
-Your page works as usual while the inspector is open: clicks and keys go to it. Only while the button with the pointer is on does a click pick an element instead.
+Your page works as usual while the inspector is open: clicks and keys go to it. Only while the button with the pointer is on does a click pick an element instead. A line under the page then says so, and its **Use the Page** button gives the page its clicks back.
 
-An agent's page stays read-only until you [take over](watch.md). Until then a click there always picks, without the button, and the bar tells you to press **Take Over** to use the page.
+An agent's page stays read-only until you [take over](watch.md). Until then a click there always picks, without the button. The bar and the line under the page say so, each with **Take Over**.
 
 ## Read the marks
 

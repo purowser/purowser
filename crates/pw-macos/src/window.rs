@@ -6838,7 +6838,8 @@ impl BrowserWindow {
         let now = Instant::now();
         let showing = self.hint_until.is_some_and(|t| t > now);
         self.hint_until = Some(now + std::time::Duration::from_millis(2500));
-        if !showing {
+        // While the bar asks something its button is the answer to that, and stays still.
+        if !showing && !self.bar_asks() {
             self.refresh_agent_bar();
             let button = self.agent_bar.button.clone();
             for (i, on) in [true, false, true, false].into_iter().enumerate() {

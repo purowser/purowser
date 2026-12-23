@@ -38088,6 +38088,15 @@ fn inspected_middle(app: &mut App, node: u64) -> (f64, f64) {
     (at[0] + at[2] / 2.0, at[1] + at[3] / 2.0)
 }
 
+/// The middle of an element of the page shown, as the page has it. (A look of the test's own would come between two
+/// parts of the inspector's: a page keeps the numbers of one look at a time.)
+fn middle_of(app: &mut App, what: &str) -> (f64, f64) {
+    let js = format!(
+        "(() => {{ const b = document.querySelector('{what}').getBoundingClientRect(); return JSON.stringify([b.x + b.width / 2, b.y + b.height / 2]); }})()"
+    );
+    serde_json::from_str(&eval_text(app, None, &js)).unwrap()
+}
+
 /// The inspector's button with the pointer: a click on the page keeps the element there, and back.
 const PICK: &str = "press:Pick an element on the page";
 
@@ -39130,6 +39139,162 @@ fn it537_the_inspector_shows_the_page_now_and_lets_it_be_used() {
     let (home, ..) = inspected(&inspector(&mut app, "look"), "Home");
     kept(&mut app, home);
     assert_eq!(pressed(&mut app), "[]");
+    app.quit();
+}
+
+/// IT-539: a press on the page that doesn't reach it while the inspector is open says so under the page, with the way to
+/// use the page: on a page an agent works on (its button takes it over), and on the user's own, or one they took over,
+/// while the button with the pointer picks elements (its button lets presses through again). It goes by itself, and at
+/// once when what kept the presses is gone. A press that reaches the page brings nothing.
+#[test]
+#[ignore]
+fn it539_the_inspector_says_when_a_press_is_kept_from_the_page() {
+    use serde_json::json;
+    let fx = Fixtures::start();
+    let mut app = App::launch(&["--control", &fx.url("/inspect")]);
+    app.wait(None, "finished", 0);
+    let mine = tab_id(&app.active_tab());
+    let mut agent = Agent::connect(app.profile());
+    agent.ok(
+        "hello",
+        json!({"protocol": pw_protocol::PROTOCOL_VERSION, "token": "keeper"}),
+    );
+    let p = agent.ok("page.open", json!({"url": fx.url("/inspect")}))["page"].clone();
+    let theirs = page_tab(&p);
+    let there = "document.readyState === 'complete' && frames.length === 1";
+    for tab in [mine, theirs] {
+        app.until_eval(Some(tab), there, "the page with its frame");
+    }
+    std::thread::sleep(Duration::from_millis(700));
+    app.call(Command::SelectTab { tab: theirs });
+    std::thread::sleep(Duration::from_millis(400));
+    inspector(&mut app, "toggle");
+    inspector_settled(&mut app, |s| s["tab"] == theirs);
+
+    // A press on the page shown, on its button, and how many presses the page of `tab` got.
+    let press = |app: &mut App| {
+        let (x, y) = middle_of(app, "#more");
+        app.call(Command::AppClick { x, y });
+    };
+    let got = |app: &mut App, tab: u64| {
+        eval_text(app, Some(tab), "String(pressed.length)")
+            .parse::<usize>()
+            .unwrap()
+    };
+    let says = |app: &mut App, text: &str| {
+        inspector_told(app, "why the press didn't get there", |t| {
+            t["missed"].as_str().is_some_and(|m| m.starts_with(text))
+        });
+    };
+    let silent = |app: &mut App, what: &str| {
+        inspector_told(app, what, |t| {
+            t.as_object().unwrap().contains_key("missed") && t["missed"].is_null()
+        });
+    };
+
+    // An agent's page: said in the bar over it, and under it. It goes by itself; the next press brings it back.
+    let working = "keeper is working here, so clicks don’t reach the page.";
+    press(&mut app);
+    let bar = app.state()["windows"][0]["agent_bar"].clone();
+    assert_eq!(bar, "keeper is working here. Take Over to use this page.");
+    says(&mut app, working);
+    silent(&mut app, "it goes by itself");
+    press(&mut app);
+    says(&mut app, working);
+    assert_eq!(got(&mut app, theirs), 0);
+
+    // Its button takes the page over: nothing left to say, and presses get there.
+    assert_eq!(inspector(&mut app, "press:Take Over"), "1");
+    inspector_settled(&mut app, |s| s["catching"] == false);
+    silent(&mut app, "taken over");
+    press(&mut app);
+    app.until_eval(Some(theirs), "pressed.length === 1", "the user's press");
+    silent(&mut app, "a press that got there");
+
+    // Picking, on the page they took over and on their own: said for as long, and the button ends it.
+    let picking = "Clicks pick elements now, and don’t reach the page.";
+    for tab in [theirs, mine] {
+        app.call(Command::SelectTab { tab });
+        inspector_settled(&mut app, |s| s["tab"] == tab);
+        silent(&mut app, "a tab just shown");
+        let before = got(&mut app, tab);
+        assert_eq!(inspector(&mut app, PICK), "1");
+        inspector_settled(&mut app, |s| s["catching"] == true);
+        silent(&mut app, "nothing pressed yet");
+        press(&mut app);
+        says(&mut app, picking);
+        assert_eq!(got(&mut app, tab), before, "kept from the page");
+        assert_eq!(inspector(&mut app, "press:Use the Page"), "1");
+        inspector_settled(&mut app, |s| s["catching"] == false);
+        silent(&mut app, "no longer picking");
+        press(&mut app);
+        let one_more = format!("pressed.length === {}", before + 1);
+        app.until_eval(Some(tab), &one_more, "the user's press");
+        silent(&mut app, "a press that got there");
+    }
+
+    // The button with the pointer itself, and another tab, end it too.
+    inspector(&mut app, PICK);
+    inspector_settled(&mut app, |s| s["catching"] == true);
+    press(&mut app);
+    says(&mut app, picking);
+    inspector(&mut app, PICK);
+    silent(&mut app, "no longer picking");
+    inspector(&mut app, PICK);
+    inspector_settled(&mut app, |s| s["catching"] == true);
+    press(&mut app);
+    says(&mut app, picking);
+    app.call(Command::SelectTab { tab: theirs });
+    inspector_settled(&mut app, |s| s["tab"] == theirs);
+    silent(&mut app, "another tab");
+    app.quit();
+}
+
+/// Pictures of the Agent Inspector where a press was kept from the page (`PW_SHOTS=<folder>`): an agent's page, and one
+/// the user took over while they pick.
+#[test]
+#[ignore]
+fn inspector_looks() {
+    use serde_json::json;
+    let Some(dir) = std::env::var_os("PW_SHOTS").map(std::path::PathBuf::from) else {
+        return;
+    };
+    let fx = Fixtures::start();
+    let mut app = App::launch(&["--control"]);
+    let mut agent = Agent::connect(app.profile());
+    agent.ok(
+        "hello",
+        json!({"protocol": pw_protocol::PROTOCOL_VERSION, "token": "keeper"}),
+    );
+    let p = agent.ok("page.open", json!({"url": fx.url("/inspect")}))["page"].clone();
+    let tab = page_tab(&p);
+    std::thread::sleep(Duration::from_millis(700));
+    app.call(Command::SelectTab { tab });
+    inspector(&mut app, "toggle");
+    inspector_settled(&mut app, |s| s["tab"] == tab);
+    for what in ["agent", "picking"] {
+        if what == "picking" {
+            inspector(&mut app, "press:Take Over");
+            inspector_settled(&mut app, |s| s["catching"] == false);
+            inspector(&mut app, PICK);
+            inspector_settled(&mut app, |s| s["catching"] == true);
+        }
+        for tone in ["light", "dark"] {
+            app.call(Command::Theme {
+                appearance: Some(tone.into()),
+                accent: None,
+                tint: None,
+            });
+            let (x, y) = middle_of(&mut app, "#more");
+            app.call(Command::AppClick { x, y });
+            inspector_told(&mut app, "the note", |t| !t["missed"].is_null());
+            std::thread::sleep(Duration::from_millis(900));
+            let path = dir.join(format!("inspector-{what}-{tone}.png"));
+            app.call(Command::Screenshot {
+                path: path.display().to_string(),
+            });
+        }
+    }
     app.quit();
 }
 

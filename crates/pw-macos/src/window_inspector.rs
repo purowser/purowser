@@ -780,6 +780,18 @@ impl BrowserWindow {
                 i.scene.borrow_mut().hot = None;
                 self.place_inspector();
             }
+            Event::TakeOver => {
+                // Asked something meanwhile: that is answered first.
+                if self.bar_asks() {
+                    return self.tell_missed();
+                }
+                // To use the page: a click on it doesn't pick from here on either.
+                let i = self.inspector.as_mut().expect("checked");
+                i.picking = false;
+                if let Some(tab) = i.on.as_ref().map(|on| on.tab) {
+                    self.set_taken_over(tab, true);
+                }
+            }
             Event::Bring(node) => {
                 if let Some(tab) = i.on.as_ref().map(|on| on.tab)
                     && !self.is_locked(tab)
@@ -904,7 +916,9 @@ impl BrowserWindow {
                 if ty == T::LeftMouseDown {
                     self.keep_at(x, y);
                 }
-                // An agent's page: how to use it is said, as with the inspector closed.
+                // Why the page doesn't get it is said beside what was picked, and on an agent's page in its bar too, as
+                // with the inspector closed.
+                self.tell_missed();
                 self.refuse_if_locked();
                 true
             }
@@ -924,6 +938,19 @@ impl BrowserWindow {
                 self.on_inspected_page(event).is_some()
             }
             _ => false,
+        }
+    }
+
+    /// A question of an agent's is up in the bar, whose buttons answer it: a page is taken over after that.
+    pub(super) fn bar_asks(&self) -> bool {
+        !self.fork_requests.is_empty() || !self.secret_requests.is_empty()
+    }
+
+    /// Tells the panel that a press on the page was kept from it.
+    fn tell_missed(&self) {
+        if let Some(i) = &self.inspector {
+            let free = !self.bar_asks();
+            i.panel.tell("missed", &serde_json::json!({ "free": free }));
         }
     }
 

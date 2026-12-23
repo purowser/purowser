@@ -3,7 +3,7 @@
 // nothing a site wrote is ever markup here.
 'use strict';
 (() => {
-  const root = { side: document.getElementById('side'), under: document.getElementById('under') };
+  const root = { side: document.getElementById('side'), under: document.getElementById('under'), missed: document.getElementById('missed') };
   let words = {};
   // What is shown: `state` (whose tab it is, or why there is nothing), `look` (the elements and the text), `given`
   // (the answers an agent got, and which one is shown).
@@ -17,6 +17,8 @@
   let tab = 'elements';
   let query = '';
   let picking = false;
+  // A press on the page was kept from it (`free`: nothing is asked in the bar over an agent's page).
+  let missed = null;
   // Rows for elements past the first answer: many on a big page, shown in parts.
   const PART = 200;
   let parts = 1;
@@ -121,12 +123,14 @@
   const head = () => {
     const ways = segment(w('ways'), [['elements', w('elements')], ['text', w('text')]], way(), (v) => { tab = v; draw(); });
     ways.firstChild.disabled = isReading();
-    const pick = button('icon', w('pick'), 'pick', () => { picking = !picking; say('pick', { on: picking }); draw(); });
+    const pick = button('icon', w('pick'), 'pick', () => setPicking(!picking));
     pick.setAttribute('aria-pressed', String(picking));
     // A page an agent works on isn't the user's to press until they take it over: a click there always keeps.
     pick.hidden = !state || !state.usable;
     return el('div', 'head', el('h1', '', w('title')), ways, pick, button('icon', w('close'), 'close', () => say('close')));
   };
+
+  const setPicking = (on) => { picking = on; say('pick', { on }); draw(); };
 
   const clock = (at) => new Date(at).toLocaleTimeString(lang(), { hour: 'numeric', minute: '2-digit', second: '2-digit' });
   const source = () => {
@@ -254,6 +258,7 @@
     paint();
   };
   const draw = () => {
+    drawMissed();
     const typing = document.activeElement && document.activeElement.closest('.find') ? document.activeElement : null;
     const caret = typing ? [typing.selectionStart, typing.selectionEnd] : null;
     const listed = !!(document.activeElement && document.activeElement.matches('.list, .raw'));
@@ -309,6 +314,28 @@
     const e = byRef(pinned) || byRef(hot);
     root.under.replaceChildren(!state || state.why || !look ? '' : e ? card(e) : place && pinned === null ? nothing(place) : hint());
   };
+
+  // Over that, for a while after a press the page didn't get: why, and the button that gives it the next ones. It goes
+  // at once when nothing keeps them any more.
+  const MISSED_STAYS = 6000;
+  let missedEnds = 0;
+  const missedWaits = () => {
+    clearTimeout(missedEnds);
+    missedEnds = setTimeout(() => { missed = null; drawMissed(); }, MISSED_STAYS);
+  };
+  const drawMissed = () => {
+    const why = !missed || !state || state.why || !keeps() ? null : state.usable ? 'picking' : 'agent';
+    root.missed.classList.toggle('on', !!why);
+    if (!why) { missed = null; clearTimeout(missedEnds); return; }
+    const theirs = why === 'agent';
+    const says = theirs ? w('missed_agent', { agent: agent() }) : w('missed_picking');
+    const go = theirs ? missed.free && button('go', w('take_over'), null, () => say('take_over')) : button('go', w('use_page'), null, () => setPicking(false));
+    const row = el('div', `missed${theirs ? ' theirs' : ''}`, sign(theirs ? 'spark' : 'pick'), el('span', '', says), go);
+    // Said again, it stays as it is: a button being pressed isn't replaced.
+    if (!root.missed.firstChild || root.missed.firstChild.firstChild.outerHTML !== row.outerHTML) root.missed.replaceChildren(el('div', '', row));
+  };
+  root.missed.addEventListener('pointerenter', () => clearTimeout(missedEnds));
+  root.missed.addEventListener('pointerleave', missedWaits);
 
   // Which rows are lit: the one pointed at, the one kept.
   const paint = (from) => {
@@ -386,9 +413,10 @@
     point: (ref) => { place = null; point(ref); },
     pin: (ref) => { pinned = ref; place = null; paint(); drawUnder(); },
     nothing: (p) => { pinned = null; place = p; paint('panel'); drawUnder(); },
+    missed: (v) => { missed = v; missedWaits(); drawMissed(); },
     // For the browser's tests: what is on it.
-    told: () => JSON.stringify({ tab: way(), state, hot, pinned, place, live: given.live, at: given.at, answers: given.list.length, rows: Array.from(root.side.querySelectorAll('.list [data-ref]'), (r) => +r.dataset.ref), text: look && look.text, side: root.side.innerText, under: root.under.innerText }),
-    press: (what) => { const b = Array.from(root.side.querySelectorAll('button')).concat(Array.from(root.under.querySelectorAll('button'))).find((x) => x.textContent === what || x.title === what); if (b) b.click(); return !!b; },
+    told: () => JSON.stringify({ tab: way(), state, hot, pinned, place, live: given.live, at: given.at, answers: given.list.length, rows: Array.from(root.side.querySelectorAll('.list [data-ref]'), (r) => +r.dataset.ref), text: look && look.text, side: root.side.innerText, under: root.under.innerText, missed: missed && root.missed.textContent }),
+    press: (what) => { const b = Array.from(document.querySelectorAll('#side button, #under button, #missed.on button')).find((x) => x.textContent === what || x.title === what); if (b) b.click(); return !!b; },
     search: (v) => { query = v; drawList(); },
   };
   say('ready');
