@@ -13,8 +13,8 @@ The switch at the top of the panel says how far Paw may go.
 
 | | What Paw does |
 |---|---|
-| **Ask**{ data-at="78.6 10.6 4.6 4.4" } | reads the page beside it and answers. It changes nothing |
-| **Agent**{ data-at="83.9 10.6 5 4.4" } | acts in tabs of its own, with all of the browser's tools |
+| **Ask**{ data-at="80.9 10.6 3.5 4.4" } | reads the page beside it and answers. It changes nothing |
+| **Agent**{ data-at="84.1 10.6 4.7 4.4" } | acts in tabs of its own, with all of the browser's tools |
 
 In Agent, Paw opens its tabs in the background. Your page stays in front, and its steps are listed as they happen. What it does with a step that can't be taken back is on [What Paw asks first](asks-first.md).
 
@@ -39,7 +39,7 @@ The menus under the box you type in choose the provider, the model and the effor
 
 Attach up to six files at a time: pictures, and text files. For a question with numbers in it, Paw can run code and draw a chart from what the page says. Tables, diagrams and formulas are on [What an answer can show](answers.md).
 
-![Paw drew a bar chart of the cups of coffee per day from the table on the page.](../img/paw-chart-light.webp){ data-look="57.5 29 40.5 47" }
+![Paw drew a bar chart of the cups of coffee per day from the table on the page.](../img/paw-chart-light.webp){ data-look="57.5 38.8 39.3 34.9" }
 
 ## Chats and what they cost
 

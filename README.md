@@ -29,6 +29,9 @@ it sends the order. (A practice shop: nothing is sold there.)*
 - **One browser, two kinds of tabs.** Your tabs stay yours; an agent works in its own background tabs with your
   sign-ins, without taking your keyboard, your pointer or your screen. You can watch any of them, or lend one of
   yours for a while.
+- **See what an agent sees.** The Agent Inspector puts a page beside the list an agent gets of it: its links, buttons
+  and fields with their numbers, and the answer itself, word for word
+  ([guide](https://purowser.com/docs/agents/inspector/)).
 - **Agents act like a person.** Trusted input with a hand's timing, the wheel, a real window frame and focus; requests
   leave as the system browser's do ([D-44](docs/decisions/0044-what-a-page-can-tell.md) says what a page can tell).
 - **Fewer round trips.** An agent can do a task's steps in one script (`run_script`); answers are compact semantic

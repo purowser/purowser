@@ -5,6 +5,8 @@ icon: beside
 ---
 An agent isn't given a picture of a page. It is given a list: the links, buttons and fields, each with a number, under the headings they belong to. The **Agent Inspector** shows you that list beside the page.
 
+![A shop's delivery form in an agent's tab, with a frame around each field and button. Beside it the Agent Inspector lists them with their numbers. Under the page stands what an agent is told about the button Place order, and that you are asked before it is pressed.](../img/inspector-list-light.webp){ data-look="70.6 59 28.7 31.8" }
+
 ## Open it
 
 - **View → Developer → Agent Inspector** <kbd>⌥ ⌘ A</kbd>, on any tab
@@ -19,7 +21,9 @@ The page gets smaller to make room, and nothing on it moves. An agent that works
 | point at something on the page, or in the list | it lights up in both |
 | click it | what an agent is told about it stays under the page |
 | click where no frame is | you read what is there, and why it isn't in the list |
-| hold <kbd>⌥</kbd> | everything that isn't in the list goes dark |
+| hold <kbd>⌥</kbd> | everything an agent can't press or fill in goes dark |
+
+![The same page while the option key is held: all of it has gone dark but its fields, its choices and its button.](../img/inspector-rest-light.webp){ data-look="2.4 45 32.6 25" }
 
 To use your page while the inspector is open, press the button with the pointer at the top of the list. An agent's page stays read-only until you [take over](watch.md).
 
@@ -39,6 +43,8 @@ A long page has more elements than one answer holds. The agent gets what is on t
 ## The text
 
 **Text** shows the answer as the agent reads it, word for word. The line at the top says how long it is, in bytes and in tokens. The tokens are an estimate, because every model counts its own way.
+
+![The Text view: each field and button on a line of its own, with its number, its name and what is in it.](../img/inspector-text-light.webp){ data-look="70.8 53.5 28.3 36" }
 
 ## Your tab, or an agent's
 

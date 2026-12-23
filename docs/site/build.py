@@ -206,8 +206,14 @@ def bits(markup):
 
 
 # How big a window each picture shows, and the colour that marks a part of it.
-SIZE = {"agent-watched": (900, 640), "agent-taken-over": (900, 640), "paw-chart": (900, 700)}
-RING = {"agent-watched": "var(--agent)", "order-3-question": "var(--needs)", "workflows": "var(--agent)"}
+SIZE = {
+    "agent-watched": (900, 640), "agent-taken-over": (900, 640), "paw-chart": (900, 700), "paw-cards": (900, 790),
+    "paw-diagram": (900, 700),
+}
+RING = {
+    "agent-watched": "var(--agent)", "order-3-question": "var(--needs)", "workflows": "var(--agent)",
+    "inspector-list": "var(--agent)", "inspector-rest": "var(--agent)", "inspector-text": "var(--agent)",
+}
 
 
 def frame(size, look, room, shape, whole=False):

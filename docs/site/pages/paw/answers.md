@@ -10,6 +10,8 @@ Paw picks what fits the question. You can also ask for it:
 - *Write out the formula this article describes.*
 - *Show these three flights as cards, the cheapest first.*
 
+![Asked which three washed coffees are cheapest per kilo, Paw shows three cards, each with its name, its roast and its prices.](../img/paw-cards-light.webp){ data-look="57.8 36.2 40.3 31.5" }
+
 ## What Paw can draw
 
 | What | Good for |
@@ -29,6 +31,8 @@ Paw picks what fits the question. You can also ask for it:
 | **Folded parts** | details you open with a click |
 
 What is wider than the panel scrolls sideways.
+
+![Asked to draw the steps on a page about brewing, Paw draws them as boxes with arrows between them.](../img/paw-diagram-light.webp){ data-look="57.8 38 38.6 46.6" }
 
 ## Read a chart
 
