@@ -22,7 +22,7 @@ const DARK = {
 };
 const times = (n, colors) => Array.from({ length: n }, (_, i) => colors[i % colors.length]);
 
-const settings = (source, dark, width) => {
+const settings = (source, dark, width, words) => {
   const c = dark ? DARK : LIGHT;
   // Curves that lie over each other need the lines' colours; boxes with words in them, the fills'.
   const areas = /^\s*radar/m.test(source) ? c.lines : c.fills;
@@ -43,6 +43,7 @@ const settings = (source, dark, width) => {
       git: times(8, c.lines), gitInv: times(8, c.fills), gitTextInk: c.ink,
       ...Object.fromEntries(times(8, c.fills).map((fill, i) => ["gitBranchLabelBkg" + i, fill])),
     },
+    flowchart: { wrappingWidth: words },
     sequence: {
       actorMargin: 18, width: 96, height: 34, boxMargin: 6, messageMargin: 28, diagramMarginX: 6, diagramMarginY: 6,
       mirrorActors: false, wrap: true, noteMargin: 6, actorFontSize: 13, messageFontSize: 12, noteFontSize: 12,
@@ -70,7 +71,12 @@ let drawn = 0;
 onmessage = async ({ data: { source, width, dark } }) => {
   try {
     const wide = /^\s*gantt\b/m.test(source) ? 560 : width;
-    const r = await mermaid.render("d" + ++drawn, source, { availableWidth: wide, config: settings(source, dark, width) });
+    const draw = (words) =>
+      mermaid.render("d" + ++drawn, source, { availableWidth: wide, config: settings(source, dark, width, words) });
+    // The words of a flow chart's boxes: long lines where there is room for them, short ones (as wide as the smallest
+    // box) where the chart would be wider than the panel.
+    let r = await draw(160);
+    if (r.width > width && /^(?:flowchart|graph)/i.test(r.diagramType)) r = await draw(120);
     postMessage({ svg: r.svg, width: r.width, height: r.height, least: SHAPES.test(r.diagramType) ? 0.45 : 0.72 });
   } catch (e) {
     postMessage({ error: String((e && e.message) || e) });
