@@ -27074,7 +27074,8 @@ fn it396_requests_after_the_load() {
         panic!("three: {r}");
     }
     // The back-forward cache still restores the page.
-    a.ok("page.back", json!({"page": p}));
+    // Its answer is shown when the wait after it fails.
+    eprintln!("page.back: {}", a.ok("page.back", json!({"page": p})));
     until_page(&mut a, &p, "https://fixture.test/app", "app restored");
     quiet(&mut app, &p, "back");
 
