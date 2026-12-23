@@ -282,6 +282,15 @@
   const newId = () => 's-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 8);
   let chatId = newId();
   let chatCreated = Date.now();
+  // The browser's number of the page beside the panel (0: nothing there to read), of the page the model read last
+  // (null: none yet), and of what was there when it last heard that the user has left that one (`ask`).
+  let beside = 0;
+  let readAt = null;
+  let toldAt = null;
+  const wasRead = (read) => {
+    readAt = read.page;
+    toldAt = null;
+  };
   let running = false;
   // The files for the next question (see Attachments below).
   let attached = [];
@@ -389,6 +398,7 @@
         if (answer.status === 403) throw new Error('The user did not allow reading this page.');
         if (!answer.ok) throw new Error('There is no page to read.');
         const read = await answer.json();
+        wasRead(read);
         const head = '# ' + read.title + '\nAddress: ' + (read.url || read.site) + '\n\n';
         return {
           content: [{ type: 'text', text: head + read.text + (read.cut ? '\n\n(The page is longer: this is its beginning.)' : '') }],
@@ -417,6 +427,7 @@
         if (answer.status === 403) throw new Error('The user did not allow reading this page.');
         if (!answer.ok) throw new Error('There is no page to read.');
         const read = await answer.json();
+        wasRead(read);
         const count = read.text.split('\n').filter((l) => l.startsWith('- ')).length;
         const text = 'Page: ' + read.title + ' (' + (read.url || read.site) + ')\n' + read.text;
         return { content: [{ type: 'text', text }], details: { links: count } };
@@ -451,6 +462,7 @@
         if (answer.status === 403) throw new Error('The user did not allow reading this page.');
         if (!answer.ok) throw new Error('There is no page to read.');
         const read = await answer.json();
+        wasRead(read);
         return { content: [{ type: 'text', text: read.text }], details: {} };
       },
     };
@@ -1240,7 +1252,11 @@
     try {
       const images = files.filter((a) => a.kind === 'image').map((a) => ({ type: 'image', data: a.data, mimeType: a.mimeType }));
       instruct();
-      await agent.prompt(withFiles(question, files), images.length ? images : undefined);
+      // Asked somewhere else than on the page read last: the model hears of it, or it answers from the one it knows.
+      // Not where: the user may not have let it read this page.
+      const moved = readAt !== null && beside !== readAt && beside !== toldAt;
+      if (moved) toldAt = beside;
+      await agent.prompt(withFiles(question, files) + (moved ? MOVED : ''), images.length ? images : undefined);
     } catch (e) {
       note(s.failed + ' ' + String((e && e.message) || e));
     }
@@ -1395,6 +1411,8 @@
     }
     return text;
   };
+  // The browser's own line after a question, not drawn (`ask`).
+  const MOVED = '\n\n[The user has left the page you read last. If this is about the page beside you now, read_page gives it.]';
   // A kept question drawn again: the files' text as a chip each.
   const FILE_BLOCK = /\n\n<file name="([^"]*)">\n[\s\S]*?\n<\/file>/g;
   panel.addEventListener('dragover', (e) => {
@@ -1468,6 +1486,8 @@
           mode,
           approvals: approvalsPick.value,
           took: tookByTurn,
+          // The page it read last: opened again, it knows whether the user is still there.
+          read_at: readAt,
           messages,
         }),
       });
@@ -1559,7 +1579,7 @@
       if (m.role === 'user') {
         closeTurn();
         if (m.timestamp) turn = { at: m.timestamp, answered: false };
-        const raw = typeof m.content === 'string' ? m.content : (m.content || []).filter((c) => c.type === 'text').map((c) => c.text).join('\n');
+        const raw = (typeof m.content === 'string' ? m.content : (m.content || []).filter((c) => c.type === 'text').map((c) => c.text).join('\n')).replace(MOVED, '');
         const names = [...raw.matchAll(FILE_BLOCK)].map((x) => x[1]);
         const pictures = typeof m.content === 'string' ? 0 : (m.content || []).filter((c) => c.type === 'image').length;
         const text = raw.replace(FILE_BLOCK, '').replace(s.attach_only, '').trim();
@@ -1608,6 +1628,8 @@
     setApprovals(kept.approvals);
     if (agent) agent.state.messages = forModel(kept.messages || []);
     tookByTurn = kept.took && typeof kept.took === 'object' ? kept.took : {};
+    readAt = kept.read_at || null;
+    toldAt = null;
     hideUsage();
     drawTranscript(kept.messages || []);
   }
@@ -1630,6 +1652,7 @@
     if (agent) agent.sessionId = chatId;
     chatCreated = Date.now();
     tookByTurn = {};
+    readAt = toldAt = null;
     hideUsage();
     setMode('ask', true);
     setApprovals('ask');
@@ -1674,6 +1697,7 @@
   window.pwAssistant = {
     setPage(info) {
       const has = !!(info && info.site);
+      beside = (info && info.page) || 0;
       sight.dataset.state = !has ? 'none' : info.may_read ? 'reads' : 'asks';
       what.textContent = !has ? s.sight_none : info.may_read ? s.sight_reads : s.sight_asks;
       page.textContent = has ? info.title || info.site : '';

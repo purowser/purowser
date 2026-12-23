@@ -383,12 +383,31 @@ pub struct Beside {
     /// Whether the assistant may read this tab's page now without asking (the user said so, for good or for this
     /// tab). The browser's record: the page only shows it.
     pub may_read: bool,
+    /// The page's number (`page_number`), 0 when there is nothing to read.
+    pub page: u32,
 }
 
 impl Beside {
     fn json(&self) -> serde_json::Value {
-        serde_json::json!({ "title": self.title, "site": self.site, "may_read": self.may_read })
+        serde_json::json!({
+            "title": self.title, "site": self.site, "may_read": self.may_read, "page": self.page,
+        })
     }
+}
+
+/// A number for the page an address shows, never 0. It is only compared: is this still the page the model read? So
+/// the panel can ask that without knowing the address. A fragment counts where it is a route (`#/…`, `#!…`), not
+/// where it is a place on the page. Kept conversations hold it: it stays the same from build to build (FNV-1a).
+pub fn page_number(url: &str) -> u32 {
+    let page = match url.split_once('#') {
+        Some((page, place)) if !place.starts_with(['/', '!']) => page,
+        _ => url,
+    };
+    page.bytes()
+        .fold(0x811c_9dc5_u32, |n, b| {
+            (n ^ u32::from(b)).wrapping_mul(0x0100_0193)
+        })
+        .max(1)
 }
 
 /// The user's answer to "may the assistant read this page?".
@@ -408,6 +427,8 @@ pub enum Reading {
         site: String,
         /// The page's address (its credentials masked): what the assistant opens to act on it in a tab of its own.
         url: String,
+        /// The page's number (`page_number`).
+        page: u32,
         text: String,
         cut: bool,
     },
@@ -1077,11 +1098,14 @@ impl AssistantPanel {
                 title,
                 site,
                 url,
+                page,
                 text,
                 cut,
             } => (
                 200,
-                serde_json::json!({ "title": title, "site": site, "url": url, "bytes": text.len(), "cut": cut, "text": text }),
+                serde_json::json!({
+                    "title": title, "site": site, "url": url, "page": page, "bytes": text.len(), "cut": cut, "text": text,
+                }),
             ),
             Reading::Refused => (403, serde_json::json!({ "refused": true })),
             Reading::NoPage => (404, serde_json::json!({ "none": true })),
@@ -1456,7 +1480,23 @@ fn strings() -> serde_json::Value {
 }
 
 #[cfg(test)]
-mod page_find_tests {
+mod tests {
+    /// The same page keeps its number, another one gets another; a place on the page is the page, a route isn't. The
+    /// number itself stays: kept conversations hold it.
+    #[test]
+    fn a_page_has_a_number() {
+        use super::page_number as n;
+        assert_eq!(n("https://a.example/x?q=1"), 0xe717_b7ec);
+        assert_eq!(n("https://a.example/x?q=1#part"), 0xe717_b7ec);
+        assert_ne!(n("https://a.example/x?q=2"), n("https://a.example/x?q=1"));
+        assert_ne!(
+            n("https://a.example/#/cup/1"),
+            n("https://a.example/#/cup/2")
+        );
+        assert_ne!(n("https://a.example/#!/cup"), n("https://a.example/"));
+        assert_ne!(n(""), 0);
+    }
+
     #[test]
     fn the_prompt_holds_the_page_find_line_it_can_leave_out() {
         assert!(super::PROMPT.contains(super::PAGE_FIND_LINE));

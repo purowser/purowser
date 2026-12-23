@@ -5863,17 +5863,14 @@ impl BrowserWindow {
             });
         if for_now || (always && !read.sensitive) {
             let title = self.page_of(tab).map(|p| p.title()).unwrap_or_default();
-            let url = self
-                .page_of(tab)
-                .and_then(|p| p.url())
-                .map(crate::net::mask_url)
-                .unwrap_or_default();
+            let url = self.page_of(tab).and_then(|p| p.url()).unwrap_or_default();
             return panel.answer_read(
                 id,
                 Reading::Page {
                     title,
                     site,
-                    url,
+                    page: crate::assistant::page_number(&url),
+                    url: crate::net::mask_url(url),
                     text: read.text,
                     cut: read.cut,
                 },
@@ -5947,10 +5944,8 @@ impl BrowserWindow {
     /// The tab the assistant's panel sits beside: the shown page's title and site.
     fn beside(&self) -> crate::assistant::Beside {
         let page = self.active_page();
-        let site = page
-            .as_ref()
-            .and_then(|p| p.url())
-            .and_then(|u| pw_core::site_notes::site_of(&u));
+        let url = page.as_ref().and_then(|p| p.url());
+        let site = url.as_deref().and_then(pw_core::site_notes::site_of);
         let always = crate::app::assistant_read() == pw_core::settings::AssistantRead::Always;
         let for_now = self
             .model
@@ -5960,6 +5955,10 @@ impl BrowserWindow {
         crate::assistant::Beside {
             title: page.as_ref().map(|p| p.title()).unwrap_or_default(),
             may_read: site.is_some() && (always || for_now),
+            page: match (&site, &url) {
+                (Some(_), Some(url)) => crate::assistant::page_number(url),
+                _ => 0,
+            },
             site,
         }
     }

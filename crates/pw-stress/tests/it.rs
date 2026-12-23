@@ -39253,6 +39253,117 @@ fn it533_paws_instructions_are_in_every_request() {
     app.quit();
 }
 
+/// IT-534: asked about another page than the one it read last, Paw is told so, in one fixed line with the question:
+/// never which page, as the user may not have let it read this one. Not on the same page (a place on it is the same
+/// page), not twice for one page, not when nothing was read yet. The line isn't drawn, also in a kept conversation.
+#[test]
+#[ignore]
+fn it534_paw_hears_that_the_page_is_another() {
+    use pw_stress::fixtures::{assistant_calls, assistant_seen};
+    let fx = Fixtures::start();
+    let key = "eyJhbGciOiJub25lIn0.eyJodHRwczovL2FwaS5vcGVuYWkuY29tL2F1dGgiOnsiY2hhdGdwdF9hY2NvdW50X2lkIjoiYWNjdC10ZXN0LTcifX0.REAL-SECRET-534";
+    let upstream = fx.url("/assistant/chatgpt");
+    let env = [
+        ("PUROWSER_ASSISTANT", "1"),
+        ("PUROWSER_ASSISTANT_TEST_PROVIDER", "chatgpt"),
+        ("PUROWSER_ASSISTANT_TEST_MODEL", "gpt-6.1-terra"),
+        ("PUROWSER_ASSISTANT_TEST_KEY", key),
+        ("PUROWSER_ASSISTANT_UPSTREAM", upstream.as_str()),
+    ];
+    // Whether the last question went with the line, which is all there is to say.
+    let heard = || -> bool {
+        let seen = assistant_seen();
+        let body = &seen.last().unwrap().body;
+        let mut items = body["input"].as_array().unwrap().iter();
+        let last = items.rfind(|i| i["role"] == "user").unwrap().to_string();
+        assert!(!last.contains("QUIET"), "which page is not said: {last}");
+        last.contains("The user has left the page you read last.")
+    };
+    let read = || assistant_calls(vec![("read_page", serde_json::json!({}))]);
+    let mut app = App::launch_env(&[&fx.url("/page?title=One")], &env);
+    app.wait(None, "finished", 0);
+    let mut paw = Paw::open(&mut app);
+    let go = |paw: &mut Paw, path: &str| {
+        let seq = paw.app.seq();
+        paw.app.call(Command::Navigate { text: fx.url(path) });
+        paw.app.wait(None, "finished", seq);
+    };
+    let run = |paw: &mut Paw, js: &str| {
+        paw.app.call(Command::Eval {
+            tab: None,
+            js: js.into(),
+        });
+        std::thread::sleep(Duration::from_millis(300));
+    };
+
+    go(&mut paw, "/page?title=Before");
+    paw.say("Hello.", 1);
+    assert!(!heard(), "nothing was read yet");
+    read();
+    paw.say("What is this page?", 2);
+    assert!(!heard(), "it reads this one");
+    paw.say("And what else?", 3);
+    assert!(!heard(), "the same page");
+    run(&mut paw, "location.hash = 'part'; 'ok'");
+    paw.say("And there?", 4);
+    assert!(!heard(), "a place on it");
+    go(&mut paw, "/page?title=QUIET");
+    paw.say("And this one?", 5);
+    assert!(heard(), "another page");
+    paw.say("Is it?", 6);
+    assert!(!heard(), "said once");
+    read();
+    paw.say("Read it.", 7);
+    paw.say("Again.", 8);
+    assert!(!heard(), "the page it read now");
+    // Back to the first page, read again, and to the second again: another page once more.
+    go(&mut paw, "/page?title=Before");
+    read();
+    paw.say("And the first?", 9);
+    assert!(heard(), "back on the first");
+    go(&mut paw, "/page?title=QUIET");
+    paw.say("The second once more?", 10);
+    assert!(heard(), "back on the second");
+    read();
+    paw.say("Read it again.", 11);
+    run(
+        &mut paw,
+        "history.pushState({}, '', '/page?title=QUIET&cup=2'); 'ok'",
+    );
+    paw.say("And this cup?", 12);
+    assert!(heard(), "an address changed by script, the same title");
+    let drawn = |paw: &mut Paw| {
+        paw.ask("return JSON.stringify([...document.querySelectorAll('.talk .asked')].map((q) => q.textContent));")
+    };
+    let questions = drawn(&mut paw);
+    assert!(
+        questions.contains(r#""And this one?","Is it?""#)
+            && questions.contains(r#""And this cup?""#),
+        "drawn as asked: {questions}"
+    );
+
+    // Kept with the page it read last: opened again elsewhere, it hears of it; the line isn't drawn.
+    paw.ask("document.querySelector('.head [title=\"New Chat\"]').click(); return 'new';");
+    paw.say("Hello again.", 1);
+    assert!(!heard(), "a new conversation has read nothing");
+    paw.ask("document.querySelector('.head [title=\"Chats\"]').click(); return 'list';");
+    let row = "[...document.querySelectorAll('.chats .chat')].find((c) => c.textContent.includes('Hello.'))";
+    paw.until(row);
+    paw.ask(&format!("{row}.click(); return 'open';"));
+    paw.until("document.querySelectorAll('.talk .answer').length === 12");
+    assert_eq!(drawn(&mut paw), questions, "drawn again as asked");
+    paw.say("Still there?", 13);
+    assert!(heard(), "opened again on another page");
+    // Nothing to read there at all: that is somewhere else too.
+    paw.app.call(Command::Click {
+        control: "new_tab".into(),
+    });
+    std::thread::sleep(Duration::from_millis(600));
+    paw.say("And here?", 14);
+    assert!(heard(), "an empty tab");
+    app.quit();
+}
+
 /// How often the last request a model got holds what Paw is told, and what it is told for Agent mode. They are the
 /// browser's words: never in what the user, a page or a tool said, and they come before it.
 fn paw_was_told(what: &str) -> (usize, usize) {

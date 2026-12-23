@@ -22,6 +22,8 @@ In Agent, Paw opens its tabs in the background. Your page stays in front, and it
 
 The first time, Paw asks before it reads the page: **Allow**, **Always Allow** or **Refuse**. What it reads is sent to the model you chose. A page with a sign-in or payment form asks each time, whatever you answered before.
 
+Go to another page and ask on in the same chat. Paw is told that you have left the page it read, and reads the new one when your question is about it.
+
 What you type into a password, card or one-time code field is not in what Paw reads, and Paw never types into one.
 
 ## Choose a model
