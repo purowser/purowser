@@ -40,6 +40,23 @@ One connection carries calls side by side. `Promise.all` of several calls runs t
 | `page.read()` | the page's text |
 | `page.screenshot()` | a picture of the page |
 
+`view()` gives an array, and the rest of the answer is on it: `truncated` when there are more elements than these, `state`, `viewport`, `outline` and more. `screenshot()` gives a `Buffer` with a `state` and a `viewport` of its own.
+
+**Show the page beside your program.** Take both, and draw the elements' boxes on the picture while the two agree:
+
+```ts
+const seen = await page.view({ peek: true });
+const picture = await page.screenshot();
+const same = picture.state === seen.state
+  && String(picture.viewport) === String(seen.viewport);
+if (same) {
+  const scale = picture.width / seen.viewport![0];
+  const boxes = seen.map((node) => node.box.map((n) => n * scale));
+}
+```
+
+`peek: true` keeps your look out of the agent's: its own next look still tells it every change. `picture.state` is missing when the page changed while the picture was taken.
+
 ## Act
 
 `click`, `type`, `press`, `select`, `check`, `scroll`, `hover` and `drag`. A target is one of:

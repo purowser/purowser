@@ -4618,6 +4618,30 @@
           "description": "`image/jpeg` or `image/png`.",
           "type": "string"
         },
+        "state": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/StateToken"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The page's state in the picture, the same token a `tree.view` answers with: with an equal `state` and an equal\n`viewport`, nothing that can be acted on changed between the two and the page didn't scroll. Left out when\nthe page changed or scrolled while the picture was taken."
+        },
+        "viewport": {
+          "description": "`[width, height, scroll_x, scroll_y]` in CSS pixels as the picture was taken (`width` / `viewport[0]` is the\npicture's scale). Left out where the page can't be asked.",
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 4,
+          "minItems": 4,
+          "type": [
+            "array",
+            "null"
+          ]
+        },
         "width": {
           "format": "uint32",
           "minimum": 0,

@@ -187,18 +187,22 @@ if (!globalThis.__pw) {
   // dots, as a password is, while the picture is taken (`page.screenshot`), and put back after.
   let coveredFields = [];
   const secretsCover = ({ on }) => {
+    // What the page changed itself is counted; what this changes for the picture isn't a change of the page.
+    seen(observer.takeRecords());
     for (const [el, was] of coveredFields) {
       if (was === null) el.style.removeProperty('-webkit-text-security');
       else el.style.setProperty('-webkit-text-security', was[0], was[1]);
     }
     coveredFields = [];
-    if (!on) return { covered: 0 };
-    for (const el of deepQuery('input, textarea')) {
-      if (el.type === 'password' || !el.value || !isSecret(el)) continue;
-      const was = el.style.getPropertyValue('-webkit-text-security');
-      coveredFields.push([el, was ? [was, el.style.getPropertyPriority('-webkit-text-security')] : null]);
-      el.style.setProperty('-webkit-text-security', 'disc', 'important');
+    if (on) {
+      for (const el of deepQuery('input, textarea')) {
+        if (el.type === 'password' || !el.value || !isSecret(el)) continue;
+        const was = el.style.getPropertyValue('-webkit-text-security');
+        coveredFields.push([el, was ? [was, el.style.getPropertyPriority('-webkit-text-security')] : null]);
+        el.style.setProperty('-webkit-text-security', 'disc', 'important');
+      }
     }
+    observer.takeRecords();
     return { covered: coveredFields.length };
   };
   const refs = new WeakMap(); // element -> ref
@@ -1304,7 +1308,7 @@ if (!globalThis.__pw) {
     }
     const state = token();
     const headings = indexHeadings(kept);
-    const viewport = [innerWidth, innerHeight, scrollX, scrollY];
+    const viewport = viewportNow();
     return { state, viewport, headings, nodes: kept, truncated: kept.length < nodes.length, outline, gaps, forms_beyond };
   };
 
@@ -3319,6 +3323,9 @@ if (!globalThis.__pw) {
   };
 
   const state = () => token();
+  // Where the page stands: what a picture of it says beside the pixels.
+  const viewportNow = () => [innerWidth, innerHeight, scrollX, scrollY];
+  const place = () => ({ state: token(), viewport: viewportNow() });
 
   // A check standing between the agent and the page: a CAPTCHA widget, a bot-check interstitial, or a one-time code
   // field (2FA). Recognised, never solved: the host hands the page to a handler.
@@ -3540,5 +3547,5 @@ if (!globalThis.__pw) {
 
   // How many of the elements it gave refs to this document still keeps an entry for.
   const refsKept = () => ({ kept: els.size, roots: roots.length });
-  globalThis.__pw = { trial, marks, sendsOf, whatAt, tell, bring, secretsCover, pressWatchEnd, sendGuardArm, sendGuardEnd, refsKept, frameBox, frameHost, frameSelf, pointerSeen, refsFrom, contentSince, uploadPlan, setFiles, heldFiles, extract, noteTarget, noteRefs, drag, hasText, activityMark, activitySince, quietness, describe, sendsVia, stepFacts, exists, selectorRef, frameElements, markdown, links, keyCounts, view, locate, locateMarked, focusPopsUp, hover, pointerOver, under, dragPlan, dragTold, gapless, wheelPlan, wheelLeft, wheelFinish, selectPlan, selectShown, listPick, selectedIs, fill, read, state, focused, standIn, keysMayOverlap, selectContents, scroll, scrollMark, focus, checkedOf, select, imageOf, fileOf, pasteFile, readiness, challenge, record };
+  globalThis.__pw = { trial, marks, sendsOf, whatAt, tell, bring, secretsCover, pressWatchEnd, sendGuardArm, sendGuardEnd, refsKept, frameBox, frameHost, frameSelf, pointerSeen, refsFrom, contentSince, uploadPlan, setFiles, heldFiles, extract, noteTarget, noteRefs, drag, hasText, activityMark, activitySince, quietness, describe, sendsVia, stepFacts, exists, selectorRef, frameElements, markdown, links, keyCounts, view, locate, locateMarked, focusPopsUp, hover, pointerOver, under, dragPlan, dragTold, gapless, wheelPlan, wheelLeft, wheelFinish, selectPlan, selectShown, listPick, selectedIs, fill, read, state, focused, standIn, keysMayOverlap, selectContents, place, scroll, scrollMark, focus, checkedOf, select, imageOf, fileOf, pasteFile, readiness, challenge, record };
 }

@@ -38,13 +38,14 @@ from typing import Optional
 
 from . import _protocol as protocol
 from ._async_api import AsyncBrowser, AsyncPage
-from ._common import (PATH_FILE, PROTOCOL_VERSION, Action, McpCommand, Node, PurowserError, Target, agent_token,
-                      default_profile, mcp_command)
+from ._common import (PATH_FILE, PROTOCOL_VERSION, Action, McpCommand, Node, Picture, PurowserError, Target, View,
+                      agent_token, default_profile, mcp_command)
 from ._skill import Skill, skill, skills_path
 from ._sync_api import Browser as _Browser
 from ._sync_api import Page
 
-__all__ = ["Browser", "Page", "AsyncBrowser", "AsyncPage", "Node", "Action", "PurowserError", "PROTOCOL_VERSION",
+__all__ = ["Browser", "Page", "AsyncBrowser", "AsyncPage", "Node", "View", "Picture", "Action", "PurowserError",
+           "PROTOCOL_VERSION",
            "protocol", "Target", "agent_token", "default_profile", "PATH_FILE", "mcp_command", "McpCommand", "Skill", "skill",
            "skills_path"]
 

@@ -4974,11 +4974,11 @@ fn page_screenshot(agent: &AgentId, p: m::ScreenshotParams) -> Rpc<m::Screenshot
             std::thread::sleep(Duration::from_millis(150));
         }
     }
-    let shot = shot_of(agent, &p.page, jpeg, max_width);
+    let taken = shot_of(agent, &p.page, jpeg, max_width);
     if covered {
         cover(false);
     }
-    let shot = shot?;
+    let (shot, place) = taken?;
     let data = objc2_foundation::NSData::with_bytes(&shot.bytes);
     let data =
         data.base64EncodedStringWithOptions(objc2_foundation::NSDataBase64EncodingOptions::empty());
@@ -4987,17 +4987,51 @@ fn page_screenshot(agent: &AgentId, p: m::ScreenshotParams) -> Rpc<m::Screenshot
         width: shot.width as u32,
         height: shot.height as u32,
         data: data.to_string(),
+        viewport: place.as_ref().map(|(at, _)| at.viewport),
+        state: place.and_then(|(at, still)| still.then_some(at.state)),
     })
 }
 
+/// Where a page stands: its state and `[width, height, scroll_x, scroll_y]`.
+#[derive(serde::Deserialize, PartialEq)]
+struct Place {
+    state: StateToken,
+    viewport: [f64; 4],
+}
+
+/// Asked right before and right after a picture is taken. (A page too busy to say is pictured without it.)
+fn place_of(agent: &AgentId, page: &PageId) -> Option<Place> {
+    helper_for(
+        agent,
+        page,
+        "place",
+        Value::Null,
+        Duration::from_millis(1500),
+    )
+    .ok()
+}
+
+/// A picture, with where the page stood before it and whether it still stood there after.
+type Taken = (crate::page::Shot, Option<(Place, bool)>);
+
+fn take(agent: &AgentId, page: &PageId, jpeg: bool, max_width: f64) -> Rpc<Taken> {
+    let before = place_of(agent, page);
+    let shot = take_screenshot(agent, page, jpeg, max_width)?;
+    let place = before.map(|at| {
+        let still = place_of(agent, page).as_ref() == Some(&at);
+        (at, still)
+    });
+    Ok((shot, place))
+}
+
 /// The page's picture, taken again where the first is one colour (a page that hasn't painted yet).
-fn shot_of(agent: &AgentId, page: &PageId, jpeg: bool, max_width: f64) -> Rpc<crate::page::Shot> {
-    let mut shot = take_screenshot(agent, page, jpeg, max_width)?;
+fn shot_of(agent: &AgentId, page: &PageId, jpeg: bool, max_width: f64) -> Rpc<Taken> {
+    let mut taken = take(agent, page, jpeg, max_width)?;
     // A frame of one colour right after a load is often a page that hasn't painted yet (2026-11-08: three pages
     // opened and shot at once gave the same white image). Wait for its first paint, then a fresh frame, and take
     // it again; the second retry only waits for a frame. A page that really is one colour costs these retries.
     for paint_ms in [FIRST_PAINT_WAIT_MS, 0] {
-        if !shot.uniform {
+        if !taken.0.uniform {
             break;
         }
         let wait = WAIT_PAINTED.replace("{ms}", &paint_ms.to_string());
@@ -5008,9 +5042,9 @@ fn shot_of(agent: &AgentId, page: &PageId, jpeg: bool, max_width: f64) -> Rpc<cr
                 page.0
             );
         }
-        shot = take_screenshot(agent, page, jpeg, max_width)?;
+        taken = take(agent, page, jpeg, max_width)?;
     }
-    Ok(shot)
+    Ok(taken)
 }
 
 fn take_screenshot(

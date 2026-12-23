@@ -108,7 +108,8 @@ with PurowserMiddleware(agent="research") as browser:     # one server until the
 
 ## What a page can do
 
-- **See**: `page.view()` lists interactive elements with refs; `page.find(role, name)` picks one;
+- **See**: `page.view()` lists interactive elements with refs (the rest of the answer is on the list: `truncated`,
+  `state`, `viewport`; `peek=True` for a program that shows the page); `page.find(role, name)` picks one;
   `page.read()` gives the page's text.
 - **Act**: `click`, `type`, `press`, `select`, `check`, `scroll`, `hover`, `drag`. A target is a `Node`, a ref
   (`int`), a CSS selector (`str`) or a point in the viewport (`(x, y)`).

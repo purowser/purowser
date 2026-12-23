@@ -59,6 +59,20 @@ One connection carries calls side by side. Calls you await together, or make fro
 | `page.read()` | the page's text |
 | `page.screenshot()` | a picture of the page |
 
+`view()` gives a list, and the rest of the answer is on it: `truncated` when there are more elements than these, `state`, `viewport`, `outline` and more. `screenshot()` gives `bytes` with a `state` and a `viewport` of their own.
+
+**Show the page beside your program.** Take both, and draw the elements' boxes on the picture while the two agree:
+
+```python
+seen = page.view(peek=True)
+picture = page.screenshot()
+if (picture.state, picture.viewport) == (seen.state, seen.viewport):
+    scale = picture.width / seen.viewport[0]
+    boxes = [[n * scale for n in node.box] for node in seen]
+```
+
+`peek=True` keeps your look out of the agent's: its own next look still tells it every change. `picture.state` is `None` when the page changed while the picture was taken.
+
 ## Act
 
 `click`, `type`, `press`, `select`, `check`, `scroll`, `hover` and `drag`. A target is one of:

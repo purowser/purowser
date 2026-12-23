@@ -38957,6 +38957,93 @@ flowchart LR
     app.quit();
 }
 
+/// IT-530: a picture of a page says what it shows. Its state and viewport are the ones a look gives as long as nothing
+/// changed; a scroll shows in the viewport; a page that changed while it was taken gives no state. Hiding a card's
+/// number for the picture is no change of the page. `pw view --peek` leaves the agent's next look as it was.
+#[test]
+#[ignore]
+fn it530_a_picture_says_what_it_shows() {
+    use serde_json::json;
+    let fx = Fixtures::start();
+    let mut app = App::launch(&["--control", &fx.url("/page?title=Human")]);
+    app.wait(None, "finished", 0);
+    let mut a = Agent::connect(app.profile());
+    a.ok("hello", json!({"protocol": "0.1", "token": "it530"}));
+    let p = a.ok("page.open", json!({"url": fx.url("/pictured")}))["page"].clone();
+    let look = |a: &mut Agent| a.ok("tree.view", json!({"page": p}));
+    let shoot = |a: &mut Agent| a.ok("page.screenshot", json!({"page": p}));
+
+    let seen = look(&mut a);
+    let shot = shoot(&mut a);
+    assert!(seen["state"].as_str().is_some_and(|s| s.starts_with("s:")));
+    assert_eq!(shot["state"], seen["state"], "a page at rest");
+    assert_eq!(shot["viewport"], seen["viewport"]);
+    // The card's number was drawn as dots for that picture: the page is as it was.
+    assert_eq!(look(&mut a)["state"], seen["state"]);
+
+    a.ok("act.scroll", json!({"page": p, "dy": 700}));
+    let shot = shoot(&mut a);
+    let seen = look(&mut a);
+    assert!(shot["viewport"][3].as_f64().unwrap() > 300.0, "{shot:?}");
+    assert_eq!(shot["viewport"], seen["viewport"]);
+    assert_eq!(shot["state"], seen["state"]);
+
+    // Something that can be acted on changes all the time: no state fits the picture.
+    let busy = a.ok("page.open", json!({"url": fx.url("/pictured?busy=1")}))["page"].clone();
+    let shot = a.ok("page.screenshot", json!({"page": busy}));
+    assert!(shot.get("state").is_none(), "{}", shot["state"]);
+    assert!(shot["viewport"][0].as_f64().unwrap() > 100.0);
+
+    // The command line, and the agent it is: a peek between two looks takes nothing from the second.
+    let pw = pw_stress::app::bundle_path()
+        .unwrap()
+        .join("Contents/MacOS/pw");
+    let profile = app.profile().to_path_buf();
+    let run = |args: &[&str]| -> Value {
+        let out = std::process::Command::new(&pw)
+            .args(["--json", "--profile"])
+            .arg(&profile)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "pw {args:?}: {out:?}");
+        serde_json::from_slice(&out.stdout).unwrap()
+    };
+    let page = run(&["open", &fx.url("/pictured")])["page"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let first = run(&["view", &page]);
+    let tab = app
+        .tabs()
+        .iter()
+        .rfind(|t| t["url"].as_str().is_some_and(|u| u.contains("/pictured")))
+        .and_then(|t| t["id"].as_u64());
+    app.call(Command::Eval {
+        tab,
+        js: "tick(); true".into(),
+    });
+    let peeked = run(&["view", &page, "--peek"]);
+    assert_ne!(peeked["state"], first["state"]);
+    assert!(peeked["nodes"].to_string().contains("Name 0"), "{peeked}");
+    let mut cli = Agent::connect(app.profile());
+    let token = pw_sdk::client::agent_token("pw").unwrap();
+    cli.ok("hello", json!({"protocol": "0.1", "token": token}));
+    let next = cli.ok(
+        "tree.view",
+        json!({"page": page, "since": first["state"].clone()}),
+    );
+    assert!(
+        next["delta"]["upserted"].to_string().contains("Name 0"),
+        "the change is still told: {next}"
+    );
+    let file = profile.join("pictured.png");
+    let shot = run(&["shot", &page, file.to_str().unwrap()]);
+    assert_eq!(shot["state"], peeked["state"], "{shot}");
+    assert_eq!(shot["viewport"], peeked["viewport"], "{shot}");
+    app.quit();
+}
+
 /// The assistant's panel, as a test talks to it.
 struct Paw<'a> {
     app: &'a mut App,

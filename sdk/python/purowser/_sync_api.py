@@ -5,13 +5,12 @@ The synchronous client: the async client's code without ``await``.
 
 from __future__ import annotations
 
-import base64
 import os
 import tempfile
 from typing import Any, Iterator, Optional
 
-from ._common import (PATH_FILE, PROTOCOL_VERSION, Action, Node, PurowserError, Target, _action, _target,
-                      agent_token, default_profile)
+from ._common import (PATH_FILE, PROTOCOL_VERSION, Action, Node, Picture, PurowserError, Target, View, _action,
+                      _target, agent_token, default_profile)
 from ._transport import Transport, ConnectionClosed
 
 
@@ -459,18 +458,21 @@ class Page:
 
     # ── reading ──────────────────────────────────────────────────────────────────────────────────────────────
 
-    def view(self, budget_bytes: Optional[int] = None, now: bool = False) -> list[Node]:
-        """Interactive elements (on-screen ones first within the budget; 0 = all). On a page that just loaded, waits
-        (1.5 s at most) until it stops filling itself in; ``now=True`` looks at once. ``still_changing`` says when
-        the wait ended with the page still changing; ``still_loading``, what a page still loading waits for (its next
-        document is waited for 10 s at most)."""
-        tree = self._call("tree.view", budget_bytes=budget_bytes, now=now or None)
-        self.still_changing = bool(tree.get("still_changing"))
-        self.still_loading: Optional[str] = tree.get("still_loading")
-        self.state = tree["state"]
+    def view(self, budget_bytes: Optional[int] = None, now: bool = False, find: Optional[str] = None,
+                   peek: bool = False) -> View:
+        """Interactive elements (on-screen ones first within the budget; 0 = all): a list, with the rest of the answer
+        on it (``truncated``, ``state``, ``viewport``…). ``find``: only those with these words in them or in their
+        heading. On a page that just loaded, waits (1.5 s at most) until it stops filling itself in; ``now=True``
+        looks at once. ``still_changing`` says when the wait ended with the page still changing; ``still_loading``,
+        what a page still loading waits for (its next document is waited for 10 s at most). ``peek=True``: a look for
+        a program that shows the page; what the agent's own next look is told stays the same."""
+        tree = self._call("tree.view", budget_bytes=budget_bytes, now=now or None, find=find, peek=peek or None)
+        seen = View(tree)
+        self.still_changing = seen.still_changing
+        self.still_loading: Optional[str] = seen.still_loading
+        self.state = seen.state
         self.viewport = tree.get("viewport")
-        return [Node(ref=n["ref"], role=n["role"], name=n["name"], value=n.get("value"), url=n.get("url"), within=n.get("within"),
-                     state=n["state"], box=n["box"], ops=n["ops"]) for n in tree["nodes"]]
+        return seen
 
     def find(self, role: Optional[str] = None, name: Optional[str] = None, exact: bool = False) -> Node:
         """The first element matching ``role`` and (substring of, or exactly) ``name``; raises if none."""
@@ -501,10 +503,9 @@ class Page:
     def wait_for_selector(self, selector: str, gone: bool = False, timeout: float = 10) -> int:
         return self._call("wait.selector", selector=selector, gone=gone, timeout_ms=int(timeout * 1000))["waited_ms"]
 
-    def screenshot(self, png: bool = False, max_width: Optional[int] = None) -> bytes:
-        """The viewport as JPEG (or PNG) bytes."""
-        shot = self._call("page.screenshot", format="png" if png else "jpeg", max_width=max_width)
-        return base64.b64decode(shot["data"])
+    def screenshot(self, png: bool = False, max_width: Optional[int] = None) -> Picture:
+        """The viewport as JPEG (or PNG) bytes, with the ``state`` and the ``viewport`` it shows on them."""
+        return Picture.of(self._call("page.screenshot", format="png" if png else "jpeg", max_width=max_width))
 
     # ── acting ───────────────────────────────────────────────────────────────────────────────────────────────
 

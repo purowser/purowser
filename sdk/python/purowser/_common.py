@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
+import base64
 import json
 import os
 import sys
 from dataclasses import dataclass, field
-from typing import Iterable, Optional, Union
+from typing import Iterable, List, Optional, Union
 
 from ._protocol import PROTOCOL_VERSION as _VERSION
+from ._protocol import Challenge, ScreenshotResult, TreeViewResult
 
 PROTOCOL_VERSION = _VERSION
 PATH_FILE = "control-socket"
@@ -164,6 +166,51 @@ class Node:
         url = (f" → {self.url}" if self.url else "") + (f" · in [{self.within}]" if self.within else "")
         extra = f" ({', '.join(flags)})" if flags else ""
         return f"[{self.ref}] {self.role} {json.dumps(self.name, ensure_ascii=False)}{value}{url}{extra}"
+
+
+class View(List[Node]):
+    """What ``Page.view()`` gives: the elements, a list of ``Node``, and beside them the rest of the answer."""
+
+    def __init__(self, tree: TreeViewResult):
+        super().__init__(
+            Node(ref=n["ref"], role=n["role"], name=n["name"], value=n.get("value"), url=n.get("url"),
+                 within=n.get("within"), state=n["state"], box=n["box"], ops=n["ops"]) for n in tree["nodes"])
+        self.answer: TreeViewResult = tree
+        """The whole answer as the protocol gives it (headings, gaps, forms further down, notes)."""
+        self.state: str = tree["state"]
+        """The page's state: a new one once something on it that can be acted on has changed."""
+        self.viewport: List[float] = tree.get("viewport") or []
+        """``[width, height, scroll_x, scroll_y]`` in CSS pixels. The elements' boxes are in it."""
+        self.truncated: bool = bool(tree.get("truncated"))
+        """There are more elements than these (the byte budget left some out)."""
+        self.outline: List[str] = tree.get("outline") or []
+        """When ``truncated``: the headings those left out stand under."""
+        self.still_changing: bool = bool(tree.get("still_changing"))
+        """The page had just loaded and was still filling itself in when the look's wait ended."""
+        self.still_loading: Optional[str] = tree.get("still_loading")
+        """What the page's next document, not there yet, waits for."""
+        self.challenge: Optional[Challenge] = tree.get("challenge")
+        """A security check the browser found on the page."""
+
+
+class Picture(bytes):
+    """What ``Page.screenshot()`` gives: the image's bytes, and beside them what it is a picture of."""
+
+    media_type: str
+    width: int
+    height: int
+    state: Optional[str]
+    """The page's state in the picture. Equal to a ``View``'s, with the same ``viewport``: nothing that can be acted on
+    changed between the two. ``None`` when the page changed or scrolled while the picture was taken."""
+    viewport: Optional[List[float]]
+    """``[width, height, scroll_x, scroll_y]`` in CSS pixels."""
+
+    @classmethod
+    def of(cls, shot: ScreenshotResult) -> "Picture":
+        self = cls(base64.b64decode(shot["data"]))
+        self.media_type, self.width, self.height = shot["media_type"], shot["width"], shot["height"]
+        self.state, self.viewport = shot.get("state"), shot.get("viewport")
+        return self
 
 
 @dataclass

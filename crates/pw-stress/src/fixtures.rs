@@ -1685,6 +1685,21 @@ fn serve(
                 ),
             )
         }
+        // A page to take pictures of: tall, with a filled card field; `busy`: a button gets a new name all the time.
+        "/pictured" => (
+            200,
+            page(
+                "Pictured",
+                &format!(
+                    r#"<h1>Pictured</h1><p><button id=b>Zero</button> <label>Card number
+                   <input id=card autocomplete=cc-number value="4242424242424242"></label></p>
+                   <div style="height:3000px;background:linear-gradient(#fff,#888)"></div><p><button>End</button></p>
+                   <script>let n = 0; const tick = () => {{ document.getElementById('b').textContent = 'Name ' + n++; }};
+                   if ({}) setInterval(tick, 2);</script>"#,
+                    param("busy").is_some()
+                ),
+            ),
+        ),
         "/frames/card-inner" => {
             let n = param("n").unwrap_or_default();
             (

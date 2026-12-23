@@ -22,7 +22,14 @@ with Browser(agent="py-smoke", profile=profile) as browser:
     assert act.trusted
     assert "submitted py ✓" in page.read()
     assert page.read(markdown=True).startswith("# Keys")
-    assert page.screenshot()[:2] == b"\xff\xd8"
+    shot = page.screenshot()
+    assert shot[:2] == b"\xff\xd8" and shot.media_type == "image/jpeg" and shot.width > 100
+    # The elements are a list with the rest of the answer on it; a picture says what it is one of.
+    seen = page.view()
+    assert isinstance(seen, list) and seen.viewport[0] > 100 and not seen.truncated, seen.answer
+    assert (shot.state, shot.viewport) == (seen.state, seen.viewport)
+    assert [n.name for n in page.view(find="query", peek=True)] == ["Query"]
+    assert page.view(budget_bytes=200).truncated
 
     try:
         page.click(99999)

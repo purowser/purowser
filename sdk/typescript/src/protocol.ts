@@ -1899,6 +1899,17 @@ export interface ScreenshotResult {
    * `image/jpeg` or `image/png`.
    */
   media_type: string;
+  /**
+   * The page's state in the picture, the same token a `tree.view` answers with: with an equal `state` and an equal
+   * `viewport`, nothing that can be acted on changed between the two and the page didn't scroll. Left out when
+   * the page changed or scrolled while the picture was taken.
+   */
+  state?: StateToken | null;
+  /**
+   * `[width, height, scroll_x, scroll_y]` in CSS pixels as the picture was taken (`width` / `viewport[0]` is the
+   * picture's scale). Left out where the page can't be asked.
+   */
+  viewport?: number[] | null;
   width: number;
 }
 

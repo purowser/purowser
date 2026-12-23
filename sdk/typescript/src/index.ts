@@ -94,6 +94,26 @@ export class Node {
   }
 }
 
+/**
+ * What `Page.view()` gives: the elements, an array of `Node`, and beside them the rest of the browser's answer under the
+ * protocol's names: `state` (a new one once something that can be acted on has changed), `viewport` (`[width, height,
+ * scroll_x, scroll_y]`; the elements' boxes are in it), `truncated` (there are more elements than these), `outline`, …
+ */
+export type View = Node[] & Readonly<Omit<P.TreeViewResult, "nodes">>;
+
+/**
+ * What `Page.screenshot()` gives: the image's bytes, and beside them what it is a picture of. With a `state` and a
+ * `viewport` equal to a `View`'s, nothing that can be acted on changed between the two; `state` is missing when the page
+ * changed or scrolled while the picture was taken.
+ */
+export type Picture = Buffer & Readonly<Omit<P.ScreenshotResult, "data">>;
+
+/** `value` with the rest of an answer on it. (Not enumerable: listing or comparing the value sees only the value.) */
+function beside<T extends object, R extends object>(value: T, rest: R): T & Readonly<R> {
+  for (const [name, is] of Object.entries(rest)) Object.defineProperty(value, name, { value: is });
+  return value as T & Readonly<R>;
+}
+
 /** What an action did: the element it hit, whether input was trusted, its effects (navigation, new pages, dialogs). */
 export class Action {
   readonly action: string;
@@ -456,10 +476,20 @@ export class Page {
     await this.browser.call("page.close", { page: this.id });
   }
 
-  /** The interactive elements, with refs for actions. */
-  async view(options: { budgetBytes?: number; now?: boolean } = {}): Promise<Node[]> {
-    const tree = await this.browser.call("tree.view", clean({ page: this.id, budget_bytes: options.budgetBytes, now: options.now || undefined }));
-    return (tree.nodes ?? []).map((n) => new Node(n));
+  /**
+   * The interactive elements, with refs for actions (on-screen ones first within the budget; 0 = all), and the rest of
+   * the answer on the array (`truncated`, `state`, `viewport`…). `find`: only those with these words in them or in their
+   * heading. `peek`: a look for a program that shows the page; what the agent's own next look is told stays the same.
+   */
+  async view(options: { budgetBytes?: number; now?: boolean; find?: string; peek?: boolean } = {}): Promise<View> {
+    const { nodes, ...rest } = await this.browser.call("tree.view", clean({
+      page: this.id,
+      budget_bytes: options.budgetBytes,
+      now: options.now || undefined,
+      find: options.find,
+      peek: options.peek || undefined,
+    }));
+    return beside((nodes ?? []).map((n) => new Node(n)), rest);
   }
 
   /** The first element with `role` whose name equals, then contains, `name` (case-insensitive). */
@@ -494,10 +524,10 @@ export class Page {
     return (await this.browser.call("wait.selector", { page: this.id, selector, gone: options.gone ?? false, timeout_ms: (options.timeout ?? 10) * 1000 })).waited_ms;
   }
 
-  /** The visible viewport as an image (JPEG, or PNG). */
-  async screenshot(options: { png?: boolean; maxWidth?: number } = {}): Promise<Buffer> {
-    const shot = await this.browser.call("page.screenshot", clean({ page: this.id, format: options.png ? "png" : "jpeg", max_width: options.maxWidth }) as P.ScreenshotParams);
-    return Buffer.from(shot.data, "base64");
+  /** The visible viewport as an image (JPEG, or PNG), with the `state` and the `viewport` it shows on it. */
+  async screenshot(options: { png?: boolean; maxWidth?: number } = {}): Promise<Picture> {
+    const { data, ...rest } = await this.browser.call("page.screenshot", clean({ page: this.id, format: options.png ? "png" : "jpeg", max_width: options.maxWidth }) as P.ScreenshotParams);
+    return beside(Buffer.from(data, "base64"), rest);
   }
 
   /**

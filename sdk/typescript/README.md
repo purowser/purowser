@@ -86,7 +86,8 @@ export default purowser({ agent: "research", tools: "core", exposure: "direct" }
 
 ## What a page can do
 
-- **See**: `page.view()` lists interactive elements with refs; `page.find(role, name)` picks one;
+- **See**: `page.view()` lists interactive elements with refs (the rest of the answer is on the array: `truncated`,
+  `state`, `viewport`; `peek: true` for a program that shows the page); `page.find(role, name)` picks one;
   `page.read()` gives the page's text.
 - **Act**: `click`, `type`, `press`, `select`, `check`, `scroll`, `hover`, `drag`. A target is a `Node`, a ref
   (`number`), a CSS selector (`string`) or a point in the viewport (`[x, y]`).

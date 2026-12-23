@@ -934,6 +934,8 @@ class ScreenshotResult(TypedDict, total=False):
     data: str
     height: int
     media_type: str
+    state: Optional[StateToken]
+    viewport: Optional[List[float]]
     width: int
 
 

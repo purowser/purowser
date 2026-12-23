@@ -43,6 +43,15 @@ if (a.id === b.id) throw new Error("two opens gave one page");
 const field = await a.find("textbox", "Query");
 await a.type(field, "submitted-by-ts", { submit: true, clear: true });
 await a.waitForText("submitted submitted-by-ts");
+// The elements are an array with the rest of the answer on it; a picture says what it is one of.
+const seen = await a.view();
+const shot = await a.screenshot();
+if (!Array.isArray(seen) || seen.truncated || !(seen.viewport![0] > 100)) throw new Error("view");
+if (shot.state !== seen.state || shot.media_type !== "image/jpeg" || !Buffer.isBuffer(shot)) throw new Error("screenshot");
+if (JSON.stringify(shot.viewport) !== JSON.stringify(seen.viewport)) throw new Error("viewport");
+if (Object.keys(seen).length !== seen.length) throw new Error("the answer shows among the elements");
+if ((await a.view({ find: "query", peek: true })).map((n) => n.name).join() !== "Query") throw new Error("view with find");
+if (!(await a.view({ budgetBytes: 200 })).truncated) throw new Error("truncated");
 // The rest of the API answers with the protocol's shapes (calls that change nothing outside this agent).
 await browser.note("conformance", "typescript");
 if (!Array.isArray(await browser.notes())) throw new Error("notes");

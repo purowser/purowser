@@ -5,7 +5,8 @@
 //! pw [--agent <name>] [--session <id>] [--json] [--pace instant|quick|person] <command> [args]
 //!   pages                         list your pages
 //!   open <url>                    open a page (prints its id)
-//!   view <page> [--all]           interactive elements with refs
+//!   view <page> [--all] [--peek]  interactive elements with refs (--peek: for a program that shows the page; what
+//!                                 the agent's own next look tells it stays the same)
 //!   read <page> [--text]          main content as Markdown (or all visible text)
 //!   click <page> <ref|css>        trusted click
 //!                                 (a step that sends is shown first; it goes with --confirm <the key shown>: click,
@@ -410,7 +411,7 @@ fn run(o: &Opts) -> Result<Value, String> {
             };
             call(
                 "tree.view",
-                json!({ "page": arg(r, 1, "page")?, "budget_bytes": budget }),
+                json!({ "page": arg(r, 1, "page")?, "budget_bytes": budget, "peek": r.iter().any(|a| a == "--peek") }),
             )
         }
         "read" => {
@@ -467,7 +468,7 @@ fn run(o: &Opts) -> Result<Value, String> {
             let bytes = base64_decode(shot["data"].as_str().unwrap_or_default())?;
             std::fs::write(file, &bytes).map_err(|e| format!("{file}: {e}"))?;
             Ok(
-                json!({ "file": file, "bytes": bytes.len(), "width": shot["width"], "height": shot["height"] }),
+                json!({ "file": file, "bytes": bytes.len(), "width": shot["width"], "height": shot["height"], "state": shot["state"], "viewport": shot["viewport"] }),
             )
         }
         "extract" => {
@@ -689,7 +690,7 @@ fn wait_for_run(
     }
 }
 
-const HELP: &str = "commands: pages | open <url> | view <page> [--all] | read <page> [--text] | click <page> <ref|css>
+const HELP: &str = "commands: pages | open <url> | view <page> [--all] [--peek] | read <page> [--text] | click <page> <ref|css>
   (a step that sends is shown first; it then goes with --confirm <the key shown>: click, press, type --enter, net-replay)
   | type <page> <ref|css> <text> [--clear] [--enter]
   | fill-form <page> <ref|css> <text> … [--select <ref|css> <option>] [--check|--uncheck <ref|css>]

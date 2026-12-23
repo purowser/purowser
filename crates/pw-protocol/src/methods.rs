@@ -602,7 +602,7 @@ pub struct ScreenshotParams {
     pub max_width: Option<u32>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct ScreenshotResult {
     /// `image/jpeg` or `image/png`.
     pub media_type: String,
@@ -610,6 +610,15 @@ pub struct ScreenshotResult {
     pub height: u32,
     /// Base64 image data (moves to a blob ref when blob storage lands).
     pub data: String,
+    /// The page's state in the picture, the same token a `tree.view` answers with: with an equal `state` and an equal
+    /// `viewport`, nothing that can be acted on changed between the two and the page didn't scroll. Left out when
+    /// the page changed or scrolled while the picture was taken.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state: Option<StateToken>,
+    /// `[width, height, scroll_x, scroll_y]` in CSS pixels as the picture was taken (`width` / `viewport[0]` is the
+    /// picture's scale). Left out where the page can't be asked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub viewport: Option<[f64; 4]>,
 }
 
 // ── events ──────────────────────────────────────────────────────────────────────────────────────────────────
