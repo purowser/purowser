@@ -5042,6 +5042,15 @@ impl BrowserWindow {
         self.refresh_all();
     }
 
+    /// Whether what the user does in the shown tab is being recorded.
+    pub fn is_recording(&self) -> bool {
+        self.model
+            .active()
+            .and_then(|tab| self.tabs.get(&tab))
+            .and_then(|entry| entry.recording.as_ref())
+            .is_some_and(|r| r.active)
+    }
+
     /// Starts or stops recording what the user does in the shown tab; `true` while recording.
     pub fn toggle_recording(&mut self) -> bool {
         let Some(tab) = self.model.active() else {

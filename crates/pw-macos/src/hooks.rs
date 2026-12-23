@@ -1577,6 +1577,26 @@ fn handle(command: Command) -> Reply {
                 Err("no responder handled the action".into())
             }
         }),
+        Command::MenuEntry { selector } => on_main(move |mtm| {
+            let sel = objc2::runtime::Sel::register(
+                &std::ffi::CString::new(selector).map_err(|e| e.to_string())?,
+            );
+            let bar = NSApplication::sharedApplication(mtm)
+                .mainMenu()
+                .ok_or("no menu bar")?;
+            for menu in bar.itemArray().iter().filter_map(|i| i.submenu()) {
+                let item = menu.itemArray().iter().find(|i| i.action() == Some(sel));
+                if let Some(item) = item {
+                    menu.update();
+                    return Ok(json!({
+                        "title": item.title().to_string(),
+                        "enabled": item.isEnabled(),
+                        "ticked": item.state() == 1,
+                    }));
+                }
+            }
+            Err("no entry in the menu bar has this action".into())
+        }),
         Command::CoverWindow { cover } => on_main(move |mtm| {
             use objc2::MainThreadOnly;
             use objc2_app_kit::{NSBackingStoreType, NSColor, NSWindow, NSWindowStyleMask};

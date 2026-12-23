@@ -480,6 +480,10 @@ pub enum Command {
     MenuAction {
         selector: String,
     },
+    /// The menu bar's entry with this action, as it is when its menu opens: `{title, enabled, ticked}`.
+    MenuEntry {
+        selector: String,
+    },
     /// Resizes the browser window to `w` × `h` points, animated as a user's drag isn't, in `steps` steps.
     WindowSize {
         w: f64,

@@ -28,7 +28,7 @@ What is in the test:
 
 1. Choose **File → Record Actions in This Tab**.
 2. Do the task: clicks, typing, choices and boxes are recorded.
-3. Choose the same entry again to stop. Nothing on the screen says that a tab is recorded, so do it right after the task.
+3. Choose the same entry again to stop. It has a tick while the tab you are looking at is being recorded.
 4. Choose **File → Export Recording as Test…**. A name that ends in `.py` gives a pytest test, `.js` a script.
 
 What you typed becomes a parameter, with your text as its default. A password is never recorded: it is a parameter to give when the test runs.

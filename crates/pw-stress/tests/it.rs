@@ -19903,7 +19903,24 @@ fn it244_recording() {
         std::thread::sleep(Duration::from_millis(300));
         r
     };
+    // The menu says whether the shown tab is being recorded.
+    let ticked = |app: &mut App| {
+        let entry = app.call(Command::MenuEntry {
+            selector: "toggleRecording:".into(),
+        });
+        assert_eq!(entry["enabled"], true, "{entry}");
+        entry["ticked"] == true
+    };
+    assert!(!ticked(&mut app));
     menu(&mut app, "toggleRecording:");
+    assert!(ticked(&mut app));
+    let recorded = tab_id(&app.active_tab());
+    app.call(Command::Click {
+        control: "new_tab".into(),
+    });
+    assert!(!ticked(&mut app), "another tab is shown: it isn't recorded");
+    app.call(Command::SelectTab { tab: recorded });
+    assert!(ticked(&mut app));
     std::thread::sleep(Duration::from_millis(300));
     typed(&mut app, "u", "human");
     typed(&mut app, "plan", "Premium");
@@ -19913,6 +19930,7 @@ fn it244_recording() {
     click(&mut app, "#verify");
     std::thread::sleep(Duration::from_millis(300));
     menu(&mut app, "toggleRecording:");
+    assert!(!ticked(&mut app));
     std::thread::sleep(Duration::from_millis(500));
     let exported = app.call(Command::ExportRecording {
         format: "js".into(),

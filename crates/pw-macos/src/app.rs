@@ -546,6 +546,18 @@ define_class!(
             }
         }
 
+        /// AppKit asks before it shows one of the app's own entries, or presses it by its shortcut. All of them can be
+        /// chosen; the one that records has a tick while the shown tab is being recorded.
+        #[unsafe(method(validateMenuItem:))]
+        fn validate_menu_item(&self, item: &NSMenuItem) -> bool {
+            if item.action() == Some(objc2::sel!(toggleRecording:)) {
+                let on = front_window(self.mtm())
+                    .is_some_and(|w| w.try_borrow().is_ok_and(|w| w.is_recording()));
+                item.setState(if on { 1 } else { 0 });
+            }
+            true
+        }
+
         #[unsafe(method(exportRecording:))]
         fn export_recording(&self, _sender: Option<&AnyObject>) {
             if let Some(w) = front_window(self.mtm())
