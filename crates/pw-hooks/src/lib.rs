@@ -162,6 +162,10 @@ pub enum Command {
     KillWebProcess {
         tab: Option<u64>,
     },
+    /// The process id of `tab`'s WebContent process.
+    WebProcess {
+        tab: Option<u64>,
+    },
     /// Writes a PNG of the window to `path`.
     Screenshot {
         path: String,

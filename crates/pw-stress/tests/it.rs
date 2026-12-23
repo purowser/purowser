@@ -34102,6 +34102,185 @@ fn it476_a_look_at_a_page_still_arriving_waits_for_it_or_says_so() {
     app.quit();
 }
 
+/// IT-535: a navigation that is slow to begin (the new page's process has to start, or to wake with a page of the
+/// back-forward cache; here it is held) is never answered with the page before it: `page.navigate` and `page.back`
+/// wait for the page asked for, or say it hasn't come, without the old page's status; a look says so too, and once
+/// the page is there it is the one looked at. Going back inside one document stays quick while its load never ends.
+#[test]
+#[ignore]
+fn it535_a_navigation_slow_to_begin_isnt_answered_with_the_old_page() {
+    use serde_json::json;
+    /// Processes of the test's own browser that don't run until this is dropped (a failed check drops it too).
+    struct Held(Vec<i64>);
+    fn signal(name: &str, pids: &[i64]) {
+        for p in pids {
+            let _ = std::process::Command::new("/bin/kill")
+                .args([name, &p.to_string()])
+                .status();
+        }
+    }
+    impl Held {
+        fn new(pids: &[i64]) -> Self {
+            signal("-STOP", pids);
+            Self(pids.to_vec())
+        }
+    }
+    impl Drop for Held {
+        fn drop(&mut self) {
+            signal("-CONT", &self.0);
+        }
+    }
+    let tls = pw_stress::tls_fixture::TlsFixture::start();
+    let fx = Fixtures::start();
+    let hosts = format!(
+        "fixture.test:443=127.0.0.1:{p},other.test:443=127.0.0.1:{p}",
+        p = tls.port()
+    );
+    let roots = tls.ca_file().display().to_string();
+    let mut app = App::launch_env_in(
+        tempfile::tempdir().unwrap(),
+        &["--control", &fx.url("/page?title=Human")],
+        &[
+            ("PUROWSER_NET_HOSTS", &hosts),
+            ("PUROWSER_TEST_PAGE_ROOTS", &roots),
+        ],
+    );
+    app.wait(None, "finished", 0);
+    let mut a = Agent::connect(app.profile());
+    a.ok("hello", json!({"protocol": "0.1", "token": "it535"}));
+    let page = a.ok("page.open", json!({"url": "https://fixture.test/app"}))["page"].clone();
+    let tab_of = |p: &Value| -> u64 {
+        let id = p.as_str().unwrap().rsplit('.').next().unwrap();
+        id.parse().unwrap()
+    };
+    let tab = tab_of(&page);
+    let process = |app: &mut App, tab: Option<u64>| -> i64 {
+        app.call(Command::WebProcess { tab }).as_i64().unwrap()
+    };
+    // Writes `text` as the shown page's heading: read later, it says which document was looked at.
+    let mark = |app: &mut App, text: &str| {
+        app.call(Command::Eval {
+            tab: Some(tab),
+            js: format!("document.querySelector('h1').textContent = '{text}'; 'ok'"),
+        });
+    };
+    let first = process(&mut app, Some(tab));
+    a.ok(
+        "page.navigate",
+        json!({"page": page, "url": "https://other.test/app"}),
+    );
+    let second = process(&mut app, Some(tab));
+    assert_ne!(first, second, "another site has a process of its own");
+
+    // Asks for `slow`, whose site answers after 1.5 s, while the processes `pids` don't run for 2.5 s (well past the
+    // second a parsed page is given for the rest of its load): an answer before both are over is the old page's.
+    let slow = fx.url("/slow?ms=1500");
+    let late = |app: &mut App, a: &mut Agent, pids: &[i64], left: &str| {
+        mark(app, left);
+        let held = Held::new(pids);
+        let asked = Instant::now();
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(2500));
+            drop(held);
+        });
+        let r = a.ok("page.navigate", json!({"page": page, "url": slow}));
+        let took = asked.elapsed();
+        release.join().unwrap();
+        assert!(
+            (Duration::from_millis(4000)..Duration::from_secs(10)).contains(&took),
+            "{took:?}: {r}"
+        );
+        assert_eq!(r["readiness"]["ready"], true, "{r}");
+        assert_eq!(
+            (&r["url"], &r["status"]),
+            (&json!(slow), &json!(200)),
+            "{r}"
+        );
+        let read = a.ok("tree.read", json!({"page": page, "format": "text"}));
+        assert!(!read.to_string().contains(left), "{read}");
+    };
+
+    // To a third site, in the process WebKit keeps ready for the next one.
+    let known = [process(&mut app, None), first, second];
+    let t = Instant::now();
+    let kept_ready = loop {
+        let others: Vec<i64> = app.call(Command::Metrics)["webkit"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|p| p["kind"].to_string().contains("WebContent"))
+            .filter_map(|p| p["pid"].as_i64())
+            .filter(|p| !known.contains(p))
+            .collect();
+        if !others.is_empty() {
+            break others;
+        }
+        assert!(
+            t.elapsed() < Duration::from_secs(20),
+            "no process kept ready"
+        );
+        std::thread::sleep(Duration::from_millis(200));
+    };
+    late(&mut app, &mut a, &kept_ready, "Left for a third site");
+    let third = process(&mut app, Some(tab));
+    assert!(kept_ready.contains(&third), "{third} of {kept_ready:?}");
+
+    // The same address again, in its own process.
+    late(&mut app, &mut a, &[third], "Left for the same address");
+
+    // Back to a page of the back-forward cache whose process doesn't answer in time: said so, never "ready" over the
+    // page before.
+    mark(&mut app, "Left by going back");
+    let held = Held::new(&[second]);
+    let r = a.ok("page.back", json!({"page": page}));
+    assert_eq!(r["url"], "https://other.test/app", "{r}");
+    assert_eq!(r["readiness"]["ready"], false, "{r}");
+    let itself = |w: &Value| w.as_str().is_some_and(|w| w.starts_with("the page itself"));
+    assert!(itself(&r["readiness"]["waiting_for"]), "{r}");
+    assert!(r["status"].is_null(), "the old page's: {r}");
+    let look = a.ok("tree.view", json!({"page": page, "now": true}));
+    assert!(itself(&look["still_loading"]), "{look}");
+    let listed = |a: &mut Agent| -> Value {
+        a.ok("page.list", json!({}))["pages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["page"] == page)
+            .cloned()
+            .unwrap()
+    };
+    let there = listed(&mut a);
+    assert_eq!(there["loading"], true, "{there}");
+    assert!(there["status"].is_null(), "the old page's: {there}");
+    // Once its process runs again, the next look is at that page.
+    drop(held);
+    let read = a.ok("tree.read", json!({"page": page, "format": "text"}));
+    assert!(read.get("still_loading").is_none(), "{read}");
+    assert!(
+        read.to_string().contains("Left for a third site"),
+        "as it was left: {read}"
+    );
+    assert_eq!(listed(&mut a)["title"], "app restored");
+    assert_eq!(process(&mut app, Some(tab)), second, "its own process");
+
+    // The same document, its load never done: going back in it is not another page on its way.
+    let endless = a.ok("page.open", json!({"url": fx.url("/endless")}))["page"].clone();
+    app.call(Command::Eval {
+        tab: Some(tab_of(&endless)),
+        js: "history.pushState({}, '', '/endless?step=2'); 'ok'".into(),
+    });
+    let t = Instant::now();
+    let r = a.ok("page.back", json!({"page": endless}));
+    assert!(
+        t.elapsed() < Duration::from_secs(4),
+        "{:?}: {r}",
+        t.elapsed()
+    );
+    assert_eq!(r["readiness"]["ready"], true, "{r}");
+    assert_eq!(r["url"], fx.url("/endless"), "{r}");
+    app.quit();
+}
+
 /// IT-414: a load that fails before its page comes is `nav_failed` with WebKit's reason, not an empty page handed
 /// over; a network hiccup (the connection closed with no answer) is asked for once more.
 #[test]

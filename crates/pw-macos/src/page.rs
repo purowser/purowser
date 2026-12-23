@@ -1701,17 +1701,38 @@ impl Page {
         unsafe { self.webview.isLoading() }
     }
 
-    /// The current document is parsed (`DOMContentLoaded` has fired), as WebKit reported it; false until then
-    /// and when WebKit doesn't report it.
+    /// The current document is parsed (`DOMContentLoaded` has fired), as WebKit reported it; false until then,
+    /// while another page is asked for, and when WebKit doesn't report it.
     pub fn is_parsed(&self) -> bool {
-        self.delegate.ivars().parsed.get()
+        self.delegate.ivars().parsed.get() && !self.is_only_asked_for()
     }
 
-    /// A navigation of the main frame is on its way: started, and nothing of its document came yet. What the page
-    /// shows meanwhile is the document before it (or nothing, for a new page).
+    /// A navigation of the main frame is on its way: asked for or started, and nothing of its document came yet.
+    /// What the page shows meanwhile is the document before it (or nothing, for a new page).
     pub fn is_arriving(&self) -> bool {
         // WebKit's own word too: a navigation that ended without a callback (one that became nothing) isn't on its way.
-        self.delegate.ivars().arriving.get() && self.is_loading()
+        (self.delegate.ivars().arriving.get() && self.is_loading()) || self.is_only_asked_for()
+    }
+
+    /// Another page was asked for, and WebKit hasn't begun with it: the document shown, that it is parsed and the
+    /// status it came with are all the page's before it. WebKit counts the page as loading, at the new address, from
+    /// the moment it is asked, but begins (`didStartProvisionalNavigation`) only once the new page's process answers:
+    /// milliseconds later as a rule, seconds when that process has to start on a busy Mac or, kept with its page in
+    /// the back-forward cache, is slow to wake. The same address again isn't told apart here: the page's own process
+    /// takes it, and has begun with it by the time a wait judges the page (IT-535 holds that process too). False where
+    /// WebKit doesn't tell the shown document's address.
+    fn is_only_asked_for(&self) -> bool {
+        let get = objc2::sel!(_committedURL);
+        if self.delegate.ivars().arriving.get()
+            || !self.is_loading()
+            || !self.webview.respondsToSelector(get)
+        {
+            return false;
+        }
+        // SAFETY: the getter is there (checked); it returns an NSURL or nil.
+        let shown: Option<Retained<NSURL>> = unsafe { msg_send![&*self.webview, _committedURL] };
+        let asked = unsafe { self.webview.URL() };
+        asked != shown
     }
 
     /// The document is still loading and its parse hasn't finished (its own scripts haven't all run), on a
@@ -1732,9 +1753,14 @@ impl Page {
         self.delegate.ivars().downloaded.get()
     }
 
-    /// The main frame's last HTTP response: status, and `Retry-After` seconds.
+    /// The main frame's last HTTP response: status, and `Retry-After` seconds. None while another page is asked for:
+    /// it has the new address by then, and the answer is the old one's.
     pub fn response(&self) -> Option<(u16, Option<u32>)> {
-        self.delegate.ivars().response.get()
+        self.delegate
+            .ivars()
+            .response
+            .get()
+            .filter(|_| !self.is_only_asked_for())
     }
 
     /// For the test hooks: the pointer is over `link` (or over none), as WebKit's hit test tells it

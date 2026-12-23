@@ -499,6 +499,11 @@ fn handle(command: Command) -> Reply {
             unsafe { libc::kill(pid, libc::SIGKILL) };
             Ok(json!({ "pid": pid }))
         }),
+        Command::WebProcess { tab } => with_window(move |w| {
+            let tab = tab.map(TabId).or(w.active_tab()).ok_or("no tab")?;
+            let page = w.page_of(tab).ok_or("tab has no page")?;
+            Ok(json!(page.web_process_id().ok_or("no web process")?))
+        }),
         Command::ClickPage {
             selector,
             modifiers,
