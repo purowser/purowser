@@ -1199,6 +1199,9 @@ const MAX_SCRIPT_LOG_BYTES: usize = 256 << 10;
 #[path = "script_calls.rs"]
 mod script_calls;
 
+#[path = "look.rs"]
+pub mod look;
+
 /// Running scripts: id → (agent, worker pid), for `script.cancel`.
 static RUNNING_SCRIPTS: std::sync::LazyLock<Mutex<HashMap<String, (String, u32)>>> =
     std::sync::LazyLock::new(Default::default);
@@ -2523,6 +2526,8 @@ impl Exec {
         let _calling = page.clone().map(InCall::start);
         let woke = page.map(|page| before_call(agent, name, &page)).transpose();
         let logged = is_action(name).then(|| p.clone());
+        // A look's own question, for the inspector (`look::note`): what an agent was told of a page.
+        let looked = (name == m::TreeView::NAME || name == m::TreeRead::NAME).then(|| p.clone());
         mark_action_start();
         // A page that didn't come back from its sleep: the call isn't made on what is left of it.
         let (woke, mut result) = match woke {
@@ -2572,6 +2577,9 @@ impl Exec {
         // What goes back (and is kept for a repeat) has the secrets masked.
         if let Ok(v) = &mut result {
             crate::net::mask_json(v);
+        }
+        if let (Ok(v), Some(asked)) = (&result, looked.as_ref().or(logged.as_ref())) {
+            look::note(agent, name, asked, v, script.is_some());
         }
         // Committed with the action's journal entry, before the response.
         let mut kept = true;
@@ -5745,6 +5753,8 @@ const FRAME_OPS: &[&str] = &[
     "exists",
     "hasText",
     "selectorRef",
+    "marks",
+    "sendsOf",
 ];
 
 /// The refs handed out by frames of another site: (first, one past the last, WebKit's frame id), in rising order,
@@ -6069,6 +6079,9 @@ const FRAME_METHODS: &[&str] = &[
 
 /// The frame of another site a ref belongs to (`None`: the page's own document, or a frame it can walk into).
 fn frame_of_ref(page: &PageId, node: u32) -> Option<u64> {
+    if let Some(frame) = look::frame_of(node) {
+        return Some(frame);
+    }
     let refs = FRAME_REFS.lock().unwrap_or_else(|e| e.into_inner());
     let ranges = refs.as_ref()?.get(page)?;
     let i = ranges.partition_point(|(first, _, _)| *first <= node);
@@ -6116,6 +6129,9 @@ fn frame_address(agent: &AgentId, page: &PageId, frame: u64) -> Rpc<String> {
 }
 
 fn frame_place(page: &PageId, frame: u64) -> Option<FramePlace> {
+    if let Some(place) = look::placed(frame) {
+        return Some(place);
+    }
     let places = FRAME_PLACES.lock().unwrap_or_else(|e| e.into_inner());
     places.as_ref()?.get(&(page.clone(), frame)).cloned()
 }
@@ -6157,9 +6173,11 @@ fn helper_call<T: DeserializeOwned + Send + 'static>(
     if let Some(e) = memory_stopped(page) {
         return Err(e);
     }
+    // A look of the browser's own inspector leaves nothing behind (`look`): its numbers are its own.
+    let looking = look::asking(op)?;
     // The tab's ref floor in, the document's next ref out (after what the helper handed out): refs stay unique
     // across the tab's documents (`refsFrom` in control.js).
-    let floor = ref_floor(page);
+    let floor = looking.map_or_else(|| ref_floor(page), |(_, next)| next);
     // A question that names an element of a frame of another site is that frame's document's: asked there, or (one
     // that isn't asked of frames yet) refused. Never asked of the page's own document, which knows no such
     // element and would answer as for nothing: no guard, no hold. A question that names none goes to the frame the
@@ -6171,10 +6189,16 @@ fn helper_call<T: DeserializeOwned + Send + 'static>(
             .with(|f| f.get())
             .filter(|_| FRAME_OPS.contains(&op)),
     };
-    let call = format!(
-        "globalThis.__pw.refsFrom({floor}); const out = JSON.stringify(globalThis.__pw.{op}({arg})); \
-         return out + '{REFS_NEXT}' + globalThis.__pw.refsFrom(0);"
-    );
+    let call = match looking {
+        None => format!(
+            "globalThis.__pw.refsFrom({floor}); const out = JSON.stringify(globalThis.__pw.{op}({arg})); \
+             return out + '{REFS_NEXT}' + globalThis.__pw.refsFrom(0);"
+        ),
+        Some((id, _)) => format!(
+            "const [out, next] = globalThis.__pw.trial({id}, {floor}, () => \
+             JSON.stringify(globalThis.__pw.{op}({arg}))); return out + '{REFS_NEXT}' + next;"
+        ),
+    };
     // The helpers (`control.js`, ~50 KB) are defined once per document: sending and parsing them on every call
     // cost ~1 ms each, several times per action (T2-ACT). A document that hasn't got them yet (new, or after a
     // navigation) says so, and the call is made once more with them.
@@ -6209,6 +6233,12 @@ fn helper_call<T: DeserializeOwned + Send + 'static>(
         text
     };
     let text = match text.rsplit_once(REFS_NEXT) {
+        Some((out, next)) if looking.is_some() => {
+            if let Ok(next) = next.parse::<u32>() {
+                look::told(next, frame);
+            }
+            out.to_string()
+        }
         Some((out, next)) => {
             if let Ok(next) = next.parse::<u32>() {
                 let mut floors = REF_FLOORS.lock().unwrap_or_else(|e| e.into_inner());
@@ -6308,9 +6338,15 @@ fn isolated_at(
     let (a, p) = (agent.clone(), page.clone());
     let commits = commits_of(page);
     let watched = page.clone();
+    // The inspector's look is at whatever tab the user has in front, not at one of an agent's.
+    let looking = look::running();
     on_main_async_until(timeout, move || commits_of(&watched) != commits, move |_, tx| {
         // A JS dialog blocks the page's scripts until answered: fail fast instead of timing out.
-        let page = match dialog_open(&a, &p).and_then(|_| live_page(&a, &p)) {
+        let page = match looking {
+            true => look::open_page(&p),
+            false => dialog_open(&a, &p).and_then(|_| live_page(&a, &p)),
+        };
+        let page = match page {
             Ok(page) => page,
             Err(e) => {
                 let _ = tx.send(Err(e));
@@ -6730,8 +6766,13 @@ fn settle_young(agent: &AgentId, page: &PageId) -> bool {
 /// The page's frames as WebKit lists them (the page's own first); none where this WebKit doesn't tell.
 fn frames_of(agent: &AgentId, page: &PageId) -> Rpc<Vec<crate::page::Frame>> {
     let (a, p) = (agent.clone(), page.clone());
+    let looking = look::running();
     on_main_async(Duration::from_secs(5), move |_, tx| {
-        match live_page(&a, &p) {
+        let page = match looking {
+            true => look::open_page(&p),
+            false => live_page(&a, &p),
+        };
+        match page {
             Ok(page) => page.0.frames(move |frames| {
                 let _ = tx.send(Ok(frames));
             }),
@@ -6992,14 +7033,14 @@ fn view_into_frames(
                     .get(&key)
                     .filter(|p| p.element == element)
                     .and_then(|p| p.offset);
-                places.insert(
-                    key,
-                    FramePlace {
-                        element,
-                        site: site.clone(),
-                        offset,
-                    },
-                );
+                let place = FramePlace {
+                    element,
+                    site: site.clone(),
+                    offset,
+                };
+                if !look::place(frame, &place) {
+                    places.insert(key, place);
+                }
                 offset
             };
             let (ox, oy) = offset.unwrap_or((0.0, 0.0));
@@ -7159,6 +7200,7 @@ fn tree_view(agent: &AgentId, p: m::TreeViewParams) -> Rpc<m::TreeViewResult> {
 
 /// Drops what the server keeps per page (last view, note counters) when the page closes, however it closes.
 pub fn forget_page(agent: &str, page: &PageId) {
+    look::forget(page);
     // Its inspector goes with it.
     with_watches(|w| w.remove(page));
     // A shorter "nothing changed" answer there that can no longer be checked: its site waits in full again.
@@ -10870,6 +10912,7 @@ fn journal_export(agent: &AgentId, p: m::JournalExportParams) -> Rpc<m::JournalE
     let markdown = tree_read(
         agent,
         m::TreeReadParams {
+            peek: false,
             now: false,
             page: p.page.clone(),
             format: m::ReadFormat::Markdown,
@@ -11055,6 +11098,7 @@ fn workflow_learn(agent: &AgentId, p: m::WorkflowLearnParams) -> Rpc<m::Workflow
         tree_read(
             agent,
             m::TreeReadParams {
+                peek: false,
                 now: false,
                 page: p.page.clone(),
                 format,
@@ -11767,6 +11811,22 @@ struct ViaForm {
     picks: Vec<String>,
 }
 
+/// What about a press makes it one that sends, posts, buys or deletes (`Via::why_sends`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Sends {
+    /// What it is called says so.
+    Name,
+    /// Where it goes: an address that acts, or a request of its own that isn't a plain one.
+    Address,
+    /// It sends a form that posts, or that goes to an address that acts.
+    Form,
+    /// It is the yes to a question that names such an act.
+    Yes,
+    /// Making the choice is the act.
+    Choice,
+}
+
 /// What a press or a key lands on, as the page's helper read it (`sendsVia`): the element pressed (the nearest one
 /// around the target that a press acts on, whatever named it: a ref, a selector, a point, the text inside), what it
 /// says of itself, and the form or the box it stands in. Read there, judged here.
@@ -11841,23 +11901,38 @@ impl Via {
 
     /// A press on the element sends. `picked`: the option chosen in it, for a list.
     fn press_sends(&self, picked: Option<&str>) -> bool {
+        self.why_sends(picked).is_some()
+    }
+
+    /// What about a press on the element makes it one that sends; `None`: it doesn't.
+    fn why_sends(&self, picked: Option<&str>) -> Option<Sends> {
         use pw_protocol::sends as s;
         let me = self.button();
         let submits = self.posts(self.submit.then_some(&me)) || self.form_acts();
         // A choice (a check box, a switch, an option): where making it is the act.
         if self.choice || picked.is_some() {
             let said = picked.unwrap_or(&self.name);
-            return (self.acts_at_once && s::choice_goes_out(said)) || (self.on_change && submits);
+            let sends =
+                (self.acts_at_once && s::choice_goes_out(said)) || (self.on_change && submits);
+            return sends.then_some(Sends::Choice);
         }
         // A field: the press puts the caret there.
         if self.text {
-            return false;
+            return None;
         }
-        me.goes_out()
-            || !matches!(self.method.as_str(), "" | "GET" | "HEAD")
+        if me.goes_out() {
+            Some(Sends::Name)
+        } else if !matches!(self.method.as_str(), "" | "GET" | "HEAD")
             || s::address_acts(&self.href).is_some()
-            || (self.submit && submits)
-            || (s::agrees(&self.name) && s::heading_goes_out(&self.heading))
+        {
+            Some(Sends::Address)
+        } else if self.submit && submits {
+            Some(Sends::Form)
+        } else if s::agrees(&self.name) && s::heading_goes_out(&self.heading) {
+            Some(Sends::Yes)
+        } else {
+            None
+        }
     }
 
     /// Enter in the field sends: its form's button would, its form posts or acts, or it is a message box (it says

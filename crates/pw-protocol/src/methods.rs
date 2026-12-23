@@ -1136,6 +1136,10 @@ pub struct TreeReadParams {
     /// nor for one whose next document is still on its way (see `still_loading`).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub now: bool,
+    /// A read for the client's own purposes, not an answer its agent is given: the user, shown what an agent was told
+    /// of a page, isn't shown it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub peek: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]

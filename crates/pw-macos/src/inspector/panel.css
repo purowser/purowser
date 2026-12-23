@@ -1,0 +1,96 @@
+/* The Agent Inspector's panel: the ground the page is laid on, what is said of an element under the page, and the
+   agent's list beside it. Kinds have the colors of the frames drawn over the page (`inspector.rs`: KIND_COLORS). */
+:root {
+  --ground: #f3f4f6; --sheet: #fff; --ink: #1b1c1f; --soft: #62666d; --rule: rgba(0, 0, 0, .1); --press: rgba(0, 0, 0, .06);
+  --warn: #c25400; --agent: #9450c3; --link: #0b63e5; --button: #d96400; --field: #006e5b; --choice: #b5179e; --group: #6a6f76;
+  --side: 380px; --left: 60%; --hole: 400px;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --ground: #1d1f22; --sheet: #27292d; --ink: #ecedef; --soft: #9da1a8; --rule: rgba(255, 255, 255, .12); --press: rgba(255, 255, 255, .08);
+    --warn: #ff9d52; --agent: #bf6bf7; --link: #74abff; --button: #ff9d52; --field: #45c9ad; --choice: #f07fda; --group: #a7adb4;
+  }
+}
+@media (prefers-contrast: more) { :root { --soft: var(--ink); --rule: currentColor } }
+* { box-sizing: border-box }
+[hidden] { display: none !important }
+html, body { height: 100%; margin: 0 }
+body { overflow: hidden; background: var(--ground); color: var(--ink); font: 13px/1.38 -apple-system, system-ui, sans-serif; cursor: default; -webkit-user-select: none }
+button { appearance: none; border: 0; background: none; color: inherit; font: inherit; padding: 0; cursor: default }
+button:focus-visible, input:focus-visible, [tabindex]:focus-visible { outline: 2.5px solid color-mix(in srgb, AccentColor 60%, transparent); outline-offset: 1px }
+h1, h2, h3, p { margin: 0; font-size: inherit; font-weight: 600 }
+p { font-weight: 400 }
+
+/* Behind the page, whose picture is laid over it. */
+#page { position: absolute; left: 0; top: 0; width: var(--left); height: var(--hole); border-right: 1px solid var(--rule); border-bottom: 1px solid var(--rule) }
+#side { position: absolute; inset: 0 0 0 auto; width: var(--side); display: flex; flex-direction: column; min-height: 0 }
+#under { position: absolute; left: 0; top: var(--hole); width: var(--left); bottom: 0; overflow: auto; padding: 12px 14px 14px }
+
+.k-link { --k: var(--link) } .k-button { --k: var(--button) } .k-field { --k: var(--field) } .k-choice { --k: var(--choice) } .k-group { --k: var(--group) }
+
+.head { display: flex; align-items: center; gap: 6px; padding: 9px 8px 8px 14px }
+.head h1 { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.seg { display: flex; flex: none; padding: 2px; border-radius: 8px; background: var(--press) }
+.seg button { padding: 4px 9px 5px; border-radius: 6px; color: var(--soft); font-size: 12px; font-weight: 500; line-height: 14px; white-space: nowrap }
+.seg button:disabled { opacity: .45 }
+.seg button[aria-pressed=true] { background: var(--sheet); color: var(--ink); box-shadow: 0 0 0 .5px var(--rule), 0 1px 1px rgba(0, 0, 0, .08) }
+.icon { flex: none; width: 24px; height: 24px; border-radius: 6px; display: grid; place-items: center; color: var(--soft) }
+.icon:hover { background: var(--press); color: var(--ink) }
+.icon[aria-pressed=true] { color: AccentColor; background: color-mix(in srgb, AccentColor 14%, transparent) }
+.icon:disabled { opacity: .35; background: none }
+svg { display: block; flex: none; width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round }
+
+/* Which answer: what an agent was given, or the page as it is now. */
+.source { display: flex; align-items: center; gap: 8px; padding: 0 10px 8px; min-height: 32px }
+.steps { display: flex; align-items: center; margin-left: auto; color: var(--soft); font-size: 12px; font-variant-numeric: tabular-nums }
+
+.sum { margin: 0 10px 8px; padding: 9px 12px 10px; border-radius: 9px; background: var(--sheet); box-shadow: 0 0 0 .5px var(--rule); color: var(--soft); font-size: 12px }
+.sum b { display: block; color: var(--ink); font-size: 13px; font-weight: 600 }
+.sum .when { margin-bottom: 2px }
+.find { margin: 0 10px 6px; display: flex; align-items: center; gap: 6px; height: 28px; padding: 0 8px; border-radius: 7px; background: var(--press); color: var(--soft) }
+.find svg { width: 14px; height: 14px }
+.find input { flex: 1; min-width: 0; border: 0; padding: 0; outline: 0; background: none; color: var(--ink); font: inherit; -webkit-user-select: text }
+.find:focus-within { outline: 2.5px solid color-mix(in srgb, AccentColor 60%, transparent) }
+.list { flex: 1; min-height: 0; overflow-y: auto; padding: 0 6px 10px; outline: 0 }
+.list h2 { margin: 10px 8px 3px; color: var(--soft); font-size: 11.5px }
+.list h2:first-child { margin-top: 4px }
+.item { display: flex; align-items: center; gap: 8px; height: 26px; padding: 0 8px; border-radius: 6px }
+.item > svg { color: var(--k) }
+.item span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.item u { color: var(--soft); font-size: 11.5px; font-variant-numeric: tabular-nums; text-decoration: none }
+.item .flag { width: 14px; height: 14px; color: var(--warn) }
+.item .mine { color: var(--agent) }
+.item.late span, .item.late > svg:first-child, .item .no { color: var(--soft) }
+.item.hot { background: color-mix(in srgb, var(--k) 16%, transparent) }
+.item.pin { background: color-mix(in srgb, var(--k) 24%, transparent); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--k) 55%, transparent) }
+.more { margin: 6px 8px; color: AccentColor; font-size: 12px }
+.empty { padding: 14px 8px; color: var(--soft) }
+.raw { flex: 1; min-height: 0; overflow: auto; margin: 0 10px 10px; padding: 9px 10px; border-radius: 9px; background: var(--sheet); box-shadow: 0 0 0 .5px var(--rule); font: 11px/1.55 ui-monospace, Menlo, monospace; -webkit-user-select: text; cursor: text }
+.raw div { margin: 0 -4px; padding: 0 4px; border-radius: 4px; overflow-wrap: anywhere; white-space: pre-wrap; min-height: 1.55em }
+.raw .hot { background: color-mix(in srgb, var(--k) 18%, transparent) }
+.raw .pin { background: color-mix(in srgb, var(--k) 28%, transparent) }
+
+/* What is said of one element. */
+.card { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 12px; max-width: 760px }
+.card h2 { font-size: 15px; line-height: 1.3; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; -webkit-user-select: text }
+.num { align-self: start; min-width: 24px; padding: 1px 7px; border-radius: 6px; background: var(--k); color: var(--sheet); font-size: 12px; font-weight: 600; text-align: center; font-variant-numeric: tabular-nums }
+.card .row { grid-column: 1 / -1; display: flex; gap: 7px; align-items: flex-start; color: var(--soft) }
+.card .row svg { width: 15px; height: 15px; margin-top: 1.5px; color: var(--k) }
+.card .row.warn { color: var(--ink) } .card .row.warn svg { color: var(--warn) }
+.card .row.plain svg { color: var(--soft) }
+.card .row.mine svg { color: var(--agent) }
+.card code { grid-column: 1 / -1; display: block; margin-top: 6px; padding: 7px 9px; border-radius: 7px; background: var(--sheet); box-shadow: 0 0 0 .5px var(--rule); font: 11.5px/1.5 ui-monospace, Menlo, monospace; overflow-wrap: anywhere; white-space: pre-wrap; -webkit-user-select: text; cursor: text }
+.go { grid-column: 1 / -1; justify-self: start; margin-top: 6px; padding: 4px 11px 5px; border-radius: 7px; background: var(--sheet); box-shadow: 0 0 0 .5px var(--rule), 0 1px 1.5px rgba(0, 0, 0, .1); font-size: 12px; font-weight: 500 }
+.go:active { background: var(--press) }
+
+.hint { display: grid; gap: 10px; max-width: 640px; color: var(--soft) }
+.key { display: flex; flex-wrap: wrap; gap: 6px 16px }
+.key span { display: flex; align-items: center; gap: 6px; font-size: 12px }
+.key i { width: 14px; height: 10px; border-radius: 3px; border: 1.75px solid var(--k) }
+.key .later i { border: 1.5px dashed var(--soft) }
+.key .cov i { border-style: dashed; border-color: var(--button) }
+.key .asks svg { width: 14px; height: 14px; color: var(--warn) }
+kbd { padding: 0 5px; border-radius: 4px; background: var(--press); color: var(--ink); font: inherit; font-size: 12px }
+.none { height: 100%; display: grid; place-content: center; justify-items: center; gap: 6px; padding: 24px; text-align: center; color: var(--soft) }
+.none b { color: var(--ink); font-size: 14px }
+@media (prefers-reduced-motion: no-preference) { .item, .icon, .seg button { transition: background-color .1s } }

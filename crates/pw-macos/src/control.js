@@ -221,6 +221,33 @@ if (!globalThis.__pw) {
     if (floor > next) next = floor;
     return next;
   };
+  // A look that leaves nothing behind, for the browser's own inspector (what an agent is given of the page, shown to
+  // the user). It is an agent's look by the same code, and no agent can tell that it happened: an element without a
+  // number is told by the one an agent's look would give it now, kept here and dropped with the next such look
+  // (`look`: its number; the calls of one look share it); no root is newly watched for the state token; and what the
+  // helpers keep between calls is put back as it was. `f`'s answer, and the number after the last one told.
+  let trying = null;
+  let tried = null;
+  const trial = (look, floor, f) => {
+    // Changes that wait are counted first, as they would be.
+    seen(observer.takeRecords());
+    if (!tried || tried.look !== look) {
+      tried = { look, next: 1, refs: new WeakMap(), els: new Map(), roots: new Set(),
+        names: new WeakMap(), facts: new WeakMap(), rowWords: new WeakMap() };
+    }
+    tried.next = Math.max(tried.next, next, floor);
+    const kept = { names, facts, rowWords, draggables, tableMemo, regionMemo, keysWanted, uploadVia };
+    ({ names, facts, rowWords } = tried);
+    draggables = null;
+    tableMemo = null;
+    trying = tried;
+    try {
+      return [f(), tried.next];
+    } finally {
+      trying = null;
+      ({ names, facts, rowWords, draggables, tableMemo, regionMemo, keysWanted, uploadVia } = kept);
+    }
+  };
   const FROM_BEFORE =
     'that ref is from the page as it was before it changed (it navigated, reloaded or went back): look at it again with view';
 
@@ -329,6 +356,7 @@ if (!globalThis.__pw) {
       }
     };
     visitRoots(valuesIn);
+    if (trying) trying.roots.forEach(valuesIn);
     return 's:' + docId + '.' + changes.toString(36) + '.' + hash(values);
   };
 
@@ -409,6 +437,15 @@ if (!globalThis.__pw) {
 
   const refOf = (el) => {
     let r = refs.get(el);
+    if (!r && trying) {
+      r = trying.refs.get(el);
+      if (!r) {
+        r = trying.next++;
+        trying.refs.set(el, r);
+        trying.els.set(r, new WeakRef(el));
+      }
+      return r;
+    }
     if (!r) {
       r = next++;
       refs.set(el, r);
@@ -420,6 +457,9 @@ if (!globalThis.__pw) {
     }
     return r;
   };
+  // The element a number is of (its weak reference): one this document handed out, or one a look that leaves nothing
+  // behind told (`trial`).
+  const weakOf = (r) => (trying && trying.els.get(r)) || els.get(r);
 
   const role = (el) => {
     const explicit = attrOf(el, 'role');
@@ -508,7 +548,8 @@ if (!globalThis.__pw) {
   // scrolled into view first. With a point of the frame's own (`x`, `y`): whether the frame shows there (inside it,
   // in this viewport, nothing over it).
   const frameBox = ({ ref, bring, x, y }) => {
-    const el = els.get(ref) && els.get(ref).deref();
+    const weak = weakOf(ref);
+    const el = weak && weak.deref();
     if (!el || !connectedOf(el)) return { error: 'ref_not_found', reason: 'the frame is gone' };
     let r = rectOf(el);
     const view = realDoc(docOf(el)).defaultView;
@@ -854,18 +895,24 @@ if (!globalThis.__pw) {
     while (i < matches.length) out.push(matches[i++]);
     return out;
   };
-  const deepQuery = (selector) => {
+  // The document's elements that hold another root: a shadow root, a frame's document it can read.
+  const hostsHere = () => {
     const hosts = [];
-    const findHosts = (root) => {
-      const w = pageDoc.createTreeWalker(root, NodeFilter.SHOW_ELEMENT);
-      let n = 0;
-      for (let el = w.nextNode(); el && n < SHADOW_SCAN_LIMIT; el = w.nextNode(), n++) {
-        if (shadowOf(el) || (FRAMES.has(tagOf(el)) && frameDoc(el))) hosts.push(el);
-      }
-    };
-    findHosts(pageDoc.documentElement);
+    const w = pageDoc.createTreeWalker(pageDoc.documentElement, NodeFilter.SHOW_ELEMENT);
+    let n = 0;
+    for (let el = w.nextNode(); el && n < SHADOW_SCAN_LIMIT; el = w.nextNode(), n++) {
+      if (shadowOf(el) || (FRAMES.has(tagOf(el)) && frameDoc(el))) hosts.push(el);
+    }
+    return hosts;
+  };
+  const deepQuery = (selector) => {
+    const hosts = hostsHere();
     // Their changes count for the state token from now on.
-    for (const host of hosts) watch(shadowOf(host) || frameDoc(host));
+    for (const host of hosts) {
+      const root = shadowOf(host) || frameDoc(host);
+      if (!trying) watch(root);
+      else if (!watched.has(root)) trying.roots.add(root);
+    }
     if (!hosts.length) return Array.from(pageDoc.querySelectorAll(selector));
     return deepIn(document, selector);
   };
@@ -1087,7 +1134,7 @@ if (!globalThis.__pw) {
       // A control's own words, the control listed with them already (not any focusable box around: a chat's
       // whole log can be one).
       const control = closestOf(el, INTERACTIVE);
-      if (control && listed.has(refs.get(control))) continue;
+      if (control && listed.has(refs.get(control) || (trying && trying.refs.get(control)))) continue;
       if (!visible(el, rectOf(el))) continue;
       hits.add(el);
     }
@@ -1215,7 +1262,7 @@ if (!globalThis.__pw) {
         const fields = ns.filter((n) => (n.ops || []).includes('fill')).slice(0, 5);
         const button = ns.find((n) => n.role === 'button');
         if (!fields.length || !button) continue;
-        const weak = els.get(button.ref);
+        const weak = weakOf(button.ref);
         const el = weak && weak.deref();
         if (el && closestOf(el, 'header, footer, nav, search, [role=banner], [role=contentinfo], [role=navigation], [role=search]')) continue;
         forms_beyond.push({ name: form, fields: [...fields, button].map((n) => ({ node: n.ref, role: n.role, name: n.name || '' })) });
@@ -1230,7 +1277,7 @@ if (!globalThis.__pw) {
 
   const find = (target) => {
     if (target.ref !== undefined) {
-      const weak = els.get(target.ref);
+      const weak = weakOf(target.ref);
       if (!weak) {
         if (ownRef(target.ref)) return { error: 'ref_stale' };
         return target.ref < next ? { error: 'ref_stale', reason: FROM_BEFORE } : { error: 'ref_not_found' };
@@ -3331,7 +3378,133 @@ if (!globalThis.__pw) {
     }, true);
   };
 
+  // Where elements are now, for the browser to draw around them (`marks`, by their numbers): each one's boxes as it is
+  // laid out (a link over two lines has two; one that holds a picture is as big as the picture), cut to what shows of
+  // it, in the page's own viewport, and its corners' radius. `null`: gone, or nothing of it shows.
+  const PICTURES = 'img,svg,video,canvas,picture';
+  const markOf = (ref) => {
+    const weak = weakOf(ref);
+    const asked = weak && weak.deref();
+    if (!asked || !connectedOf(asked)) return null;
+    const el = labelInstead(asked) || asked;
+    const whole = rectOf(el);
+    const [ox, oy] = frameOffset(el);
+    const st = cs(el);
+    let boxes = st.display === 'inline' ? Array.from(rectsOf(el)) : [whole];
+    // A link around a picture has a box of its own no higher than a line: the picture is what is pressed.
+    if (st.display === 'inline') {
+      for (const m of qsaOf(el, PICTURES)) {
+        const r = rectOf(m);
+        if (r.width > 1 && r.height > 1 && !boxes.some((b) => r.left >= b.left - 1 && r.top >= b.top - 1 && r.right <= b.right + 1 && r.bottom <= b.bottom + 1)) boxes.push(r);
+      }
+    }
+    const clip = shownPart(el, { left: -1e6, top: -1e6, right: 1e6, bottom: 1e6 });
+    const out = [];
+    for (const b of boxes) {
+      const l = Math.max(b.left, clip.left), t = Math.max(b.top, clip.top);
+      const r = Math.min(b.right, clip.right), m = Math.min(b.bottom, clip.bottom);
+      if (r - l > 1 && m - t > 1) out.push([l + ox, t + oy, r - l, m - t].map((v) => Math.round(v * 10) / 10));
+    }
+    if (!out.length) return null;
+    return { at: out.slice(0, 12), radius: Math.min(parseFloat(st.borderTopLeftRadius) || 0, Math.min(whole.width, whole.height) / 2) };
+  };
+  // With the part of the viewport that shows when a pinch magnified the page: its corner, and how much larger.
+  const marks = ({ of }) => {
+    const v = visualViewport;
+    return { marks: of.map(markOf), seen: [v.offsetLeft, v.offsetTop, v.scale] };
+  };
+  // `sendsVia` of several elements in one call.
+  const sendsOf = ({ of }) => of.map((ref) => sendsVia({ target: { ref } }));
+
+  // Scrolls to an element for the user, who picked it in the browser's own inspector.
+  const bring = ({ ref }) => {
+    // The number may be one only the inspector's last look told.
+    const weak = (tried && tried.els.get(ref)) || els.get(ref);
+    const el = weak && weak.deref();
+    if (el) (labelInstead(el) || el).scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'smooth' });
+    return { found: !!el };
+  };
+
+  // What is at a point that isn't in the list, for the user who pressed there in the browser's own inspector: its tag,
+  // the words it shows, whether it is a picture nobody described, whether it looks like something to press.
+  const whatAt = ({ x, y }) => {
+    let el = R(document).elementFromPoint(x, y);
+    for (let root = el && shadowOf(el); root; root = el && shadowOf(el)) {
+      const inner = root.elementFromPoint(x, y);
+      if (!inner || inner === el) break;
+      el = inner;
+    }
+    if (!el) return {};
+    const picture = /^(IMG|SVG|CANVAS|VIDEO|PICTURE)$/i.test(tagOf(el));
+    // Words of its own, not only of what is in it.
+    const words = pageDoc.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+    let own = false;
+    for (let t = words.nextNode(), n = 0; t && !own && n < 200; t = words.nextNode(), n++) own = parentOf(t) === el && !!t.nodeValue.trim();
+    return {
+      tag: tagOf(el).toLowerCase(),
+      picture,
+      text: own ? clean(innerTextOf(el) || textOf(el) || '').slice(0, 200) : '',
+      presses: cs(el).cursor === 'pointer',
+    };
+  };
+
+  // Word to the browser that the page isn't as it was (its content, a value, where it is scrolled, its size), while the
+  // user has the inspector open on it: at most one in `TELL_EVERY` ms, the last always told. `on: false`: no more.
+  const TELL_EVERY = 160;
+  let telling = null;
+  const tell = ({ on }) => {
+    if (telling) telling.end();
+    telling = null;
+    if (!on) return { telling: false };
+    let timer = 0;
+    let last = 0;
+    let scrolling = false;
+    const post = (what) => {
+      try {
+        window.webkit.messageHandlers.pwInspect.postMessage(what);
+      } catch (e) {
+        // Nobody listens any more.
+      }
+    };
+    const settled = () => {
+      timer = 0;
+      scrolling = false;
+      last = performance.now();
+      post('changed');
+    };
+    const changed = () => {
+      if (!timer) timer = setTimeout(settled, Math.max(0, TELL_EVERY - (performance.now() - last)));
+    };
+    // A scroll moves the page under what is drawn over it: said as it starts, and again once it has stopped.
+    const scrolled = () => {
+      if (!scrolling) post('scrolling');
+      scrolling = true;
+      clearTimeout(timer);
+      timer = setTimeout(settled, TELL_EVERY);
+    };
+    const watcher = new MutationObserver(changed);
+    for (const root of [document, ...hostsHere().map((el) => shadowOf(el) || frameDoc(el))]) {
+      watcher.observe(root, { subtree: true, childList: true, attributes: true, characterData: true });
+    }
+    const quiet = { capture: true, passive: true };
+    const heard = [['scroll', scrolled], ...['input', 'change', 'focusin', 'focusout'].map((type) => [type, changed])];
+    for (const [type, f] of heard) R(document).addEventListener(type, f, quiet);
+    addEventListener('resize', changed);
+    // A pinch magnifies the page, or moves the part of it that shows.
+    for (const type of ['scroll', 'resize']) visualViewport.addEventListener(type, scrolled);
+    telling = {
+      end: () => {
+        clearTimeout(timer);
+        watcher.disconnect();
+        for (const [type, f] of heard) R(document).removeEventListener(type, f, quiet);
+        removeEventListener('resize', changed);
+        for (const type of ['scroll', 'resize']) visualViewport.removeEventListener(type, scrolled);
+      },
+    };
+    return { telling: true };
+  };
+
   // How many of the elements it gave refs to this document still keeps an entry for.
   const refsKept = () => ({ kept: els.size, roots: roots.length });
-  globalThis.__pw = { secretsCover, pressWatchEnd, sendGuardArm, sendGuardEnd, refsKept, frameBox, frameHost, frameSelf, pointerSeen, refsFrom, contentSince, uploadPlan, setFiles, heldFiles, extract, noteTarget, noteRefs, drag, hasText, activityMark, activitySince, quietness, describe, sendsVia, stepFacts, exists, selectorRef, frameElements, markdown, links, keyCounts, view, locate, locateMarked, focusPopsUp, hover, pointerOver, under, dragPlan, dragTold, gapless, wheelPlan, wheelLeft, wheelFinish, selectPlan, selectShown, listPick, selectedIs, fill, read, state, focused, standIn, keysMayOverlap, selectContents, scroll, scrollMark, focus, checkedOf, select, imageOf, fileOf, pasteFile, readiness, challenge, record };
+  globalThis.__pw = { trial, marks, sendsOf, whatAt, tell, bring, secretsCover, pressWatchEnd, sendGuardArm, sendGuardEnd, refsKept, frameBox, frameHost, frameSelf, pointerSeen, refsFrom, contentSince, uploadPlan, setFiles, heldFiles, extract, noteTarget, noteRefs, drag, hasText, activityMark, activitySince, quietness, describe, sendsVia, stepFacts, exists, selectorRef, frameElements, markdown, links, keyCounts, view, locate, locateMarked, focusPopsUp, hover, pointerOver, under, dragPlan, dragTold, gapless, wheelPlan, wheelLeft, wheelFinish, selectPlan, selectShown, listPick, selectedIs, fill, read, state, focused, standIn, keysMayOverlap, selectContents, scroll, scrollMark, focus, checkedOf, select, imageOf, fileOf, pasteFile, readiness, challenge, record };
 }

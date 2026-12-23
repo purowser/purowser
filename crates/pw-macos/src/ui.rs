@@ -812,6 +812,8 @@ pub struct PwViewIvars {
     pointer_in: std::cell::Cell<bool>,
     /// Builds the context menu on right-click / control-click.
     context_menu: RefCell<Option<MenuFn>>,
+    /// The pointer's moves over the view make events (the window's filter takes them), and it is drawn as this there.
+    pointer: RefCell<Option<Retained<objc2_app_kit::NSCursor>>>,
 }
 
 define_class!(
@@ -983,7 +985,8 @@ define_class!(
             unsafe {
                 let _: () = msg_send![super(self), updateTrackingAreas];
             }
-            if self.ivars().mouse.borrow().is_none() {
+            let moves = self.ivars().pointer.borrow().is_some();
+            if self.ivars().mouse.borrow().is_none() && !moves {
                 return;
             }
             if let Some(old) = self.ivars().tracking.borrow_mut().take() {
@@ -1000,6 +1003,9 @@ define_class!(
                 | NSTrackingAreaOptions::InVisibleRect;
             if still_in {
                 options |= NSTrackingAreaOptions::AssumeInside;
+            }
+            if moves {
+                options |= NSTrackingAreaOptions::MouseMoved;
             }
             let area = unsafe {
                 NSTrackingArea::initWithRect_options_owner_userInfo(
@@ -1019,6 +1025,13 @@ define_class!(
                         view.emit(Mouse::Exited);
                     }
                 });
+            }
+        }
+
+        #[unsafe(method(resetCursorRects))]
+        fn reset_cursor_rects(&self) {
+            if let Some(cursor) = &*self.ivars().pointer.borrow() {
+                self.addCursorRect_cursor(self.bounds(), cursor);
             }
         }
 
@@ -1147,6 +1160,13 @@ impl PwView {
 
     pub fn on_mouse(&self, f: impl Fn(&NSView, Mouse) + 'static) -> &Self {
         *self.ivars().mouse.borrow_mut() = Some(Box::new(f));
+        self.updateTrackingAreas();
+        self
+    }
+
+    /// The pointer's moves over the view come as events from now on, and it looks like `cursor` there.
+    pub fn follow_pointer(&self, cursor: Retained<objc2_app_kit::NSCursor>) -> &Self {
+        *self.ivars().pointer.borrow_mut() = Some(cursor);
         self.updateTrackingAreas();
         self
     }

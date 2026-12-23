@@ -231,6 +231,18 @@ pub enum Command {
     AssistantCall {
         js: String,
     },
+    /// The Agent Inspector of `tab` (active tab when absent): "look" (what it is told of the page, without its panel),
+    /// "given" (the answers it keeps of what agents were given). With its panel, in the window: "toggle" (as the
+    /// menu), "state" (where things are), "told" (what the panel shows), "press:<a button's title>", "search:<words>",
+    /// "eval:<js>" (in the panel's page), "place:<ref>" (where an element shows in the window), "over:<x>,<y>" /
+    /// "over:off" (the pointer over the page, in its CSS pixels), "keep:<x>,<y>" (a click there), "option:on" /
+    /// "option:off" (⌥ held), "move:<x>,<y>" (a real mouse-moved event at a point of the window, through `sendEvent:`),
+    /// "enters" (whether the pointer coming into the page's tracking areas is kept from it; then the same for the view
+    /// over it).
+    Inspector {
+        tab: Option<u64>,
+        action: String,
+    },
     /// Does to the active page's view what WebKit does for element full screen (`on`: moved into a view of its own,
     /// sized to a screen), or gives it back as WebKit does when full screen ends. A real full screen would
     /// take over the user's display.
@@ -458,7 +470,8 @@ pub enum Command {
         action: String,
     },
     /// The newest private window: "navigate:<text>" as typed in its address field, "eval:<js>" in its shown tab
-    /// (the result as text), "assistant" (as the toolbar button), "screenshot:<path>", "passwords" (whether saved
+    /// (the result as text), "assistant" (as the toolbar button), "inspector" (opens or closes the Agent Inspector),
+    /// "inspector_state", "screenshot:<path>", "passwords" (whether saved
     /// passwords fill on its shown page), "close".
     PrivateWindow {
         action: String,

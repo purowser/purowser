@@ -1425,6 +1425,74 @@ fn serve(
                 ),
             ),
         ),
+        // IT-521 and what follows it: a page with one of everything an agent is told of (links, buttons, fields,
+        // choices, a covered one, one that is off, one in a shadow root, a frame of another site, more rows than a
+        // first answer holds), elements that come later (`Show more`), and a log of what the page notices
+        // (`window.saw`).
+        "/inspect" => {
+            let rows: String = (1..=140)
+                .map(|n| {
+                    format!(
+                        "<li><a href=\"/page?title=Bean{n}\">Bean number {n}, washed and light, from a farm far away</a> \
+                         <button type=button>Add bean {n}</button></li>"
+                    )
+                })
+                .collect();
+            (
+                200,
+                page(
+                    "Beans",
+                    &format!(
+                        r#"<nav><a href="/page?title=Home">Home</a> <a href="/page?title=Orders">Orders</a></nav>
+                   <h1>Coffee</h1><p>Fresh beans, every week.</p>
+                   <p><label>Search <input id=q></label> <button id=more type=button>Show more</button>
+                     <button type=button disabled>Sold out</button></p>
+                   <div id=slot></div>
+                   <p id=beside style="position:absolute;top:60px;left:560px;margin:0"><img id=pic width=60 height=40 src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='60' height='40'%3E%3Crect width='60' height='40' fill='%23876'/%3E%3C/svg%3E">
+                     <i id=bare style="display:inline-block;width:60px;height:40px;background:#cde"></i></p>
+                   <div style="position:relative;width:300px;height:40px"><button id=under type=button>Hidden deal</button>
+                     <div style="position:absolute;inset:0;background:#eee">A banner over it</div></div>
+                   <h2>Order</h2>
+                   <form method=post action="/page?title=Ordered">
+                     <p><label>Name <input name=name></label>
+                       <label>Password <input name=pw type=password value="hunter2secret"></label></p>
+                     <p><label>Card number <input name=card autocomplete=cc-number value="4111 1111 1111 1111"></label></p>
+                     <p><label><input type=radio name=ship checked> Post</label> <label><input type=radio name=ship> Courier</label></p>
+                     <p><button id=order>Place order</button> <a id=long href="/page?title=Terms">the terms</a></p></form>
+                   <div id=host></div>
+                   <iframe id=f title="Pay" style="width:420px;height:200px;border:1px solid #888"></iframe>
+                   <h2>All beans</h2><ul>{rows}</ul>
+                   <script>
+                   window.saw = [];
+                   window.pressed = [];
+                   addEventListener('pointerdown', (e) => pressed.push([Math.round(e.clientX), Math.round(e.clientY), e.target.id]), true);
+                   const note = (t) => (e) => {{ if (e.isTrusted) saw.push(t); }};
+                   for (const t of ['resize', 'pointermove', 'mousemove', 'mouseover', 'pointerdown', 'wheel', 'blur', 'focus', 'keydown']) addEventListener(t, note(t), true);
+                   for (const t of ['visibilitychange', 'fullscreenchange', 'selectionchange']) document.addEventListener(t, note(t), true);
+                   visualViewport.addEventListener('resize', note('vv-resize'));
+                   new ResizeObserver(() => saw.push('box')).observe(document.documentElement);
+                   window.size = () => [innerWidth, innerHeight, devicePixelRatio, visualViewport.scale, visualViewport.width].join('x');
+                   document.getElementById('host').attachShadow({{ mode: 'open' }}).innerHTML = '<button type=button>Rate it</button>';
+                   document.getElementById('f').src = 'http://localhost:' + location.port + '/frames/inner';
+                   document.getElementById('more').onclick = () => setTimeout(() => {{
+                     document.getElementById('slot').innerHTML = '<button type=button id=late>Late offer</button>';
+                   }}, 60);
+                   // What comes with no press, a notice that goes again (`settle`) and a link.
+                   window.news = () => {{
+                     document.getElementById('slot').insertAdjacentHTML('beforeend', '<div id=toast></div> <a href="/page?title=Late">Read about it</a>');
+                     document.getElementById('toast').attachShadow({{ mode: 'open' }}).innerHTML = '<p>Saved</p><button type=button>Undo</button>';
+                     return true;
+                   }};
+                   window.settle = () => {{
+                     const toast = document.getElementById('toast');
+                     toast.shadowRoot.querySelector('button').textContent = 'Undo it';
+                     return new Promise((r) => setTimeout(() => {{ toast.remove(); r(true); }}, 50));
+                   }};
+                   </script>"#
+                    ),
+                ),
+            )
+        }
         "/frames/inner" => (
             200,
             page(

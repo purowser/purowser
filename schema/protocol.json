@@ -5748,6 +5748,10 @@
         },
         "page": {
           "type": "string"
+        },
+        "peek": {
+          "description": "A read for the client's own purposes, not an answer its agent is given: the user, shown what an agent was told\nof a page, isn't shown it.",
+          "type": "boolean"
         }
       },
       "required": [

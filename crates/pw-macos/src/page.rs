@@ -385,6 +385,11 @@ pub enum PageEvent {
     Password(PasswordMessage),
     /// The page changed its own icon after it loaded: the new `<link rel=icon>` address (empty: none).
     IconChanged(String),
+    /// With the Agent Inspector open on the page (`control::look::watch`): it began to scroll (`true`), or isn't as it
+    /// was any more and has stopped.
+    Inspected {
+        scrolling: bool,
+    },
     /// The pointer came over a link (its address), or left it.
     LinkHovered(Option<String>),
     /// A link to another app (`mailto:`, `tel:`, app schemes). The shell asks before opening it.
@@ -1076,6 +1081,14 @@ define_class!(
             if channel == ICON_CHANNEL {
                 if own() {
                     (self.ivars().sink)(PageEvent::IconChanged(d.to_string()));
+                }
+                return;
+            }
+            if channel == INSPECT_CHANNEL {
+                if own() {
+                    (self.ivars().sink)(PageEvent::Inspected {
+                        scrolling: d.to_string() == "scrolling",
+                    });
                 }
                 return;
             }
@@ -2188,6 +2201,12 @@ impl Page {
                     ucc.addUserScript(&s);
                 }
             }
+            // The Agent Inspector's word that the page changed: sent only while it is open on the page.
+            ucc.addScriptMessageHandler_contentWorld_name(
+                handler,
+                &ours,
+                &NSString::from_str(INSPECT_CHANNEL),
+            );
             // A card number given to a page, in every frame (`card_watch.js`): masked in what agents read.
             ucc.addScriptMessageHandler_contentWorld_name(
                 handler,
@@ -2704,6 +2723,7 @@ fn remove_scripts(
             ICON_CHANNEL,
             LOOP_CHANNEL,
             CARD_CHANNEL,
+            INSPECT_CHANNEL,
         ] {
             ucc.removeScriptMessageHandlerForName_contentWorld(&NSString::from_str(channel), ours);
         }
@@ -2870,6 +2890,8 @@ impl std::fmt::Debug for PasswordMessage {
 }
 const PASSWORD_CHANNEL: &str = "pwPasswords";
 const ICON_CHANNEL: &str = "pwIcon";
+/// The Agent Inspector's: the page's helpers say when it changed (`tell` in control.js).
+const INSPECT_CHANNEL: &str = "pwInspect";
 const LOOP_CHANNEL: &str = "pwLoop";
 const CARD_CHANNEL: &str = "pwCard";
 

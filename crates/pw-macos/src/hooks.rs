@@ -128,6 +128,116 @@ fn on_main_async(
         .map_err(|_| format!("no reply within {} ms", timeout.as_millis()))?
 }
 
+fn inspector(tab: Option<u64>, action: &str) -> Reply {
+    let (verb, about) = action.split_once(':').unwrap_or((action, ""));
+    let about = about.to_string();
+    let at = |s: &str| -> Option<(f64, f64)> {
+        let (x, y) = s.split_once(',')?;
+        Some((x.parse().ok()?, y.parse().ok()?))
+    };
+    let in_panel = |js: String| {
+        on_main_async(Duration::from_secs(15), move |mtm, tx| {
+            let answer = tx.clone();
+            let called = target_window(mtm).and_then(|w| {
+                let w = w.try_borrow().map_err(|_| "window busy".to_string())?;
+                w.inspector_eval(&js, move |r| {
+                    let _ = answer.send(r.map(Value::String));
+                });
+                Ok(())
+            });
+            if let Err(e) = called {
+                let _ = tx.send(Err(e));
+            }
+        })
+    };
+    let quoted = || serde_json::to_string(&about).unwrap_or_default();
+    match verb {
+        "toggle" => {
+            return with_window(|w| {
+                w.toggle_inspector();
+                Ok(Value::Null)
+            });
+        }
+        "state" => return with_window(|w| Ok(w.inspector_state())),
+        "enters" => return with_window(|w| Ok(json!(w.inspector_enters()))),
+        "told" => {
+            let text = in_panel("window.pwInspector.told()".into())?;
+            return serde_json::from_str(text.as_str().unwrap_or_default())
+                .map_err(|e| e.to_string());
+        }
+        "press" => return in_panel(format!("window.pwInspector.press({})", quoted())),
+        "search" => return in_panel(format!("window.pwInspector.search({}), 0", quoted())),
+        "eval" => return in_panel(about),
+        "place" => {
+            let node = about.parse().map_err(|_| "a number".to_string())?;
+            return with_window(move |w| Ok(json!(w.inspected_place(node))));
+        }
+        "over" => {
+            let at = at(&about);
+            return with_window(move |w| {
+                w.inspector_point(at);
+                Ok(Value::Null)
+            });
+        }
+        "keep" => {
+            let (x, y) = at(&about).ok_or("a point")?;
+            return with_window(move |w| {
+                w.inspector_press(x, y);
+                Ok(Value::Null)
+            });
+        }
+        "option" => {
+            return with_window(move |w| {
+                w.inspector_option(about == "on");
+                Ok(Value::Null)
+            });
+        }
+        "move" => {
+            let (x, y) = at(&about).ok_or("a point")?;
+            return on_main(move |mtm| {
+                use objc2_app_kit::{NSEvent, NSEventModifierFlags, NSEventType};
+                let window = {
+                    let w = target_window(mtm)?;
+                    let w = w.try_borrow().map_err(|_| "window busy".to_string())?;
+                    w.ns_window().retain()
+                };
+                let h = window
+                    .contentView()
+                    .map(|v| v.bounds().size.height)
+                    .unwrap_or(0.0);
+                let now = objc2_foundation::NSProcessInfo::processInfo().systemUptime();
+                let ev = NSEvent::mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(
+                    NSEventType::MouseMoved, objc2_foundation::NSPoint::new(x, h - y), NSEventModifierFlags::empty(), now, window.windowNumber(), None, 0, 0, 0.0,
+                )
+                .ok_or("could not create event")?;
+                NSApplication::sharedApplication(mtm).sendEvent(&ev);
+                Ok(Value::Null)
+            });
+        }
+        _ => {}
+    }
+    let (tx, rx) = mpsc::channel();
+    on_main(move |mtm| {
+        let w = target_window(mtm)?;
+        let w = w.try_borrow().map_err(|_| "window busy".to_string())?;
+        let tab = tab.map(TabId).or(w.active_tab()).ok_or("no tab")?;
+        let owner = match w.tab_owner(tab) {
+            Some(Owner::Agent(a)) => Some(a),
+            _ => None,
+        };
+        let _ = tx.send((crate::control::page_id(w.id(), tab), owner));
+        Ok(Value::Null)
+    })?;
+    let (page, owner) = rx.recv().map_err(|e| e.to_string())?;
+    match verb {
+        "look" => crate::control::look::look(&page, owner.as_deref())
+            .map_err(|e| e.message)
+            .and_then(|l| serde_json::to_value(l).map_err(|e| e.to_string())),
+        "given" => Ok(json!(crate::control::look::given(&page))),
+        other => Err(format!("unknown inspector action {other:?}")),
+    }
+}
+
 /// The window commands act on: the key window, else the first one.
 fn target_window(mtm: MainThreadMarker) -> Result<Shared, String> {
     crate::app::key_window(mtm)
@@ -1443,6 +1553,8 @@ fn handle(command: Command) -> Reply {
                 let w = find()?;
                 match action.as_str() {
                     "assistant" => w.borrow_mut().toggle_assistant_for_test(),
+                    "inspector" => w.borrow_mut().toggle_inspector(),
+                    "inspector_state" => return Ok(w.borrow().inspector_state()),
                     "close" => w.borrow().ns_window().performClose(None),
                     other => match other.strip_prefix("navigate:") {
                         Some(text) => w.borrow_mut().navigate(text),
@@ -1542,6 +1654,7 @@ fn handle(command: Command) -> Reply {
                 let _ = tx.send(Err(e));
             }
         }),
+        Command::Inspector { tab, action } => inspector(tab, &action),
         Command::ScreenWatch => on_main(move |mtm| {
             let app = objc2_app_kit::NSApplication::sharedApplication(mtm);
             let windows = app.windows();

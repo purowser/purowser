@@ -40,6 +40,8 @@ mod full_screen;
 #[cfg(all(target_os = "macos", feature = "test-hooks"))]
 mod hooks;
 mod import;
+/// The Agent Inspector: a page beside what an agent is given of it.
+mod inspector;
 mod internal_bookmarks;
 mod internal_pages;
 mod internal_passwords;

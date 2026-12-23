@@ -34,6 +34,19 @@ use crate::requests::{self, DialogKind, DialogRequest, FileRequest};
 use crate::tabstrip::{TabAction, TabStrip, TabVisual};
 use crate::ui::{self, Mouse, PwView, Target, colors, metrics};
 
+#[path = "window_inspector.rs"]
+pub mod inspecting;
+
+/// Whether an event of the pointer coming into or leaving an area (entered, exited, cursor update) is told to `view` or
+/// to a view in it. By the area itself: WebKit's have an owner that is no view (macOS 26).
+fn tracked_by(view: &NSView, event: &objc2_app_kit::NSEvent) -> bool {
+    fn has(view: &NSView, area: &objc2_app_kit::NSTrackingArea) -> bool {
+        view.trackingAreas().iter().any(|a| std::ptr::eq(&*a, area))
+            || view.subviews().iter().any(|v| has(&v, area))
+    }
+    event.trackingArea().is_some_and(|area| has(view, &area))
+}
+
 /// Runs `f` on a later run loop turn (no teardown or reentrant work inside callbacks).
 pub fn defer(f: impl FnOnce() + 'static) {
     let f = Cell::new(Some(f));
@@ -363,6 +376,8 @@ pub struct BrowserWindow {
     private_badge: Retained<NSButton>,
     /// The assistant's panel beside the page area, while it is open: its page exists only for that long.
     assistant: Option<crate::assistant::AssistantPanel>,
+    /// The Agent Inspector, while it is open: the page beside what an agent is given of it.
+    inspector: Option<inspecting::Inspector>,
     /// Tabs the user let the assistant read for now (the tab, on the site it showed then), while the panel is open.
     /// Per tab: the site the user let the assistant read for now, and whether they said so on a sensitive page (a
     /// yes given on an ordinary page doesn't cover a sensitive one of the same site).
@@ -752,13 +767,14 @@ impl BrowserWindow {
             content.addSubview(&dialog.view);
             let agent_bar = {
                 let (primary, secondary) = (me.clone(), me.clone());
-                let (always, more) = (me.clone(), me.clone());
+                let (always, more, eye) = (me.clone(), me.clone(), me.clone());
                 build_agent_bar(
                     mtm,
                     move || with(&primary, |w| w.agent_bar_primary()),
                     move || with(&secondary, |w| w.agent_bar_secondary()),
                     move || with(&always, |w| w.agent_bar_always()),
                     move || with(&more, |w| w.agent_bar_more()),
+                    move || with(&eye, |w| w.toggle_inspector()),
                 )
             };
             content.addSubview(&agent_bar.view);
@@ -882,6 +898,7 @@ impl BrowserWindow {
                 assistant_button,
                 private_badge,
                 assistant: None,
+                inspector: None,
                 assistant_allowed: HashMap::new(),
                 assistant_waiting: Vec::new(),
                 assistant_sign_in: None,
@@ -2605,7 +2622,7 @@ impl BrowserWindow {
                 view.removeFromSuperview();
             }
         }
-        let (have, want) = (wv.frame(), self.page_frame(tab));
+        let (have, want) = (wv.frame(), self.frame_of_page(tab));
         if have != want {
             crate::log::log(format!(
                 "tab {}: the page's view was {}x{} at {},{}; put back to {}x{}",
@@ -3060,6 +3077,9 @@ impl BrowserWindow {
         if let PageEvent::Password(message) = &event {
             return self.on_password_message(tab, message);
         }
+        if let PageEvent::Inspected { scrolling } = event {
+            return self.on_inspected(tab, scrolling);
+        }
         if let PageEvent::LinkHovered(link) = &event {
             match link {
                 // The page the user is looking at, their own: an agent's hover is not theirs to be shown.
@@ -3147,6 +3167,12 @@ impl BrowserWindow {
                 e.woke_from = None;
             }
         }
+        if matches!(
+            event,
+            PageEvent::Committed | PageEvent::Finished | PageEvent::Dialog(_)
+        ) {
+            self.inspected_changed(tab, matches!(event, PageEvent::Committed));
+        }
         if let Some(Owner::Agent(agent)) = self.model.get(tab).map(|t| t.owner.clone()) {
             if let Some((kind, data)) = agent_event(&event) {
                 crate::events::publish(&agent, crate::control::page_id(self.id, tab), kind, data);
@@ -3179,6 +3205,7 @@ impl BrowserWindow {
             PageEvent::Observed(_)
             | PageEvent::Password(_)
             | PageEvent::IconChanged(_)
+            | PageEvent::Inspected { .. }
             | PageEvent::LinkHovered(_) => {}
             PageEvent::Recorded(json) => {
                 if let Some(r) = entry.recording.as_mut().filter(|r| r.active)
@@ -3479,6 +3506,7 @@ impl BrowserWindow {
         self.refresh_password_bar();
         self.refresh_hang_bar();
         self.sync_glass();
+        self.sync_inspector();
         // A stage whose page left (closed, asleep, shown here) goes now, not at the next park.
         self.sweep_stages();
         self.present_next();
@@ -4065,17 +4093,12 @@ impl BrowserWindow {
             // In element full screen (or going in or out of it) WebKit has the view: never taken back here.
             let webkit_has_it = unsafe { wv.fullscreenState() }
                 != objc2_web_kit::WKFullscreenState::NotInFullscreen;
-            if !self.in_content(wv) && !webkit_has_it {
-                // Watch mode (an agent tab, or a user tab an agent used): its view rejoins the window while shown.
-                wv.removeFromSuperview();
-                self.content.addSubview_positioned_relativeTo(
-                    wv,
-                    objc2_app_kit::NSWindowOrderingMode::Below,
-                    None,
-                );
-            }
             if !webkit_has_it {
-                wv.setFrame(self.page_frame(id));
+                if !self.in_content(wv) {
+                    // Watch mode (an agent tab, or a user tab an agent used): its view rejoins the window while shown.
+                    wv.removeFromSuperview();
+                }
+                self.place_page(id, wv);
             }
             wv.setHidden(false);
             self.shown_page = Some(id);
@@ -4424,7 +4447,7 @@ impl BrowserWindow {
     /// Whether `wv` sits in the content area (where the shown page is put), not where WebKit or the agent stage has it.
     fn in_content(&self, wv: &WKWebView) -> bool {
         let content: &NSView = &self.content;
-        unsafe { wv.superview() }.is_some_and(|s| std::ptr::eq(&*s, content))
+        unsafe { wv.superview() }.is_some_and(|s| std::ptr::eq(&*s, content) || self.in_hole(&s))
     }
 
     /// Where a tab's page sits in the content area: below the agent bar while the bar shows.
@@ -4752,6 +4775,20 @@ impl BrowserWindow {
                 }
             }
         }
+        bar.eye.setHidden(
+            request_shown
+                || active
+                    .and_then(|id| self.tabs.get(&id))
+                    .is_none_or(|e| e.page.is_none() || e.overlay != Overlay::None),
+        );
+        // Filled while it is open.
+        let eye = if self.inspector.is_some() {
+            "eye.fill"
+        } else {
+            "eye"
+        };
+        let purple = colors::agent();
+        ui::set_button_symbol_colored(&bar.eye, eye, pw_i18n::INSPECTOR_EYE(), Some(&[&*purple]));
         // A request: the orange stripe on the bar's leading edge, which pulses when one more has come.
         bar.stripe.setHidden(!request_shown);
         let requests = self.open_requests();
@@ -4774,8 +4811,9 @@ impl BrowserWindow {
             && self.shown_page == Some(id)
             && self.in_content(page.webview())
         {
-            page.webview().setFrame(self.page_frame(id));
+            self.place_page(id, page.webview());
         }
+        self.place_inspector();
     }
 
     /// Queues an agent's request for a copy of the user's tab; `reply` gets the new tab, or `None` if declined. With
@@ -5256,6 +5294,7 @@ impl BrowserWindow {
         if !crate::app::web_inspector_allowed() {
             crate::app::set_web_inspector(true);
         }
+        self.close_inspector();
         if let Some(p) = self.active_page() {
             p.set_inspectable(true);
             p.show_inspector();
@@ -6678,6 +6717,9 @@ impl BrowserWindow {
             }
             self.dropped_press = false;
         }
+        if self.inspector_filter(event) {
+            return true;
+        }
         let Some(tab) = self.model.active().filter(|t| self.is_locked(*t)) else {
             return false;
         };
@@ -6687,7 +6729,9 @@ impl BrowserWindow {
         // the page shows through the stage; a click on its area lands in this window's empty content.
         if self.glass_tab == Some(tab) {
             if matches!(ty, T::LeftMouseDown | T::RightMouseDown | T::OtherMouseDown) {
-                let area = self.page_frame(tab);
+                let area = self
+                    .hole(tab)
+                    .map_or_else(|| self.page_frame(tab), |(at, _)| at);
                 let p = self
                     .content
                     .convertPoint_fromView(event.locationInWindow(), None);
@@ -6740,14 +6784,8 @@ impl BrowserWindow {
             | T::LeftMouseDragged
             | T::RightMouseDragged
             | T::OtherMouseDragged => self.event_hits(wv, event),
-            T::MouseEntered | T::MouseExited | T::CursorUpdate => {
-                // Hover: the page's own tracking areas (a bar's or panel's go on).
-                let owner = event.trackingArea().and_then(|a| a.owner());
-                owner.is_some_and(|o| {
-                    o.downcast_ref::<NSView>()
-                        .is_some_and(|v| v.isDescendantOf(wv))
-                })
-            }
+            // Hover: the page's own tracking areas (a bar's or panel's go on).
+            T::MouseEntered | T::MouseExited | T::CursorUpdate => tracked_by(wv, event),
             _ => false,
         }
     }
@@ -7001,8 +7039,10 @@ impl BrowserWindow {
                 objc2_app_kit::NSWindowOrderingMode::Above,
                 None,
             );
-            // The content area's rounded bottom corners, as the window draws them (`build_content`).
-            ui::clip_corners(&content, metrics::CONTENT_RADIUS);
+            // The content area's rounded bottom corners, as the window draws them (`build_content`); laid beside the
+            // inspector's list, the page reaches none of them.
+            let beside = self.hole(tab).is_some();
+            ui::clip_corners(&content, if beside { 0.0 } else { metrics::CONTENT_RADIUS });
             let layer: Option<Retained<AnyObject>> = unsafe { msg_send![&*content, layer] };
             if let Some(layer) = layer {
                 // kCALayerMinXMinYCorner | kCALayerMaxXMinYCorner: the bottom ones (y up).
@@ -7024,7 +7064,7 @@ impl BrowserWindow {
             });
             border.removeFromSuperview();
             content.addSubview(border);
-            border.setHidden(false);
+            border.setHidden(beside);
         }
         stage.setHasShadow(false);
         self.glass_tab = Some(tab);
@@ -7047,16 +7087,32 @@ impl BrowserWindow {
             return;
         };
         let area = self.page_frame(tab);
+        // Beside the inspector's list: the window is the smaller place, and what it holds keeps its measure.
+        let hole = self.hole(tab).map(|(at, _)| at);
         let on_screen = self
             .window
-            .convertRectToScreen(self.content.convertRect_toView(area, None));
+            .convertRectToScreen(self.content.convertRect_toView(hole.unwrap_or(area), None));
         stage.setFrame_display(on_screen, true);
+        if let Some(content) = stage.contentView() {
+            if content.bounds().size != area.size {
+                content.setBoundsSize(area.size);
+            }
+            let radius = match hole {
+                Some(_) => 0.0,
+                None => metrics::CONTENT_RADIUS,
+            };
+            let layer: Option<Retained<AnyObject>> = unsafe { msg_send![&*content, layer] };
+            if let Some(layer) = layer {
+                let _: () = unsafe { msg_send![&*layer, setCornerRadius: radius] };
+            }
+        }
         if let Some(page) = self.tabs.get(&tab).and_then(|e| e.page.as_ref()) {
             page.webview()
                 .setFrame(ui::rect(0.0, 0.0, area.size.width, area.size.height));
         }
         if let Some(border) = self.glass_border.get() {
             border.setFrame(ui::rect(0.0, 0.0, area.size.width, area.size.height + 4.0));
+            border.setHidden(hole.is_some());
         }
     }
 
@@ -7086,6 +7142,7 @@ impl BrowserWindow {
     /// or was brought back.
     pub fn miniaturize_changed(&mut self) {
         self.sync_glass();
+        self.sync_inspector();
     }
 
     /// Back behind the user's windows, invisible, every parked page shown in it again.
@@ -7098,6 +7155,7 @@ impl BrowserWindow {
         };
         let stage = &stage;
         self.window.removeChildWindow(stage);
+        self.leave_stage(stage);
         stage.setAlphaValue(0.0);
         stage.orderWindow_relativeTo(
             objc2_app_kit::NSWindowOrderingMode::Below,
@@ -7544,6 +7602,7 @@ impl BrowserWindow {
                 view.convertRect_toView(view.bounds(), Some(&root)),
             )
         });
+        let beside = self.inspector_picture(&root);
         let finish = move |rep: Retained<objc2_app_kit::NSBitmapImageRep>| match panel {
             Some((view, at)) => {
                 snapshot_into(rep, &view, at, Vec::new(), move |rep| {
@@ -7561,7 +7620,10 @@ impl BrowserWindow {
         };
         // Where the page really is (agent tabs sit below the agent bar), not the whole content area.
         let wv = page.webview();
-        let target = wv.convertRect_toView(wv.bounds(), Some(&root));
+        let target = match &beside {
+            Some(b) => b.page_at,
+            None => wv.convertRect_toView(wv.bounds(), Some(&root)),
+        };
         // What the window draws over the page (a link's address, the bars at its top): the page's picture would
         // cover it.
         let over: Vec<_> = [
@@ -7573,7 +7635,19 @@ impl BrowserWindow {
         .into_iter()
         .flatten()
         .collect();
-        snapshot_into(rep, wv, target, over, finish);
+        let Some(beside) = beside else {
+            return snapshot_into(rep, wv, target, over, finish);
+        };
+        // The inspector's panel lies under the page and beside it; its frames over it.
+        let page = wv.retain();
+        let over = beside.marks.into_iter().chain(over).collect();
+        snapshot_into(
+            rep,
+            &beside.panel,
+            beside.panel_at,
+            Vec::new(),
+            move |rep| snapshot_into(rep, &page, target, over, finish),
+        );
     }
 
     fn layout(&self) {
@@ -7647,18 +7721,6 @@ impl BrowserWindow {
         ));
         self.content.relayout();
         self.layout_content();
-        // The content's own layout fills it with each page; the shown one gives the agent bar its room back (a
-        // window resized while the bar asks the user something or a watched tab's bar shows covered the bar).
-        if self.glass_tab.is_none()
-            && let Some(id) = self.shown_page
-            && let Some(page) = self.tabs.get(&id).and_then(|e| e.page.clone())
-            && self.in_content(page.webview())
-        {
-            let want = self.page_frame(id);
-            if page.webview().frame() != want {
-                page.webview().setFrame(want);
-            }
-        }
     }
 
     /// The toolbar's end as it is laid out, and its menu's items (test hooks).
@@ -7763,6 +7825,10 @@ impl BrowserWindow {
     /// What lies inside the content area: the bars, the dialog, the new tab page.
     fn layout_content(&self) {
         self.place_glass();
+        // The content's own layout fills it with each page; the shown one gives the agent bar its room back (a
+        // window resized while the bar asks the user something or a watched tab's bar shows covered the bar).
+        self.place_shown_page();
+        self.place_inspector();
         let cb = self.content.bounds();
         self.agent_bar
             .view
@@ -7822,8 +7888,14 @@ impl BrowserWindow {
                 } else {
                     AGENT_BAR_HEIGHT
                 };
+            // Over the page, not over the inspector's list beside it.
+            let right = self
+                .model
+                .active()
+                .and_then(|t| self.hole(t))
+                .map_or(cb.size.width, |(at, _)| at.origin.x + at.size.width);
             bar.view.setFrame(ui::rect(
-                cb.size.width - crate::find_bar::WIDTH - 12.0,
+                (right - crate::find_bar::WIDTH - 12.0).max(4.0),
                 top + 10.0,
                 crate::find_bar::WIDTH,
                 crate::find_bar::HEIGHT,
@@ -8205,7 +8277,10 @@ impl LinkStrip {
 fn agent_event(event: &PageEvent) -> Option<(&'static str, serde_json::Value)> {
     use serde_json::json;
     Some(match event {
-        PageEvent::Recorded(_) | PageEvent::IconChanged(_) | PageEvent::LinkHovered(_) => {
+        PageEvent::Recorded(_)
+        | PageEvent::IconChanged(_)
+        | PageEvent::Inspected { .. }
+        | PageEvent::LinkHovered(_) => {
             return None;
         }
         // It may hold a password: never an agent's to see.
@@ -9164,7 +9239,9 @@ struct AgentBar {
     more: Retained<NSButton>,
     /// Only for secret requests: what the user types for the agent's page.
     secret: Retained<objc2_app_kit::NSSecureTextField>,
-    _targets: [Retained<Target>; 4],
+    /// The page as the agent is given it (the Agent Inspector); not while the bar asks something.
+    eye: Retained<NSButton>,
+    _targets: [Retained<Target>; 5],
 }
 
 struct SecretRequest {
@@ -9390,6 +9467,7 @@ fn build_agent_bar(
     on_secondary: impl Fn() + 'static,
     on_always: impl Fn() + 'static,
     on_more: impl Fn() + 'static,
+    on_eye: impl Fn() + 'static,
 ) -> AgentBar {
     let view = PwView::new(mtm);
     view.on_paint(|v, _| {
@@ -9443,6 +9521,9 @@ fn build_agent_bar(
     view.addSubview(&always);
     view.addSubview(&more);
     view.addSubview(&secret);
+    let (eye, eye_target) = ui::icon_button(mtm, "eye", pw_i18n::INSPECTOR_EYE(), on_eye);
+    eye.setHidden(true);
+    view.addSubview(&eye);
     let (l, btn, sec, sf, st) = (
         label.clone(),
         button.clone(),
@@ -9450,7 +9531,7 @@ fn build_agent_bar(
         secret.clone(),
         stripe.clone(),
     );
-    let (alw, mor) = (always.clone(), more.clone());
+    let (alw, mor, ey) = (always.clone(), more.clone(), eye.clone());
     view.on_layout(move |v| {
         st.setFrame(ui::rect(0.0, 0.0, 3.0, v.bounds().size.height));
         let b = v.bounds();
@@ -9462,6 +9543,10 @@ fn build_agent_bar(
             let sw = sec.fittingSize().width.max(70.0);
             right -= sw + 8.0;
             sec.setFrame(ui::rect(right, y, sw, 24.0));
+        }
+        if !ey.isHidden() {
+            right -= 28.0 + 6.0;
+            ey.setFrame(ui::rect(right, y, 28.0, 24.0));
         }
         // "Show all", then "Always for this site" (tag 1: the bar wants it) only while the question keeps room to
         // be read: in a narrow window "Always" gives way first (Send, Deny and Show all stay).
@@ -9499,7 +9584,14 @@ fn build_agent_bar(
         always,
         more,
         secret,
-        _targets: [target, secondary_target, always_target, more_target],
+        eye,
+        _targets: [
+            target,
+            secondary_target,
+            always_target,
+            more_target,
+            eye_target,
+        ],
     }
 }
 
@@ -9621,6 +9713,11 @@ define_class!(
             with(&self.ivars().window, |w| w.hide_glass());
         }
 
+        #[unsafe(method(windowDidResignKey:))]
+        fn did_resign_key(&self, _n: &NSNotification) {
+            with(&self.ivars().window, |w| w.inspector_lost_keys());
+        }
+
         #[unsafe(method(windowDidDeminiaturize:))]
         fn did_deminiaturize(&self, _n: &NSNotification) {
             with(&self.ivars().window, |w| w.miniaturize_changed());
@@ -9704,6 +9801,18 @@ define_class!(
         #[unsafe(method(showWebInspector:))]
         fn show_web_inspector_action(&self, _s: Option<&AnyObject>) {
             with(&self.ivars().window, |w| w.show_web_inspector());
+        }
+
+        #[unsafe(method(toggleAgentInspector:))]
+        fn toggle_agent_inspector_action(&self, _s: Option<&AnyObject>) {
+            with(&self.ivars().window, |w| w.toggle_inspector());
+        }
+
+        #[unsafe(method(closeAgentInspector:))]
+        fn close_agent_inspector_action(&self, _s: Option<&AnyObject>) {
+            with(&self.ivars().window, |w| {
+                w.close_inspector();
+            });
         }
 
         #[unsafe(method(printPage:))]

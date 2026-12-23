@@ -2907,9 +2907,7 @@ const TOOLS: &[Tool] = &[
             };
             // A part of the page: not the base of the next `changes`.
             Out::ok(if tree.nodes.is_empty() {
-                format!(
-                    "no element has “{words}” in its name or heading (read with find looks in the page's text)"
-                )
+                none_with(words)
             } else {
                 format!("elements with “{words}”:\n{}", render_tree(&tree))
             })
@@ -2923,6 +2921,7 @@ const TOOLS: &[Tool] = &[
         run: |c, a| {
             let a: ReadArgs = args(a)?;
             let r = c.call::<m::TreeRead>(&m::TreeReadParams {
+                peek: false,
                 now: look_now(),
                 page: page(a.page),
                 format: match a.format.as_deref() {
@@ -3695,6 +3694,7 @@ fn read_one(c: &mut Client, url: &str, max: u64, find: &[String]) -> Result<Stri
     })?;
     let mut read = |find: Option<String>| {
         c.call::<m::TreeRead>(&m::TreeReadParams {
+            peek: false,
             now: look_now(),
             page: info.page.clone(),
             format: m::ReadFormat::Markdown,
@@ -3873,15 +3873,7 @@ fn appeared(c: &mut Client, page_id: &str) -> String {
     let Some(delta) = &tree.delta else {
         return String::new();
     };
-    // What only moved (pushed down by a menu, up by a card dragged away) didn't change.
-    let changed: Vec<&m::Node> = delta
-        .upserted
-        .iter()
-        .filter(|n| !delta.moved.contains(&n.node) && !delta.outside_base.contains(&n.node))
-        .collect();
-    if changed.is_empty() {
-        return String::new();
-    }
+    let changed = changed_of(delta);
     // So much changed that it is another view (a route within the page, a list replaced): the view itself, the
     // look that would otherwise come next.
     if changed.len() > APPEARED_VIEW {
@@ -3894,17 +3886,41 @@ fn appeared(c: &mut Client, page_id: &str) -> String {
         };
     }
     note_needs(&changed, tree.challenge.as_ref());
+    appeared_words(delta).map_or_else(String::new, |(words, _)| format!("\n{words}"))
+}
+
+/// What changed since a look: what only moved (pushed down by a menu, up by a card dragged away) didn't change, nor
+/// did what was there already outside that look's budget.
+fn changed_of(delta: &pw_protocol::delta::TreeDelta) -> Vec<&m::Node> {
+    delta
+        .upserted
+        .iter()
+        .filter(|n| !delta.moved.contains(&n.node) && !delta.outside_base.contains(&n.node))
+        .collect()
+}
+
+/// The words an action's answer says it with, and whether there was more than they name. `None`: nothing changed, or
+/// so much that the view itself comes instead.
+pub fn appeared_words(delta: &pw_protocol::delta::TreeDelta) -> Option<(String, bool)> {
+    let changed = changed_of(delta);
+    if changed.is_empty() || changed.len() > APPEARED_VIEW {
+        return None;
+    }
     let mut lines = Vec::new();
     for n in changed.iter().take(APPEARED_MAX) {
         render_node(n, &Ctx::default(), None, &mut lines);
     }
-    if changed.len() > APPEARED_MAX {
+    let more = changed.len() > APPEARED_MAX;
+    if more {
         lines.push(format!(
             "… and {} more: view shows them",
             changed.len() - APPEARED_MAX
         ));
     }
-    format!("\nnew or changed on the page:\n{}", lines.join("\n"))
+    Some((
+        format!("new or changed on the page:\n{}", lines.join("\n")),
+        more,
+    ))
 }
 
 /// New or changed elements listed after an action, at most.
@@ -4226,6 +4242,8 @@ fn short_text(c: &mut Client, page_id: &str) -> Option<String> {
             format: m::ReadFormat::Markdown,
             max_bytes: Some(SHORT_TEXT),
             find: None,
+            // Given only when it is short: until it is here, nobody knows.
+            peek: true,
         })
         .ok()?;
     let text = r.text.trim();
@@ -4334,9 +4352,7 @@ fn shown(
             })?;
             match find {
                 // As the `view` tool says it: only the elements with the words, and no "last view" (it isn't one).
-                Some(words) if tree.nodes.is_empty() => format!(
-                    "no element has “{words}” in its name or heading (read with find looks in the page's text)"
-                ),
+                Some(words) if tree.nodes.is_empty() => none_with(words),
                 Some(words) => format!("elements with “{words}”:\n{}", render_tree(&tree)),
                 None => {
                     c.set_last_view(page_id, tree.state.clone());
@@ -4346,6 +4362,7 @@ fn shown(
         }
         "read" => {
             let r = c.call::<m::TreeRead>(&m::TreeReadParams {
+                peek: false,
                 now: look_now(),
                 page: page(page_id.to_string()),
                 format: m::ReadFormat::Markdown,
@@ -4630,6 +4647,32 @@ pub fn render_tree(t: &m::TreeViewResult) -> String {
         shown.extend(d.upserted.iter());
     }
     note_needs(&shown, t.challenge.as_ref());
+    tree_words(t)
+}
+
+/// The words `view` answers with for a `tree.view` result, `find` the words looked for if any. It only writes: no
+/// session hears of it (`render_tree` notes what the page needs).
+pub fn view_words(t: &m::TreeViewResult, find: Option<&str>) -> String {
+    match find {
+        Some(words) if t.nodes.is_empty() => none_with(words),
+        Some(words) => format!("elements with “{words}”:\n{}", tree_words(t)),
+        None => tree_words(t),
+    }
+}
+
+/// The words `read` answers with for a `tree.read` result.
+pub fn read_words(r: &m::TreeReadResult, find: Option<&str>) -> String {
+    read_text(r, find, PART_BY_READ)
+}
+
+/// What a look for elements with `words` says when there are none.
+fn none_with(words: &str) -> String {
+    format!(
+        "no element has “{words}” in its name or heading (read with find looks in the page's text)"
+    )
+}
+
+fn tree_words(t: &m::TreeViewResult) -> String {
     if let Some(d) = &t.delta {
         let mut s = render_delta(t, d);
         if let Some(what) = &t.still_loading {

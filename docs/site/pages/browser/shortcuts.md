@@ -58,6 +58,7 @@ icon: keys
 
 | Keys | What they do |
 |---|---|
+| <kbd>⌥ ⌘ A</kbd> | Agent Inspector: [the page as an agent sees it](../agents/inspector.md) |
 | <kbd>⌥ ⌘ N</kbd> | Network Traffic |
 | <kbd>⌥ ⌘ U</kbd> | View Source |
 | <kbd>⌥ ⌘ I</kbd> | Show Web Inspector, after **View → Developer → Allow Web Inspector** |

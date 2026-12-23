@@ -9,6 +9,8 @@ An agent's tab has a purple bar before its name. Open it, and the bar above the 
 
 ![An agent's tab. The bar says that claude is working in this tab and clicked Add to cart, with the buttons Stop and Take Over.](../img/agent-watched-light.webp){ data-look="0.7 12.1 98.6 5.4" }
 
+The eye in the bar shows [what the agent sees](inspector.md) of the page.
+
 ## Take over
 
 Press **Take Over** and the page is yours: click, type, scroll. The agent is paused, and the bar says so.

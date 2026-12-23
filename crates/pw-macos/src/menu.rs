@@ -265,9 +265,11 @@ pub fn install(mtm: MainThreadMarker, app: &NSApplication) {
     let spelling = submenu(mtm, l::MENU_EDIT_SPELLING(), &[
         Some((l::MENU_EDIT_SPELLING_CHECK_WHILE_TYPING(), sel!(toggleContinuousSpellChecking:), "", CMD)),
     ]);
-    // View → Developer: inspecting the user's pages, off until allowed.
+    // View → Developer: a page as agents are given it, and inspecting the user's pages, off until allowed.
     #[rustfmt::skip]
     let developer = submenu(mtm, l::MENU_VIEW_DEVELOPER(), &[
+        Some((l::MENU_VIEW_DEVELOPER_AGENT_INSPECTOR(), sel!(toggleAgentInspector:), "a", opt_cmd)),
+        None,
         Some((l::MENU_VIEW_DEVELOPER_ALLOW(), sel!(toggleWebInspector:), "", CMD)),
         Some((l::MENU_VIEW_DEVELOPER_SHOW(), sel!(showWebInspector:), "i", opt_cmd)),
     ]);

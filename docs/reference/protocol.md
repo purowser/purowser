@@ -1095,6 +1095,7 @@ Parameters:
 | `max_bytes` | integer |  | Inline up to this many bytes; larger content comes back as a blob. |
 | `now` | boolean |  | As the page is now: no wait for a page that just loaded to finish filling itself in (see `still_changing`), nor for one whose next document is still on its way (see `still_loading`). |
 | `page` | string | yes |  |
+| `peek` | boolean |  | A read for the client's own purposes, not an answer its agent is given: the user, shown what an agent was told of a page, isn't shown it. |
 
 Result: `TreeReadResult`
 

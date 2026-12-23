@@ -1074,6 +1074,7 @@ class TreeReadParams(TypedDict, total=False):
     max_bytes: Optional[int]
     now: bool
     page: str
+    peek: bool
 
 
 class TreeReadResult(TypedDict, total=False):

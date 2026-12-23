@@ -10,7 +10,9 @@ use std::cell::Cell;
 use objc2::rc::{Retained, Weak};
 use objc2::runtime::Sel;
 use objc2::{MainThreadMarker, MainThreadOnly, Message, define_class, msg_send, sel};
-use objc2_app_kit::{NSEvent, NSMenu, NSMenuItem, NSUserInterfaceItemIdentification};
+use objc2_app_kit::{
+    NSApplication, NSEvent, NSMenu, NSMenuItem, NSUserInterfaceItemIdentification,
+};
 use objc2_foundation::{NSRect, NSString};
 use objc2_web_kit::{WKWebView, WKWebViewConfiguration};
 
@@ -278,7 +280,30 @@ fn page_items(webview: &PwWebView, menu: &NSMenu) {
         if i > 0 && !menu.itemAtIndex(i - 1).is_some_and(|p| p.isSeparatorItem()) {
             menu.insertItem_atIndex(&NSMenuItem::separatorItem(mtm), i);
         }
+        inspect_alone(webview, menu, inspect);
     }
+}
+
+/// The Web Inspector takes its part of the page's area by resizing the page: while the Agent Inspector draws the page
+/// smaller, the menu's item closes that first, and then does what WebKit's own does.
+fn inspect_alone(webview: &PwWebView, menu: &NSMenu, inspect: &Retained<NSMenuItem>) {
+    let smaller = unsafe { webview.superview() }.is_some_and(|s| s.frame().size != s.bounds().size);
+    let (Some(action), true) = (inspect.action(), smaller) else {
+        return;
+    };
+    let mtm = webview.mtm();
+    let weak = Weak::from_retained(&webview.retain());
+    let own = inspect.clone();
+    let item = crate::ui::menu_item(mtm, &inspect.title().to_string(), move || {
+        if let Some(window) = weak.load().and_then(|w| w.window()) {
+            let _ = unsafe { window.tryToPerform_with(sel!(closeAgentInspector:), None) };
+        }
+        let app = NSApplication::sharedApplication(mtm);
+        unsafe { app.sendAction_to_from(action, own.target().as_deref(), Some(&own)) };
+    });
+    let i = menu.indexOfItem(inspect);
+    menu.removeItem(inspect);
+    menu.insertItem_atIndex(&item, i);
 }
 
 /// On one of the browser's own pages a right click opens no menu, except in a field being typed in: there, Cut, Copy

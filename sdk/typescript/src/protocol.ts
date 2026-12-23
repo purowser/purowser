@@ -2200,6 +2200,11 @@ export interface TreeReadParams {
    */
   now?: boolean;
   page: string;
+  /**
+   * A read for the client's own purposes, not an answer its agent is given: the user, shown what an agent was told
+   * of a page, isn't shown it.
+   */
+  peek?: boolean;
 }
 
 export interface TreeReadResult {

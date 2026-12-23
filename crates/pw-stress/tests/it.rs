@@ -37486,3 +37486,1088 @@ fn it520_pi_extension_in_pi() {
     assert!(out.status.success() && text.contains("pi ok"), "{text}");
     app.quit();
 }
+
+/// An agent's calls on the inspector tests' page (`/inspect`), and what each one answered, told so that two sessions
+/// can be compared. `between` runs before every call.
+fn beans_session(
+    app: &mut App,
+    fx: &Fixtures,
+    token: &str,
+    between: impl FnMut(&mut App, u64),
+) -> (Vec<String>, Vec<Value>) {
+    use serde_json::json;
+    let between = std::cell::RefCell::new(between);
+    let mut agent = Agent::connect(app.profile());
+    agent.ok(
+        "hello",
+        json!({"protocol": pw_protocol::PROTOCOL_VERSION, "token": token}),
+    );
+    let page = agent.ok("page.open", json!({"url": fx.url("/inspect")}))["page"].clone();
+    let tab = page_tab(&page);
+    app.until_eval(
+        Some(tab),
+        "document.readyState === 'complete' && frames.length === 1",
+        "the page with its frame",
+    );
+    std::thread::sleep(Duration::from_millis(700));
+    let mut said = Vec::new();
+    let mut answers = Vec::new();
+    let mut began = None;
+    let mut step = |app: &mut App, name: &str, mut params: Value| -> Value {
+        (between.borrow_mut())(app, tab);
+        params["page"] = page.clone();
+        let r = agent.ok(name, params);
+        let mut kept = r.clone();
+        if let Some(o) = kept.as_object_mut() {
+            // (Actions are counted over all agents.)
+            o.retain(|k, _| !k.ends_with("_ms") && k != "action");
+        }
+        // `s:<the document's own number>.<its changes so far>.<its values>`: the changes counted from the first look
+        // (how many came as the page loaded is up to when the browser began to count).
+        let mut text = kept.to_string();
+        while let Some(at) = text.find("\"s:") {
+            let end = at + 1 + text[at + 1..].find('"').expect("a state token");
+            let parts: Vec<&str> = text[at + 1..end].split('.').collect();
+            let count = i64::from_str_radix(parts[1], 36).unwrap();
+            let from = *began.get_or_insert(count);
+            let token = format!("D.{}.{}", count - from, parts[2]);
+            text.replace_range(at + 1..end, &token);
+        }
+        let text = text.replace(page.as_str().unwrap(), "P");
+        said.push(format!("{name} {text}"));
+        answers.push(r.clone());
+        r
+    };
+    fn named(v: &Value, name: &str) -> u64 {
+        fn find(nodes: &Value, name: &str) -> Option<u64> {
+            nodes.as_array()?.iter().find_map(|n| {
+                (n["name"] == name)
+                    .then(|| n["ref"].as_u64())
+                    .flatten()
+                    .or_else(|| find(&n["kids"], name))
+            })
+        }
+        find(&v["nodes"], name).unwrap_or_else(|| panic!("no {name}: {v}"))
+    }
+    let first = step(app, "tree.view", json!({}));
+    let more = named(&first, "Show more");
+    step(app, "act.click", json!({"target": {"ref": more}}));
+    // A notice with a button of its own comes, changes and goes before the agent looks: it never hears of it.
+    let page_does = |app: &mut App, js: &str, then: &str| {
+        app.call(Command::Eval {
+            tab: Some(tab),
+            js: js.into(),
+        });
+        app.until_eval(Some(tab), then, then);
+    };
+    app.until_eval(
+        Some(tab),
+        "!!document.getElementById('late')",
+        "what comes later",
+    );
+    page_does(app, "news()", "!!document.getElementById('toast')");
+    (between.borrow_mut())(app, tab);
+    page_does(
+        app,
+        "settle() && 'going'",
+        "!document.getElementById('toast')",
+    );
+    // The link that came is told first, out of the page's order.
+    step(app, "tree.view", json!({"find": "Read about it"}));
+    let changed = step(app, "tree.view", json!({"since": first["state"]}));
+    let search = named(&first, "Search");
+    step(
+        app,
+        "act.fill",
+        json!({"target": {"ref": search}, "value": "guji"}),
+    );
+    step(app, "tree.view", json!({"since": changed["state"]}));
+    step(app, "tree.read", json!({}));
+    step(app, "tree.view", json!({"find": "Bean number 13"}));
+    step(app, "tree.view", json!({}));
+    (said, answers)
+}
+
+/// The inspector's look at a page, taken without its panel.
+fn inspector_look(app: &mut App, tab: u64) -> Value {
+    app.call(Command::Inspector {
+        tab: Some(tab),
+        action: "look".into(),
+    })
+}
+
+/// IT-521: a look of the Agent Inspector leaves nothing behind. An agent's calls on a page answer the same, byte for
+/// byte (numbers of elements, state tokens, what changed since a look, elements in a shadow root and in a frame of
+/// another site), whether the inspector looked before each of them or never did; the page notices nothing of a look;
+/// and a look says what the agent's next look then answers, word for word.
+#[test]
+#[ignore]
+fn it521_inspector_leaves_no_trace() {
+    let fx = Fixtures::start();
+    let mut app = App::launch(&["--control", &fx.url("/page?title=Human")]);
+    app.wait(None, "finished", 0);
+    let (alone, _) = beans_session(&mut app, &fx, "beans-1", |_, _| {});
+    let (again, _) = beans_session(&mut app, &fx, "beans-2", |_, _| {});
+    assert_eq!(alone, again, "the session itself repeats");
+    let notices = "JSON.stringify([saw.length, size()])";
+    let mut looks = Vec::new();
+    let (looked, answers) = beans_session(&mut app, &fx, "beans-3", |app, tab| {
+        let before = app.call(Command::Eval {
+            tab: Some(tab),
+            js: notices.into(),
+        });
+        let one = inspector_look(app, tab);
+        let two = inspector_look(app, tab);
+        assert_eq!(one, two, "a look changes nothing for the next one");
+        let after = app.call(Command::Eval {
+            tab: Some(tab),
+            js: notices.into(),
+        });
+        assert_eq!(before, after, "the page noticed the look");
+        looks.push(one);
+    });
+    assert_eq!(alone.len(), looked.len());
+    for (a, l) in alone.iter().zip(&looked) {
+        assert_eq!(a, l, "an answer the inspector's look changed");
+    }
+    // The look before the agent's first one told what that one answers, word for word; so did the one before its last.
+    for (look, answer) in [
+        (looks.first(), answers.first()),
+        (looks.last(), answers.last()),
+    ] {
+        let view = serde_json::from_value(answer.unwrap().clone()).unwrap();
+        assert_eq!(
+            look.unwrap()["text"],
+            Value::String(pw_mcp::server::view_words(&view, None)),
+        );
+    }
+    app.quit();
+}
+
+/// What the Agent Inspector's hook answers in the window shown (`Command::Inspector`).
+fn inspector(app: &mut App, action: &str) -> Value {
+    app.call(Command::Inspector {
+        tab: None,
+        action: action.into(),
+    })
+}
+
+/// The inspector's state once it has looked at what it shows, or says why it doesn't.
+fn inspector_settled(app: &mut App, check: impl Fn(&Value) -> bool) -> Value {
+    let start = Instant::now();
+    loop {
+        let s = inspector(app, "state");
+        let there = s["ready"] == true && (s["looks"] == true || !s["why"].is_null());
+        if there && s["resting"] == true && check(&s) {
+            return s;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "the inspector never settled: {s}"
+        );
+        std::thread::sleep(Duration::from_millis(30));
+    }
+}
+
+/// The inspector gone (a key goes through the page first when that has the keyboard).
+fn inspector_closed(app: &mut App) {
+    let start = Instant::now();
+    while !inspector(app, "state").is_null() {
+        assert!(start.elapsed() < Duration::from_secs(5), "it never closed");
+        std::thread::sleep(Duration::from_millis(30));
+    }
+}
+
+/// What the panel shows, once `check` holds.
+fn inspector_told(app: &mut App, what: &str, check: impl Fn(&Value) -> bool) -> Value {
+    let start = Instant::now();
+    loop {
+        let t = inspector(app, "told");
+        if check(&t) {
+            return t;
+        }
+        assert!(start.elapsed() < Duration::from_secs(10), "{what}: {t:#}");
+        std::thread::sleep(Duration::from_millis(30));
+    }
+}
+
+/// Text a page's script answers with.
+fn eval_text(app: &mut App, tab: Option<u64>, js: &str) -> String {
+    app.call(Command::Eval { tab, js: js.into() })
+        .as_str()
+        .unwrap_or_default()
+        .to_string()
+}
+
+/// The element with a name in the inspector's look: its number, and the middle of where it shows on the page.
+fn inspected(look: &Value, name: &str) -> (u64, f64, f64) {
+    let e = look["elements"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["name"] == name)
+        .unwrap_or_else(|| panic!("no {name}"));
+    let at: Vec<f64> = e["at"][0]
+        .as_array()
+        .unwrap_or_else(|| panic!("{name} shows nowhere: {e}"))
+        .iter()
+        .map(|v| v.as_f64().unwrap())
+        .collect();
+    (
+        e["ref"].as_u64().unwrap(),
+        at[0] + at[2] / 2.0,
+        at[1] + at[3] / 2.0,
+    )
+}
+
+/// IT-522: the Agent Inspector over the user's own page. Its page is drawn smaller beside the list and hears of
+/// nothing: no size, no pointer, no key, whatever the user points at, presses or scrolls to while picking. Pointing
+/// lights the element in the list and the other way round; a press keeps it; where the list has nothing, the panel
+/// says what is there. The user's own scroll still scrolls it. Closed, the page has its area and the keyboard back.
+#[test]
+#[ignore]
+fn it522_inspector_over_the_users_page() {
+    let fx = Fixtures::start();
+    let mut app = App::launch(&["--control", "sends=ask", &fx.url("/inspect")]);
+    app.wait(None, "finished", 0);
+    app.until_eval(
+        None,
+        "document.readyState === 'complete' && frames.length === 1",
+        "the page with its frame",
+    );
+    app.call(Command::WindowSize {
+        w: 1200.0,
+        h: 800.0,
+        steps: None,
+    });
+    std::thread::sleep(Duration::from_millis(900));
+    // By its shortcut, as the menu has it, and away again.
+    let shortcut = |app: &mut App| {
+        app.call(Command::Key {
+            key: "a".into(),
+            modifiers: "cmd+alt".into(),
+            key_code: Some(0),
+        })
+    };
+    shortcut(&mut app);
+    inspector_settled(&mut app, |_| true);
+    shortcut(&mut app);
+    inspector_closed(&mut app);
+    std::thread::sleep(Duration::from_millis(200));
+    // (The page hears the shortcut's key itself, as any it has the keyboard for.)
+    eval_text(&mut app, None, "saw.splice(0); pressed.splice(0); ''");
+    let heard = "JSON.stringify([saw, pressed, size(), scrollY])";
+    let quiet = eval_text(&mut app, None, heard);
+    inspector(&mut app, "toggle");
+    let s = inspector_settled(&mut app, |_| true);
+    assert_eq!(s["in_hole"], true, "{s}");
+    assert_eq!(s["live"], true, "no agent was given this page: {s}");
+    assert_eq!(s["page_keys"], true, "the page keeps the keyboard: {s}");
+    let k = s["scale"].as_f64().unwrap();
+    assert!(k < 0.75, "drawn smaller: {s}");
+    // The page, its frames and the view that takes the pointer lie on each other.
+    let close = |a: &Value, b: &Value| {
+        a.as_array()
+            .unwrap()
+            .iter()
+            .zip(b.as_array().unwrap())
+            .all(|(a, b)| (a.as_f64().unwrap() - b.as_f64().unwrap()).abs() <= 1.0)
+    };
+    assert!(close(&s["page_on_screen"], &s["marks_on_screen"]), "{s}");
+    assert!(close(&s["page_on_screen"], &s["hole_on_screen"]), "{s}");
+    assert_eq!(eval_text(&mut app, None, heard), quiet, "opening it");
+    // Nor does it find what the browser put into it: the helpers and the word of a change are in a world of their own.
+    assert_eq!(
+        eval_text(
+            &mut app,
+            None,
+            "const h = window.webkit && window.webkit.messageHandlers; \
+             [!!(h && h.pwInspect), typeof globalThis.__pw].join()",
+        ),
+        "false,undefined"
+    );
+
+    // A real move of the pointer over an element: the frame and the row light, the page hears nothing.
+    let look = inspector(&mut app, "look");
+    let (order, x, y) = inspected(&look, "Place order");
+    let place: Vec<f64> = inspector(&mut app, &format!("place:{order}"))
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_f64().unwrap())
+        .collect();
+    let (wx, wy) = (place[0] + place[2] / 2.0, place[1] + place[3] / 2.0);
+    inspector(&mut app, &format!("move:{wx},{wy}"));
+    assert_eq!(inspector(&mut app, "state")["hot"], order);
+    let t = inspector_told(&mut app, "its row and its card", |t| t["hot"] == order);
+    let card = t["under"].as_str().unwrap();
+    assert!(
+        card.contains("Place order") && card.contains("You are asked before an agent presses it."),
+        "{card}"
+    );
+    assert!(card.contains(&format!("[{order}] button")), "{card}");
+    // A real click there keeps it, and the page isn't pressed; the pointer elsewhere, it stays.
+    app.call(Command::WindowClick {
+        x: wx,
+        y: wy,
+        clicks: None,
+        drag_to: None,
+        drag_to_y: None,
+        hold_ms: None,
+    });
+    let t = inspector_told(&mut app, "kept by a click", |t| t["pinned"] == order);
+    assert_eq!(t["state"]["picking"], true);
+    inspector(&mut app, "over:off");
+    let t = inspector_told(&mut app, "the pointer gone", |t| t["hot"].is_null());
+    assert!(t["under"].as_str().unwrap().contains("Place order"));
+    // In the list: the page's frame lights.
+    let (home, ..) = inspected(&look, "Home");
+    inspector(
+        &mut app,
+        &format!(
+            "eval:document.querySelector('.list [data-ref=\"{home}\"]').dispatchEvent(new PointerEvent('pointermove', {{bubbles: true}})), 0"
+        ),
+    );
+    let s = inspector_settled(&mut app, |s| s["hot"] == home);
+    assert_eq!(s["pinned"], order);
+    // Another click lets go.
+    inspector(&mut app, &format!("keep:{x},{y}"));
+    inspector_told(&mut app, "let go of", |t| t["pinned"].is_null());
+
+    // Where the list has nothing: what is there.
+    for (at, says) in [
+        ("p", "Text. An agent reads it"),
+        ("#pic", "A picture."),
+        ("#bare", "The page gives this no name and no role."),
+    ] {
+        let at = eval_text(
+            &mut app,
+            None,
+            &format!(
+                "(() => {{ const r = document.querySelector('{at}').getBoundingClientRect(); return (r.left + 12) + ',' + (r.top + r.height / 2); }})()"
+            ),
+        );
+        inspector(&mut app, &format!("keep:{at}"));
+        inspector_told(&mut app, says, |t| {
+            let under = t["under"].as_str().unwrap();
+            under.contains("Not in an agent’s list") && under.contains(says)
+        });
+    }
+
+    // ⌥ alone darkens; not together with another key.
+    inspector(&mut app, "option:on");
+    assert_eq!(inspector(&mut app, "state")["xray"], true);
+    inspector(&mut app, "option:off");
+    assert_eq!(inspector(&mut app, "state")["xray"], false);
+    // The pointer coming into the page's tracking areas is kept from it, whoever owns them.
+    let enters = inspector(&mut app, "enters");
+    let (page, over) = (&enters[0], &enters[1]);
+    assert!(
+        page.as_array().unwrap().iter().all(|t| *t == true),
+        "the page would hear the pointer come in: {enters}"
+    );
+    assert!(over.as_array().unwrap().iter().all(|t| *t == false));
+    assert!(!page.as_array().unwrap().is_empty() && !over.as_array().unwrap().is_empty());
+    assert_eq!(eval_text(&mut app, None, heard), quiet, "all of it");
+
+    // The user's scroll over the page scrolls it, and the frames are drawn again where things are then.
+    let (ref_more, _, before) = inspected(&look, "Show more");
+    let start = Instant::now();
+    while eval_text(&mut app, None, "String(scrollY)") == "0" {
+        app.call(Command::WindowScroll {
+            x: 300.0,
+            y: 300.0,
+            dy: 60.0,
+        });
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(start.elapsed() < Duration::from_secs(10), "it scrolls");
+    }
+    let now: f64 = eval_text(&mut app, None, "String(scrollY)")
+        .parse()
+        .unwrap();
+    let s = inspector_settled(&mut app, |s| s["moving"] == false);
+    assert_eq!(s["moving"], false);
+    let (_, _, after) = inspected(&inspector(&mut app, "look"), "Show more");
+    assert!(
+        (before - now - after).abs() < 1.5,
+        "{before} - {now} = {after}"
+    );
+    let again = inspector(&mut app, &format!("place:{ref_more}"));
+    assert!(again.is_array(), "{again}");
+
+    // The page's own changes come by themselves.
+    eval_text(&mut app, None, "news()");
+    inspector_told(&mut app, "what came later", |t| {
+        t["side"].as_str().unwrap().contains("Read about it")
+    });
+
+    // Closed with Esc, as the page has the keyboard: its area and its measure are back.
+    app.call(Command::Key {
+        key: "\u{1b}".into(),
+        modifiers: String::new(),
+        key_code: Some(53),
+    });
+    inspector_closed(&mut app);
+    let size = |t: &str| {
+        let v: Value = serde_json::from_str(t).unwrap();
+        v[2].clone()
+    };
+    assert_eq!(size(&eval_text(&mut app, None, heard)), size(&quiet));
+    app.quit();
+}
+
+/// IT-523: the inspector on an agent's tab, watched through its stage. It opens on the last answer the agent got and
+/// follows the next ones; an earlier one stays while it is looked at; the element the agent touched last is told. The
+/// agent's presses land where they are aimed on the page drawn smaller, and its session answers the same, byte for
+/// byte, as with no inspector: opened, pointed at, kept and closed between every two calls. The user's press on the
+/// page never gets there.
+#[test]
+#[ignore]
+fn it523_inspector_on_an_agents_tab() {
+    use serde_json::json;
+    let fx = Fixtures::start();
+    let mut app = App::launch(&["--control", &fx.url("/page?title=Human")]);
+    app.wait(None, "finished", 0);
+    let mut agent = Agent::connect(app.profile());
+    agent.ok(
+        "hello",
+        json!({"protocol": pw_protocol::PROTOCOL_VERSION, "token": "watched"}),
+    );
+    let p = agent.ok("page.open", json!({"url": fx.url("/inspect")}))["page"].clone();
+    let tab = page_tab(&p);
+    app.until_eval(
+        Some(tab),
+        "document.readyState === 'complete' && frames.length === 1",
+        "the page with its frame",
+    );
+    std::thread::sleep(Duration::from_millis(700));
+    let first = agent.ok("tree.view", json!({"page": p}));
+    app.call(Command::SelectTab { tab });
+    std::thread::sleep(Duration::from_millis(400));
+    let size = eval_text(&mut app, Some(tab), "size()");
+    inspector(&mut app, "toggle");
+    let s = inspector_settled(&mut app, |_| true);
+    assert_eq!(s["glass"], tab, "{s}");
+    assert_eq!(s["live"], false, "on what the agent got last: {s}");
+    assert_eq!(s["catching"], true);
+    let t = inspector_told(&mut app, "the answer it got", |t| t["answers"] == 1);
+    assert_eq!(t["text"], pw_mcp_words(&first));
+    assert!(t["side"].as_str().unwrap().contains("watched got this at"));
+
+    // Presses, near and far, on a page drawn at two thirds of its size.
+    let mut pressed = Vec::new();
+    for name in ["Show more", "Courier", "Rate it", "Search"] {
+        let r = [
+            ("button", "Show more"),
+            ("radio", "Courier"),
+            ("button", "Rate it"),
+            ("textbox", "Search"),
+        ]
+        .iter()
+        .find(|(_, n)| *n == name)
+        .map(|(role, n)| node(&first, role, n)["ref"].clone())
+        .unwrap();
+        eval_text(&mut app, Some(tab), "pressed.splice(0); ''");
+        let look = inspector(&mut app, "look");
+        let (_, x, y) = inspected(&look, name);
+        agent.ok("act.click", json!({"page": p, "target": {"ref": r}}));
+        let at: Value =
+            serde_json::from_str(&eval_text(&mut app, Some(tab), "JSON.stringify(pressed)"))
+                .unwrap();
+        let (px, py) = (at[0][0].as_f64().unwrap(), at[0][1].as_f64().unwrap());
+        assert!(
+            (px - x).abs() < 14.0 && (py - y).abs() < 14.0,
+            "{name} is at {x},{y}, pressed at {at}"
+        );
+        inspector_settled(&mut app, |s| s["touched"] == r);
+        pressed.push(at);
+    }
+    assert_eq!(eval_text(&mut app, Some(tab), "size()"), size);
+    // The user's press on the watched page: kept from it, and it keeps the element there.
+    eval_text(&mut app, Some(tab), "pressed.splice(0); ''");
+    let look = inspector(&mut app, "look");
+    let (home, ..) = inspected(&look, "Home");
+    let place: Vec<f64> = inspector(&mut app, &format!("place:{home}"))
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_f64().unwrap())
+        .collect();
+    app.call(Command::WindowClick {
+        x: place[0] + place[2] / 2.0,
+        y: place[1] + place[3] / 2.0,
+        clicks: None,
+        drag_to: None,
+        drag_to_y: None,
+        hold_ms: None,
+    });
+    inspector_told(&mut app, "kept", |t| t["pinned"] == home);
+    assert_eq!(
+        eval_text(&mut app, Some(tab), "JSON.stringify(pressed)"),
+        "[]"
+    );
+
+    // The next answers are followed; an earlier one stays while it is looked at. The words of what changed never say
+    // that there is more.
+    let look = inspector(&mut app, "look");
+    let (_, x, y) = inspected(&look, "Search");
+    agent.ok("tree.view", json!({"page": p, "since": first["state"]}));
+    let t = inspector_told(&mut app, "what changed", |t| {
+        t["side"]
+            .as_str()
+            .unwrap()
+            .contains("What had changed, with")
+    });
+    assert!(!t["side"].as_str().unwrap().contains("there was more"));
+    let found = agent.ok("tree.view", json!({"page": p, "find": "Bean number 13"}));
+    let t = inspector_told(&mut app, "a search", |t| {
+        t["side"]
+            .as_str()
+            .unwrap()
+            .contains("for the search “Bean number 13”")
+    });
+    let had = t["answers"].as_u64().unwrap();
+    assert_eq!(
+        t["text"],
+        pw_mcp::server::view_words(
+            &serde_json::from_value(found).unwrap(),
+            Some("Bean number 13")
+        )
+    );
+    // What the agent touched last is marked, though this answer hasn't got it.
+    let s = inspector_settled(&mut app, |s| s["touched_at"].is_array());
+    let at: [f64; 4] = serde_json::from_value(s["touched_at"].clone()).unwrap();
+    assert!(
+        (at[0] + at[2] / 2.0 - x).abs() < 1.5 && (at[1] + at[3] / 2.0 - y).abs() < 1.5,
+        "Search is at {x},{y}: {s}"
+    );
+    assert_eq!(inspector(&mut app, "press:Earlier answer"), "1");
+    let t = inspector_told(&mut app, "the one before", |t| {
+        !t["side"].as_str().unwrap().contains("for the search")
+    });
+    let at = t["at"].clone();
+    agent.ok("tree.read", json!({"page": p}));
+    let t = inspector_told(&mut app, "one more", |t| t["answers"] == had + 1);
+    assert_eq!(t["at"], at, "an earlier answer stays");
+    for _ in 0..had {
+        inspector(&mut app, "press:Later answer");
+        std::thread::sleep(Duration::from_millis(60));
+    }
+    let t = inspector_told(&mut app, "the reading", |t| {
+        t["side"].as_str().unwrap().contains("The text of the page")
+    });
+    assert_eq!(t["tab"], "text", "a reading has no elements to list");
+    inspector(&mut app, "press:Live");
+    let t = inspector_told(&mut app, "the page now", |t| t["live"] == true);
+    assert!(t["side"].as_str().unwrap().contains("Late offer"));
+    inspector(&mut app, "toggle");
+    app.call(Command::SelectTab { tab: 1 });
+
+    // A session of the agent's, with the inspector used between every two calls and without.
+    let (alone, _) = beans_session(&mut app, &fx, "beans-1", |_, _| {});
+    let mut n = 0;
+    let (looked, _) = beans_session(&mut app, &fx, "beans-2", |app, tab| {
+        n += 1;
+        if n == 1 {
+            app.call(Command::SelectTab { tab });
+        }
+        if n % 3 == 1 {
+            inspector(app, "toggle");
+        }
+        if n % 3 != 0 {
+            inspector_settled(app, |_| true);
+            for at in [
+                "over:60,20",
+                "keep:60,20",
+                "over:400,300",
+                "press:Live",
+                "over:off",
+            ] {
+                inspector(app, at);
+            }
+            inspector_settled(app, |_| true);
+        } else {
+            inspector(app, "toggle");
+        }
+    });
+    assert_eq!(alone.len(), looked.len());
+    for (a, l) in alone.iter().zip(&looked) {
+        assert_eq!(a, l, "an answer the open inspector changed");
+    }
+    app.quit();
+}
+
+/// IT-524: the inspector's text is the agent's: what an MCP client's `view`, `read` and search answered is what the
+/// panel shows, byte for byte. A card number the page holds and a secret the user typed for the agent are in neither,
+/// also where the page writes the secret elsewhere.
+#[test]
+#[ignore]
+fn it524_the_inspectors_text_is_the_agents() {
+    use serde_json::json;
+    use std::io::{BufRead, BufReader, Write};
+    let canary = "PWcanary7d3e";
+    let fx = Fixtures::start();
+    let mut app = App::launch(&["--control", &fx.url("/page?title=Human")]);
+    app.wait(None, "finished", 0);
+    let socket = pw_mcp::client::socket_from_profile(app.profile()).unwrap();
+    let (in_rx, mut in_tx) = std::io::pipe().unwrap();
+    let (out_rx, out_tx) = std::io::pipe().unwrap();
+    std::thread::spawn(move || {
+        // (A name another test uses: each keeps a file of its own.)
+        let client = pw_mcp::client::Client::new(socket, "it343");
+        pw_mcp::server::serve(BufReader::new(in_rx), out_tx, client).unwrap();
+    });
+    let mut out = BufReader::new(out_rx);
+    let mut id = 0;
+    let mut call = |name: &str, arguments: Value| -> String {
+        id += 1;
+        let msg = json!({"jsonrpc": "2.0", "id": id, "method": "tools/call",
+            "params": {"name": name, "arguments": arguments}});
+        writeln!(in_tx, "{msg}").unwrap();
+        loop {
+            let mut line = String::new();
+            out.read_line(&mut line).unwrap();
+            let v: Value = serde_json::from_str(&line).unwrap();
+            if v["id"] == id {
+                assert_ne!(v["result"]["isError"], true, "{name}: {v}");
+                return v["result"]["content"][0]["text"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_string();
+            }
+        }
+    };
+    let opened = call("open_page", json!({"url": fx.url("/inspect")}));
+    let tab = app
+        .tabs()
+        .iter()
+        .find(|t| t["owner"] == "agent:it343")
+        .map(tab_id)
+        .expect("the agent's tab");
+    let window = app.state()["windows"][0]["id"].as_u64().unwrap();
+    let page = format!("p{window}.{tab}");
+    app.until_eval(
+        Some(tab),
+        "document.readyState === 'complete' && frames.length === 1",
+        "the page with its frame",
+    );
+    std::thread::sleep(Duration::from_millis(700));
+    app.call(Command::SelectTab { tab });
+    std::thread::sleep(Duration::from_millis(300));
+    inspector(&mut app, "toggle");
+    inspector_settled(&mut app, |_| true);
+    // Opened on what the tab was opened with: the page's part of that answer.
+    let given = |t: &Value| {
+        t["text"]
+            .as_str()
+            .unwrap_or_default()
+            .trim_end()
+            .to_string()
+    };
+    let t = inspector_told(&mut app, &opened, |t| {
+        given(t).contains("Show more") && opened.contains(&given(t))
+    });
+    assert_eq!((&t["live"], &t["answers"]), (&json!(false), &json!(1)));
+    for (tool, arguments) in [
+        ("view", json!({"page": page})),
+        ("view", json!({"page": page, "find": "Add bean 7"})),
+        ("read", json!({"page": page})),
+        ("read", json!({"page": page, "find": "Fresh"})),
+    ] {
+        let answer = call(tool, arguments.clone());
+        let t = inspector_told(&mut app, &format!("{tool} {arguments}: {answer}"), |t| {
+            t["text"]
+                .as_str()
+                .is_some_and(|t| answer.trim_end() == t.trim_end())
+        });
+        assert_eq!(t["live"], false);
+        assert!(!answer.contains("4111 1111"), "{answer}");
+    }
+    // What an action's answer says came up on the page; its own first line is about the press.
+    let number = |of: &str| {
+        let line = opened.lines().find(|l| l.contains(of)).expect(of);
+        line.trim_start()
+            .trim_start_matches('[')
+            .split(']')
+            .next()
+            .unwrap()
+            .parse::<u32>()
+            .unwrap()
+    };
+    let answer = call(
+        "click",
+        json!({"page": page, "ref": number("\"Show more\"")}),
+    );
+    let t = inspector_told(&mut app, &answer, |t| {
+        given(t).contains("Late offer") && answer.contains(&given(t))
+    });
+    assert!(given(&t).starts_with("new or changed on the page:"), "{t}");
+    let side = t["side"].as_str().unwrap();
+    assert!(
+        side.contains("What changed after its action, with 1 element"),
+        "{side}"
+    );
+    assert_eq!(t["answers"], 6);
+    // Another page, whose few words come along: they are read for that, and the elements stay the last answer.
+    let answer = call("click", json!({"page": page, "ref": number("\"Home\"")}));
+    assert!(answer.contains("\nits text:\n"), "{answer}");
+    let t = inspector_told(&mut app, &answer, |t| t["answers"] == 7);
+    assert!(
+        given(&t).starts_with("state ") && answer.contains(&given(&t)),
+        "{answer}\n{t}"
+    );
+
+    // A secret the user types for the agent, which the page then writes into its own words.
+    let mut a = Agent::connect(app.profile());
+    a.ok("hello", json!({"protocol": "0.1", "token": "keeper"}));
+    let p = a.ok("page.open", json!({"url": fx.url("/inspect")}))["page"].clone();
+    let tab = page_tab(&p);
+    std::thread::sleep(Duration::from_millis(900));
+    let profile = app.profile().to_path_buf();
+    let asked = p.clone();
+    let req = std::thread::spawn(move || {
+        let mut x = Agent::connect(&profile);
+        x.ok("hello", json!({"protocol": "0.1", "token": "keeper"}));
+        x.call(
+            "act.fill_secret",
+            json!({"page": asked, "target": {"selector": "[name=pw]"}, "timeout_ms": 30_000}),
+        )
+    });
+    app.call(Command::SelectTab { tab });
+    app.until("secret bar", |s| {
+        s["windows"][0]["agent_bar"]
+            .as_str()
+            .is_some_and(|b| b.contains("needs “Password”"))
+    });
+    app.call(Command::SetAgentSecret {
+        text: canary.into(),
+    });
+    app.call(Command::Click {
+        control: "agent_bar".into(),
+    });
+    req.join().unwrap().expect("filled");
+    eval_text(
+        &mut app,
+        Some(tab),
+        "const s = document.querySelector('[name=pw]').value; document.querySelector('h1').textContent = 'Coffee ' + s; \
+         document.getElementById('more').textContent = 'More for ' + s; s.length + ''",
+    );
+    a.ok("tree.view", json!({"page": p}));
+    a.ok("tree.read", json!({"page": p}));
+    let secret_free = |app: &mut App, what: &str| {
+        let t = inspector_told(app, what, |t| {
+            t["text"].as_str().is_some_and(|t| t.contains("Coffee "))
+        });
+        assert!(!t.to_string().contains(canary), "{what}: {t:#}");
+        let html = inspector(app, "eval:document.documentElement.outerHTML");
+        assert!(
+            !html.to_string().contains(canary),
+            "{what}: the panel's page"
+        );
+    };
+    secret_free(&mut app, "the reading it got");
+    inspector(&mut app, "press:Earlier answer");
+    secret_free(&mut app, "the elements it got");
+    inspector(&mut app, "press:Live");
+    inspector_told(&mut app, "live", |t| t["live"] == true);
+    secret_free(&mut app, "the page now");
+    let look = inspector(&mut app, "look").to_string();
+    assert!(
+        look.contains("More for ") && !look.contains(canary),
+        "{look}"
+    );
+    // A place that isn't in the list, whose words have it.
+    let at = eval_text(
+        &mut app,
+        Some(tab),
+        "const r = document.createRange(); r.selectNodeContents(document.querySelector('h1')); \
+         const b = r.getBoundingClientRect(); [Math.round(b.x + 5), Math.round(b.y + b.height / 2)].join()",
+    );
+    inspector(&mut app, &format!("keep:{at}"));
+    let t = inspector_told(&mut app, "the heading's words", |t| {
+        t["under"].as_str().unwrap_or_default().contains("Coffee ")
+    });
+    assert!(!t.to_string().contains(canary), "{t:#}");
+    app.quit();
+}
+
+/// IT-525: where agents see nothing, the inspector says so and shows nothing of the page: a private window, one of the
+/// browser's own pages, a site the user blocks, a page whose dialog is open. It follows the tab shown (a new tab has
+/// nothing beside it) and the page's next documents, says what the user's policy for the site is, and stays with
+/// Paw's panel open.
+#[test]
+#[ignore]
+fn it525_inspector_where_agents_see_nothing() {
+    use serde_json::json;
+    let fx = Fixtures::start();
+    let other = |path: &str| fx.url(path).replace("127.0.0.1", "localhost");
+    let profile = tempfile::tempdir().unwrap();
+    std::fs::write(
+        profile.path().join("agent-site-policies.json"),
+        json!({"version": 1, "sites": {"localhost": {"policy": "block"}, "127.0.0.1": {"policy": "ask"}}})
+            .to_string(),
+    )
+    .unwrap();
+    let mut app = App::launch_env_in(
+        profile,
+        &["--control", &fx.url("/page?title=Mine")],
+        &[("PUROWSER_ASSISTANT", "1")],
+    );
+    app.wait(None, "finished", 0);
+    inspector(&mut app, "toggle");
+    inspector_settled(&mut app, |s| s["looks"] == true);
+    let t = inspector_told(&mut app, "the user's policy", |t| {
+        t["side"]
+            .as_str()
+            .unwrap()
+            .contains("agents ask before they change")
+    });
+    assert_eq!(t["live"], true);
+
+    // The page goes on to another document.
+    app.call(Command::Navigate {
+        text: fx.url("/inspect"),
+    });
+    inspector_told(&mut app, "the next document", |t| {
+        t["side"].as_str().unwrap().contains("Place order")
+    });
+    // A site the user blocks for agents.
+    app.call(Command::Navigate {
+        text: other("/page?title=Blocked"),
+    });
+    let s = inspector_settled(&mut app, |s| s["why"] == "site_blocked");
+    assert_eq!(s["catching"], false, "the page is the user's: {s}");
+    let t = inspector_told(&mut app, "blocked", |t| {
+        t["side"]
+            .as_str()
+            .unwrap()
+            .contains("Your settings block this site for agents")
+    });
+    assert!(t["side"].as_str().unwrap().contains("localhost"), "{t:#}");
+    assert!(
+        !t.to_string().contains("Blocked"),
+        "nothing of the page: {t:#}"
+    );
+    // One of the browser's own pages.
+    app.call(Command::Navigate {
+        text: "purowser://settings".into(),
+    });
+    inspector_settled(&mut app, |s| s["why"] == "internal_page");
+    inspector_told(&mut app, "own page", |t| {
+        t["side"]
+            .as_str()
+            .unwrap()
+            .contains("Agents never see this page")
+    });
+    app.call(Command::Navigate {
+        text: fx.url("/inspect"),
+    });
+    inspector_settled(&mut app, |s| s["why"].is_null() && s["looks"] == true);
+
+    // A new tab has nothing beside it; back on the page, there it is.
+    let mine = tab_id(&app.active_tab());
+    app.call(Command::OpenTab {
+        url: None,
+        owner: None,
+        background: None,
+    });
+    std::thread::sleep(Duration::from_millis(300));
+    let s = inspector(&mut app, "state");
+    assert_eq!(s["hidden"], true, "{s}");
+    app.call(Command::SelectTab { tab: mine });
+    let s = inspector_settled(&mut app, |s| s["looks"] == true);
+    assert_eq!((&s["hidden"], &s["in_hole"]), (&json!(false), &json!(true)));
+
+    // With Paw's panel open, the page and the list share what is left.
+    let wide = s["hole"][2].as_f64().unwrap();
+    app.call(Command::Click {
+        control: "assistant".into(),
+    });
+    app.until("Paw's panel", |s| !s["windows"][0]["assistant"].is_null());
+    std::thread::sleep(Duration::from_millis(500));
+    let s = inspector_settled(&mut app, |_| true);
+    assert!(s["hole"][2].as_f64().unwrap() < wide, "{s}");
+    assert_eq!(s["hidden"], false);
+    app.call(Command::Click {
+        control: "assistant".into(),
+    });
+
+    // An agent's page waits for the answer to its dialog.
+    let mut a = Agent::connect(app.profile());
+    a.ok("hello", json!({"protocol": "0.1", "token": "keeper"}));
+    let p = a.ok("page.open", json!({"url": fx.url("/page?title=Asks")}))["page"].clone();
+    let tab = page_tab(&p);
+    app.call(Command::SelectTab { tab });
+    inspector_settled(&mut app, |s| s["looks"] == true);
+    app.call(Command::Eval {
+        tab: Some(tab),
+        js: "setTimeout(() => confirm('Sure about it?'), 50), 0".into(),
+    });
+    inspector_told(&mut app, "its dialog", |t| {
+        let side = t["side"].as_str().unwrap();
+        side.contains("waiting for an answer to its dialog") && side.contains("Sure about it?")
+    });
+    // (Its yes would be the user's to give here: the site's policy is to ask.)
+    a.ok("page.dialog", json!({"page": p, "accept": false}));
+    inspector_settled(&mut app, |s| s["why"].is_null() && s["looks"] == true);
+    // The tab goes, and the one shown next has no page; back on the user's, the inspector goes on.
+    a.ok("page.close", json!({"page": p}));
+    app.until("the tab gone", |s| s["windows"][0]["active_tab"] != tab);
+    app.call(Command::SelectTab { tab: mine });
+    let s = inspector_settled(&mut app, |s| s["looks"] == true);
+    assert_eq!((&s["tab"], &s["in_hole"]), (&json!(mine), &json!(true)));
+    inspector(&mut app, "toggle");
+
+    // A private window's page: never looked at.
+    app.call(Command::MenuAction {
+        selector: "newPrivateWindow:".into(),
+    });
+    app.until("a private window", |s| {
+        s["windows"].as_array().is_some_and(|w| w.len() == 2)
+    });
+    let private = |app: &mut App, action: &str| {
+        app.call(Command::PrivateWindow {
+            action: action.into(),
+        })
+    };
+    private(&mut app, &format!("navigate:{}", fx.url("/inspect")));
+    let start = Instant::now();
+    while private(
+        &mut app,
+        "eval:document.readyState + (window.saw ? '' : 'no')",
+    ) != "complete"
+    {
+        assert!(start.elapsed() < Duration::from_secs(10));
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    private(&mut app, "inspector");
+    std::thread::sleep(Duration::from_millis(700));
+    let s = private(&mut app, "inspector_state");
+    assert_eq!(s["why"], "private", "{s}");
+    assert_eq!((&s["looks"], &s["frames"]), (&json!(false), &json!(0)));
+    private(&mut app, "close");
+    app.quit();
+}
+
+/// IT-526: a page a pinch magnified keeps its frames on its elements, also as the part of it that shows moves. The
+/// Agent Inspector and the Web Inspector are one at a time: the page menu's Inspect Element closes the first before
+/// the second takes its part of the page's area, and the page has its whole area back.
+#[test]
+#[ignore]
+fn it526_inspector_on_a_magnified_page_and_beside_the_web_inspector() {
+    use serde_json::json;
+    const POINTING: &str = "press:Point at the page to inspect it";
+    let fx = Fixtures::start();
+    let mut app = App::launch(&["--control", &fx.url("/inspect")]);
+    app.wait(None, "finished", 0);
+    app.call(Command::SettingsPage {
+        action: "set:pinch_zoom=true".into(),
+    });
+    std::thread::sleep(Duration::from_millis(500));
+    inspector(&mut app, "toggle");
+    inspector_settled(&mut app, |s| s["looks"] == true);
+    // The page is the user's to use: the pinch is theirs.
+    inspector(&mut app, POINTING);
+    inspector_settled(&mut app, |s| {
+        s["picking"] == false && s["catching"] == false
+    });
+    app.call(Command::Pinch {
+        steps: vec![0.2; 4],
+        at: Some((0.1, 0.35)),
+    });
+    let s = inspector_settled(&mut app, |s| {
+        s["seen"][2].as_f64().unwrap() > 1.3 && s["moving"] == false
+    });
+    // Where each button is on the screen, by the page's own word, against its frame.
+    let on_page = |app: &mut App, id: &str| -> [f64; 4] {
+        let v = app.eval(&format!(
+            "(() => {{ const r = document.getElementById('{id}').getBoundingClientRect(), v = visualViewport; \
+             return JSON.stringify([(r.left - v.offsetLeft) * v.scale, (r.top - v.offsetTop) * v.scale, \
+             r.width * v.scale, r.height * v.scale]); }})()"
+        ));
+        serde_json::from_str(&v).unwrap()
+    };
+    let same = |app: &mut App, s: &Value, name: &str, id: &str| {
+        let look = inspector(app, "look");
+        let (node, ..) = inspected(&look, name);
+        let framed: [f64; 4] =
+            serde_json::from_value(inspector(app, &format!("place:{node}"))).unwrap();
+        let page = on_page(app, id);
+        let k = s["scale"].as_f64().unwrap();
+        // The page's place in the window, from its top left.
+        let h: [f64; 4] = serde_json::from_value(s["hole_on_screen"].clone()).unwrap();
+        let f = app.state()["windows"][0]["frame"].clone();
+        let of = |key: &str| f[key].as_f64().unwrap();
+        let (left, top) = (h[0] - of("x"), of("y") + of("h") - h[1] - h[3]);
+        for (f, p) in framed.iter().zip([
+            left + page[0] * k,
+            top + page[1] * k,
+            page[2] * k,
+            page[3] * k,
+        ]) {
+            assert!((f - p).abs() < 1.5, "{name}: {framed:?} {page:?} {h:?} {s}");
+        }
+        node
+    };
+    let node = same(&mut app, &s, "Show more", "more");
+    // Pointing again: what lies under the pointer is the element that shows there.
+    inspector(&mut app, POINTING);
+    inspector_settled(&mut app, |s| s["catching"] == true);
+    let at: [f64; 4] =
+        serde_json::from_value(inspector(&mut app, &format!("place:{node}"))).unwrap();
+    inspector(
+        &mut app,
+        &format!("move:{},{}", at[0] + at[2] / 2.0, at[1] + at[3] / 2.0),
+    );
+    assert_eq!(inspector(&mut app, "state")["hot"], node);
+    app.call(Command::Key {
+        key: "0".into(),
+        modifiers: "cmd".into(),
+        key_code: Some(29),
+    });
+    inspector(&mut app, POINTING);
+    let s = inspector_settled(&mut app, |s| s["seen"] == json!([0.0, 0.0, 1.0]));
+    same(&mut app, &s, "Show more", "more");
+
+    // The page menu's Inspect Element, on the page drawn smaller.
+    app.call(Command::PageMenu {
+        x: 420.0,
+        y: 60.0,
+        title: "Inspect Element".into(),
+    });
+    inspector_closed(&mut app);
+    let web = |app: &mut App| {
+        app.call(Command::Developer {
+            action: "state".into(),
+        })["inspector"]["shown"]
+            .clone()
+    };
+    let start = Instant::now();
+    while web(&mut app) != true {
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "no Web Inspector"
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    // And back: the Web Inspector goes, the page has its size, the Agent Inspector opens on it.
+    inspector(&mut app, "toggle");
+    let s = inspector_settled(&mut app, |s| s["looks"] == true);
+    assert_eq!(web(&mut app), false);
+    assert_eq!(s["in_hole"], true);
+    let size = app.eval("innerWidth + 'x' + innerHeight");
+    let page = s["page_on_screen"][2].as_f64().unwrap() / s["scale"].as_f64().unwrap();
+    assert!(
+        size.starts_with(&format!("{}x", page.round())),
+        "{size} {s}"
+    );
+    app.quit();
+}
+
+/// An answer of `tree.view` in the words of the tools.
+fn pw_mcp_words(answer: &Value) -> Value {
+    Value::String(pw_mcp::server::view_words(
+        &serde_json::from_value(answer.clone()).unwrap(),
+        None,
+    ))
+}
