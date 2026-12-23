@@ -3,11 +3,11 @@
 Purowser is a browser for macOS built for people and their agents together. An agent works in tabs of its own, in
 the background, while the person keeps browsing; it opens pages, sees what is on them, acts on them as a person
 would (real clicks and keystrokes) and reads them. This crate is the Rust client for Purowser's control protocol:
-blocking, and async (Tokio) with the `async` feature.
+blocking, and async (Tokio) with the `async` feature. Its guide is at <https://purowser.com/docs/sdks/rust/>.
 
 ## Requirements
 
-- Purowser for macOS (14 or later), running, with **Purowser → Allow Agent Control** on.
+- [Purowser](https://purowser.com) for macOS (14 or later), running, with **Purowser → Allow Agent Control** on.
 - Rust 1.95 or later.
 
 ## Install

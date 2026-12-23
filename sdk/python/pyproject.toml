@@ -1,6 +1,6 @@
 [project]
 name = "purowser"
-version = "0.1.1"
+version = "0.1.2"
 description = "Drive the Purowser browser as an agent, from Python: sync and asyncio, no dependencies"
 readme = "README.md"
 license = "Apache-2.0"
@@ -28,6 +28,8 @@ pydantic-ai = ["pydantic-ai-slim[mcp]>=2.66"]
 langchain = ["langchain>=1.7"]
 
 [project.urls]
+Homepage = "https://purowser.com"
+Documentation = "https://purowser.com/docs/sdks/python/"
 Repository = "https://github.com/purowser/purowser"
 
 [project.entry-points.pytest11]

@@ -2,11 +2,12 @@
 # Published as `purowser`; the workspace knows it as `pw-sdk`.
 name = "purowser"
 description = "Drive the Purowser browser as an agent, from Rust: blocking, and async with the `async` feature"
-version = "0.1.1"
+version = "0.1.2"
 edition.workspace = true
 rust-version.workspace = true
 publish = true
 license.workspace = true
+homepage = "https://purowser.com"
 repository = "https://github.com/purowser/purowser"
 readme = "README.md"
 keywords = ["browser", "agent", "automation", "webkit", "macos"]
@@ -16,7 +17,7 @@ categories = ["api-bindings", "web-programming"]
 async = ["dep:tokio"]
 
 [dependencies]
-pw-protocol = { package = "purowser-protocol", version = "0.1.0", path = "../pw-protocol" }
+pw-protocol = { package = "purowser-protocol", version = "0.1.1", path = "../pw-protocol" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1", features = ["rt"], optional = true }

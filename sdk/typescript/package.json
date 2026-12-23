@@ -1,6 +1,6 @@
 {
   "name": "purowser",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "Drive the Purowser browser as an agent, from TypeScript: every protocol method typed, no dependencies",
   "keywords": [
     "browser",
@@ -10,6 +10,7 @@
     "macos",
     "pi-package"
   ],
+  "homepage": "https://purowser.com/docs/sdks/typescript/",
   "license": "Apache-2.0",
   "repository": {
     "type": "git",

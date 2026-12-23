@@ -24,7 +24,7 @@ The protocol's types are in ``purowser.protocol`` (generated from its schema).
 For an MCP client instead: ``mcp_command()`` is the command that starts Purowser's MCP server on this Mac, as
 ``command`` and ``args``.
 
-For an agent framework: ``purowser.pydantic_ai.Purowser`` (a Pydantic AI capability) and
+For an agent framework: ``purowser.pydantic_ai.PurowserCapability`` (a Pydantic AI capability) and
 ``purowser.langchain.PurowserMiddleware`` (a LangChain middleware) give an agent the browser through that server;
 each needs its framework (``pip install "purowser[pydantic-ai]"``, ``"purowser[langchain]"``) and is imported only
 when asked for. ``skill()`` is Purowser's skill (how to do web tasks with its tools), for a host that takes skills.

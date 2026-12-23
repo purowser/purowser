@@ -58,8 +58,8 @@ class PydanticAiTests(Base):
         return seen
 
     def test_tools_instructions_and_a_list_that_changes(self):
-        from purowser.pydantic_ai import Purowser
-        capability = Purowser("unit", app=self.app, profile="/tmp/p", tools="core")
+        from purowser.pydantic_ai import PurowserCapability
+        capability = PurowserCapability("unit", app=self.app, profile="/tmp/p", tools="core")
         self.assertEqual(capability.command.args, ["--agent", "unit", "--profile", "/tmp/p", "--tools", "core"])
         seen = self.run_agent(capability, lambda step: {0: [("echo", {"text": "hello"})], 1: [("more_tools", {})],
                                                         2: [("extra", {})]}.get(step))
@@ -70,19 +70,19 @@ class PydanticAiTests(Base):
         self.assertIn("extra ran", seen[3]["text"])
 
     def test_nothing_is_put_off_unless_asked_for(self):
-        from purowser.pydantic_ai import Purowser
+        from purowser.pydantic_ai import PurowserCapability
         # By default: the tools and the instructions in the first request, nothing to load later.
-        seen = self.run_agent(Purowser(app=self.app), lambda step: None)
+        seen = self.run_agent(PurowserCapability(app=self.app), lambda step: None)
         self.assertEqual(seen[0]["tools"], ["echo", "fail", "picture", "more_tools"])
         self.assertIn("Fake instructions.", seen[0]["text"])
         self.assertNotIn("# Working in Purowser", seen[0]["text"])
         # The skill asked for: its text is there from the first request too.
-        seen = self.run_agent(Purowser(app=self.app, skill=True, instructions=False), lambda step: None)
+        seen = self.run_agent(PurowserCapability(app=self.app, skill=True, instructions=False), lambda step: None)
         self.assertIn("# Working in Purowser", seen[0]["text"])
         self.assertNotIn("Fake instructions.", seen[0]["text"])
         self.assertNotIn("load_capability", seen[0]["tools"])
         # On demand, by name: listed by its description, loaded by the model.
-        seen = self.run_agent(Purowser(app=self.app, skill="on_demand"),
+        seen = self.run_agent(PurowserCapability(app=self.app, skill="on_demand"),
                               lambda step: [("load_capability", {"id": "purowser-skill"})] if step == 0 else None)
         self.assertIn("load_capability", seen[0]["tools"])
         self.assertIn("purowser-skill", seen[0]["text"])
@@ -91,9 +91,9 @@ class PydanticAiTests(Base):
 
     def test_no_app_is_said_at_once(self):
         from purowser import PurowserError
-        from purowser.pydantic_ai import Purowser
+        from purowser.pydantic_ai import PurowserCapability
         with self.assertRaises(PurowserError) as missing:
-            Purowser(app=os.path.join(self._folder.name, "Nothing.app"))
+            PurowserCapability(app=os.path.join(self._folder.name, "Nothing.app"))
         self.assertEqual(missing.exception.kind, "unsupported")
 
 

@@ -32,9 +32,9 @@ first request. Nothing an integration brings is left to be found or loaded later
 (a framework's deferred loading, its tool search, a listed skill). A model that has to discover the browser before
 it can use it spends turns on that, and may not.
 
-- **Pydantic AI** (`purowser.pydantic_ai.Purowser`): a capability made of the framework's MCP capability over stdio,
-  not deferred, instructions included. The skill, when asked for, is text in the instructions from the start
-  (`skill="on_demand"`: a capability the model loads).
+- **Pydantic AI** (`purowser.pydantic_ai.PurowserCapability`): a capability made of the framework's MCP capability
+  over stdio, not deferred, instructions included. The skill, when asked for, is text in the instructions from the
+  start (`skill="on_demand"`: a capability the model loads).
 - **LangChain** (`purowser.langchain.PurowserMiddleware`): a middleware over one server process kept for its life by
   a small stdio client in the SDK. The server's tools are the agent's tools, its instructions follow the system
   prompt on every model call, and tools that come on later reach the next call and run (the framework's hooks for

@@ -44,7 +44,7 @@ def pydantic_ai():
     from pydantic_ai.messages import ModelResponse, TextPart, ToolCallPart
     from pydantic_ai.models.function import FunctionModel
 
-    from purowser.pydantic_ai import Purowser
+    from purowser.pydantic_ai import PurowserCapability
 
     def returned(messages):
         return [(p.tool_name, str(p.content)) for p in getattr(messages[-1], "parts", [])
@@ -85,7 +85,7 @@ def pydantic_ai():
             return [("extract", {"page": page_id(seen[1]["returned"][0][1]), "kinds": ["lists"]})]
         return None
 
-    seen = run(Purowser("it-pydantic", app=APP, profile=PROFILE), first)
+    seen = run(PurowserCapability("it-pydantic", app=APP, profile=PROFILE), first)
     # Eager: the tools and the instructions are in the first request, and nothing is there to be loaded later.
     check(seen[0]["tools"] == CODE_TOOLS, f"tools at the start: {sorted(seen[0]['tools'])}")
     check(OPENING in seen[0]["text"], "the server's instructions are not in the model's")
@@ -107,7 +107,7 @@ def pydantic_ai():
             return [("click", {"page": page, "selector": "#w-order", "confirm": True})]
         return None
 
-    seen = run(Purowser("it-pydantic", app=APP, profile=PROFILE, tools="core"), held)
+    seen = run(PurowserCapability("it-pydantic", app=APP, profile=PROFILE, tools="core"), held)
     check("click" in seen[0]["tools"], sorted(seen[0]["tools"]))
     check("not done yet" in seen[2]["returned"][0][1], f"not held: {seen[2]['returned']}")
     check("not done yet" not in seen[3]["returned"][0][1] and "forbidden" not in seen[3]["returned"][0][1],
@@ -137,8 +137,8 @@ def pydantic_ai():
                     "click", {"page": page_id(log[1]["returned"][0][1]), "selector": "#w-order", "confirm": True})])
             return ModelResponse(parts=[TextPart("done")])
 
-        agent = Agent(FunctionModel(model), capabilities=[Purowser("it-pydantic-runs", app=APP, profile=PROFILE,
-                                                                   tools="core")])
+        browser = PurowserCapability("it-pydantic-runs", app=APP, profile=PROFILE, tools="core")
+        agent = Agent(FunctionModel(model), capabilities=[browser])
 
         def servers():
             found = subprocess.run(["pgrep", "-f", "purowser-mcp --agent it-pydantic-runs"], capture_output=True,
@@ -177,10 +177,10 @@ def pydantic_ai():
 
     # The skill asked for: in the instructions from the first request, with nothing to load later; and no
     # instructions when turned off.
-    seen = run(Purowser("it-pydantic", app=APP, profile=PROFILE, skill=True), lambda step, seen: None)
+    seen = run(PurowserCapability("it-pydantic", app=APP, profile=PROFILE, skill=True), lambda step, seen: None)
     check(OPENING in seen[0]["text"] and SKILL_HEADING in seen[0]["text"], "instructions and skill from the start")
     check("load_capability" not in seen[0]["tools"], sorted(seen[0]["tools"]))
-    seen = run(Purowser("it-pydantic", app=APP, profile=PROFILE, skill=True, instructions=False),
+    seen = run(PurowserCapability("it-pydantic", app=APP, profile=PROFILE, skill=True, instructions=False),
                lambda step, seen: None)
     check(SKILL_HEADING in seen[0]["text"] and OPENING not in seen[0]["text"], "skill on, instructions off")
 
@@ -190,7 +190,7 @@ def pydantic_ai():
             return [("load_capability", {"id": "purowser-skill"})]
         return None
 
-    seen = run(Purowser("it-pydantic", app=APP, profile=PROFILE, skill="on_demand"), loads)
+    seen = run(PurowserCapability("it-pydantic", app=APP, profile=PROFILE, skill="on_demand"), loads)
     check("load_capability" in seen[0]["tools"], sorted(seen[0]["tools"]))
     check("purowser-skill" in seen[0]["text"] and SKILL_HEADING not in seen[0]["text"], "the skill's listing")
     check(SKILL_HEADING in seen[1]["text"], "the skill's text after it was loaded")

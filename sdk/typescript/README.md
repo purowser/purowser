@@ -3,7 +3,7 @@
 Purowser is a browser for macOS built for people and their agents together. An agent works in tabs of its own, in
 the background, while the person keeps browsing; it opens pages, sees what is on them, acts on them as a person
 would (real clicks and keystrokes) and reads them. This package is the TypeScript client for Purowser's control
-protocol.
+protocol. Its documentation is at <https://purowser.com/docs/sdks/typescript/>.
 
 - No dependencies.
 - Every protocol method typed: params and results come from the protocol's schema.
@@ -11,7 +11,7 @@ protocol.
 
 ## Requirements
 
-- Purowser for macOS (14 or later), running, with **Purowser → Allow Agent Control** on.
+- [Purowser](https://purowser.com) for macOS (14 or later), running, with **Purowser → Allow Agent Control** on.
 - Node 22.6 or later.
 
 ## Install

@@ -3,7 +3,7 @@
 Purowser is a browser for macOS built for people and their agents together. An agent works in tabs of its own, in
 the background, while the person keeps browsing; it opens pages, sees what is on them, acts on them as a person
 would (real clicks and keystrokes) and reads them. This package is the Python client for Purowser's control
-protocol.
+protocol. Its documentation is at <https://purowser.com/docs/sdks/python/>.
 
 - No dependencies: the standard library only.
 - Synchronous (`Browser`, `Page`) and `asyncio` (`AsyncBrowser`, `AsyncPage`) with the same methods.
@@ -11,7 +11,7 @@ protocol.
 
 ## Requirements
 
-- Purowser for macOS (14 or later), running, with **Purowser → Allow Agent Control** on.
+- [Purowser](https://purowser.com) for macOS (14 or later), running, with **Purowser → Allow Agent Control** on.
 - Python 3.10 or later.
 
 ## Install
@@ -79,9 +79,9 @@ pip install "purowser[pydantic-ai]"     # or "purowser[langchain]"
 
 ```python
 from pydantic_ai import Agent
-from purowser.pydantic_ai import Purowser                 # a capability
+from purowser.pydantic_ai import PurowserCapability       # a capability
 
-agent = Agent("your-provider:your-model", capabilities=[Purowser(agent="research")])
+agent = Agent("your-provider:your-model", capabilities=[PurowserCapability(agent="research")])
 result = await agent.run("What is the newest release on example.com/releases?")
 ```
 
@@ -104,7 +104,7 @@ with PurowserMiddleware(agent="research") as browser:     # one server until the
   start (`skill="on_demand"` in Pydantic AI: a capability the model loads when a task needs it). `purowser.skill()`
   reads it
   (`name`, `description`, `text`), `purowser.skills_path()` is the folder for a host that loads skills from folders.
-- Tested with Pydantic AI 2.83 and LangChain 1.7.
+- Tested with Pydantic AI 2.84 and LangChain 1.7.
 
 ## What a page can do
 

@@ -5,7 +5,7 @@ icon: plug
 ---
 | Framework | Install | Use |
 |---|---|---|
-| Pydantic AI | `pip install "purowser[pydantic-ai]"` | `purowser.pydantic_ai.Purowser`, a capability |
+| Pydantic AI | `pip install "purowser[pydantic-ai]"` | `purowser.pydantic_ai.PurowserCapability`, a capability |
 | LangChain | `pip install "purowser[langchain]"` | `purowser.langchain.PurowserMiddleware`, a middleware |
 | Pi | `pi install npm:purowser` | the package's extension, `purowser/pi` |
 | Any other MCP client | either SDK | `mcp_command()` or `mcpCommand()`: [the command to start](python.md#connect-an-mcp-client) |
@@ -30,9 +30,9 @@ All of them take these:
 
 ```python
 from pydantic_ai import Agent
-from purowser.pydantic_ai import Purowser
+from purowser.pydantic_ai import PurowserCapability
 
-browser = Purowser(agent="research")
+browser = PurowserCapability(agent="research")
 agent = Agent("your-provider:your-model", capabilities=[browser])
 result = await agent.run("What is the newest release on example.com/releases?")
 ```
@@ -113,4 +113,4 @@ A host that reads Agent Skills from a repository finds it in `.agents/skills/pur
 
 ## Tested with
 
-Pydantic AI 2.83 and 2.66, LangChain 1.7, and Pi 1.11, each against the real browser.
+Pydantic AI 2.84 and 2.66, LangChain 1.7, and Pi 1.11, each against the real browser.

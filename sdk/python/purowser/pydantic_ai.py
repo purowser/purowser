@@ -1,9 +1,9 @@
 """Purowser for Pydantic AI: a capability that gives an agent the browser.
 
     from pydantic_ai import Agent
-    from purowser.pydantic_ai import Purowser
+    from purowser.pydantic_ai import PurowserCapability
 
-    agent = Agent("your-provider:your-model", capabilities=[Purowser(agent="research")])
+    agent = Agent("your-provider:your-model", capabilities=[PurowserCapability(agent="research")])
     result = await agent.run("What does example.com say?")
 
 The capability registers Purowser's MCP server (``purowser-mcp`` in the app, started over stdio) through Pydantic AI's
@@ -27,11 +27,11 @@ from pydantic_ai.tools import AgentDepsT
 from ._common import McpCommand, mcp_command
 from ._skill import skill as _read_skill
 
-__all__ = ["Purowser"]
+__all__ = ["PurowserCapability"]
 
 
 @dataclass(init=False)
-class Purowser(CombinedCapability[AgentDepsT]):
+class PurowserCapability(CombinedCapability[AgentDepsT]):
     """The Purowser browser, for a Pydantic AI agent.
 
     ``agent``, ``profile``, ``socket``, ``session``, ``tools``, ``pace``, ``speculative_workflows`` and ``app`` are
@@ -48,7 +48,7 @@ class Purowser(CombinedCapability[AgentDepsT]):
     Nothing here is deferred unless asked for by name: the tools and the instructions are the agent's from its first
     request.
 
-    The server is Pydantic AI's to start and stop, as with any MCP toolset (with 2.83 it is started at the first
+    The server is Pydantic AI's to start and stop, as with any MCP toolset (with 2.84 it is started at the first
     run and kept for the runs that follow). ``command`` is the command it is started with."""
 
     def __init__(self, agent: Optional[str] = None, *, profile: Optional[str] = None, socket: Optional[str] = None,
