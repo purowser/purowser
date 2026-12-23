@@ -434,6 +434,7 @@ assistant.provider.openrouter = OpenRouter
 assistant.approvals.ask = Ask First
 assistant.approvals.yolo = YOLO
 assistant.took = Took {time}
+assistant.copy_answer = Copy as Markdown
 assistant.unit.s = {n} s
 assistant.unit.min = {n} min
 assistant.unit.h = {n} h

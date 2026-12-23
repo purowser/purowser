@@ -1431,6 +1431,7 @@ fn strings() -> serde_json::Value {
         ("approvals_ask", l::ASSISTANT_APPROVALS_ASK()),
         ("approvals_yolo", l::ASSISTANT_APPROVALS_YOLO()),
         ("took", l::ASSISTANT_TOOK()),
+        ("copy_answer", l::ASSISTANT_COPY_ANSWER()),
         ("unit_s", l::ASSISTANT_UNIT_S()),
         ("unit_min", l::ASSISTANT_UNIT_MIN()),
         ("unit_h", l::ASSISTANT_UNIT_H()),

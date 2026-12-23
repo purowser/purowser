@@ -382,13 +382,13 @@ globalThis.pwRich = ({ s, el, send, grew, room }) => {
     return FENCE.test(line) || HEADING.test(line) || RULE.test(line) || QUOTE.test(line) || /^\s*(?:[-*+•]|\d{1,9}[.)])[ \t]+\S/.test(line) ||
       DETAILS.test(line) || FORMULA.test(line) || NOTE.test(line) || tableAt(lines, i);
   };
-  // The text's blocks, in order: { kind, src, … }. `open`: its end hasn't been written yet.
+  // The text's blocks, in order: { kind, src, from, to (its lines), … }. `open`: its end hasn't been written yet.
   const split = (text, live) => {
     const lines = text.replace(/\r\n?/g, '\n').split('\n');
     const out = [];
     let i = 0;
     const put = (kind, to, more) => {
-      out.push({ kind, src: lines.slice(i, to).join('\n'), ...more });
+      out.push({ kind, src: lines.slice(i, to).join('\n'), from: i, to, ...more });
       i = to;
     };
     const until = (from, test) => {
@@ -793,13 +793,17 @@ globalThis.pwRich = ({ s, el, send, grew, room }) => {
       return drawing(name, source, '', (_, failed) => failed(String((e && e.message) || '').slice(0, 200)));
     }
   };
+  // The word after a fence, and what stands between it and the other one. (The data of a block of Paw's own may begin on
+  // the fence's line.)
+  const between = ({ info, body }) => {
+    const name = info.split(/[\s{[:,]/)[0].toLowerCase();
+    const begun = OWN.has(name) && /^[\s:]*([[{][\s\S]*)$/.exec(info.slice(name.length));
+    return { name, body: begun ? begun[1] + '\n' + body : body };
+  };
   // A block between fences: what is drawn, by the word after them; anything else is code.
   const FENCED = { mermaid: diagram, svg: sketch };
-  const fenced = ({ info, body, open }) => {
-    const name = info.split(/[\s{[:,]/)[0].toLowerCase();
-    // (Its data may begin on the fence's own line.)
-    const begun = OWN.has(name) && /^[\s:]*([[{][\s\S]*)$/.exec(info.slice(name.length));
-    if (begun) body = begun[1] + '\n' + body;
+  const fenced = ({ info, body: written, open }) => {
+    const { name, body } = between({ info, body: written });
     if (name === 'math') {
       const node = el('div', 'formula-line');
       node.append(open ? pending(body) : formula(body, true));
@@ -999,5 +1003,29 @@ globalThis.pwRich = ({ s, el, send, grew, room }) => {
     had = new Map();
     drawn.set(parent, kept);
   };
-  return { render, inline, chart: blocks.chart };
+  // `text` as it is copied: the Markdown as it was written, but for the blocks that are Paw's own. No other program
+  // draws those: they become tables and lists.
+  const markdown = (text) => {
+    const lines = text.replace(/\r\n?/g, '\n').split('\n');
+    const out = [];
+    let at = 0;
+    for (const b of split(text)) {
+      const { name, body } = b.kind === 'fence' ? between(b) : {};
+      if (!OWN.has(name)) continue;
+      let said = '';
+      try {
+        said = blocks.asWords(name, blocks.read(body));
+      } catch (_) {
+        // Its data can't be read: it is copied as it stands, as it is shown.
+      }
+      if (!said) continue;
+      out.push(...lines.slice(at, b.from));
+      if (out.length && out.at(-1).trim()) out.push('');
+      out.push(said);
+      at = b.to;
+      if ((lines[at] || '').trim()) out.push('');
+    }
+    return [...out, ...lines.slice(at)].join('\n').trim();
+  };
+  return { render, inline, markdown, chart: blocks.chart, chartWords: (spec) => blocks.asWords('chart', spec) };
 };

@@ -430,6 +430,7 @@ assistant.provider.openrouter = OpenRouter
 assistant.approvals.ask = Önce Sor
 assistant.approvals.yolo = YOLO
 assistant.took = {time} sürdü
+assistant.copy_answer = Markdown olarak kopyala
 assistant.unit.s = {n} sn
 assistant.unit.min = {n} dk
 assistant.unit.h = {n} sa

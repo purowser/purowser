@@ -42,7 +42,9 @@ What Paw has no number for is left empty. It is never drawn as zero.
 
 ## Take it with you
 
-The buttons are at the top of a block of code. On a table, a chart or a diagram they appear when you point at it.
+The button under an answer copies all of it as Markdown. Charts are copied as tables of their numbers. Cards, key figures, timelines and the like are copied as lists, so they read well anywhere.
+
+Parts of an answer have buttons of their own. They are at the top of a block of code. On a table, a chart or a diagram they appear when you point at it.
 
 | Button | What it does |
 |---|---|

@@ -3,6 +3,7 @@
 // - All of it is nodes whose text is set. The data gives words, numbers and addresses; an address becomes a button that
 //   asks the browser to open it (`linked`). No colour, size or markup is taken from it.
 // - How much of it is drawn is limited here, whatever was written; what is left out is counted ("+3").
+// - Copied with the answer they stand in, they are Markdown that reads anywhere (`asWords`).
 // `inline(parent, text)`: words with Markdown in them. `copyButton(text)`: the button that copies what `text` gives.
 globalThis.pwBlocks = ({ s, el, inline, linked, copyButton, grew }) => {
   const NS = 'http://www.w3.org/2000/svg';
@@ -604,7 +605,8 @@ globalThis.pwBlocks = ({ s, el, inline, linked, copyButton, grew }) => {
     return wrap;
   };
 
-  const chart = (spec) => {
+  // What a chart's data says: its kind, its title and its numbers.
+  const charted = (spec) => {
     if (!spec || typeof spec !== 'object' || Array.isArray(spec)) throw new Error('A chart is an object with a type and series.');
     const type = words(spec.type, 20).toLowerCase().replace(/^(donut|doughnut)$/, 'ring').replace(/^(heat|heat-map)$/, 'heatmap').replace(/^(column|columns|bars|histogram)$/, 'bar');
     let kind = KINDS.includes(type) ? type : 'bar';
@@ -620,6 +622,11 @@ globalThis.pwBlocks = ({ s, el, inline, linked, copyButton, grew }) => {
     if (series.length > 1 && kind === 'calendar') throw new Error('A calendar shows one series.');
     const title = words(spec.title, 160) || (most.length === 1 ? most[0].name : '');
     const given = { labels, series, most, named: words(spec.y_label, 60), along: words(spec.x_label, 60), stacked: spec.stacked === true && series.length > 1 };
+    return { kind, title, given, longest: Math.max(...lists.map((one) => listOf(valuesOf(one)).length)) };
+  };
+  const chart = (spec) => {
+    const { kind, title, given, longest } = charted(spec);
+    const { labels, series, most } = given;
     const n = Math.max(...series.map((one) => one.values.length));
     const names = labels.length && !places(labels, n, kind);
     // Bars whose names don't fit under them lie down.
@@ -642,7 +649,6 @@ globalThis.pwBlocks = ({ s, el, inline, linked, copyButton, grew }) => {
       }
       if (most.length > series.length) keys.appendChild(el('li')).append(el('em', null, `+${most.length - series.length}`));
     }
-    const longest = Math.max(...lists.map((one) => listOf(valuesOf(one)).length));
     if (longest > MOST) figure.append(el('p', 'more', `${full(MOST)} / ${full(longest)}`));
     pointing(figure, plot, drawn);
     const tools = figure.appendChild(el('div', 'tools'));
@@ -704,6 +710,7 @@ globalThis.pwBlocks = ({ s, el, inline, linked, copyButton, grew }) => {
 
   // ---- Cards --------------------------------------------------------------------------------------------------------
   // Things to choose between: [{ title, url, value, note, text, facts: { name: value }, badge }]
+  const factsOf = (x) => (Array.isArray(x.facts) ? x.facts.map((f) => (Array.isArray(f) ? f : [f && (f.label ?? f.name), f && f.value])) : Object.entries(x.facts && typeof x.facts === 'object' ? x.facts : {}));
   const cards = (data) => {
     const all = itemsOf(data), items = all.slice(0, 60);
     if (!items.length) throw new Error('A list of { title, … }.');
@@ -724,7 +731,7 @@ globalThis.pwBlocks = ({ s, el, inline, linked, copyButton, grew }) => {
       if (note) inline(card.appendChild(el('p', 'card-note')), note);
       const text = words(x.text, 1200);
       if (text) inline(card.appendChild(el('p', 'card-text')), text);
-      const facts = (Array.isArray(x.facts) ? x.facts.map((f) => (Array.isArray(f) ? f : [f && (f.label ?? f.name), f && f.value])) : Object.entries(x.facts && typeof x.facts === 'object' ? x.facts : {})).slice(0, 12);
+      const facts = factsOf(x).slice(0, 12);
       if (facts.length) {
         const list = card.appendChild(el('dl'));
         for (const [k, v] of facts) {
@@ -799,6 +806,51 @@ globalThis.pwBlocks = ({ s, el, inline, linked, copyButton, grew }) => {
     return node;
   };
 
+  // ---- As words, to be copied -----------------------------------------------------------------------------------------
+  // Each block with all of its data, as Markdown that reads anywhere: a chart as the table of its numbers, the others as
+  // lists.
+  const line = (v) => words(typeof v === 'boolean' ? (v ? '✓' : '–') : v, 1e5).replace(/\s*\n\s*/g, ' ');
+  const bold = (t) => t && `**${t.replace(/\*\*/g, '')}**`;
+  const bullets = (items) => items.filter(Boolean).map((t) => `- ${t}`).join('\n');
+  const barred = (cells) => `| ${cells.map((t) => line(t).replace(/\\?\|/g, '\\|')).join(' | ')} |`;
+  const inWords = {
+    chart: (data) => {
+      const { kind, title, given } = charted(data);
+      const [head, ...rows] = numbers(kind, given, (v) => (known(v) ? String(v) : ''));
+      head[0] = given.along;
+      // What was measured names the only series, or stands with the title.
+      const one = head.length === 2 && !!given.named;
+      if (one) head[1] = given.named;
+      const above = [bold(title), !one && given.named && `(${given.named})`].filter(Boolean).join(' ');
+      return [above, [barred(head), `| --- |${' ---: |'.repeat(head.length - 1)}`, ...rows.map(barred)].join('\n')].filter(Boolean).join('\n\n');
+    },
+    stats: (data) => bullets(itemsOf(data, true).map((x) => {
+      const change = typeof x.change === 'number' && x.change > 0 ? `+${x.change}` : line(x.change);
+      const more = [change, line(x.note)].filter(Boolean).join(', ');
+      return `${bold(line(x.label ?? x.title))}: ${line(x.value) || '–'}${more && ` (${more})`}`;
+    })),
+    cards: (data) => itemsOf(data).map((x) => {
+      const name = line(x.title ?? x.name), url = line(x.url), value = line(x.value), badge = line(x.badge);
+      // (A link's words are those it is shown with: none that name another place.)
+      const goes = linked(name, url);
+      const title = goes ? `[${goes.textContent.replace(/[[\]]/g, '\\$&')}](${/[()\s]/.test(url) ? `<${url}>` : url})` : name;
+      const under = [line(x.note), line(x.text), ...factsOf(x).map(([k, v]) => `${line(k)}: ${line(v)}`)].filter(Boolean);
+      return [`- ${bold(title)}${value && `: ${value}`}${badge && ` (${badge})`}`, ...under.map((t) => `  - ${t}`)].join('\n');
+    }).join('\n'),
+    timeline: (data) => bullets(itemsOf(data).map((x) => {
+      const box = { done: '[x]', now: '[ ]', next: '[ ]' }[x.state];
+      const said = [box, bold(line(x.when ?? x.date ?? x.time)), line(x.title), x.state === 'now' && `(${s.rich_now})`].filter(Boolean).join(' ');
+      return said + (line(x.text) && `: ${line(x.text)}`);
+    })),
+    progress: (data) => bullets((data && 'value' in data ? [data] : itemsOf(data, true)).map((x) => {
+      const value = number(x.value), of = number(x.of);
+      return known(value) && `${line(x.label ?? x.title)}: ${known(of) ? `${value} / ${of}` : `${value}%`}`;
+    })),
+    proscons: (data) => [[s.rich_pros, data.pros ?? data.for], [s.rich_cons, data.cons ?? data.against]]
+      .map(([name, list]) => [name, bullets(listOf(list, 1000).map(line))]).filter(([, list]) => list)
+      .map(([name, list]) => `${bold(name)}\n\n${list}`).join('\n\n'),
+  };
+
   // ---- Reading the data ---------------------------------------------------------------------------------------------
   // JSON, with the comma too many a model may leave before a bracket.
   const read = (text) => {
@@ -828,5 +880,5 @@ globalThis.pwBlocks = ({ s, el, inline, linked, copyButton, grew }) => {
     return end < 0 || !/^\s*\[/.test(text) ? null : read(text.slice(0, end) + ']');
   };
 
-  return { chart, stats, cards, timeline, progress, proscons, read, soFar };
+  return { chart, stats, cards, timeline, progress, proscons, read, soFar, asWords: (name, data) => inWords[name](data) };
 };

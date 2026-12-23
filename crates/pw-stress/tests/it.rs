@@ -39997,6 +39997,146 @@ fn it532_paws_blocks_of_data() {
     app.quit();
 }
 
+/// `DATA_ANSWER` as it is copied.
+const DATA_COPIED: &str = r##"The kettles in numbers.
+
+**Sold**
+
+|  | Pieces |
+| --- | ---: |
+| Mon | 12045 |
+| Tue |  |
+| Wed | 12.5 |
+
+|  | K-417 | K-9 |
+| --- | ---: | ---: |
+| Speed | 3 | 2 |
+| Weight |  | 3 |
+| Price | 4 | 1 |
+| Noise | 5 | 0 |
+
+- **Price**: €37 (+€3)
+- **Holds**: 1.7 (litres)
+
+- **[K-417](https://shop.example/k-417)**: €37 (Cheapest)
+  - Boils in **two** minutes.
+  - Holds: 1.7 l
+  - In stock: ✓
+- **[https://shop.example/k-9](https://shop.example/k-9)**
+- **No address**
+
+- [x] **Mon** Ordered
+- [ ] **Tue** Sent (Now)
+- [ ] Here
+
+- Read: 3 / 4
+- Paid: 100%
+
+**Pros**
+
+- Cheap
+- Light
+
+**Cons**
+
+- Loud
+
+```cards
+[{"title": "broken]
+```"##;
+
+/// IT-540: the button under an answer copies all that was written for its question as Markdown: the model's own as it
+/// stands, a chart as the table of its numbers wherever it was drawn, the blocks that are Paw's own as lists. The same
+/// from a kept chat, also one kept before the times were. Nothing written, no button.
+#[test]
+#[ignore]
+fn it540_paws_answers_are_copied_as_markdown() {
+    use serde_json::json;
+    let fx = Fixtures::start();
+    let mut app = App::launch(&[&fx.url("/kettle-shop")]);
+    app.wait(None, "finished", 0);
+    let cups = json!({ "type": "line", "title": "Cups", "x_label": "Day", "labels": ["Mon", "Tue"],
+        "series": [{ "name": "K-417", "values": [3, 4] }, { "name": "a|b", "values": [1, null] }] });
+    let script = json!({ "tokens_per_second": 3000, "responses": [
+        { "blocks": [{ "text": "First the *cups*.\r\n" }, { "tool": "draw_chart", "args": cups }], "stop": "toolUse" },
+        { "blocks": [{ "text": DATA_ANSWER }] },
+        { "blocks": [{ "text": RICH_ANSWER }] },
+        { "blocks": [] },
+    ] });
+    app.call(Command::AssistantScript { script });
+    let mut paw = Paw::open(&mut app);
+    paw.say("Compare the kettles.", 2);
+    paw.say("And drawn?", 3);
+    paw.ask("const input = document.querySelector('.compose textarea'); input.value = 'Nothing?'; input.dispatchEvent(new Event('input')); document.querySelector('.compose .send').click(); return 'asked';");
+    paw.until("document.querySelector('.compose .send').dataset.state === 'send' && document.querySelectorAll('.took').length === 3");
+
+    let first = format!(
+        "First the *cups*.\n\n**Cups**\n\n| Day | K-417 | a\\|b |\n| --- | ---: | ---: |\n| Mon | 3 | 1 |\n| Tue | 4 |  |\n\n{DATA_COPIED}"
+    );
+    let copied = |paw: &mut Paw, n: usize| {
+        paw.app.call(Command::TestClipboardText {
+            set: Some("nothing yet".into()),
+        });
+        paw.ask(&format!(
+            "document.querySelectorAll('.took .copy-answer')[{n}].click(); return 'ok';"
+        ));
+        paw.until(&format!(
+            "document.querySelectorAll('.took .copy-answer')[{n}].title === 'Copied'"
+        ));
+        let text = paw.app.call(Command::TestClipboardText { set: None });
+        text.as_str().unwrap_or_default().to_string()
+    };
+    let both = |paw: &mut Paw, what: &str| {
+        let buttons = "return [...document.querySelectorAll('.took')].map((n) => n.querySelectorAll('.copy-answer').length).join();";
+        assert_eq!(paw.ask(buttons), "1,1,0", "{what}");
+        assert_eq!(copied(paw, 0), first, "{what}");
+        assert_eq!(copied(paw, 1), RICH_ANSWER.trim(), "{what}");
+    };
+    both(&mut paw, "just written");
+    paw.until("document.querySelector('.took .copy-answer').title === 'Copy as Markdown'");
+
+    if let Some(dir) = std::env::var_os("PW_SHOTS").map(std::path::PathBuf::from) {
+        for tone in ["light", "dark"] {
+            paw.app.call(Command::Theme {
+                appearance: Some(tone.into()),
+                accent: None,
+                tint: None,
+            });
+            paw.ask(
+                "document.querySelector('.took').scrollIntoView({ block: 'center' }); return 'ok';",
+            );
+            std::thread::sleep(Duration::from_millis(900));
+            paw.app.call(Command::Screenshot {
+                path: dir
+                    .join(format!("copy-answer-{tone}.png"))
+                    .display()
+                    .to_string(),
+            });
+        }
+    }
+
+    // Opened again from the list; the second time as it was kept before the times were.
+    for old in [false, true] {
+        let kept = format!(
+            "const id = (await (await fetch('sessions')).json())[0].id; \
+             if ({old}) {{ const chat = await (await fetch('sessions/' + id)).json(); delete chat.took; await fetch('sessions/' + id, {{ method: 'POST', body: JSON.stringify(chat) }}); }} \
+             document.querySelector('.icon').click(); document.querySelector('.icon.list').click(); return id;"
+        );
+        assert!(!paw.ask(&kept).is_empty());
+        paw.until("!!document.querySelector('.chats .chat')");
+        paw.ask("document.querySelector('.chats .chat').click(); return 'open';");
+        paw.until("document.querySelectorAll('.talk .answer').length === 3");
+        if old {
+            let lines = "return [...document.querySelectorAll('.took')].map((n) => n.textContent + n.querySelectorAll('.copy-answer').length).join();";
+            assert_eq!(paw.ask(lines), "1,1", "only the buttons");
+            assert_eq!(copied(&mut paw, 0), first);
+        } else {
+            both(&mut paw, "opened again");
+        }
+    }
+    app.quit();
+}
+
 /// IT-530: a picture of a page says what it shows. Its state and viewport are the ones a look gives as long as nothing
 /// changed; a scroll shows in the viewport; a page that changed while it was taken gives no state. Hiding a card's
 /// number for the picture is no change of the page. `pw view --peek` leaves the agent's next look as it was.

@@ -509,6 +509,7 @@
   // A chart the model asked for with its tool, or with code (blocks.js draws it).
   const drawChart = (spec) => {
     const figure = rich.chart(spec);
+    copied.set(figure, () => rich.chartWords(spec));
     const was = atBottom();
     talk.append(figure);
     follow(was);
@@ -735,13 +736,45 @@
   };
   // How fast the model wrote: its output tokens over the time it was writing (not the tools' time).
   const speedOf = (used) => (used && used.output && used.genMs > 0 ? used.output / (used.genMs / 1000) : 0);
-  // The line under an answer: how long it took and how fast the model wrote. What it used is in the usage card.
+  // The line under an answer: the button that copies it, how long it took (`null`: not known) and how fast the model
+  // wrote. What it used is in the usage card.
   const tookLine = (ms, tps) => {
-    let text = s.took.replace('{time}', duration(ms));
-    if (tps > 0) text += ' \u00b7 ' + s.speed.replace('{n}', tps < 10 ? tps.toFixed(1) : String(Math.round(tps)));
+    let text = ms === null ? '' : s.took.replace('{time}', duration(ms));
+    if (text && tps > 0) text += ' \u00b7 ' + s.speed.replace('{n}', tps < 10 ? tps.toFixed(1) : String(Math.round(tps)));
+    const was = atBottom();
     const line = note(text);
     line.classList.add('took');
-    return line;
+    if (answerOver(line)) line.prepend(copyAnswer(line));
+    else if (!text) line.remove();
+    follow(was);
+  };
+  // What a node of the chat is when it is copied (Markdown): the model's words, a chart as its numbers.
+  const copied = new WeakMap();
+  // All that was written and drawn for the question over this line.
+  const answerOver = (line) => {
+    const parts = [];
+    for (let n = line.previousElementSibling; n && !n.matches('.asked, .took'); n = n.previousElementSibling) {
+      if (copied.has(n)) parts.unshift(copied.get(n)());
+    }
+    return parts.filter(Boolean).join('\n\n');
+  };
+  const copyAnswer = (line) => {
+    const b = el('button', 'copy-answer');
+    b.type = 'button';
+    const show = (sign, label) => {
+      b.replaceChildren(icon(sign));
+      b.title = label;
+      b.setAttribute('aria-label', label);
+    };
+    show('copy', s.copy_answer);
+    let timer = 0;
+    b.addEventListener('click', () => {
+      send({ kind: 'copy', text: answerOver(line) });
+      show('check', s.rich_copied);
+      clearTimeout(timer);
+      timer = setTimeout(() => show('copy', s.copy_answer), 1600);
+    });
+    return b;
   };
   // The conversation's usage, summed from its kept answers.
   const usageOf = (messages) => {
@@ -800,6 +833,8 @@
     const was = atBottom();
     const from = performance.now();
     rich.render(answer, written, whole !== true);
+    const text = written;
+    copied.set(answer, () => rich.markdown(text));
     // One that takes long to draw is drawn less often while it is written.
     pace = Math.max(30, 4 * (performance.now() - from));
     follow(was);
@@ -813,6 +848,7 @@
     page: 'M4 1.5h5l3 3v10H4zM9 1.5v3h3',
     warn: 'M8 2.2l6.3 11.3H1.7zM8 6.5v3.2M8 11.8v.01',
     check: 'M3.5 8.5l3 3 6-7',
+    copy: 'M6.5 5.5h6a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1h-6a1 1 0 0 1-1-1v-6a1 1 0 0 1 1-1zM3.5 10.5a1 1 0 0 1-1-1v-6a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1',
   };
   const icon = (name) => {
     const SVG = 'http://www.w3.org/2000/svg';
@@ -1426,9 +1462,9 @@
       // Kept as { ms, tps } (a number: the time alone). A conversation kept before the times were has none to
       // show: its messages' own times can't tell (a model's answer is stamped when it was asked for, not when it
       // came), and its usage is in the card.
-      const kept = turn && turn.answered ? tookByTurn[turn.at] : null;
+      const kept = turn ? tookByTurn[turn.at] : null;
       const ms = typeof kept === 'number' ? kept : kept && typeof kept.ms === 'number' ? kept.ms : null;
-      if (ms !== null && ms >= 0) tookLine(ms, (kept && kept.tps) || 0);
+      if (turn && turn.answered) tookLine(ms !== null && ms >= 0 ? ms : null, (kept && kept.tps) || 0);
       turn = null;
     };
     for (const m of messages) {
@@ -1439,7 +1475,7 @@
       endSteps();
       if (m.role === 'user') {
         closeTurn();
-        if (m.timestamp) turn = { at: m.timestamp, answered: false };
+        turn = { at: m.timestamp, answered: false };
         const raw = (typeof m.content === 'string' ? m.content : (m.content || []).filter((c) => c.type === 'text').map((c) => c.text).join('\n')).replace(MOVED, '');
         const names = [...raw.matchAll(FILE_BLOCK)].map((x) => x[1]);
         const pictures = typeof m.content === 'string' ? 0 : (m.content || []).filter((c) => c.type === 'image').length;
@@ -1454,7 +1490,9 @@
         for (const c of m.content || []) {
           if (c.type === 'text' && c.text) {
             endSteps();
-            rich.render(talk.appendChild(el('div', 'answer')), c.text);
+            const text = talk.appendChild(el('div', 'answer'));
+            rich.render(text, c.text);
+            copied.set(text, () => rich.markdown(c.text));
           } else if (c.type === 'toolCall' && c.name === 'draw_chart') {
             // A chart is drawn again from the data it was drawn from.
             stepStart(c.id, el('p', 'note', s.chart_drawn), c.name, c.arguments);
