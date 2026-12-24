@@ -3855,16 +3855,19 @@ window.report = () => JSON.stringify({visibility: document.visibilityState,
 }
 
 /// Writes every kind of site data: a script cookie, an HttpOnly cookie (set by the server),
-/// localStorage, sessionStorage, IndexedDB, and in a secure context Cache Storage and a service worker. Title
-/// `written` when done.
+/// localStorage, sessionStorage, IndexedDB, and in a secure context Cache Storage and a service worker; and data packed
+/// into text, whose units aren't characters, as keys, values and a property's name. Title `written` when done.
 const STORE_WRITE: &str = "<!doctype html><title>writing</title><script>(async () => {\
   document.cookie = 'jc=1; max-age=86400; path=/';\
   await fetch('/store/cookie');\
   localStorage.setItem('ls', '1'); sessionStorage.setItem('ss', '1');\
+  const packed = String.fromCharCode(0xD83D, 0, 0xDE00, 0xFFFF, 65, 0xD83D);\
+  localStorage.setItem('ls packed', packed); localStorage.setItem(packed, 'whole');\
   await new Promise((res, rej) => { const r = indexedDB.open('db', 1);\
     r.onupgradeneeded = () => { r.result.createObjectStore('s');\
       r.result.createObjectStore('rich', {keyPath: 'id'}).createIndex('by_d', 'd'); };\
     r.onsuccess = () => { const t = r.result.transaction(['s', 'rich'], 'readwrite'); t.objectStore('s').put('1', 'k');\
+      t.objectStore('s').put([packed, {[packed]: packed, a: 1}], packed);\
       t.objectStore('rich').put({id: 7, d: new Date(5), b: new Uint8Array([1, 2, 3]), m: new Map([[1, 'x']]), $weird: 1});\
       t.oncomplete = () => { r.result.close(); res(); }; };\
     r.onerror = () => rej(r.error); });\
@@ -3873,6 +3876,12 @@ const STORE_WRITE: &str = "<!doctype html><title>writing</title><script>(async (
     await navigator.serviceWorker.register('/store/sw.js'); await navigator.serviceWorker.ready; }\
   document.title = 'written';\
 })().catch(e => document.title = 'error ' + e)</script>";
+
+/// A database whose name isn't whole characters. Title `written` when it is there.
+const STORE_ODD: &str = "<!doctype html><title>writing</title><script>\
+  const r = indexedDB.open('odd ' + String.fromCharCode(0xD83D), 1);\
+  r.onsuccess = () => { r.result.close(); document.title = 'written'; };\
+  r.onerror = () => { document.title = 'error ' + r.error; };</script>";
 
 /// Reads them all back: the body becomes `STORES {json}`, the title `read`.
 const STORE_READ: &str = "<!doctype html><title>reading</title><body></body><script>(async () => {\
@@ -3894,6 +3903,15 @@ const STORE_READ: &str = "<!doctype html><title>reading</title><body></body><scr
       g.onsuccess = () => { const v = g.result; db.close();\
         res(!!v && v.d instanceof Date && v.d.getTime() === 5 && v.b instanceof Uint8Array && v.b[2] === 3\
           && v.m instanceof Map && v.m.get(1) === 'x' && v.$weird === 1); }; };\
+    r.onerror = () => res(false); });\
+  const packed = String.fromCharCode(0xD83D, 0, 0xDE00, 0xFFFF, 65, 0xD83D);\
+  out.packed = localStorage.getItem('ls packed') === packed && localStorage.getItem(packed) === 'whole';\
+  out.idb_packed = await new Promise(res => { const r = indexedDB.open('db');\
+    r.onsuccess = () => { const db = r.result;\
+      if (!db.objectStoreNames.contains('s')) { db.close(); return res(false); }\
+      const g = db.transaction('s').objectStore('s').get(packed);\
+      g.onsuccess = () => { const v = g.result; db.close();\
+        res(!!v && v[0] === packed && v[1][packed] === packed && v[1].a === 1); }; };\
     r.onerror = () => res(false); });\
   out.cache = self.caches ? await caches.has('cache') : false;\
   out.sw = navigator.serviceWorker ? (await navigator.serviceWorker.getRegistrations()).length > 0 : false;\
@@ -4331,6 +4349,7 @@ fn store_route(path: &str, cookie: &str) -> Vec<u8> {
     match path {
         "/store/write" => plain(200, "text/html; charset=utf-8", STORE_WRITE.as_bytes()),
         "/store/read" => plain(200, "text/html; charset=utf-8", STORE_READ.as_bytes()),
+        "/store/odd" => plain(200, "text/html; charset=utf-8", STORE_ODD.as_bytes()),
         "/store/sw.js" => plain(
             200,
             "application/javascript",

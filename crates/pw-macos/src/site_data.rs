@@ -63,6 +63,10 @@ struct Cookie {
 struct OriginData {
     #[serde(default)]
     local_storage: BTreeMap<String, String>,
+    /// localStorage's `[key, value]` pairs of which one isn't whole characters (`units` in `ENC_JS`), tagged. An older
+    /// build doesn't know them, and leaves them out.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    packed: Vec<Value>,
     /// As written by `DUMP_JS` (databases → stores → `[key, value]` records, values tagged where JSON can't hold them).
     #[serde(default)]
     indexed_db: Vec<Value>,
@@ -72,7 +76,7 @@ struct OriginData {
 
 impl OriginData {
     fn is_empty(&self) -> bool {
-        self.local_storage.is_empty() && self.indexed_db.is_empty()
+        self.local_storage.is_empty() && self.packed.is_empty() && self.indexed_db.is_empty()
     }
 
     fn records(&self) -> u32 {
@@ -82,7 +86,7 @@ impl OriginData {
             .flat_map(|d| d["stores"].as_array().cloned().unwrap_or_default())
             .map(|s| s["records"].as_array().map_or(0, Vec::len))
             .sum();
-        (self.local_storage.len() + idb) as u32
+        (self.local_storage.len() + self.packed.len() + idb) as u32
     }
 }
 
@@ -650,8 +654,12 @@ fn candidate_origins(domains: &[String]) -> Result<Vec<(String, bool)>, String> 
 const ENC_JS: &str = r#"
 const b64 = u => { let s = ''; for (let i = 0; i < u.length; i++) s += String.fromCharCode(u[i]); return btoa(s); };
 const unb64 = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
+// A string that isn't whole characters (a site packed data into text) travels as its 16-bit units: read as JSON it would
+// lose them.
+const units = s => ({$units: b64(new Uint8Array(Uint16Array.from({length: s.length}, (_, i) => s.charCodeAt(i)).buffer))});
 const enc = v => {
-  if (v === null || v === undefined || typeof v === 'boolean' || typeof v === 'string') return v === undefined ? {$undef: 1} : v;
+  if (typeof v === 'string') return v.isWellFormed() ? v : units(v);
+  if (v === null || v === undefined || typeof v === 'boolean') return v === undefined ? {$undef: 1} : v;
   if (typeof v === 'number') return Number.isFinite(v) ? v : {$num: String(v)};
   if (typeof v === 'bigint') return {$bigint: v.toString()};
   if (v instanceof Date) return {$date: v.getTime()};
@@ -662,6 +670,7 @@ const enc = v => {
   if (v instanceof Set) return {$set: [...v].map(enc)};
   if (v instanceof RegExp) return {$re: [v.source, v.flags]};
   if (Object.getPrototypeOf(v) === Object.prototype || Object.getPrototypeOf(v) === null) {
+    if (!Object.keys(v).every(k => k.isWellFormed())) return {$pairs: Object.entries(v).map(([k, x]) => [enc(k), enc(x)])};
     const o = {}; for (const k of Object.keys(v)) o[k] = enc(v[k]);
     return Object.keys(o).some(k => k.startsWith('$')) ? {$obj: o} : o;
   }
@@ -671,6 +680,8 @@ const dec = v => {
   if (v === null || typeof v !== 'object') return v;
   if (Array.isArray(v)) return v.map(dec);
   if ('$undef' in v) return undefined;
+  if ('$units' in v) { let s = ''; for (const u of new Uint16Array(unb64(v.$units).buffer)) s += String.fromCharCode(u); return s; }
+  if ('$pairs' in v) return Object.fromEntries(v.$pairs.map(([k, x]) => [dec(k), dec(x)]));
   if ('$num' in v) return Number(v.$num);
   if ('$bigint' in v) return BigInt(v.$bigint);
   if ('$date' in v) return new Date(v.$date);
@@ -686,8 +697,11 @@ const req = r => new Promise((res, rej) => { r.onsuccess = () => res(r.result); 
 "#;
 
 const DUMP_JS: &str = r#"
-const out = {local_storage: {}, indexed_db: [], partial: 0};
-for (let i = 0; i < localStorage.length; i++) { const k = localStorage.key(i); out.local_storage[k] = localStorage.getItem(k); }
+const out = {local_storage: {}, packed: [], indexed_db: [], partial: 0};
+for (let i = 0; i < localStorage.length; i++) {
+  const k = localStorage.key(i), v = localStorage.getItem(k);
+  if (k.isWellFormed() && v.isWellFormed()) out.local_storage[k] = v; else out.packed.push([enc(k), enc(v)]);
+}
 const dbs = indexedDB.databases ? await indexedDB.databases() : [];
 for (const info of dbs) {
   const db = await req(indexedDB.open(info.name));
@@ -709,6 +723,7 @@ return JSON.stringify(out);
 const WRITE_JS: &str = r#"
 let records = 0;
 for (const [k, v] of Object.entries(data.local_storage)) { localStorage.setItem(k, v); records++; }
+for (const [k, v] of data.packed) { localStorage.setItem(dec(k), dec(v)); records++; }
 for (const d of data.indexed_db) {
   await req(indexedDB.deleteDatabase(d.name));
   const open = indexedDB.open(d.name, Math.max(1, d.version));
@@ -750,31 +765,34 @@ pub fn export(key: &[u8; 32]) -> Result<(Vec<u8>, Counts), String> {
     };
     if !candidates.is_empty() {
         let loaded = start_worker()?;
-        let result = (|| {
-            for (origin, seen) in &candidates {
-                // A guessed origin that can't hold storage is just skipped; a page's own origin that fails is
-                // counted as data left behind.
-                let text = match run_at(origin, &loaded, format!("{ENC_JS}{DUMP_JS}")) {
-                    Ok(t) => t,
-                    Err(e) if *seen => {
-                        crate::log::log(format!("export: {e}"));
-                        counts.partial += 1;
-                        continue;
-                    }
-                    Err(_) => continue,
-                };
-                let data: OriginData =
-                    serde_json::from_str(&text).map_err(|e| format!("{origin}: {e}"))?;
-                counts.partial += data.partial;
-                if !data.is_empty() {
-                    counts.records += data.records();
-                    origins.insert(origin.clone(), data);
+        for (origin, seen) in &candidates {
+            // A guessed origin that can't hold storage is just skipped; a page's own origin that fails is
+            // counted as data left behind.
+            let text = match run_at(origin, &loaded, format!("{ENC_JS}{DUMP_JS}")) {
+                Ok(t) => t,
+                Err(e) if *seen => {
+                    crate::log::log(format!("export: {e}"));
+                    counts.partial += 1;
+                    continue;
                 }
+                Err(_) => continue,
+            };
+            let data: OriginData = match serde_json::from_str(&text) {
+                Ok(d) => d,
+                // A name that isn't whole characters: a database can't be made under another one.
+                Err(e) => {
+                    crate::log::log(format!("export: {origin}: {e}"));
+                    counts.partial += 1;
+                    continue;
+                }
+            };
+            counts.partial += data.partial;
+            if !data.is_empty() {
+                counts.records += data.records();
+                origins.insert(origin.clone(), data);
             }
-            Ok::<_, String>(())
-        })();
+        }
         stop_worker();
-        result?;
     }
     counts.origins = origins.len() as u32;
     let blob = Blob {
@@ -818,7 +836,7 @@ pub fn import(key: &[u8; 32], sealed: &[u8]) -> Result<Counts, String> {
             for (origin, data) in &blob.origins {
                 counts.partial += data.partial;
                 let json = serde_json::to_string(&serde_json::json!({
-                    "local_storage": data.local_storage, "indexed_db": data.indexed_db,
+                    "local_storage": data.local_storage, "packed": data.packed, "indexed_db": data.indexed_db,
                 }))
                 .map_err(|e| e.to_string())?;
                 let text = run_at(

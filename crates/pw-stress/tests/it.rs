@@ -22252,8 +22252,9 @@ fn it234_session_stores() {
 }
 
 /// IT-235: moving site data between sessions (2.8 export / import). What session A wrote — cookies (HttpOnly
-/// included), localStorage, IndexedDB with values JSON can't hold (Date, Uint8Array, Map) and an index — arrives in a
-/// fresh session C from an encrypted blob; a wrong key is refused; in the user's browser the user decides.
+/// included), localStorage, IndexedDB with values JSON can't hold (Date, Uint8Array, Map) and an index, and in both
+/// data packed into text that isn't whole characters (one such site stopped the whole export) — arrives in a fresh
+/// session C from an encrypted blob; a wrong key is refused; in the user's browser the user decides.
 #[test]
 #[ignore]
 fn it235_site_data_export_import() {
@@ -22261,7 +22262,8 @@ fn it235_site_data_export_import() {
     let fx = Fixtures::start();
     // A real-looking host (loopback pages bypass the proxy, and cookies travel through it).
     let host = format!("fixture.test:{}", fx.port());
-    let hosts = format!("{host}=127.0.0.1:{}", fx.port());
+    let odd = format!("odd.test:{}", fx.port());
+    let hosts = format!("{host}=127.0.0.1:{0},{odd}=127.0.0.1:{0}", fx.port());
     let base = format!("http://{host}");
     let d = TestDaemon::start_env(&[("PUROWSER_NET_HOSTS", &hosts)]);
     let mut ctl = d.control();
@@ -22271,12 +22273,14 @@ fn it235_site_data_export_import() {
     let p = a.ok("page.open", json!({"url": format!("{base}/store/write")}))["page"].clone();
     wait_title(&mut a, &p, "written");
     let before = read_stores(&mut a, &base);
-    assert_eq!(before["idb_types"], true, "{before}");
-    assert_eq!(before["http_only"], true, "{before}");
+    for k in ["idb_types", "http_only", "packed", "idb_packed"] {
+        assert_eq!(before[k], true, "{k}: {before}");
+    }
     let exported = a.ok("session.export", json!({}));
     assert_eq!(exported["cookies"], 2, "{exported}");
     assert_eq!(exported["origins"], 1, "{exported}");
-    assert!(exported["records"].as_u64().unwrap() >= 3, "{exported}");
+    // localStorage: three. IndexedDB: two in one store, one in the other.
+    assert_eq!(exported["records"], 6, "{exported}");
     assert_eq!(exported["partial"], 0);
 
     let mut c = d.attach(&c_id, "mover");
@@ -22298,11 +22302,32 @@ fn it235_site_data_export_import() {
     assert_eq!(imported["partial"], 0, "{imported}");
     assert_eq!(imported["records"], exported["records"], "{imported}");
     let after = read_stores(&mut c, &base);
-    for k in ["js_cookie", "http_only", "local", "idb", "idb_types"] {
+    for k in [
+        "js_cookie",
+        "http_only",
+        "local",
+        "idb",
+        "idb_types",
+        "packed",
+        "idb_packed",
+    ] {
         assert_eq!(after[k], true, "{k} in C after import: {after}");
     }
     // Cache Storage and service workers don't travel (the site rebuilds them).
     assert_eq!(after["cache"], false);
+    // A site whose data can't be written down is counted as left behind, and the other's travels.
+    let p = c.ok(
+        "page.open",
+        json!({"url": format!("http://{odd}/store/odd")}),
+    )["page"]
+        .clone();
+    wait_title(&mut c, &p, "written");
+    let two = c.ok("session.export", json!({}));
+    assert_eq!(
+        (&two["origins"], &two["partial"], &two["records"]),
+        (&json!(1), &json!(1), &exported["records"]),
+        "{two}"
+    );
     // They stay: kill -9 of C's host and a cold start.
     let pid: i32 = std::fs::read_to_string(d.session_dir(&c_id).join("host.pid"))
         .unwrap()
