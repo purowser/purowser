@@ -16675,8 +16675,15 @@ fn it394_a_frame_of_another_site() {
     assert!(!read.to_string().contains("hunter2"), "{read}");
     // Nor in the journal, nor in what a workflow is learned from.
     let journal = a.ok("journal.query", json!({"page": p, "limit": 1000}));
-    assert!(journal.to_string().contains("ada@example.org"), "{journal}");
     assert!(!journal.to_string().contains("hunter2"), "{journal}");
+    // What was typed is there by its length and the frame's answer by its lines, without the address it said back.
+    for kept in ["[redacted 15 chars]", "alert: [redacted 1 line]"] {
+        assert!(journal.to_string().contains(kept), "{kept}: {journal}");
+    }
+    assert!(
+        !journal.to_string().contains("ada@example.org"),
+        "{journal}"
+    );
     let learned = a.call("workflow.learn", json!({"name": "frame-form", "page": p}));
     assert!(!format!("{learned:?}").contains("hunter2"), "{learned:?}");
     // A press that can't be taken back is held in a frame as in the page.
@@ -16950,6 +16957,58 @@ fn it392_a_press_follows_a_target_that_moved() {
         .find(|pg| pg["page"] == p || pg["id"] == p)
         .map(|pg| pg["title"].clone());
     assert_eq!(title, Some(json!("pressed")), "{r} {pages}");
+    app.quit();
+}
+
+/// IT-546: what a page said stays out of the journal, also where the region it came up in has no name of its own (its
+/// words were taken for one), is named by an element inside it, or is given a new name as it speaks. The agent's answer
+/// has the words, and a region's own name stays in both.
+#[test]
+#[ignore]
+fn it546_the_journal_keeps_no_words_of_a_region_without_a_name() {
+    use serde_json::json;
+    let fx = Fixtures::start();
+    let mut app = App::launch(&["--control", &fx.url("/page?title=Human")]);
+    app.wait(None, "finished", 0);
+    let mut a = Agent::connect(app.profile());
+    a.ok("hello", json!({"protocol": "0.1", "token": "it290"}));
+    let p = a.ok("page.open", json!({"url": fx.url("/live-regions")}))["page"].clone();
+    let mut told = String::new();
+    for b in ["#one", "#two"] {
+        let r = a.ok("act.click", json!({"page": p, "target": {"selector": b}}));
+        println!("{b}: {}", r["effects"]);
+        told += &r["effects"].to_string();
+    }
+    for words in [
+        "1 kg of Guji",
+        "481516",
+        "see you at nine",
+        "for Rosalind",
+        "2 new",
+    ] {
+        assert!(told.contains(words), "the agent hears {words:?}: {told}");
+    }
+    let j = a.ok("journal.query", json!({"limit": 200}));
+    let said: Vec<&Value> = j["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|e| e["kind"] == "action.done" && !e["data"]["effects"].is_null())
+        .map(|e| &e["data"]["effects"])
+        .collect();
+    println!("journal: {said:?}");
+    let kept = j.to_string();
+    for words in ["Guji", "481516", "nine", "Rosalind", "Hedy", "Grace"] {
+        assert!(
+            !kept.contains(words),
+            "{words:?} is in the journal: {said:?}"
+        );
+    }
+    assert!(
+        kept.contains("log “Messages”: [redacted 1 line]"),
+        "{said:?}"
+    );
+    assert!(kept.contains("status: [redacted 1 line]"), "{said:?}");
     app.quit();
 }
 

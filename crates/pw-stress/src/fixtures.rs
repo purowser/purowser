@@ -1778,6 +1778,25 @@ fn serve(
                    <script>addEventListener('mousemove', () => { document.getElementById('slot').style.height = '160px'; }, { once: true });</script>"#,
             ),
         ),
+        // IT-546: live regions that say something when asked, some with a name of their own, some without.
+        "/live-regions" => (
+            200,
+            page(
+                "Regions",
+                r#"<button id=one>One</button> <button id=two>Two</button>
+                   <div id=bare role=status></div><div id=plain aria-live=polite></div>
+                   <div role=log aria-label="Messages" id=named></div>
+                   <div id=inside role=status aria-labelledby=t><b id=t></b></div>
+                   <div id=renamed role=status aria-label="Inbox"></div>
+                   <div id=photos role=status>Photos of Grace</div>
+                   <script>const $ = (id) => document.getElementById(id);
+                   $('one').onclick = () => { $('bare').textContent = 'Added 1 kg of Guji. View cart';
+                     $('plain').textContent = 'Your code is 481516'; $('named').textContent = 'Kemal: see you at nine'; };
+                   $('two').onclick = () => { $('t').textContent = 'Order for Rosalind'; $('renamed').textContent = '2 new';
+                     $('renamed').setAttribute('aria-label', '2 new from Hedy');
+                     const i = document.createElement('img'); i.width = i.height = 40; i.src = '/pic.svg'; i.alt = 'Grace at sea'; $('photos').append(i); };</script>"#,
+            ),
+        ),
         "/settle" => {
             let case = param("case").unwrap_or_else(|| "instant".into());
             let script = match case.as_str() {

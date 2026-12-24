@@ -2757,15 +2757,21 @@ if (!globalThis.__pw) {
     for (const r of rs) {
       for (const el of R(r).querySelectorAll('img,' + LIVE)) {
         if (tagOf(el) === 'IMG') imgs.add(el);
-        else live.set(el, innerTextOf(el) || '');
+        else live.set(el, { text: innerTextOf(el) || '', label: labelOf(el) });
       }
     }
     contentMark = { doc: DOC, imgs, live, roots: new WeakSet(rs) };
   };
   const textLines = (t) => t.split('\n').map(clean).filter(Boolean);
-  const regionName = (r) => {
-    const n = name(r);
-    return `${role(r) || 'region'}${n ? ' “' + n.slice(0, 60) + '”' : ''}`;
+  const quoted = (words) => (words ? ' “' + words.slice(0, 60) + '”' : '');
+  // The name a page gives a region: its label, or an element outside it. Never what the region says.
+  const labelOf = (r) => clean(attrOf(r, 'aria-label')) || clean((attrOf(r, 'aria-labelledby') || '').split(/\s+/)
+    .map((id) => pageDoc.getElementById(id)).filter((e) => e && !containsOf(r, e)).map((e) => innerTextOf(e) || '').join(' '));
+  // A region that spoke, by its role and the name it had before (`was`): the journal keeps this and not the words, so
+  // a name that came with them stays out.
+  const regionName = (r, was) => {
+    const label = labelOf(r);
+    return (role(r) === 'generic' ? 'region' : role(r)) + quoted(was && was.label === label ? label : '');
   };
   const contentSince = () => {
     const m = contentMark;
@@ -2784,11 +2790,12 @@ if (!globalThis.__pw) {
         const w = el.naturalWidth || Math.round(r.width);
         const h = el.naturalHeight || Math.round(r.height);
         const region = closestOf(el, LIVE);
-        images.push(`${alt ? '“' + alt + '”' : 'an image'} ${w}×${h}${region ? ' in ' + regionName(region) : ''}`);
+        images.push(`${alt ? '“' + alt + '”' : 'an image'} ${w}×${h}${region ? ' in ' + regionName(region, m.live.get(region)) : ''}`);
         continue;
       }
       if (said.length >= 3) continue;
-      const before = m.live.get(el);
+      const was = m.live.get(el);
+      const before = was && was.text;
       const now = innerTextOf(el) || '';
       if (before === now) continue;
       const had = new Map();
@@ -2801,7 +2808,7 @@ if (!globalThis.__pw) {
       }
       if (!added.length) continue;
       const text = added.join(' · ');
-      said.push(`${regionName(el)}: ${text.length > 300 ? text.slice(0, 300) + '…' : text}`);
+      said.push(`${regionName(el, was)}: ${text.length > 300 ? text.slice(0, 300) + '…' : text}`);
     }
     return { images, said };
   };
