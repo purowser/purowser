@@ -2145,6 +2145,29 @@ fn serve(
                     </script>"##,
             ),
         ),
+        // IT-549: half of a character (an emoji is two units of a JavaScript string, and the page cut one in two) in a
+        // name, a field, a key, a title and a dialog; and a name so long that the browser's cut falls
+        // inside an emoji.
+        "/half" => (
+            200,
+            page(
+                "Halves",
+                r#"<p id=words></p><p id=out></p>
+                   <button id=cut></button> <button id=own></button> <input id=field aria-label="Field">
+                   <button id=title>Title</button> <button id=say>Say</button>
+                   <script>
+                   const HALF = '😀'[0], at = (id) => document.getElementById(id);
+                   at('cut').textContent = 'x'.repeat(119) + '😀 and more';
+                   at('words').textContent = at('own').textContent = at('field').value = 'Half ' + HALF;
+                   for (const id of ['cut', 'own']) at(id).onclick = () => { at('out').textContent += id + ' pressed. '; };
+                   at('title').onclick = () => { document.title = 'Half ' + HALF; };
+                   at('say').onclick = () => prompt('Half ' + HALF, 'Half ' + HALF);
+                   localStorage.setItem('Half ' + HALF, '1');
+                   </script>"#,
+            ),
+        ),
+        // As long as a page's request is given (8 million units), its last unit the first of an emoji's two.
+        "/half/long" => (200, "x".repeat(7_999_999) + "😀"),
         // IT-547: a page with a frame of its own site, whose link takes the frame on to the next part. Each part has a
         // field, and a button that is pushed on as the mouse button goes down on it.
         "/frame-moves" => (

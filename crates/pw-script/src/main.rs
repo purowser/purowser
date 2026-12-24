@@ -6,6 +6,7 @@ use std::io::Write;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use pw_protocol::js::from_js;
 use pw_script::{FromWorker, ToWorker, position};
 use rquickjs::prelude::Async;
 use rquickjs::{AsyncContext, AsyncRuntime, CatchResultExt, CaughtError, Function, Promise};
@@ -178,7 +179,7 @@ async fn run(
                         let id = next_id.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                         let (tx, rx) = oneshot::channel();
                         pending.lock().unwrap().insert(id, tx);
-                        let params = serde_json::from_str(&params).unwrap_or_default();
+                        let params = from_js(&params).unwrap_or_default();
                         send(&FromWorker::Call { id, method, params });
                         rx.await.unwrap_or_else(|_| {
                             r#"{"error":{"message":"the browser went away","data":{"kind":"engine_crashed"}}}"#.into()
@@ -239,12 +240,12 @@ async fn run(
         };
         match outcome {
             Ok(json) => FromWorker::Done {
-                result: serde_json::from_str(&json).unwrap_or_default(),
+                result: from_js(&json).unwrap_or_default(),
             },
             Err(CaughtError::Exception(e)) => {
                 let stack = e.stack();
                 let (line, column) = stack.as_deref().and_then(|s| position(s, offset)).unzip();
-                let mut message = e.message().unwrap_or_else(|| "error".into());
+                let mut message = pw_script::message(&e).unwrap_or_else(|| "error".into());
                 if Instant::now() > deadline {
                     message = format!("the script ran out of time ({message})");
                 }

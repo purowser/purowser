@@ -1368,7 +1368,7 @@
   const titleOf = (messages) => {
     const first = messages.find((m) => m.role === 'user');
     const text = first ? (typeof first.content === 'string' ? first.content : (first.content || []).filter((c) => c.type === 'text').map((c) => c.text).join(' ')) : '';
-    return text.replace(/\s+/g, ' ').trim().slice(0, 90);
+    return text.replace(/\s+/g, ' ').trim().slice(0, 90).replace(/[\ud800-\udbff]$/, '');
   };
   // Kept by the browser after each turn.
   let unsavedSaid = false;

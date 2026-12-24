@@ -228,7 +228,7 @@ fn take_string(api: &Api, s: Ref) -> String {
     // A CFString is toll-free bridged to NSString; this takes over its +1 reference.
     let ns: Retained<NSString> =
         unsafe { Retained::from_raw(cf as *mut NSString) }.expect("a string");
-    ns.to_string()
+    crate::words::of(&ns)
 }
 
 unsafe extern "C" fn on_nothing(_: Ref, _: *const c_void) {}

@@ -125,7 +125,7 @@ pub(super) fn serve(
                 let Some(body) = body.filter(|b| b.len() <= 8 * MAX_BYTES) else {
                     return (413, Vec::new());
                 };
-                let Ok(mut v) = serde_json::from_slice::<Value>(&body) else {
+                let Some(mut v) = pw_protocol::js::from_js_bytes::<Value>(&body) else {
                     return (400, Vec::new());
                 };
                 v["id"] = json!(id);

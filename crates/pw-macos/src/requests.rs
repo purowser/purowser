@@ -158,8 +158,8 @@ impl DialogRequest {
     ) -> Self {
         Self {
             kind,
-            message: message.to_string(),
-            default_text: default.map(|d| d.to_string()).unwrap_or_default(),
+            message: crate::words::of(message),
+            default_text: default.map(crate::words::of).unwrap_or_default(),
             permission: None,
             reply: RefCell::new(Some(reply)),
         }

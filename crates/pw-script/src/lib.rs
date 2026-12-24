@@ -80,6 +80,16 @@ pub fn position(stack: &str, offset: u32) -> Option<(u32, u32)> {
     })
 }
 
+/// What an error says. The engine's binding gives none when there is half of a character in it (`pw_protocol::js`); as
+/// JSON it can be read.
+pub fn message(e: &rquickjs::Exception<'_>) -> Option<String> {
+    e.message().or_else(|| {
+        let said: rquickjs::Value = e.get("message").ok()?;
+        let json = e.ctx().json_stringify(said).ok()??.to_string().ok()?;
+        pw_protocol::js::from_js(&json).ok()
+    })
+}
+
 /// How long a workflow's `transform` step may run, and how much memory it may use.
 pub const TRANSFORM_MS: u64 = 1_000;
 pub const TRANSFORM_MB: usize = 32;
@@ -111,7 +121,7 @@ pub fn transform(code: &str, inputs: &str) -> Result<String, String> {
             let late = std::time::Instant::now() > deadline;
             match e {
                 _ if late => format!("it ran out of time ({TRANSFORM_MS} ms)"),
-                CaughtError::Exception(x) => x.message().unwrap_or_else(|| "an error".into()),
+                CaughtError::Exception(x) => message(&x).unwrap_or_else(|| "an error".into()),
                 CaughtError::Value(v) => v
                     .as_string()
                     .and_then(|s| s.to_string().ok())
@@ -185,5 +195,16 @@ mod tests {
                 .unwrap_err()
                 .contains("async")
         );
+    }
+
+    #[test]
+    fn half_of_a_character_in_an_error_is_no_reason_to_say_nothing() {
+        let error = |code: &str| transform(code, "{}").unwrap_err();
+        assert_eq!(error("throw new Error('Whole 😀');"), "Whole 😀");
+        assert_eq!(
+            error("throw new Error('Half ' + '😀'[0]);"),
+            "Half \u{fffd}"
+        );
+        assert_eq!(error("throw new Error();"), "");
     }
 }

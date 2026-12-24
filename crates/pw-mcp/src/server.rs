@@ -96,7 +96,7 @@ pub fn serve_with(
             if line.trim().is_empty() {
                 continue;
             }
-            let Ok(msg) = serde_json::from_str::<Value>(&line) else {
+            let Ok(msg) = pw_protocol::js::from_js::<Value>(&line) else {
                 send(
                     &json!({"jsonrpc": "2.0", "id": null, "error": {"code": -32700, "message": "parse error"}}),
                 )?;
@@ -5205,6 +5205,17 @@ mod tests {
         let error = serve(&mut input, std::io::sink(), client).unwrap_err();
         assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
         assert_eq!(input.position(), (16 << 20) + 1);
+    }
+
+    #[test]
+    fn a_call_with_half_of_a_character_is_answered_by_its_id() {
+        // A client's `text.slice(0, 280)` can end in the middle of an emoji. Answered without an id, it waits for good.
+        let client = Client::new(std::path::PathBuf::from("/nonexistent/pw.sock"), "t");
+        let input = r#"{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"type","arguments":{"page":"p1.1","ref":3,"text":"Thanks \ud83d"}}}"#;
+        let mut out = Vec::new();
+        serve(format!("{input}\n").as_bytes(), &mut out, client).unwrap();
+        let reply: Value = serde_json::from_slice(&out).unwrap();
+        assert_eq!(reply["id"], 7, "{reply}");
     }
 
     #[test]

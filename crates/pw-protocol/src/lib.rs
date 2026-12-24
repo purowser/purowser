@@ -7,6 +7,7 @@ pub mod delta;
 pub mod envelope;
 pub mod error;
 pub mod features;
+pub mod js;
 pub mod methods;
 pub mod net;
 pub mod notes;

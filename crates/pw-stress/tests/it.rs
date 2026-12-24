@@ -11961,6 +11961,15 @@ impl Agent {
             Err(_) => panic!("{method}: {}", self.last_error),
         }
     }
+
+    /// The answer to `line`, sent as it stands: what no JSON of ours writes, but another client's may.
+    fn raw(&mut self, line: &str) -> Value {
+        use std::io::{BufRead, Write};
+        writeln!(self.reader.get_mut(), "{line}").unwrap();
+        let mut got = String::new();
+        self.reader.read_line(&mut got).unwrap();
+        serde_json::from_str(&got).unwrap()
+    }
 }
 
 fn node<'a>(tree: &'a Value, role: &str, name: &str) -> &'a Value {
@@ -17333,6 +17342,250 @@ fn it548_controls_made_of_web_components() {
         wrong.push(format!("the late one: {r:?}"));
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
+    app.quit();
+}
+
+/// IT-549: half of a character loses nothing around it. An emoji is two units of a JavaScript string, so a text cut to
+/// a length can end between them: the browser's own cut of a long name never does, and a half that a page's cut left
+/// in its words is given as `�`, everything else as it is. To agents: a view, a press, what a page does (observe
+/// mode), a request's body cut at its limit. To scripts: results, logs, errors and what they type. To the user's
+/// recording, to Paw (its reading of the page, and its chats, whose titles are cut too), and in a title, a dialog and a
+/// notification. An agent's own words with a half in them are taken as well, and answered by their id.
+#[test]
+#[ignore]
+fn it549_half_of_a_character() {
+    use serde_json::json;
+    const HALF: &str = "Half \u{fffd}";
+    let fx = Fixtures::start();
+    let mut app = App::launch(&["--control", &fx.url("/page?title=Human")]);
+    app.wait(None, "finished", 0);
+    let mut a = Agent::connect(app.profile());
+    a.ok("hello", json!({"protocol": "0.1"}));
+    let p = a.ok("page.open", json!({"url": fx.url("/half")}))["page"].clone();
+    let field = json!({"selector": "#field"});
+    let value = |a: &mut Agent| {
+        let view = a.ok("tree.view", json!({"page": p}));
+        node(&view, "textbox", "Field")["value"].clone()
+    };
+
+    // part: view
+    let view = a.ok("tree.view", json!({"page": p}));
+    let cut = "x".repeat(119);
+    assert_eq!(node(&view, "textbox", "Field")["value"], HALF);
+    for name in [cut.as_str(), HALF] {
+        let r = node(&view, "button", name)["ref"].clone();
+        a.ok("act.click", json!({"page": p, "target": {"ref": r}}));
+    }
+    let read = a.ok("tree.read", json!({"page": p}))["text"].to_string();
+    assert!(read.contains(HALF), "{read}");
+    assert!(read.contains("cut pressed. own pressed."), "{read}");
+
+    // part: observe
+    a.ok("page.observe", json!({"page": p, "on": true}));
+    let seen = a.ok("events.poll", json!({"since": 0, "page": p}))["events"].clone();
+    let key = json!({"kind": "storage", "key": HALF, "area": "local"});
+    assert!(
+        seen.as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["kind"] == "page.observed" && e["data"] == key),
+        "{seen}"
+    );
+    a.ok("page.observe", json!({"page": p, "on": false}));
+
+    // part: request
+    let long = a.ok("net.fetch", json!({"page": p, "url": fx.url("/half/long")}));
+    let body = long["body"].as_str().unwrap();
+    assert_eq!(body.len(), 7_999_999 + '\u{fffd}'.len_utf8());
+    assert!(body.ends_with("xx\u{fffd}") && long["truncated"] == true);
+
+    // part: script
+    let script = |a: &mut Agent, code: &str| {
+        let code = format!("const half = '😀'[0], page = browser.page({p}); {code}");
+        a.call_raw("script.run", json!({ "source": code }))
+    };
+    let ran = script(
+        &mut a,
+        "await page.fill('#field', 'Typed ' + half); log('Half ' + half); \
+         result({ ['Half ' + half]: ['Half ' + half, 'whole'] });",
+    )
+    .unwrap_or_else(|e| panic!("{e}: {}", a.last_error));
+    assert_eq!(ran["result"], json!({ HALF: [HALF, "whole"] }));
+    assert_eq!(ran["logs"], json!([HALF]));
+    assert_eq!(value(&mut a), "Typed \u{fffd}");
+
+    // part: error
+    assert_eq!(
+        script(&mut a, "throw new Error('Half ' + half);"),
+        Err("script_failed".into())
+    );
+    let said = a.last_error["message"].as_str().unwrap();
+    assert!(said.contains(HALF), "{}", a.last_error);
+
+    // part: words
+    let params = json!({"page": p, "target": field, "value": "Sent HALF"}).to_string();
+    let answer = a.raw(&format!(
+        r#"{{"jsonrpc": "2.0", "id": 9000, "method": "act.fill", "params": {}}}"#,
+        params.replace("HALF", r"\ud83d")
+    ));
+    assert_eq!(answer["id"], 9000, "{answer}");
+    assert_eq!(value(&mut a), "Sent \u{fffd}");
+
+    // part: recording
+    let goes_to = |app: &mut App, path: &str| {
+        app.call(Command::Navigate { text: fx.url(path) });
+        let there = format!("location.pathname === '{path}' && document.readyState === 'complete'");
+        app.until_eval(None, &there, path);
+    };
+    goes_to(&mut app, "/half");
+    let record = |app: &mut App| {
+        app.call(Command::MenuAction {
+            selector: "toggleRecording:".into(),
+        });
+        std::thread::sleep(Duration::from_millis(300));
+    };
+    let press = |app: &mut App, selector: &str| {
+        app.call(Command::ClickPage {
+            selector: selector.into(),
+            modifiers: None,
+        });
+        std::thread::sleep(Duration::from_millis(300));
+    };
+    record(&mut app);
+    press(&mut app, "#own");
+    record(&mut app);
+    let code = app.call(Command::ExportRecording {
+        format: "js".into(),
+        name: "half".into(),
+    })["code"]
+        .to_string();
+    assert!(code.contains(HALF), "{code}");
+
+    // part: selection
+    app.call(Command::Find {
+        action: "open".into(),
+    });
+    app.eval("(() => { getSelection().selectAllChildren(document.getElementById('words')); return 'ok'; })()");
+    app.call(Command::Find {
+        action: "selection".into(),
+    });
+    app.until("the selection in the find bar", |s| {
+        s["windows"][0]["find"]["text"] == HALF
+    });
+
+    // part: title
+    a.ok(
+        "act.click",
+        json!({"page": p, "target": {"selector": "#title"}}),
+    );
+    let pages = a.ok("page.list", json!({}));
+    assert_eq!(pages["pages"][0]["title"], HALF, "{pages}");
+
+    // part: dialog
+    let since = a.ok("events.poll", json!({}))["next"].clone();
+    let said = a.ok(
+        "act.click",
+        json!({"page": p, "target": {"selector": "#say"}}),
+    );
+    assert_eq!(
+        said["effects"]["dialogs"],
+        json!([format!("prompt: {HALF}")])
+    );
+    let seen = a.ok("events.poll", json!({"since": since, "page": p}))["events"].clone();
+    let asked = seen
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["kind"] == "dialog.open")
+        .unwrap_or_else(|| panic!("{seen}"));
+    assert_eq!(asked["data"]["default"], HALF, "{asked}");
+
+    // part: notification
+    goes_to(&mut app, "/notify");
+    press(&mut app, "#ask");
+    app.until("permission asked", |s| {
+        s["windows"][0]["tabs"][0]["pending"] == 1
+    });
+    app.call(Command::Click {
+        control: "dialog_ok".into(),
+    });
+    app.until_eval(None, "Notification.permission === 'granted'", "allowed");
+    app.eval("(() => { new Notification('Half ' + '😀'[0], { body: '😀'[1] + ' half' }); return 'ok'; })()");
+    let shown = {
+        let start = Instant::now();
+        loop {
+            let d = app.call(Command::Notifications {
+                action: "delivered".into(),
+            });
+            if d[0].is_object() || start.elapsed() > Duration::from_secs(5) {
+                break d[0].clone();
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    };
+    assert_eq!(shown["title"], HALF, "{shown}");
+    assert_eq!(shown["body"], "\u{fffd} half", "{shown}");
+    app.quit();
+
+    // part: paw
+    let profile = tempfile::tempdir().unwrap();
+    std::fs::write(
+        profile.path().join("settings.json"),
+        r#"{"assistant_read": "always"}"#,
+    )
+    .unwrap();
+    let mut app = App::launch_env_in(
+        profile,
+        &["--control", &fx.url("/half")],
+        &[("PUROWSER_ASSISTANT", "1")],
+    );
+    app.wait(None, "finished", 0);
+    app.call(Command::AssistantScript {
+        script: json!({ "tokens_per_second": 4000, "responses": [{ "blocks": [{ "text": "Yes." }] }] }),
+    });
+    app.call(Command::Click {
+        control: "assistant".into(),
+    });
+    app.until("the panel's page is ready", |s| {
+        s["windows"][0]["assistant"]["ready"] == true
+    });
+    let ask = |app: &mut App, js: &str| -> String {
+        let js = format!(
+            "const HALF = '😀'[0]; const tool = async (name, args) => \
+             String((await (await fetch('tool/' + name, {{ method: 'POST', body: JSON.stringify(args) }})).json()).text); {js}"
+        );
+        app.call(Command::AssistantCall { js })
+            .as_str()
+            .unwrap_or_default()
+            .to_string()
+    };
+    let read = ask(&mut app, "return tool('read_page', {});");
+    assert!(read.contains(HALF), "{read}");
+    // What the model looks for can hold one too: it is looked for (not every link and button given instead).
+    let links = ask(
+        &mut app,
+        "return tool('page_links', { query: 'Not here ' + HALF });",
+    );
+    assert!(links.starts_with("No links"), "{links}");
+    // An answer's Copy button.
+    app.call(Command::TestClipboardText {
+        set: Some("before".into()),
+    });
+    app.call(Command::AssistantCall {
+        js: "webkit.messageHandlers.pwAssistant.postMessage(JSON.stringify({ kind: 'copy', text: 'Half ' + '😀'[0] })); return 'sent';".into(),
+    });
+    assert_eq!(app.call(Command::TestClipboardText { set: None }), HALF);
+    // A chat whose title is cut in an emoji, with half of one in its words, is kept.
+    let title = ask(
+        &mut app,
+        "const input = document.querySelector('.compose textarea'); input.value = 'y'.repeat(89) + '😀 ' + HALF; \
+         input.dispatchEvent(new Event('input')); document.querySelector('.compose .send').click(); \
+         for (let i = 0; i < 250; i++) { \
+           const kept = await (await fetch('sessions')).json(); if (kept.length) return kept[0].title; \
+           await new Promise((r) => setTimeout(r, 40)); } \
+         return 'not kept';",
+    );
+    assert_eq!(title, "y".repeat(89));
     app.quit();
 }
 

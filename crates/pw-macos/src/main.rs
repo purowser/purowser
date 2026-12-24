@@ -142,6 +142,8 @@ mod webview;
 #[cfg(target_os = "macos")]
 mod window;
 #[cfg(target_os = "macos")]
+mod words;
+#[cfg(target_os = "macos")]
 mod workflows;
 #[cfg(target_os = "macos")]
 #[cfg(target_os = "macos")]

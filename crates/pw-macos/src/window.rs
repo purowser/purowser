@@ -3227,7 +3227,7 @@ impl BrowserWindow {
             | PageEvent::LinkHovered(_) => {}
             PageEvent::Recorded(json) => {
                 if let Some(r) = entry.recording.as_mut().filter(|r| r.active)
-                    && let Ok(v) = serde_json::from_str(&json)
+                    && let Ok(v) = pw_protocol::js::from_js(&json)
                 {
                     r.entries.push(v);
                 }
@@ -8310,7 +8310,7 @@ fn agent_event(event: &PageEvent) -> Option<(&'static str, serde_json::Value)> {
         PageEvent::Password(_) => return None,
         PageEvent::Observed(json) => (
             "page.observed",
-            serde_json::from_str(json).unwrap_or(serde_json::Value::Null),
+            pw_protocol::js::from_js(json).unwrap_or(serde_json::Value::Null),
         ),
         PageEvent::Committed => ("page.commit", serde_json::Value::Null),
         PageEvent::Finished => ("page.load", serde_json::Value::Null),

@@ -17,6 +17,7 @@ use std::time::{Duration, Instant};
 
 use objc2::{MainThreadMarker, msg_send};
 use pw_core::tabs::Owner;
+use pw_protocol::js::from_js;
 use pw_protocol::methods::{self as m, Method};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -763,7 +764,7 @@ pub fn page_for_assistant(
     );
     page.call_isolated(&body, move |result| {
         done(result.and_then(|json| {
-            let v: Value = serde_json::from_str(&json).map_err(|e| e.to_string())?;
+            let v: Value = from_js(&json).map_err(|e| e.to_string())?;
             let mut text = match (v.get("links"), v.get("found")) {
                 (Some(links), _) => links_for_assistant(links),
                 (_, Some(found)) => found_for_assistant(found),
@@ -1610,7 +1611,7 @@ fn serve(stream: UnixStream) {
             continue;
         }
         let mut off = false;
-        let response = match serde_json::from_str::<Request>(&line) {
+        let response = match from_js::<Request>(&line) {
             // Turned off from the menu: refuse (answering the request's id) and drop the connection.
             Ok(req) if !is_enabled() => {
                 off = true;
@@ -6671,7 +6672,7 @@ fn page_dialog(agent: &AgentId, p: m::DialogParams) -> Rpc<m::Empty> {
 }
 
 fn helper_value<T: DeserializeOwned>(op: &str, text: String) -> Rpc<T> {
-    let value: Value = serde_json::from_str(&text)
+    let value: Value = from_js(&text)
         .map_err(|e| RpcError::new(ErrorKind::EngineCrashed, format!("bad helper output: {e}")))?;
     if let Some(kind) = value.get("error").and_then(Value::as_str) {
         let kind = serde_json::from_value(json!(kind)).unwrap_or(ErrorKind::InvalidRequest);
@@ -9669,11 +9670,7 @@ fn inspector_eval(agent: &AgentId, page: &PageId, js: String) -> Rpc<Option<Stri
                     let _ = tx.send(Ok(None));
                     return;
                 }
-                let text = unsafe { res.as_ref() }.map(|r| {
-                    let d: objc2::rc::Retained<objc2_foundation::NSString> =
-                        unsafe { msg_send![r, description] };
-                    d.to_string()
-                });
+                let text = unsafe { res.as_ref() }.map(crate::words::described);
                 let _ = tx.send(Ok(Some(text.unwrap_or_default())));
             },
         );
@@ -10136,7 +10133,7 @@ fn net_fetch(agent: &AgentId, p: m::NetFetchParams) -> Rpc<m::NetFetchResult> {
             format!("the page couldn't send it: {}", e.message),
         )
     })?;
-    serde_json::from_str(&text)
+    from_js(&text)
         .map_err(|e| RpcError::new(ErrorKind::EngineCrashed, format!("fetch result: {e}")))
 }
 

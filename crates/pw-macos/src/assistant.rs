@@ -32,6 +32,7 @@ use objc2_web_kit::{
     WKURLSchemeHandler, WKURLSchemeTask, WKUserContentController, WKWebView,
     WKWebViewConfiguration, WKWebsiteDataStore,
 };
+use pw_protocol::js::{from_js, from_js_bytes};
 
 mod account;
 mod catalog;
@@ -554,8 +555,8 @@ define_class!(
                 return;
             }
             let body = unsafe { message.body() };
-            let text: Retained<NSString> = unsafe { msg_send![&*body, description] };
-            let Ok(v) = serde_json::from_str::<serde_json::Value>(&text.to_string()) else {
+            let text = crate::words::described(&body);
+            let Ok(v) = from_js::<serde_json::Value>(&text) else {
                 return;
             };
             match v["kind"].as_str() {
@@ -722,6 +723,14 @@ fn key(task: &ProtocolObject<dyn WKURLSchemeTask>) -> usize {
     task as *const ProtocolObject<dyn WKURLSchemeTask> as *const () as usize
 }
 
+/// What a tool call of the panel's page says (the model's words are in it).
+fn asked(task: &ProtocolObject<dyn WKURLSchemeTask>) -> serde_json::Value {
+    unsafe { task.request() }
+        .HTTPBody()
+        .and_then(|b| from_js_bytes(&b.to_vec()))
+        .unwrap_or_default()
+}
+
 impl Host {
     fn new(
         mtm: MainThreadMarker,
@@ -816,10 +825,7 @@ impl Host {
             // gets, is the window's to say (`Event::Read`), now or once the user has answered.
             // One of the browser's tools (Agent and Auto mode): `{"name", "arguments"}`. The window decides.
             "/tool/browser" => {
-                let asked = unsafe { task.request() }
-                    .HTTPBody()
-                    .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b.to_vec()).ok())
-                    .unwrap_or_default();
+                let asked = asked(task);
                 let id = self.ivars().next_read.get();
                 self.ivars().next_read.set(id + 1);
                 self.ivars()
@@ -867,10 +873,7 @@ impl Host {
                 }
             }
             "/tool/read_page" | "/tool/page_links" | "/tool/page_query" => {
-                let asked = unsafe { task.request() }
-                    .HTTPBody()
-                    .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b.to_vec()).ok())
-                    .unwrap_or_default();
+                let asked = asked(task);
                 let want = match path.as_str() {
                     // The words to look for, if the model gave any: `{"query": "…"}`.
                     "/tool/page_links" => Want::Links(
@@ -1256,10 +1259,7 @@ impl AssistantPanel {
             if let Some(e) = unsafe { err.as_ref() } {
                 return done(Err(e.localizedDescription().to_string()));
             }
-            let text = unsafe { res.as_ref() }.map(|r| {
-                let d: Retained<NSString> = unsafe { msg_send![r, description] };
-                d.to_string()
-            });
+            let text = unsafe { res.as_ref() }.map(crate::words::described);
             done(Ok(text.unwrap_or_default()));
         });
         unsafe {
@@ -1278,10 +1278,7 @@ impl AssistantPanel {
             if let Some(e) = unsafe { err.as_ref() } {
                 return done(Err(e.localizedDescription().to_string()));
             }
-            let text = unsafe { res.as_ref() }.map(|r| {
-                let d: Retained<NSString> = unsafe { msg_send![r, description] };
-                d.to_string()
-            });
+            let text = unsafe { res.as_ref() }.map(crate::words::described);
             done(Ok(text.unwrap_or_default()));
         });
         unsafe {

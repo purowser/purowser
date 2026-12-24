@@ -308,7 +308,8 @@
         call: traced(protocolCall),
       }),
     },
-    log: { value: (...parts) => rawLog(parts.map(text).join(' ')) },
+    // (Half of a character, which a cut can leave, is no text for the host.)
+    log: { value: (...parts) => rawLog(parts.map(text).join(' ').toWellFormed()) },
     assert: {
       value: (condition, message) => {
         if (!condition) throw new Error('assertion failed' + (message ? ': ' + message : ''));

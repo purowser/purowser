@@ -1054,7 +1054,7 @@ define_class!(
         #[unsafe(method(userContentController:didReceiveScriptMessage:))]
         fn did_receive(&self, _ucc: &WKUserContentController, message: &WKScriptMessage) {
             let body = unsafe { message.body() };
-            let d: Retained<NSString> = unsafe { msg_send![&*body, description] };
+            let said = crate::words::described(&body);
             let channel = unsafe { message.name() }.to_string();
             let own = || {
                 let frame = unsafe { message.frameInfo() };
@@ -1069,31 +1069,31 @@ define_class!(
                     !w.configuration().websiteDataStore().isPersistent()
                 });
                 if !private {
-                    loop_reported(&d.to_string());
+                    loop_reported(&said);
                 }
                 return;
             }
             if channel == CARD_CHANNEL {
                 // From any frame: the browser checks the digits itself.
-                crate::net::add_card(&d.to_string());
+                crate::net::add_card(&said);
                 return;
             }
             if channel == ICON_CHANNEL {
                 if own() {
-                    (self.ivars().sink)(PageEvent::IconChanged(d.to_string()));
+                    (self.ivars().sink)(PageEvent::IconChanged(said));
                 }
                 return;
             }
             if channel == INSPECT_CHANNEL {
                 if own() {
                     (self.ivars().sink)(PageEvent::Inspected {
-                        scrolling: d.to_string() == "scrolling",
+                        scrolling: said == "scrolling",
                     });
                 }
                 return;
             }
             (self.ivars().sink)(if channel == OBSERVE_CHANNEL {
-                PageEvent::Observed(d.to_string())
+                PageEvent::Observed(said)
             } else if channel == PASSWORD_CHANNEL {
                 // Only from this page's own main frame, with the origin WebKit gives (never the script's word).
                 let frame = unsafe { message.frameInfo() };
@@ -1117,10 +1117,10 @@ define_class!(
                 };
                 PageEvent::Password(PasswordMessage {
                     origin,
-                    json: d.to_string(),
+                    json: said,
                 })
             } else {
-                PageEvent::Recorded(d.to_string())
+                PageEvent::Recorded(said)
             });
         }
     }
@@ -1693,7 +1693,7 @@ impl Page {
     /// The page's title, with the HTML character references a site left in `document.title` decoded.
     pub fn title(&self) -> String {
         unsafe { self.webview.title() }
-            .map(|s| pw_core::page_text::display_title(&s.to_string()))
+            .map(|s| pw_core::page_text::display_title(&crate::words::of(&s)))
             .unwrap_or_default()
     }
 
@@ -2038,10 +2038,7 @@ impl Page {
             if let Some(e) = unsafe { err.as_ref() } {
                 return done(Err(js_error(e)));
             }
-            let text = unsafe { res.as_ref() }.map(|r| {
-                let d: Retained<NSString> = unsafe { msg_send![r, description] };
-                d.to_string()
-            });
+            let text = unsafe { res.as_ref() }.map(crate::words::described);
             done(Ok(text.unwrap_or_default()));
         });
         let plain = objc2::sel!(_evaluateJavaScriptWithoutUserGesture:completionHandler:);
@@ -2881,9 +2878,7 @@ fn js_error(e: &NSError) -> String {
     let get = |key: &str| -> Option<String> {
         let v: *mut AnyObject =
             unsafe { msg_send![&*info, objectForKey: &*NSString::from_str(key)] };
-        let v = unsafe { v.as_ref() }?;
-        let d: Retained<NSString> = unsafe { msg_send![v, description] };
-        Some(d.to_string())
+        unsafe { v.as_ref() }.map(crate::words::described)
     };
     let base = e.localizedDescription().to_string();
     match (
@@ -2989,10 +2984,7 @@ pub fn call_isolated_on(
         if let Some(e) = unsafe { err.as_ref() } {
             return done(Err(js_error(e)));
         }
-        let text = unsafe { res.as_ref() }.map(|r| {
-            let d: Retained<NSString> = unsafe { msg_send![r, description] };
-            d.to_string()
-        });
+        let text = unsafe { res.as_ref() }.map(crate::words::described);
         done(Ok(text.unwrap_or_default()));
     });
     // WebKit's own entry behind the public call, which says whether a gesture is made up (the public one always

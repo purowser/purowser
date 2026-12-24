@@ -139,8 +139,7 @@ define_class!(
                 return;
             }
             let body = unsafe { message.body() };
-            let text: Retained<NSString> = unsafe { msg_send![&*body, description] };
-            let event = serde_json::from_str(&text.to_string())
+            let event = serde_json::from_str(&crate::words::described(&body))
                 .ok()
                 .and_then(|v| Event::read(&v));
             if let Some(event) = event {
@@ -306,10 +305,7 @@ impl Panel {
                 if let Some(e) = unsafe { err.as_ref() } {
                     return done(Err(e.localizedDescription().to_string()));
                 }
-                let text = unsafe { res.as_ref() }.map(|r| {
-                    let d: Retained<NSString> = unsafe { msg_send![r, description] };
-                    d.to_string()
-                });
+                let text = unsafe { res.as_ref() }.map(crate::words::described);
                 done(Ok(text.unwrap_or_default()));
             },
         );

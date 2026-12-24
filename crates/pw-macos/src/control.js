@@ -387,7 +387,7 @@ if (!Object.hasOwn(globalThis, '__pw')) {
   const rowText = (r) => {
     let t = rowWords.get(r);
     if (t !== undefined) return t;
-    t = [...(r.cells || childrenOf(r))].map((c) => {
+    t = cutAt([...(r.cells || childrenOf(r))].map((c) => {
       let s = '';
       const w = pageDoc.createTreeWalker(c, NodeFilter.SHOW_TEXT);
       for (let x = w.nextNode(); x; x = w.nextNode()) {
@@ -399,7 +399,7 @@ if (!Object.hasOwn(globalThis, '__pw')) {
         if (b.width > 1 && b.height > 1) s += ' ' + x.data;
       }
       return clean(s);
-    }).filter(Boolean).join(' | ').slice(0, 120);
+    }).filter(Boolean).join(' | '), 120);
     rowWords.set(r, t);
     return t;
   };
@@ -494,7 +494,9 @@ if (!Object.hasOwn(globalThis, '__pw')) {
 
   // Text only: SVG elements hand out objects where HTML has strings (`className` is an SVGAnimatedString).
   const asText = (s) => (typeof s === 'string' ? s : s && typeof s.baseVal === 'string' ? s.baseVal : '');
-  const clean = (s) => asText(s).replace(/\s+/g, ' ').trim().slice(0, 120);
+  // The first `n` units of a text. Most emoji are two: a cut between them would leave half of one, which is no text.
+  const cutAt = (s, n) => (s.length > n ? s.slice(0, n).replace(/[\ud800-\udbff]$/, '') : s);
+  const clean = (s) => cutAt(asText(s).replace(/\s+/g, ' ').trim(), 120);
 
   const name = (el) => {
     let n = names.get(el);
@@ -864,7 +866,7 @@ if (!Object.hasOwn(globalThis, '__pw')) {
     // Relative to the page: a link within this page is its `#fragment`, one on this site its path.
     const here = u.origin === location.origin && u.pathname === location.pathname && u.search === location.search;
     const s = here && u.hash ? u.hash : u.origin === location.origin ? u.pathname + u.search + u.hash : u.href;
-    return s.length > 300 ? s.slice(0, 300) + '…' : s;
+    return s.length > 300 ? cutAt(s, 300) + '…' : s;
   };
 
   // The parts of a node that change only with the DOM (see `facts`).
@@ -1123,7 +1125,7 @@ if (!Object.hasOwn(globalThis, '__pw')) {
   const itemNode = (item) => {
     const n = node(item);
     n.ops = [];
-    n.name = (matchesOf(item, ROW) ? rowText(item) : n.name || clean(innerTextOf(item)) || '').slice(0, 200);
+    n.name = cutAt(matchesOf(item, ROW) ? rowText(item) : n.name || clean(innerTextOf(item)) || '', 200);
     delete n.within;
     return n;
   };
@@ -1230,7 +1232,7 @@ if (!Object.hasOwn(globalThis, '__pw')) {
         if (!said || !visible(el, r)) continue;
         const n = node(el);
         n.role = 'alert';
-        n.name = said.slice(0, 300);
+        n.name = cutAt(said, 300);
         n.ops = [];
         list(n, el);
         continue;
@@ -1343,7 +1345,7 @@ if (!Object.hasOwn(globalThis, '__pw')) {
     return [...hits].map((el) => {
       const n = node(el);
       n.role = 'text';
-      n.name = clean(innerTextOf(el)).slice(0, 200);
+      n.name = clean(innerTextOf(el));
       n.ops = ['click'];
       return n;
     }).sort((a, b) => distance(a) - distance(b)).slice(0, TEXT_HITS);
@@ -1443,7 +1445,7 @@ if (!Object.hasOwn(globalThis, '__pw')) {
       for (const n of nodes) {
         if (shown.has(n) || n._h === undefined || outline.includes(n._h)) continue;
         if (outline.length === 30 || bytes > 600) { outline.push('…'); break; }
-        const h = n._h.length > 80 ? n._h.slice(0, 80) + '…' : n._h;
+        const h = n._h.length > 80 ? cutAt(n._h, 80) + '…' : n._h;
         outline.push(h);
         bytes += h.length + 3;
       }
@@ -1646,7 +1648,7 @@ if (!Object.hasOwn(globalThis, '__pw')) {
   // The element an action is about to act on, as the journal names it (it may be gone after the action).
   const descOf = (el) => {
     const f = factsOf(el);
-    return { role: f.role, name: (f.name || '').slice(0, 200) };
+    return { role: f.role, name: cutAt(f.name || '', 200) };
   };
 
   // A trusted click on these opens a menu or panel of the browser itself, drawn on the user's screen over whatever
@@ -1654,7 +1656,7 @@ if (!Object.hasOwn(globalThis, '__pw')) {
   const popsUp = (el) => {
     const sel = el instanceof HTMLOptionElement || el instanceof HTMLOptGroupElement ? closestOf(el, 'select') : el;
     if (sel instanceof HTMLSelectElement && !sel.multiple && sel.size <= 1) {
-      const labels = [...sel.options].map((o) => JSON.stringify(o.label.trim().slice(0, 60)));
+      const labels = [...sel.options].map((o) => JSON.stringify(cutAt(o.label.trim(), 60)));
       const shown = labels.slice(0, 20).join(', ') + (labels.length > 20 ? `, … (${labels.length} options)` : '');
       return `a drop-down list: opening it would show the browser's own menu on the user's screen. Use select with the option's label: ${shown}`;
     }
@@ -2031,7 +2033,7 @@ if (!Object.hasOwn(globalThis, '__pw')) {
     for (let root = rootOf(el); kindOf(root) === 11 && root.querySelectorAll(INTERACTIVE).length < 2; root = rootOf(root.host)) {
       said.push(...ids(root.host));
     }
-    return said.filter(Boolean).join(' ').slice(0, 300);
+    return cutAt(said.filter(Boolean).join(' '), 300);
   };
   // An element's name by the words of its own tree alone. The rule asks this one too: what else a component draws in it
   // must not make less of it (a number beside "OK").
@@ -2228,7 +2230,7 @@ if (!Object.hasOwn(globalThis, '__pw')) {
     for (let i = 0; i < a.rows.length; i++) {
       if (JSON.stringify(a.rows[i]) === JSON.stringify(b.rows[i])) continue;
       const [, type, name] = b.rows[i];
-      const shown = clean(String(name).replace(/[\u0000-\u001f\u007f\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, '')).slice(0, 40) || 'unnamed';
+      const shown = cutAt(clean(String(name).replace(/[\u0000-\u001f\u007f\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, '')), 40) || 'unnamed';
       return `${type === 'hidden' ? 'a hidden field' : 'the field'} “${shown}”`;
     }
     return '';
@@ -2616,7 +2618,7 @@ if (!Object.hasOwn(globalThis, '__pw')) {
     let items = deepQuery(ITEM + ',' + ROW).filter((el) => rectOf(el).height > 0);
     const run = repeatedRun();
     if (run.length > items.length) items = run;
-    const last = items.length ? clean(innerTextOf(items[items.length - 1]) || '').slice(0, 60) : '';
+    const last = items.length ? cutAt(clean(innerTextOf(items[items.length - 1]) || ''), 60) : '';
     const busy = deepQuery('[aria-busy=true],[role=progressbar]').some(shown);
     return { y: Math.round(scrollY), h: doc.scrollHeight, view: innerHeight, items: items.length, last, busy };
   };
@@ -2955,7 +2957,7 @@ if (!Object.hasOwn(globalThis, '__pw')) {
     contentMark = { doc: DOC, imgs, live, roots: new WeakSet(rs) };
   };
   const textLines = (t) => t.split('\n').map(clean).filter(Boolean);
-  const quoted = (words) => (words ? ' “' + words.slice(0, 60) + '”' : '');
+  const quoted = (words) => (words ? ' “' + cutAt(words, 60) + '”' : '');
   // The name a page gives a region: its label, or an element outside it. Never what the region says.
   const labelOf = (r) => clean(attrOf(r, 'aria-label')) ||
     clean(namedIn(r, 'aria-labelledby').filter((e) => !containsOf(r, e)).map((e) => wordsOf(e) || '').join(' '));
@@ -2978,7 +2980,7 @@ if (!Object.hasOwn(globalThis, '__pw')) {
         if (m.imgs.has(el) || images.length >= 6) continue;
         const r = rectOf(el);
         if (r.width < 24 || r.height < 24 || !visible(el, r)) continue;
-        const alt = clean(attrOf(el, 'alt') || '').slice(0, 80);
+        const alt = cutAt(clean(attrOf(el, 'alt') || ''), 80);
         const w = el.naturalWidth || Math.round(r.width);
         const h = el.naturalHeight || Math.round(r.height);
         const region = closestOf(el, LIVE);
@@ -3000,7 +3002,7 @@ if (!Object.hasOwn(globalThis, '__pw')) {
       }
       if (!added.length) continue;
       const text = added.join(' · ');
-      said.push(`${regionName(el, was)}: ${text.length > 300 ? text.slice(0, 300) + '…' : text}`);
+      said.push(`${regionName(el, was)}: ${text.length > 300 ? cutAt(text, 300) + '…' : text}`);
     }
     return { images, said };
   };
@@ -3963,7 +3965,7 @@ if (!Object.hasOwn(globalThis, '__pw')) {
         role: n.role,
         name: n.name,
         url: n.url || null,
-        within: item ? { role: role(item), name: clean(innerTextOf(item)).slice(0, 200) } : null,
+        within: item ? { role: role(item), name: clean(innerTextOf(item)) } : null,
       };
     };
     const field = (el) => tagOf(el) === 'TEXTAREA' || tagOf(el) === 'SELECT' ||
@@ -4053,7 +4055,7 @@ if (!Object.hasOwn(globalThis, '__pw')) {
     return {
       tag: tagOf(el).toLowerCase(),
       picture,
-      text: own ? clean(innerTextOf(el) || textOf(el) || '').slice(0, 200) : '',
+      text: own ? clean(innerTextOf(el) || textOf(el) || '') : '',
       heading: !!closestOf(el, HEADING),
       presses: cs(el).cursor === 'pointer',
     };
