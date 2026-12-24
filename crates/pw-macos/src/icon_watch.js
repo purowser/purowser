@@ -5,7 +5,8 @@
 // The page's icon is the last icon link declared, as browsers take it: a site may keep a fixed link first and
 // add or change another after it for the state of the moment, and the first then never changes.
 (() => {
-  if (window.__pwIconWatch) return;
+  // As the window's own: an element of the page with that name would stand in for it.
+  if (Object.hasOwn(window, '__pwIconWatch')) return;
   window.__pwIconWatch = true;
   const current = () => {
     const links = document.querySelectorAll('link[rel~="icon" i]');

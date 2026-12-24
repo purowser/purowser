@@ -24778,6 +24778,16 @@ fn it333_page_icon_changes() {
     app.until("and back, without a navigation", |s| {
         from(s) == plain.as_str()
     });
+    // On a page with an element named like the browser's own mark on its window, too.
+    let since = app.seq();
+    app.call(Command::Navigate {
+        text: fx.url("/with-icon?title=Named"),
+    });
+    app.wait(None, "finished", since);
+    app.eval(&format!(
+        "document.querySelector('link[rel=icon]').href = '{dotted}'; 1"
+    ));
+    app.until("that page's own icon", |s| from(s) == dotted.as_str());
     // Another document: the page's own icons went with it, and none of them became the site's. They were the
     // moment's (an unread badge came as the page started, as X's does, and stayed as the site's icon after it was
     // read, on every page and after a reload).
@@ -36435,8 +36445,9 @@ fn it440_a_dash_finds_its_other_forms() {
 }
 
 /// IT-441: a page can't blind the browser's helpers by naming things like the document's or a form's own properties
-/// (DOM clobbering: `<img name=querySelector>`, a form field named `getAttribute`): its view, its text, a find, typing
-/// and a press all work there. A form field named `parentElement` can't send a walk up the page round for ever, nor
+/// (DOM clobbering: `<img name=querySelector>`, a form field named `getAttribute`), nor like the helpers
+/// (`<div id=__pw>`): its view, its text, a find, typing and a press all work there, in a frame too, and the assistant
+/// reads it. A form field named `parentElement` can't send a walk up the page round for ever, nor
 /// fields named `tagName`, `children`, `getBoundingClientRect`, `getRootNode`, `contains`… stop or blind a look, a
 /// form's fill or its extract.
 #[test]
@@ -36505,6 +36516,116 @@ fn it441_a_clobbered_page_is_still_seen() {
     a.ok("act.click", json!({"page": p, "target": {"ref": take}}));
     let read = a.ok("tree.read", json!({"page": p}))["text"].to_string();
     assert!(read.contains("got this"), "{read}");
+    // A frame whose document's window and body go by pictures' names: its words are found, its button is pressed where
+    // it is, and its keys are heard (else each waits two seconds).
+    a.ok(
+        "wait.text",
+        json!({"page": p, "text": "Words in a frame", "timeout_ms": 1500}),
+    );
+    let play = node(&view, "button", "Play")["ref"].clone();
+    a.ok("act.click", json!({"page": p, "target": {"ref": play}}));
+    let inside = node(&view, "textbox", "Inside")["ref"].clone();
+    let t = Instant::now();
+    a.ok(
+        "act.type",
+        json!({"page": p, "target": {"ref": inside}, "text": "hello"}),
+    );
+    assert!(
+        t.elapsed() < Duration::from_secs(5),
+        "typed in {:?}",
+        t.elapsed()
+    );
+    let view = a.ok("tree.view", json!({"page": p}));
+    assert!(view.to_string().contains("Playing"), "{view}");
+    assert_eq!(node(&view, "textbox", "Inside")["value"], "hello");
+    app.quit();
+
+    // The user's own tab. Paw's reading of it: the page's words, its links, what a selector finds.
+    let profile = tempfile::tempdir().unwrap();
+    std::fs::write(
+        profile.path().join("settings.json"),
+        r#"{"assistant_read": "always"}"#,
+    )
+    .unwrap();
+    let mut app = App::launch_env_in(
+        profile,
+        &["--control", &fx.url("/clobbered")],
+        &[("PUROWSER_ASSISTANT", "1")],
+    );
+    app.wait(None, "finished", 0);
+    app.call(Command::Click {
+        control: "assistant".into(),
+    });
+    app.until("the panel's page is ready", |s| {
+        s["windows"][0]["assistant"]["ready"] == true
+    });
+    for (tool, asked, says) in [
+        ("read_page", "{}", "Words to read on a clobbered page"),
+        ("page_query", r#"{"selector": "h2"}"#, "Order"),
+        ("page_query", r#"{"selector": "form"}"#, "Find it"),
+        ("page_query", r#"{"selector": "form"}"#, "Take it"),
+    ] {
+        let got = app.call(Command::AssistantCall {
+            js: format!(
+                "const r = await fetch('/tool/{tool}', {{ method: 'POST', body: '{asked}' }}); return r.status + ' ' + (await r.text());"
+            ),
+        });
+        assert!(got.to_string().contains(says), "{tool}: {got}");
+    }
+    // And the Agent Inspector shows it, and hears when it changes.
+    inspector(&mut app, "toggle");
+    inspector_settled(&mut app, |_| true);
+    let look = |app: &mut App, what: &str| {
+        inspector_told(app, what, |t| t.to_string().contains(what));
+    };
+    look(&mut app, "Keep it");
+    app.eval(
+        "Document.prototype.getElementById.call(document, 'go').insertAdjacentHTML('afterend', '<button>Fresh</button>'); 1",
+    );
+    look(&mut app, "Fresh");
+    inspector(&mut app, "toggle");
+    inspector_closed(&mut app);
+    // An agent let into it presses there as anywhere, once the user is on another tab: what tells how long a page has
+    // been quiet wasn't there from the page's start, as in an agent's own tab.
+    let path = app.profile().to_path_buf();
+    let let_in = std::thread::spawn(move || {
+        let mut a = Agent::connect(&path);
+        a.ok("hello", json!({"protocol": "0.1", "token": "helper"}));
+        let p = a.ok(
+            "page.access_request",
+            json!({"minutes": 5, "timeout_ms": 30_000}),
+        )["page"]
+            .clone();
+        let view = a.ok("tree.view", json!({"page": p}));
+        let play = node(&view, "button", "Play")["ref"].clone();
+        let start = Instant::now();
+        let mut t = Instant::now();
+        while let Err(kind) = a.call("act.click", json!({"page": p, "target": {"ref": play}})) {
+            assert!(
+                kind == "paused_by_user" && start.elapsed() < Duration::from_secs(5),
+                "{}",
+                a.last_error
+            );
+            std::thread::sleep(Duration::from_millis(50));
+            t = Instant::now();
+        }
+        // (It takes five seconds where the page never seems to have been quiet.)
+        assert!(t.elapsed() < Duration::from_secs(3), "{:?}", t.elapsed());
+        a.ok("tree.view", json!({"page": p})).to_string()
+    });
+    app.until("the question", |s| {
+        s["windows"][0]["agent_bar"]
+            .as_str()
+            .is_some_and(|bar| bar.starts_with("helper asks"))
+    });
+    app.call(Command::Click {
+        control: "agent_bar".into(),
+    });
+    app.call(Command::Click {
+        control: "new_tab".into(),
+    });
+    let seen = let_in.join().unwrap();
+    assert!(seen.contains("Playing"), "{seen}");
     app.quit();
 }
 

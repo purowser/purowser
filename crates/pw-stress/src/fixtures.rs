@@ -724,7 +724,7 @@ fn serve(
             (
                 200,
                 format!(
-                    "<!doctype html><html><head><meta charset=utf-8><title>{}</title><link rel=icon href=\"/swatch.png\"></head><body><h1>{}</h1></body></html>",
+                    "<!doctype html><html><head><meta charset=utf-8><title>{}</title><link rel=icon href=\"/swatch.png\"></head><body><div id=__pwIconWatch></div><h1>{}</h1></body></html>",
                     html_escape(&title),
                     html_escape(&title)
                 ),
@@ -1421,9 +1421,10 @@ fn serve(
                    <script>setTimeout(() => { document.getElementById('idle').textContent = 'idle:' + navigator.userActivation.hasBeenActive + '/' + navigator.userActivation.isActive; }, 600);</script>"#,
             ),
         ),
-        // IT-441: names that stand in for the document's and a form's own properties in every world (DOM
-        // clobbering): pictures named like the document's methods, a form's fields named like the form's; in the
-        // second form a field named `parentElement`, which answers for its form when asked its parent.
+        // IT-441: names that stand in for the document's and a form's own properties in every world, and for what the
+        // browser keeps on the window (DOM clobbering): elements named like the helpers, pictures named like the
+        // document's methods, a form's fields named like the form's; in the second form a field named `parentElement`,
+        // which answers for its form when asked its parent. In a frame, its document's window and body by such names.
         // IT-479: a page whose source has a link and a script's address, relative to it.
         "/source-me" => (
             200,
@@ -1475,7 +1476,11 @@ fn serve(
             200,
             page(
                 "Clobbered",
-                r#"<img name=querySelector alt=""><img name=querySelectorAll alt=""><img name=createTreeWalker alt="">
+                r#"<div id=__pw></div><div id=__pwEarly></div>
+                   <iframe width=300 height=90 srcdoc="<img name=defaultView alt=''><img name=body alt=''><button id=in>Play</button>
+                     <p>Words in a frame</p><input aria-label=Inside>
+                     <script>document.getElementById('in').addEventListener('click', (e) => { e.target.textContent = 'Playing'; });</script>"></iframe>
+                   <img name=querySelector alt=""><img name=querySelectorAll alt=""><img name=createTreeWalker alt="">
                    <img name=elementFromPoint alt=""><img name=getElementById alt=""><img name=activeElement alt="">
                    <h2>Order</h2><p>Words to read on a clobbered page.</p>
                    <form id=f action="/page" method=get onsubmit="this.nextElementSibling.textContent = 'sent ' + this.q.value; return false">
@@ -1819,7 +1824,7 @@ fn serve(
                 // A plain layer of the page's that comes over such a frame while the pointer is there.
                 Some("frame-layer") => {
                     r#"<style>iframe, #over { position: absolute; left: 120px; top: 120px; width: 400px; height: 200px; } #over { display: none; }</style>
-                       <iframe srcdoc="<button id=go style='margin: 40px; width: 200px; height: 60px'>Go</button>
+                       <iframe srcdoc="<img name=defaultView alt='' hidden><button id=go style='margin: 40px; width: 200px; height: 60px'>Go</button>
                          <script>addEventListener('mousemove', () => { parent.document.getElementById('over').style.display = 'block'; });</script>"></iframe>
                        <div id=over></div>
                        <script>const over = document.getElementById('over'); over.addEventListener('mouseleave', () => { over.style.display = ''; });
@@ -1992,7 +1997,8 @@ fn serve(
                     .replace("UNDER", if closes == "closes" { r##"<a id=under href="#under" role=menuitem>Under</a>"## } else { "" }),
                 // The frame itself is asked for: what is in it takes the press.
                 Some("frame-itself") => {
-                    r#"<iframe id=go style="width: 200px; height: 100px" srcdoc="<style>body { margin: 0 } button { width: 100%; height: 100px }</style>
+                    r#"<iframe id=go style="width: 200px; height: 100px" srcdoc="<img name=defaultView alt='' hidden>
+                         <style>body { margin: 0 } button { width: 100%; height: 100px }</style>
                          <button onclick='parent.document.title = &quot;in it&quot;'>Play</button>"></iframe>"#
                         .to_string()
                 }
@@ -2268,7 +2274,7 @@ fn serve(
             200,
             page(
                 "Sign in",
-                r#"<label>Username <input id=u autocomplete=username></label>
+                r#"<div id=__pwPasswords></div><label>Username <input id=u autocomplete=username></label>
                    <label>Password <input id=pw type=password autocomplete=current-password></label>
                    <button type=button id=eye aria-label="Show password" onclick="pw.type = pw.type === 'password' ? 'text' : 'password'">👁</button>
                    <button id=go>Sign in</button><p id=out></p>
@@ -2377,7 +2383,7 @@ fn serve(
             200,
             page(
                 "Sign up",
-                r#"<h1>Sign up</h1>
+                r#"<div id=__pwRecording></div><h1>Sign up</h1>
                    <div id=s1><label>Username <input id=u></label>
                      <label>Plan <select id=plan><option>Free</option><option>Pro</option><option>Premium</option></select></label>
                      <label><input type=checkbox id=t> I accept the terms</label>

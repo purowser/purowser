@@ -812,9 +812,9 @@ pub fn what_at(page: &PageId, x: f64, y: f64) -> Rpc<Value> {
 pub fn watch(page: &Page, on: bool) {
     let call = format!("JSON.stringify(globalThis.__pw.tell({{ on: {on} }}))");
     let body = match on {
-        true => format!("if (!globalThis.__pw) {{\n{HELPERS}\n}}\nreturn {call};"),
+        true => format!("{HELPERS}\nreturn {call};"),
         // Without the helpers there is nothing to end.
-        false => format!("return globalThis.__pw ? {call} : '';"),
+        false => format!("return {HELPERS_HERE} ? {call} : '';"),
     };
     page.call_isolated(&body, |_| {});
 }
@@ -822,7 +822,7 @@ pub fn watch(page: &Page, on: bool) {
 /// Scrolls the page so that an element is in view, for the user (their own tab, or one they took over). Main thread.
 pub fn bring(page: &Page, node: u32) {
     let body = format!(
-        "return globalThis.__pw ? JSON.stringify(globalThis.__pw.bring({{ ref: {node} }})) : '';"
+        "return {HELPERS_HERE} ? JSON.stringify(globalThis.__pw.bring({{ ref: {node} }})) : '';"
     );
     page.call_isolated(&body, |_| {});
 }

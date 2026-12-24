@@ -3,9 +3,18 @@
 // (what the user typed stays theirs), a script's or style's source, or a hidden element; at most `limit` elements and
 // about 20 000 characters in all; of the meta, only what describes the page. In Purowser's world.
 (selector, limit) => {
+  // By the prototypes: the page's elements stand in for a document's own properties (`<img name=querySelectorAll>`),
+  // and a form's fields for the form's (`<input name=tagName>`).
+  const asks = (proto, name) => (el, ...args) => {
+    const d = Object.getOwnPropertyDescriptor(proto, name);
+    return (d.get || d.value).apply(el, args);
+  };
+  const [tagOf, attrOf, rectsOf, closestOf] = ['tagName', 'getAttribute', 'getClientRects', 'closest']
+    .map((name) => asks(Element.prototype, name));
+  const wordsOf = asks(HTMLElement.prototype, 'innerText');
   let list;
   try {
-    list = [...document.querySelectorAll(selector)];
+    list = [...asks(Document.prototype, 'querySelectorAll')(document, selector)];
   } catch (e) {
     return { error: 'not a CSS selector: ' + selector };
   }
@@ -15,10 +24,10 @@
   const items = [];
   let room = 20000;
   for (const el of list.slice(0, limit)) {
-    const tag = el.tagName.toLowerCase();
+    const tag = tagOf(el).toLowerCase();
     const attrs = {};
     for (const a of PLAIN) {
-      const v = el.getAttribute(a);
+      const v = attrOf(el, a);
       if (v) attrs[a] = v.slice(0, 500);
     }
     // Addresses as the browser resolves them.
@@ -29,21 +38,21 @@
     // its meta's attributes are the page's own description, read as they are.
     const field = tag === 'input' || tag === 'textarea' || tag === 'select';
     const code = ['script', 'style', 'noscript', 'template', 'iframe', 'object'].includes(tag);
-    const inBody = document.body && document.body.contains(el);
+    const inBody = !!closestOf(el, 'body');
     // The page's own description is never drawn, in its head or (microdata) in its body.
     const describes = tag === 'title' || tag === 'meta' || tag === 'link';
-    const drawn = describes || !inBody || (el.getClientRects().length > 0 && getComputedStyle(el).visibility !== 'hidden');
+    const drawn = describes || !inBody || (rectsOf(el).length > 0 && getComputedStyle(el).visibility !== 'hidden');
     if (code || !drawn) continue;
     // Of the head's meta, only what describes the page (what a link preview shows): a site's meta can also carry who
     // is signed in or a request token, which the page's reading never gives.
     if (tag === 'meta') {
-      const key = (el.getAttribute('name') || el.getAttribute('property') || el.getAttribute('itemprop') || '').toLowerCase();
+      const key = (attrOf(el, 'name') || attrOf(el, 'property') || attrOf(el, 'itemprop') || '').toLowerCase();
       if (!DESCRIBES.test(key)) continue;
     }
     // Words of what is drawn only (a drawn element's innerText leaves out its scripts and styles), and a title's. An
     // element not drawn (the head, an svg's) would give its whole source.
-    const rendered = el.getClientRects().length > 0 && typeof el.innerText === 'string';
-    const words = tag === 'title' ? el.text : rendered && !field ? el.innerText : '';
+    const rendered = rectsOf(el).length > 0 && el instanceof HTMLElement;
+    const words = tag === 'title' ? el.text : rendered && !field ? wordsOf(el) : '';
     const text = String(words || '').replace(/\s+/g, ' ').trim().slice(0, 2000);
     room -= text.length + JSON.stringify(attrs).length;
     if (room < 0) break;

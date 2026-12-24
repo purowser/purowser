@@ -1,10 +1,12 @@
 // Purowser control helpers. Runs only in Purowser's own content world: invisible to page scripts.
 // Defined once per world; each call is `return JSON.stringify(globalThis.__pw.<op>(arg))`.
-if (!globalThis.__pw) {
+if (!Object.hasOwn(globalThis, '__pw')) {
   // The page's names stand in for a document's own properties in every world (`<img name=querySelector>` makes
   // `document.querySelector` the picture), and a form's fields for the form's (`<input name=getAttribute>`): one such
   // name would stop every helper on the page. The helpers reach them through their prototypes: `pageDoc` for the
   // document, `realDoc` for an element's, `attrOf` for an attribute. A stand-in is never kept or compared, only read.
+  // A window has its elements' names too (`<div id=__pw>`), after what is its own or its prototypes': what the browser
+  // keeps there is asked for as the window's own.
   const ownProp = (o, k) => {
     for (let p = Object.getPrototypeOf(o); p; p = Object.getPrototypeOf(p)) {
       const d = Object.getOwnPropertyDescriptor(p, k);
@@ -536,7 +538,7 @@ if (!globalThis.__pw) {
     let x = 0;
     let y = 0;
     for (let doc = docOf(el); doc !== document;) {
-      const fe = doc.defaultView && doc.defaultView.frameElement;
+      const fe = realDoc(doc).defaultView?.frameElement;
       if (!fe) break;
       const r = rectOf(fe);
       const st = cs(fe);
@@ -677,7 +679,7 @@ if (!globalThis.__pw) {
   const overAt = (el, x, y) => {
     if (!covered(el, x, y)) {
       // Nothing in its own document; the frame it is in can lie under something of the page around it.
-      const view = docOf(el) !== document && docOf(el).defaultView;
+      const view = docOf(el) !== document && realDoc(docOf(el)).defaultView;
       const frame = view && view.frameElement;
       if (!frame) return null;
       const [ox, oy] = frameOffset(el);
@@ -1009,7 +1011,7 @@ if (!globalThis.__pw) {
       for (let el = w.nextNode(); el && n < SHADOW_SCAN_LIMIT; el = w.nextNode(), n++) {
         const inner = shadowOf(el) || (FRAMES.has(tagOf(el)) && frameDoc(el));
         if (!inner) continue;
-        const top = kindOf(inner) === 9 ? [inner.body].filter(Boolean) : Array.from(childrenOf(inner));
+        const top = kindOf(inner) === 9 ? [realDoc(inner).body].filter(Boolean) : Array.from(childrenOf(inner));
         const t = top.map((c) => innerTextOf(c) || '').filter(Boolean).join('\n');
         if (t) parts.push(t);
         scan(inner, depth + 1);
@@ -2773,6 +2775,7 @@ if (!globalThis.__pw) {
     }
   };
   const DATA_REQUESTS = new Set(['fetch', 'xmlhttprequest', 'script']);
+  const early = () => (Object.hasOwn(globalThis, '__pwEarly') ? globalThis.__pwEarly : null);
   const startActivity = () => {
     if (activity) {
       observeActivity();
@@ -2780,7 +2783,7 @@ if (!globalThis.__pw) {
     }
     // `raw`: every change, hot nodes too (whether anything changed at all, for what an action made appear).
     // From the document's first moment when an agent's tab tracked it (`activity_start.js`), else from now.
-    const e = globalThis.__pwEarly;
+    const e = early();
     const t = performance.now();
     // `markAt`: when the last action began (`activityMark`); `lookAt`: the last look while one settles. `wild`: nodes
     // that kept changing with no action on its way (a clock, a ticker): those are the hot ones. A node whose changes
@@ -2932,7 +2935,7 @@ if (!globalThis.__pw) {
   // before. A worker's requests aren't in the page's record: one of those answered so still counts until it is
   // too old.
   const endedOf = (asked) => {
-    const done = (globalThis.__pwEarly && globalThis.__pwEarly.done) || [];
+    const done = early() ? early().done : [];
     const now = performance.now();
     const bare = (u) => String(u).split('#')[0];
     const [before, after] = asked.fit;
@@ -3085,7 +3088,7 @@ if (!globalThis.__pw) {
     countIn(window);
     for (const f of deepQuery('iframe,frame')) {
       const d = frameDoc(f);
-      if (d) countIn(d.defaultView);
+      if (d) countIn(realDoc(d).defaultView);
     }
     // Before the pointer sets off: where it was last seen is forgotten, so only its arrival counts.
     if (arm) pointer = null;
@@ -3132,7 +3135,7 @@ if (!globalThis.__pw) {
     const takes = (p, e) => {
       let n = e.composedPath()[0];
       for (let root = rootOf(n); kindOf(root) === 11; root = rootOf(root.host)) if (shadowOf(root.host) !== root) n = root.host;
-      while (kindOf(n) === 1 && docOf(n) !== docOf(p.hit)) n = docOf(n).defaultView && docOf(n).defaultView.frameElement;
+      while (kindOf(n) === 1 && docOf(n) !== docOf(p.hit)) n = realDoc(docOf(n)).defaultView?.frameElement;
       return kindOf(n) === 1 ? n : null;
     };
     const control = (n) => declaresPress(n) || takesText(n);
@@ -3213,7 +3216,7 @@ if (!globalThis.__pw) {
   const keyCounts = () => {
     for (const f of deepQuery('iframe,frame')) {
       const d = frameDoc(f);
-      if (d) countIn(d.defaultView);
+      if (d) countIn(realDoc(d).defaultView);
     }
     return { ...counts };
   };
@@ -3834,7 +3837,7 @@ if (!globalThis.__pw) {
   // like an agent's action in the journal (role, name, link, the item it is in), so the same code drafts the test.
   // A password field's value is never sent.
   const record = () => {
-    if (globalThis.__pwRecording) return;
+    if (Object.hasOwn(globalThis, '__pwRecording')) return;
     globalThis.__pwRecording = true;
     const post = (m) => {
       try {

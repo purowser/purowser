@@ -2,7 +2,8 @@
 // It tells the browser when a sign-in form is sent (username, password) and where a sign-in field is pressed (for
 // the fill menu), and fills a form when the browser asks. The page's scripts never see any of it.
 (() => {
-  if (window.__pwPasswords) return;
+  // As the window's own: an element of the page with that name would stand in for it.
+  if (Object.hasOwn(window, '__pwPasswords')) return;
   window.__pwPasswords = true;
   const post = (m) => {
     try {

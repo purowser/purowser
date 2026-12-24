@@ -36,6 +36,8 @@ type Rpc<T> = Result<T, RpcError>;
 pub const PATH_FILE: &str = "control-socket";
 
 const HELPERS: &str = include_str!("control.js");
+/// Whether a document has them: as its window's own, since an element named the same would stand in for them.
+const HELPERS_HERE: &str = "Object.hasOwn(globalThis, '__pw')";
 
 /// What the built-in assistant gets of a page: its main content as Markdown, with no credential in it, and
 /// whether the page has a sign-in or payment field (such a page always asks before it is read).
@@ -755,8 +757,8 @@ pub fn page_for_assistant(
         ),
     };
     let body = format!(
-        "if (!globalThis.__pw) {{\n{HELPERS}\n}}\n\
-         const sensitive = !!document.querySelector('input[type=password], input[autocomplete^=\"cc-\"], input[autocomplete=\"one-time-code\"]');\n\
+        "{HELPERS}\n\
+         const sensitive = !!Document.prototype.querySelector.call(document, 'input[type=password], input[autocomplete^=\"cc-\"], input[autocomplete=\"one-time-code\"]');\n\
          return JSON.stringify(Object.assign({read}, {{ sensitive }}));"
     );
     page.call_isolated(&body, move |result| {
@@ -6244,7 +6246,7 @@ fn helper_call<T: DeserializeOwned + Send + 'static>(
             agent,
             page,
             frame,
-            format!("if (!globalThis.__pw) return '{HELPERS_MISSING}';\n{call}"),
+            format!("if (!{HELPERS_HERE}) return '{HELPERS_MISSING}';\n{call}"),
             left,
         )
     };
