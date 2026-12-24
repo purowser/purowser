@@ -1584,7 +1584,9 @@ if (!Object.hasOwn(globalThis, '__pw')) {
   // uncovered in the viewport stays where it is (a hand doesn't scroll to what it sees); one that doesn't is scrolled
   // to the middle. With `target.wheel`, a target the wheel can bring is answered as `{ bring }` instead, for the
   // caller to turn the wheel and ask again.
-  // Where the element last located was then (`under` tells whether it has moved since).
+  // The element last located, and where it was then (`under` tells whether it has moved since). It is held, where `els`
+  // holds none: one that the page draws anew while the pointer is on its way is garbage from then on, and with it would go
+  // what the new one is known by (`drawnAnew`).
   let placed = null;
   // A check box or radio button the page hides and draws in its own way inside its label (see-through, no pointer
   // events): a person presses the label. The label that shows, or null.
@@ -1640,7 +1642,7 @@ if (!Object.hasOwn(globalThis, '__pw')) {
       if (hit && holds(el, hit)) { x = hx; y = hy; }
     }
     const [ox, oy] = frameOffset(el);
-    placed = { ref: refOf(asked), el: new WeakRef(el), left: r.left + ox, top: r.top + oy };
+    placed = { ref: refOf(asked), el, left: r.left + ox, top: r.top + oy };
     return { ref: placed.ref, x: x + ox, y: y + oy, pressable: !!keysOf(asked) };
   };
 
@@ -3206,7 +3208,7 @@ if (!Object.hasOwn(globalThis, '__pw')) {
     if (arm) pointer = null;
     // What the pointer went to: the element, or the label in its place.
     const at = placed && placed.ref === ref ? placed : null;
-    let el = (at && at.el.deref()) || (els.get(ref) && els.get(ref).deref());
+    let el = at ? at.el : els.get(ref) && els.get(ref).deref();
     const [ox, oy] = el ? frameOffset(el) : [0, 0];
     const [px, py] = [x - ox, y - oy];
     if (at && el && !connectedOf(el)) {

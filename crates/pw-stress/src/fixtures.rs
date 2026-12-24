@@ -2001,11 +2001,13 @@ fn serve(
                        const turn = () => { on++; layers.forEach((l, i) => { l.style.display = i === on % 60 ? '' : 'none'; }); };
                        turn(); setInterval(turn, 4);</script>"#
                     .replace("BOX", if layers == "layers" { "div" } else { "button" }),
-                // A button the page draws anew every few milliseconds from the pointer's first move until it goes down.
+                // A button the page draws anew every few milliseconds from the pointer's first move until it goes down. The
+                // memory it wastes has what it took out collected at once.
                 Some("redraws") => r#"<style>button { width: 160px; height: 50px; }</style><div id=slot><button id=go>Go</button></div>
-                       <script>let n = 0; let drawing = 0; const slot = document.getElementById('slot');
+                       <script>let n = 0; let drawing = 0; let waste; const slot = document.getElementById('slot');
                        document.addEventListener('click', (e) => { if (e.target.id === 'go') document.title = 'go ' + ++n; });
-                       addEventListener('mousemove', () => { drawing ||= setInterval(() => { slot.innerHTML = '<button id=go>Go</button>'; }, 4); });
+                       const draw = () => { slot.innerHTML = '<button id=go>Go</button>'; waste = new Uint8Array(8 << 20); };
+                       addEventListener('mousemove', () => { drawing ||= setInterval(draw, 4); });
                        addEventListener('pointerdown', () => { clearInterval(drawing); });
                        addEventListener('pointerup', () => { drawing = 0; });</script>"#
                     .to_string(),

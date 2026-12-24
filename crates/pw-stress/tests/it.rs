@@ -16978,7 +16978,7 @@ fn it392_a_press_follows_a_target_that_moved() {
 /// a slow strip as it goes by. A check box the page draws takes one way of the pointer, not two. What a page changes
 /// between the last look and the press, or while the button is down, is caught as well: no other control hears of it, a
 /// link that slid away is pressed again, what the page's code acts on isn't, and what changes in the target itself is no
-/// reason to miss it. The person's own press right after is theirs.
+/// reason to miss it, nor is a target the page draws anew all the time. The person's own press right after is theirs.
 #[test]
 #[ignore]
 fn it545_a_press_never_goes_to_what_came_over_its_target() {
