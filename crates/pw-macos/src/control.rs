@@ -5764,6 +5764,8 @@ const FRAME_OPS: &[&str] = &[
     "pointerSeen",
     "view",
     "pointerOver",
+    "aim",
+    "aimed",
     "hover",
     "checkedOf",
     "fill",
@@ -11746,8 +11748,14 @@ fn mouse(
     Ok(Some(at.node))
 }
 
+/// How long a target that the page moved has to hold still before the pointer goes for it again, and how long it is given
+/// for that.
+const HOLDS_STILL: Duration = Duration::from_millis(150);
+const COMES_TO_REST: Duration = Duration::from_millis(1000);
+
 /// The presses on a located target. A page can move it while the pointer is on its way (something came in above
 /// it), or lay something over it: it is then located again and the pointer goes on to where it is now, twice at most. A
+/// page that moved it may not be done (it is still filling in above it): the pointer waits for the target to hold still. A
 /// target that stays covered, or keeps moving out from under the pointer, isn't pressed.
 fn pressed(
     agent: &AgentId,
@@ -11757,9 +11765,10 @@ fn pressed(
     kinds: &[MouseKind],
     leave: &Leave,
 ) -> Rpc<Located> {
+    let mut rests_by = None;
     for last in [false, false, true] {
         let refused = |how: &str| RpcError::new(ErrorKind::NotActionable, how);
-        match mouse_at(
+        let way = mouse_at(
             agent,
             page,
             at.x,
@@ -11767,7 +11776,9 @@ fn pressed(
             Some(at.node),
             Some((kinds, leave)),
             last,
-        )? {
+        )?;
+        let moved = matches!(way, Way::Moved);
+        match way {
             Way::Done => break,
             Way::Covered { by, stays: false } => {
                 return Err(refused(
@@ -11789,9 +11800,28 @@ fn pressed(
                         .with("reason", "moving"),
                 );
             }
+            // Not again by itself: some controls act as the button goes down.
+            Way::Slipped => {
+                return Err(refused(
+                    "moved_at_press: the page moved it away while the button was down, so no click reached it. Look \
+                     whether the page took the press before you do it again",
+                )
+                .with("reason", "moved_at_press"));
+            }
             Way::Moved | Way::Covered { .. } => {}
         }
         at = located(agent, page, "locate", target)?;
+        if moved {
+            let by = *rests_by.get_or_insert_with(|| Instant::now() + COMES_TO_REST);
+            let mut since = Instant::now();
+            while since.elapsed() < HOLDS_STILL && Instant::now() < by {
+                std::thread::sleep(Duration::from_millis(30));
+                if under(agent, page, at.node, at.x, at.y).is_some_and(|u| u.moved) {
+                    at = located(agent, page, "locate", target)?;
+                    since = Instant::now();
+                }
+            }
+        }
     }
     Ok(at)
 }
@@ -14953,9 +14983,8 @@ fn mouse_at(
     // Arrived: a moment's rest before the press, and at its end a look at what the press would land on.
     let rest = || std::thread::sleep(crate::pointer::between(pace.aim));
     rest();
-    if let Some(node) = node
-        && (in_a_frame || !pace.move_gap.is_zero())
-    {
+    let looked = node.filter(|_| in_a_frame || !pace.move_gap.is_zero());
+    if let Some(node) = looked {
         let mut now = still_under(agent, page, node, x, y);
         if in_a_frame {
             // A frame of another site that never saw the pointer come is not where it was taken to be: the page
@@ -15034,6 +15063,11 @@ fn mouse_at(
     let Some((kinds, leave)) = press else {
         return Ok(Way::Done);
     };
+    // A click is watched by the page's helper from here on (`aim` in control.js): what the look saw takes it, or nothing
+    // does. A page that doesn't answer is pressed unwatched.
+    let watched = looked
+        .filter(|_| kinds.iter().any(|k| matches!(k, MouseKind::Up)))
+        .filter(|n| helper(agent, page, "aim", json!({ "ref": n })).unwrap_or(false));
     for (i, kind) in kinds.iter().enumerate() {
         let step = match kind {
             MouseKind::Down => Step::Down(1),
@@ -15046,11 +15080,53 @@ fn mouse_at(
             input_now();
         }
         pointer_press(agent, page, x, y, step, leave)?;
+        if i == 1
+            && let Some(node) = watched
+        {
+            match aimed(agent, page, node) {
+                Aimed { again: true, .. } => return Ok(Way::Moved),
+                Aimed { off: true, .. } => return Ok(Way::Slipped),
+                _ => {}
+            }
+        }
         if i + 1 < kinds.len() {
             std::thread::sleep(crate::pointer::between(pace.hold));
         }
     }
     Ok(Way::Done)
+}
+
+/// What became of the click the page's helper watched (`aimed` in control.js).
+#[derive(serde::Deserialize, Default)]
+struct Aimed {
+    /// The page has had it.
+    done: bool,
+    /// The page moved the target from under the button before it came up: no click.
+    off: bool,
+    /// Nothing came of it, and it can be done again: the button went down on something else, which was kept from hearing
+    /// of it, or the target was a link.
+    again: bool,
+}
+
+/// How long the page is given to say what became of a click. One that says nothing took it: a dialog opened on it, or
+/// its scripts are at work on it.
+const CLICK_TOLD: Duration = Duration::from_millis(150);
+
+fn aimed(agent: &AgentId, page: &PageId, node: u32) -> Aimed {
+    let deadline = Instant::now() + CLICK_TOLD;
+    let mut told = Aimed::default();
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        match helper_for(agent, page, "aimed", json!({ "ref": node }), left) {
+            Ok(a) => told = a,
+            Err(_) => return told,
+        }
+        if told.done {
+            return told;
+        }
+        // The button's coming up waits its turn behind what the page is still doing with its going down.
+        std::thread::sleep(Duration::from_millis(4));
+    }
 }
 
 /// What came of the pointer's way to an element (`mouse_at`).
@@ -15063,6 +15139,8 @@ enum Way {
     /// Nothing was pressed: `by` lies over the element. `stays`: without the pointer there too, so that the element may
     /// be free of it elsewhere (scrolled from under it).
     Covered { by: String, stays: bool },
+    /// The button went down on the element, and the page moved it away before it came up: no click.
+    Slipped,
 }
 
 /// How long something that lies over an element is given to go once the pointer left (a menu closes a moment after).

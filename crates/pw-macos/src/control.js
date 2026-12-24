@@ -659,12 +659,12 @@ if (!globalThis.__pw) {
     return el;
   };
 
+  // A link that leads somewhere. One that goes nowhere by itself (`#`) does what its page's code says, as a button.
+  const leads = (n) => tagOf(n) === 'A' && !/^\s*(#?\s*$|javascript:)/i.test(attrOf(n, 'href') || '');
   // Whether two links lead to one page: the same address, but for what only one of them says besides (`&from=hover`).
-  // Not of links that go nowhere by themselves (`#`): what those do is in their page's code.
   const samePage = (a, b) => {
     const [p, q] = [a, b].map((n) => {
-      if (tagOf(n) !== 'A' || /^\s*(#?\s*$|javascript:)/i.test(attrOf(n, 'href') || '')) return null;
-      try { return new URL(n.href); } catch (e) { return null; }
+      try { return leads(n) ? new URL(n.href) : null; } catch (e) { return null; }
     });
     const within = (s, all) => [...s.searchParams].every(([k, v]) => all.searchParams.getAll(k).includes(v));
     return !!p && !!q && p.origin + p.pathname + p.hash === q.origin + q.pathname + q.hash && (within(p, q) || within(q, p));
@@ -3071,6 +3071,16 @@ if (!globalThis.__pw) {
   // its way (something came in above it). `away`: so far that the point is no longer on it, and a press there would land
   // on something else. `over`: what lies over it at the point now (`overAt`), and would take the press.
   let pointer = null;
+  // What the last such look saw: what a press there goes to, for the click that may follow (`aim`).
+  let saw = null;
+  const stays = (r, left, top) => Math.abs(r.left - left) <= 2 && Math.abs(r.top - top) <= 2;
+  // Drawn anew by the page: what says the same in the same place is it, looked for up from what is at its point now.
+  const drawnAnew = (el, hit, left, top) => {
+    const says = (n) => nameOf(n) || hintsOf(n);
+    let n = hit;
+    while (n && !(tagOf(n) === tagOf(el) && stays(rectOf(n), left, top) && says(n) === says(el))) n = upOf(n);
+    return n;
+  };
   const under = ({ ref, x, y, arm }) => {
     countIn(window);
     for (const f of deepQuery('iframe,frame')) {
@@ -3084,30 +3094,99 @@ if (!globalThis.__pw) {
     let el = (at && at.el.deref()) || (els.get(ref) && els.get(ref).deref());
     const [ox, oy] = el ? frameOffset(el) : [0, 0];
     const [px, py] = [x - ox, y - oy];
-    const still = (n) => {
-      const r = rectOf(n);
-      return Math.abs(r.left + ox - at.left) <= 2 && Math.abs(r.top + oy - at.top) <= 2;
-    };
-    // Drawn anew by the page as the pointer came: what says the same in the same place is it.
     if (at && el && !connectedOf(el)) {
-      const says = (n) => nameOf(n) || hintsOf(n);
-      let n = deepAt(realDoc(docOf(el)), px, py);
-      while (n && !(tagOf(n) === tagOf(el) && still(n) && says(n) === says(el))) n = upOf(n);
-      el = n || el;
+      el = drawnAnew(el, deepAt(realDoc(docOf(el)), px, py), at.left - ox, at.top - oy) || el;
     }
     const there = !!el && connectedOf(el) && rectsOf(el).length > 0;
     const seen = !!pointer && Math.abs(pointer[0] - x) < 1.5 && Math.abs(pointer[1] - y) < 1.5;
     let moved = false;
     let away = false;
     let over = null;
+    saw = null;
     if (there && at) {
       const r = rectOf(el);
-      moved = !still(el);
+      moved = !stays(r, at.left - ox, at.top - oy);
       away = px < r.left || px > r.right || py < r.top || py > r.bottom;
       over = away ? null : overAt(el, px, py);
+      const hit = over ? els.get(over.ref).deref() : deepAt(hitRoot(rootOf(el)), px, py);
+      if (hit) saw = { ref, el, hit, px, py, left: r.left, top: r.top };
       if (over && over.free) over.free = [over.free[0] + ox, over.free[1] + oy];
     }
     return { seen, there, moved, away, over };
+  };
+
+  // The click about to come (`mouse_at`, once the rule for sends has had its say on what the look saw): that takes it, or
+  // nothing does. A page moves on in the milliseconds between: what a scroll brought into view fills in just as the
+  // pointer arrives, and pushes the target on. Watched at the windows, before the page's elements hear of it (a listener
+  // the page has at its window, from before the helper came, does). Whether there is such a look to go by.
+  let press = null;
+  const aim = ({ ref }) => {
+    const p = saw && saw.ref === ref ? { ...saw, acts: pressedOf(saw.hit), down: [], up: false, missed: false, off: false } : null;
+    [press, saw] = [p, null];
+    if (p) setTimeout(() => { if (press === p) press = null; }, 2000);
+    return !!p;
+  };
+  const pressIn = (win) => {
+    // What an event goes to, as the look would say (`deepAt`): the field, not the parts the browser made it of; and a
+    // frame's element for what is in the frame, where the look saw that.
+    const takes = (p, e) => {
+      let n = e.composedPath()[0];
+      for (let root = rootOf(n); kindOf(root) === 11; root = rootOf(root.host)) if (shadowOf(root.host) !== root) n = root.host;
+      while (kindOf(n) === 1 && docOf(n) !== docOf(p.hit)) n = docOf(n).defaultView && docOf(n).defaultView.frameElement;
+      return kindOf(n) === 1 ? n : null;
+    };
+    const control = (n) => declaresPress(n) || takesText(n);
+    // Whether that is what the look saw: it, what acts as the same control, the element asked for drawn anew, or a part
+    // of it that is no control of its own.
+    const asked = (p, n) => {
+      const acts = pressedOf(n);
+      if (n === p.hit || acts === p.acts) return true;
+      if (!connectedOf(p.el)) {
+        const el = drawnAnew(p.el, n, p.left, p.top);
+        if (el) Object.assign(p, { el, hit: n, acts });
+        return !!el;
+      }
+      let up = control(acts) ? null : n;
+      while (up && up !== p.el) up = upOf(up);
+      return !!up;
+    };
+    for (const type of ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click']) {
+      win.addEventListener(type, (e) => {
+        const p = press;
+        if (!p || !e.isTrusted) return;
+        const down = type.endsWith('down');
+        // The next press is another's: a double click's second, or the person's.
+        if (type === 'pointerdown' && p.down.length) { press = null; return; }
+        if (down) p.down.push(e);
+        if (type === 'pointerup') p.up = true;
+        const n = takes(p, e);
+        const right = !!n && asked(p, n);
+        // What the button goes down on otherwise never hears of the press, up to and with the click.
+        if (type === 'pointerdown') p.missed = !right;
+        let stop = p.missed;
+        if (!stop && !down && !right) {
+          // It comes up elsewhere. What came over the element where it stands is the press's own doing (its menu), and
+          // hears of it. Otherwise the page moved the element away, or took it out: a close button's window does that.
+          const r = rectOf(p.el);
+          const gone = p.px < r.left || p.px > r.right || p.py < r.top || p.py > r.bottom;
+          // Another control that acts on that alone, as a menu's items do, doesn't hear of it. The page around does.
+          if (type !== 'click') stop = gone && !!n && control(pressedOf(n));
+          // The click would go to a box around both. Not of a field, which has had the focus since the button went down.
+          else stop = p.off = gone && r.width > 0 && !takesText(p.acts);
+        }
+        if (!stop) return;
+        e.preventDefault();
+        e.stopImmediatePropagation();
+      }, true);
+    }
+  };
+  // What became of that click. `done`: the page has had it, or none is watched. `off`: the page moved the element from
+  // under the button before it came up. `again`: it can be done again, since nothing came of it: the page never heard of
+  // it, or it was for a link, which acts on a click only (unless the page's code took the button's going down for itself).
+  const aimed = () => {
+    const p = press;
+    if (!p) return { done: true, off: false, again: false };
+    return { done: p.up, off: p.off, again: p.missed || (p.off && leads(p.acts) && !p.down.some((e) => e.defaultPrevented)) };
   };
 
   // Keyboard sync: counts `keyup` and `input` the page has dispatched, so the sender can wait for each stroke to be
@@ -3125,6 +3204,7 @@ if (!globalThis.__pw) {
       const [ox, oy] = e.target instanceof win.Element ? frameOffset(e.target) : [0, 0];
       pointer = [e.clientX + ox, e.clientY + oy];
     }, true);
+    pressIn(win);
   };
   countIn(window);
   // Same-origin frames too: their key events don't reach the top window.
@@ -3922,5 +4002,5 @@ if (!globalThis.__pw) {
 
   // How many of the elements it gave refs to this document still keeps an entry for.
   const refsKept = () => ({ kept: els.size, roots: roots.length });
-  globalThis.__pw = { trial, marks, sendsOf, whatAt, tell, bring, secretsCover, pressWatchEnd, sendGuardArm, sendGuardEnd, refsKept, frameBox, frameHost, frameSelf, pointerSeen, refsFrom, contentSince, uploadPlan, setFiles, heldFiles, extract, noteTarget, noteRefs, drag, hasText, activityMark, activitySince, quietness, describe, sendsVia, stepFacts, exists, selectorRef, frameElements, markdown, links, keyCounts, view, locate, locateMarked, focusPopsUp, hover, pointerOver, under, dragPlan, dragTold, gapless, wheelPlan, wheelLeft, wheelFinish, selectPlan, selectShown, listPick, selectedIs, fill, read, state, focused, standIn, keysMayOverlap, selectContents, place, scroll, scrollMark, focus, checkedOf, select, imageOf, fileOf, pasteFile, readiness, challenge, record };
+  globalThis.__pw = { trial, marks, sendsOf, whatAt, tell, bring, secretsCover, pressWatchEnd, sendGuardArm, sendGuardEnd, refsKept, frameBox, frameHost, frameSelf, pointerSeen, refsFrom, contentSince, uploadPlan, setFiles, heldFiles, extract, noteTarget, noteRefs, drag, hasText, activityMark, activitySince, quietness, describe, sendsVia, stepFacts, exists, selectorRef, frameElements, markdown, links, keyCounts, view, locate, locateMarked, focusPopsUp, hover, pointerOver, under, aim, aimed, dragPlan, dragTold, gapless, wheelPlan, wheelLeft, wheelFinish, selectPlan, selectShown, listPick, selectedIs, fill, read, state, focused, standIn, keysMayOverlap, selectContents, place, scroll, scrollMark, focus, checkedOf, select, imageOf, fileOf, pasteFile, readiness, challenge, record };
 }

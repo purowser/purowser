@@ -116,8 +116,20 @@ user's screen, keyboard or pointer.**
   nothing. What comes each time leaves the press to a point of the target beside it. Where there is none it takes the
   press as it would a person's (a preview, a second link to the same page), unless it is a control of its own or the
   rule for sending and deleting would hold a click on it: then it is named in the refusal. A target drawn anew in its
-  place is pressed; one that is gone, or elsewhere each time the pointer gets to it, isn't. A target given as a point
-  is whatever is there, and at `instant` this look is left out (but in a frame of another site).
+  place is pressed; one that is gone, or elsewhere each time the pointer gets to it, isn't. A page that moved it may
+  still be filling in above it, so the pointer waits for it to hold still (150 ms, within a second) before it goes
+  again. A target given as a point is whatever is there, and at `instant` this look is left out (but in a frame of
+  another site).
+- **The click is watched as well.** A page also changes in the milliseconds between that look and the press: what a
+  scroll brought into view fills in just as the pointer arrives. So the helper listens at the windows for the click it
+  was told of. When the button goes down on anything but what the look saw, the page hears nothing of that press, and
+  the pointer goes again. When the page moves the target from under the button while it is down, no click comes of it,
+  and no other control hears the button come up. A link is then pressed again, since it acts on a click alone (unless
+  the page's code took the button's going down for itself); for anything else the answer says that no click reached it
+  (`moved_at_press`), since the page may have acted already. What comes over a target that stays where it is counts as
+  the press's own doing, as a list that opens over its button is, and hears the rest of it. Not caught: a frame of
+  another site that comes over the target in those milliseconds, whose presses the page doesn't hear, and a listener
+  the page has at its own window, which hears of a press before it is kept back.
 - **Into view.** A target that lies whole and uncovered in the viewport, and that the boxes it is in show, is acted
   on where it is (the page was scrolled to centre every target, seen or not). One out of sight comes in by the
   wheel, in steps, over what has to scroll: the page until the box the target is in shows, then that box, up and

@@ -16965,7 +16965,11 @@ fn it392_a_press_follows_a_target_that_moved() {
 /// on the way is gone when the pointer comes a second time; beside a button that shows in a card's middle the card's
 /// link is pressed, and one that lies all over it is named, a plain box that says "Buy now" too. What belongs to the
 /// target takes the press as for a person (a preview, a second link to the same page). A target that is gone, or runs
-/// from the pointer, isn't pressed blindly. A check box the page draws takes one way of the pointer, not two.
+/// from the pointer, isn't pressed blindly: one a page pushes on while it fills in is pressed once it holds still, one in
+/// a slow strip as it goes by. A check box the page draws takes one way of the pointer, not two. What a page changes
+/// between the last look and the press, or while the button is down, is caught as well: no other control hears of it, a
+/// link that slid away is pressed again, what the page's code acts on isn't, and what changes in the target itself is no
+/// reason to miss it. The person's own press right after is theirs.
 #[test]
 #[ignore]
 fn it545_a_press_never_goes_to_what_came_over_its_target() {
@@ -16988,6 +16992,7 @@ fn it545_a_press_never_goes_to_what_came_over_its_target() {
             "Nothing yet",
             Some("button “Accept all” in dialog “Cookies”"),
         ),
+        ("frame-layer", "over", None),
         ("corner", "go", None),
         ("preview", "over", None),
         ("twin", "over", None),
@@ -17004,6 +17009,17 @@ fn it545_a_press_never_goes_to_what_came_over_its_target() {
         ("redrawn", "go", None),
         ("swapped", "Nothing yet", Some("ref_not_found")),
         ("runs", "Nothing yet", Some("moving")),
+        ("filling", "go", None),
+        ("strip", "go", None),
+        ("slips", "go", None),
+        ("slips-button", "Nothing yet", Some("moved_at_press")),
+        ("slips-script", "Nothing yet", Some("moved_at_press")),
+        ("slips-own", "took it 1", Some("moved_at_press")),
+        ("opens", "open 1", None),
+        ("closes", "closed 1", None),
+        ("closes-out", "closed 1, up", None),
+        ("frame-itself", "in it", None),
+        ("field", "go 1", None),
         ("box", "checked:true:1", None),
     ] {
         let p = a.ok(
@@ -17054,8 +17070,94 @@ fn it545_a_press_never_goes_to_what_came_over_its_target() {
         if !right {
             wrong.push(case);
         }
+        if case == "opens" {
+            // The list heard the button come up over it: the next press there is a choice.
+            a.ok(
+                "act.click",
+                json!({"page": p, "target": {"selector": "#newest"}}),
+            );
+            let tab = p.as_str().unwrap().rsplit('.').next().unwrap();
+            app.until_eval(
+                Some(tab.parse().unwrap()),
+                "document.title === 'chose Newest'",
+                "the choice",
+            );
+        }
         a.ok("page.close", json!({"page": p}));
     }
+    // What a page changes in the milliseconds between the last look and the press, and during it.
+    for (case, presses) in [
+        ("flicker", 10),
+        ("hops", 10),
+        ("covers", 10),
+        ("layers", 6),
+        ("layers-button", 6),
+        ("redraws", 8),
+    ] {
+        let p = a.ok(
+            "page.open",
+            json!({"url": fx.url(&format!("/comes-over?case={case}"))}),
+        )["page"]
+            .clone();
+        let mut clicked = 0;
+        let t = Instant::now();
+        for _ in 0..presses {
+            let mut target = json!({"selector": "#go"});
+            // By its ref, which goes with the element: once pressed at another it can't be found again.
+            if case == "redraws" {
+                let v = a.ok("tree.view", json!({"page": p}));
+                let nodes = v["nodes"].as_array().unwrap();
+                target = json!({"ref": nodes.iter().find(|n| n["name"] == "Go").unwrap()["ref"]});
+            }
+            clicked += a
+                .call("act.click", json!({"page": p, "target": target}))
+                .is_ok() as u32;
+        }
+        std::thread::sleep(Duration::from_millis(300));
+        let title = a.ok("page.list", json!({}))["pages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|pg| pg["page"] == p)
+            .map(|pg| pg["title"].as_str().unwrap_or_default().to_string())
+            .unwrap_or_default();
+        println!(
+            "{case}: {clicked} of {presses} clicked in {} ms: {title:?}",
+            t.elapsed().as_millis()
+        );
+        let right = match case {
+            // Whether the button is there by then is luck. That what is told as clicked was, and that the field never
+            // hears of a press, isn't. (Where the field comes over the button while that is down, it can be what the
+            // press opened: told as clicked.)
+            "flicker" | "hops" | "covers" => {
+                (0..=clicked).any(|n| {
+                    (n == clicked || case == "covers") && title == format!("go {n}, other 0")
+                }) || (clicked == 0 && title == "Nothing yet")
+            }
+            _ => clicked == presses && title == format!("go {presses}"),
+        };
+        if !right {
+            wrong.push(case);
+        }
+        a.ok("page.close", json!({"page": p}));
+    }
+    // The next press is the person's, on another button right after the agent's: theirs all the same.
+    let p = a.ok("page.open", json!({"url": fx.url("/comes-over?case=two")}))["page"].clone();
+    let tab = p.as_str().unwrap().rsplit('.').next().unwrap();
+    app.call(Command::SelectTab {
+        tab: tab.parse().unwrap(),
+    });
+    a.ok(
+        "act.click",
+        json!({"page": p, "target": {"selector": "#go"}}),
+    );
+    let t = Instant::now();
+    app.call(Command::Click {
+        control: "agent_bar".into(),
+    });
+    app.call(Command::AppClick { x: 120.0, y: 265.0 });
+    println!("person: {} ms after the agent", t.elapsed().as_millis());
+    app.until_eval(None, "document.title === 'other'", "the person's press");
     assert!(wrong.is_empty(), "{wrong:?}");
     app.quit();
 }

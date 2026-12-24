@@ -1816,6 +1816,16 @@ fn serve(
                              onclick='parent.document.title = &quot;go&quot;'>Go</button>
                              <script>addEventListener('mousemove', () => { parent.document.getElementById('notice').style.display = 'block'; }, { once: true });</script>"></iframe>"#
                 }
+                // A plain layer of the page's that comes over such a frame while the pointer is there.
+                Some("frame-layer") => {
+                    r#"<style>iframe, #over { position: absolute; left: 120px; top: 120px; width: 400px; height: 200px; } #over { display: none; }</style>
+                       <iframe srcdoc="<button id=go style='margin: 40px; width: 200px; height: 60px'>Go</button>
+                         <script>addEventListener('mousemove', () => { parent.document.getElementById('over').style.display = 'block'; });</script>"></iframe>
+                       <div id=over></div>
+                       <script>const over = document.getElementById('over'); over.addEventListener('mouseleave', () => { over.style.display = ''; });
+                       document.addEventListener('click', (e) => { document.title = e.target.id; });</script>"#
+                        .to_string()
+                }
                 // A notice along the window's end, where the button is; further up the button is free of it.
                 Some("corner") => notice(
                     "left: 0; right: 0; bottom: 0; height: 120px;",
@@ -1898,6 +1908,110 @@ fn serve(
                        <script>document.addEventListener('click', (e) => { document.title = e.target.id; });
                        const go = document.getElementById('go'), other = document.getElementById('other');
                        go.addEventListener('mouseenter', () => { [go.style.top, other.style.top] = [other.style.top, go.style.top]; });</script>"#
+                    .to_string(),
+                // The page is still filling in above it for a while after the pointer set off.
+                Some("filling") => r#"<style>button { display: block; width: 160px; height: 40px; }</style>
+                       <div id=slot></div><button id=go>Go</button><button id=other>Other</button><div style="height: 2000px"></div>
+                       <script>document.addEventListener('click', (e) => { document.title = e.target.id; });
+                       addEventListener('mousemove', () => { const since = performance.now(); const slot = document.getElementById('slot');
+                         const grow = setInterval(() => { slot.style.height = slot.offsetHeight + 60 + 'px';
+                           if (performance.now() - since > 800) clearInterval(grow); }, 90); }, { once: true });</script>"#
+                    .to_string(),
+                // A button that is elsewhere every ten milliseconds, alone or changing places with a field, or that the
+                // field comes over: also between a look and the press after it, and while the mouse button is down. The
+                // title counts the clicks the button hears, and all that the field hears of a press (where it comes over
+                // the button, all but the mouse button's coming up). The page also makes presses up by itself.
+                Some(moves @ ("flicker" | "hops" | "covers")) => r#"<style>#go, #other { position: absolute; left: 40px; top: 100px; width: 160px; height: 50px; }</style>
+                       <button id=go>Go</button><input id=other HIDDEN>
+                       <script>let go = 0, other = 0, up = false; const [g, o] = [document.getElementById('go'), document.getElementById('other')];
+                       for (const type of HEARD) document.addEventListener(type, (e) => { if (!e.isTrusted) return;
+                         if (e.target === o) other++; if (e.target === g && type === 'click') go++;
+                         document.title = 'go ' + go + ', other ' + other; });
+                       setInterval(() => { up = !up; g.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
+                         if ('CASE' === 'covers') { o.style.display = up ? '' : 'none'; return; }
+                         g.style.top = up ? '100px' : '160px'; o.style.top = up ? '160px' : '100px'; }, 10);</script>"#
+                    .replace("HEARD", if moves == "covers" { "['pointerdown', 'mousedown', 'focusin', 'click']" } else {
+                        "['pointerdown', 'mousedown', 'focusin', 'pointerup', 'mouseup', 'click']"
+                    })
+                    .replace("HIDDEN", if moves == "hops" { "hidden" } else { "" })
+                    .replace("CASE", moves),
+                // A plain box that opens when pressed, or a button, over which layers of its own follow each other all the time.
+                Some(layers @ ("layers" | "layers-button")) => r#"<style>#go { position: relative; width: 300px; height: 120px; } #go i { position: absolute; inset: 0; }</style>
+                       <BOX id=go>Open the story</BOX>
+                       <script>let n = 0, on = 0; const go = document.getElementById('go');
+                       go.addEventListener('click', () => { document.title = 'go ' + ++n; });
+                       const layers = Array.from({ length: 60 }, () => go.appendChild(document.createElement('i')));
+                       const turn = () => { on++; layers.forEach((l, i) => { l.style.display = i === on % 60 ? '' : 'none'; }); };
+                       turn(); setInterval(turn, 4);</script>"#
+                    .replace("BOX", if layers == "layers" { "div" } else { "button" }),
+                // A button the page draws anew every few milliseconds from the pointer's first move until it goes down.
+                Some("redraws") => r#"<style>button { width: 160px; height: 50px; }</style><div id=slot><button id=go>Go</button></div>
+                       <script>let n = 0; let drawing = 0; const slot = document.getElementById('slot');
+                       document.addEventListener('click', (e) => { if (e.target.id === 'go') document.title = 'go ' + ++n; });
+                       addEventListener('mousemove', () => { drawing ||= setInterval(() => { slot.innerHTML = '<button id=go>Go</button>'; }, 4); });
+                       addEventListener('pointerdown', () => { clearInterval(drawing); });
+                       addEventListener('pointerup', () => { drawing = 0; });</script>"#
+                    .to_string(),
+                // Something comes in above it once the mouse button went down on it, so that it comes up on what follows it,
+                // which acts as a menu's items do, on that alone. The target is a link, a button, a link that goes nowhere by
+                // itself, or one the page's code takes as the button goes down.
+                Some(slips @ ("slips" | "slips-button" | "slips-script" | "slips-own")) => r##"<style>#box > * { display: block; width: 160px; height: 40px; }</style>
+                       <div id=slot></div><div id=box>TARGET<a id=other href="#other">Other</a></div>
+                       <script>document.addEventListener('click', (e) => { e.preventDefault(); document.title = e.target.id; });
+                       document.getElementById('other').addEventListener('pointerup', () => { document.title = 'other'; });
+                       addEventListener('pointerdown', () => { setTimeout(() => { document.getElementById('slot').style.height = '60px'; }, 5); },
+                         { once: true });</script>"##
+                    .replace("TARGET", match slips {
+                        "slips" => r##"<a id=go href="#go">Go</a>"##,
+                        "slips-button" => "<button id=go>Go</button>",
+                        "slips-script" => r##"<a id=go href="#">Go</a>"##,
+                        _ => r##"<a id=go href="#go" onmousedown="event.preventDefault(); document.title = 'took it ' + (window.n = (window.n || 0) + 1)">Go</a>"##,
+                    }),
+                // A list that opens over its own button as that goes down, and takes the button's coming up there for the end
+                // of that press, as many do: the next one is a choice.
+                Some("opens") => r#"<style>#go, #newest { width: 160px; height: 40px; } #menu { display: none; position: absolute; left: 0; top: 0;
+                         padding: 8px; background: #ccc; }</style><button id=go>Sort</button>
+                       <div id=menu role=listbox><div id=newest role=option>Newest</div></div>
+                       <script>let n = 0; const menu = document.getElementById('menu'); const newest = document.getElementById('newest');
+                       document.getElementById('go').addEventListener('pointerdown', (down) => {
+                         menu.style.display = 'block'; document.title = 'open ' + ++n;
+                         document.addEventListener('pointerup', (up) => {
+                           if (Math.hypot(up.clientX - down.clientX, up.clientY - down.clientY) < 30) up.preventDefault();
+                         }, { capture: true, once: true }); });
+                       newest.addEventListener('pointerup', (up) => { if (!up.defaultPrevented) document.title = 'chose Newest'; });</script>"#
+                    .to_string(),
+                // A window whose close button acts as it goes down: the window is hidden, over what acts on the button's coming
+                // up alone; or it is taken out, off the plain page, which hears the button come up.
+                Some(closes @ ("closes" | "closes-out")) => r##"<style>#window { position: fixed; inset: 0; background: #ddd; }
+                         #go, #under { position: absolute; left: 60px; top: 60px; width: 160px; height: 50px; }</style>
+                       UNDER<div id=window role=dialog aria-label=News><button id=go>Close</button></div>
+                       <script>const dialog = document.getElementById('window'); let n = 0;
+                       document.getElementById('go').addEventListener('pointerdown', () => { CLOSE; document.title = 'closed ' + ++n; });
+                       document.addEventListener('pointerup', (e) => { document.title = e.target.id === 'under' ? 'under' : document.title + ', up'; });</script>"##
+                    .replace("CLOSE", if closes == "closes" { "dialog.style.display = 'none'" } else { "dialog.remove()" })
+                    .replace("UNDER", if closes == "closes" { r##"<a id=under href="#under" role=menuitem>Under</a>"## } else { "" }),
+                // The frame itself is asked for: what is in it takes the press.
+                Some("frame-itself") => {
+                    r#"<iframe id=go style="width: 200px; height: 100px" srcdoc="<style>body { margin: 0 } button { width: 100%; height: 100px }</style>
+                         <button onclick='parent.document.title = &quot;in it&quot;'>Play</button>"></iframe>"#
+                        .to_string()
+                }
+                // A search field that goes elsewhere as it takes the focus. The title counts the presses.
+                Some("field") => r#"<style>#go { position: absolute; left: 40px; top: 200px; width: 160px; height: 30px; }</style><input id=go>
+                       <script>let n = 0; const go = document.getElementById('go'); go.addEventListener('focus', () => { go.style.top = '20px'; });
+                       go.addEventListener('pointerdown', () => { n++; setTimeout(() => { document.title = document.activeElement.id + ' ' + n; }, 100); });</script>"#
+                    .to_string(),
+                // Two buttons that stay where they are.
+                Some("two") => r#"<style>button { position: absolute; left: 40px; width: 160px; height: 50px; }</style>
+                       <button id=go style="top: 100px">Go</button><button id=other style="top: 240px">Other</button>
+                       <script>document.addEventListener('click', (e) => { document.title = e.target.id; });</script>"#
+                    .to_string(),
+                // A strip that never stops, slow enough for a hand.
+                Some("strip") => r#"<style>button { position: absolute; top: 120px; width: 160px; height: 50px; }</style>
+                       <button id=go>Go</button><button id=other>Other</button>
+                       <script>document.addEventListener('click', (e) => { document.title = e.target.id; });
+                       const from = performance.now(); setInterval(() => { const x = 40 + (performance.now() - from) * 0.04;
+                         document.getElementById('go').style.left = x + 'px'; document.getElementById('other').style.left = x + 170 + 'px'; }, 16);</script>"#
                     .to_string(),
                 // A check box drawn by the page: its own is hidden, the label that shows is what a press goes to.
                 _ => r#"<style>input { display: none; } i { display: inline-block; width: 18px; height: 18px; background: #ccc; }</style>

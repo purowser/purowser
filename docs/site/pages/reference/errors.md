@@ -30,7 +30,7 @@ In Python, TypeScript, Rust and [scripts](../agents/scripts.md#errors), it is th
 |---|---|---|---|
 | `ref_not_found` | -32004 | no element has that ref, or nothing matched | look at the page again (`tree.view`) |
 | `ref_stale` | -32005 | the element was there and is gone, or is another one now | look again, and use the new ref |
-| `not_actionable` | -32006 | it is invisible, disabled, covered, or moves away from the pointer. `data.reason` says which, `data.over` what covers it | close what covers it, scroll, or wait |
+| `not_actionable` | -32006 | it is invisible, disabled, covered, or moves away from the pointer. `data.reason` says which, `data.over` what covers it | close what covers it, scroll, or wait. After `moved_at_press`, look first whether the page took the press |
 | `stale_state` | -32003 | the page isn't in the state you gave as `expect_state` | `data` has the state it is in now, and what changed |
 
 ## The page
