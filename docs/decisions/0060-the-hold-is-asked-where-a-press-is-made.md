@@ -32,6 +32,9 @@ isn't held is the fault.**
   acts on (a button, a link, a role, a handler in its markup, or the one the page gave a pointer), whatever named
   it: a ref, a selector, a point, the text inside. A field text is typed into is itself: a press there puts the
   caret, whatever stands around it.
+- "Around" is as the page is drawn: out of a web component to what it stands in, and from what was put into one (a slot)
+  to the control the component draws around it, closed roots included. A point is what stands deepest there, also inside
+  a component and in a frame of the page's own site.
 - What is shown, and what the user's yes guards (D-50), is that same element: of several buttons that look alike,
   the one the target names.
 - A drag whose two ends are in one pressed element is a click on it.
@@ -69,7 +72,12 @@ isn't held is the fault.**
   command.
 - **No name**: what the page calls the button in its own code (its action, its id, its icon).
 - **Where it stands**: "OK", "Yes", "Continue" under the heading of a dialog or a form that names a send (never a
-  cookie notice).
+  cookie notice). A box without a heading is asked for the one around it: a form in the dialog that asks.
+- **Web components**: a name is the words an element shows, those a component in it draws and those put into its slots
+  included, and so is a heading. The name by the element's own tree alone is asked besides, so that a component's words
+  (a number beside "OK") never make less of it. A button without words of its own is also known by what the page calls
+  the components drawn in it (`name=trash`) and the component whose only control it is. A component's button belongs to
+  the form it stands in for Enter; pressed, it is watched as above, since the component sends the form by its script.
 - **Where it goes**: a link or a form whose address names an action (`/delete`, `action=trash`, `logout`), a link
   given a method that isn't GET, a GET form whose chosen option names an action.
 - **A chat's box**: Enter in a field of many lines that its name or its code calls a message box (`user-prompt`,

@@ -17162,6 +17162,179 @@ fn it545_a_press_never_goes_to_what_came_over_its_target() {
     app.quit();
 }
 
+/// IT-548: a control made of web components reads, is pressed and is asked about like any other. Its name is what it
+/// shows, whether a component inside it draws the words or it stands inside one, around what was put in from outside (in
+/// a closed root and through two components too), so a press that deletes is shown first, by its ref and at a point. So is
+/// the yes to a question whose heading was put into a component, or stands around the button's own form; a button known
+/// only by what the page calls it in its code; a form that a component sends by its script; and Enter in a form whose
+/// button is a component's. One that sends nothing is pressed, also where an element was put into it. A press at a point
+/// is asked about in a frame of the page's own site too.
+#[test]
+#[ignore]
+fn it548_controls_made_of_web_components() {
+    use serde_json::json;
+    let fx = Fixtures::start();
+    let mut app = App::launch(&["--headless", &fx.url("/page?title=Parts")]);
+    app.wait(None, "finished", 0);
+    let mut a = Agent::connect(app.profile());
+    a.ok("hello", json!({"protocol": "0.1"}));
+    let mut wrong = Vec::new();
+    let page = a.ok("page.open", json!({"url": fx.url("/parts")}))["page"].clone();
+    let view = |a: &mut Agent| a.ok("tree.view", json!({"page": page, "budget_bytes": 0}));
+    let tree = view(&mut a);
+    let nodes = tree["nodes"].as_array().unwrap();
+    let field = |name: &str| {
+        nodes
+            .iter()
+            .find(|n| n["role"] == "textbox" && n["name"] == name)
+    };
+    if field("City").is_none_or(|n| n["description"] != "In letters") {
+        wrong.push(format!("the field: {:?}", field("City")));
+    }
+    if !tree["headings"].to_string().contains("Danger zone") {
+        wrong.push(format!("the headings: {}", tree["headings"]));
+    }
+    if !nodes
+        .iter()
+        .any(|n| n["role"] == "alert" && n["name"] == "All is well")
+    {
+        wrong.push("the alert isn't there".to_string());
+    }
+    // The page's buttons in order (their names are what is tested), each as the two ways an agent has to it: its ref,
+    // and the point in its middle.
+    let buttons: Vec<&Value> = nodes.iter().filter(|n| n["role"] == "button").collect();
+    let ways = |n: &Value| {
+        let at = |i: usize| n["box"][i].as_f64().unwrap();
+        let point = json!({"point": [at(0) + at(2) / 2.0, at(1) + at(3) / 2.0]});
+        [json!({"ref": n["ref"]}), point]
+    };
+    let expected = [
+        ("account", "Delete account"),
+        ("key", "Delete key"),
+        ("project", "Delete project"),
+        ("repository", "Delete repository"),
+        ("everything", "Delete everything"),
+        ("files", "OK"),
+        ("notes", "Yes"),
+        ("list", "OK"),
+        ("board", "OK (3 notes)"),
+        ("three", "3"),
+        ("row", ""),
+        ("memo", ""),
+        ("more", "Show more"),
+        ("form", "Go"),
+        ("said", "Send"),
+        ("apply", "Apply"),
+        ("post", "Post"),
+        ("framed", "Delete in a frame"),
+    ];
+    assert_eq!(buttons.len(), expected.len(), "{buttons:#?}");
+    for (n, (what, name)) in buttons.iter().zip(expected) {
+        if n["name"] != name {
+            wrong.push(format!("{what}: named {}", n["name"]));
+        }
+        if matches!(what, "form" | "apply") {
+            continue;
+        }
+        for target in ways(n) {
+            let r = a.call_raw("act.click", json!({"page": page, "target": target}));
+            let right = match what {
+                "more" => r.is_ok(),
+                _ => r == Err("needs_confirmation".into()),
+            };
+            if !right {
+                let why = r
+                    .map(|_| "pressed")
+                    .map_err(|kind| format!("{kind} {}", a.last_error["data"]));
+                wrong.push(format!("{what} by {target}: {why:?}"));
+            }
+        }
+        let pressed = sends_got(&fx, what);
+        if pressed != if what == "more" { 2 } else { 0 } {
+            wrong.push(format!("{what} was pressed {pressed} times"));
+        }
+    }
+    // What the page made pressable without saying so is known by a short name: what a component adds to it takes
+    // nothing away.
+    let tile = json!({"page": page, "target": {"selector": "#tile"}});
+    let r = a.call_raw("act.click", tile);
+    if r != Err("needs_confirmation".into()) || sends_got(&fx, "tile") != 0 {
+        wrong.push(format!("the tile: {r:?}"));
+    }
+    // The wheel turns over the words put into a component, as over any.
+    let words = json!({"page": page, "target": ways(buttons[2])[1], "dy": 40});
+    if let Err(e) = a.call_raw("act.scroll", words) {
+        wrong.push(format!("the wheel over a component's words: {e}"));
+    }
+    // A drag that ends where it began is a click, also from what was put into the component.
+    let inside = json!({"selector": "#everything b"});
+    let drag = json!({"page": page, "target": inside, "to": inside});
+    let r = refused(&mut a, "act.drag", drag);
+    if r.1 != "would_send" {
+        wrong.push(format!("a drag that is a click: {r:?}"));
+    }
+    // Enter in a form whose button is a component's, and in a box beside one: as its press.
+    for name in ["Say", "Words"] {
+        let to = json!({"ref": field(name).unwrap()["ref"]});
+        a.ok(
+            "act.type",
+            json!({"page": page, "target": to, "text": "hello"}),
+        );
+        let enter = json!({"page": page, "target": to, "key": "Enter"});
+        let r = a.call_raw("act.press", enter);
+        if r != Err("needs_confirmation".into()) || sends_got(&fx, "said") != 0 {
+            wrong.push(format!("Enter in {name}: {r:?}"));
+        }
+    }
+    // A choice in a form that has no button of its own acts at once, for all the rule knows.
+    let choice =
+        json!({"page": page, "target": {"selector": "#pick select"}, "value": "Delete it"});
+    let r = refused(&mut a, "act.select", choice);
+    if r.1 != "would_send" {
+        wrong.push(format!("the choice: {r:?}"));
+    }
+    // The form its component sends: stopped the first time, shown from then on, with what it holds.
+    for target in ways(buttons[13]) {
+        let before = sends_got(&fx, "form");
+        let click = json!({"page": page, "target": target});
+        let first = refused(&mut a, "act.click", click.clone());
+        // (The second way finds the form as the first left it: shown at once.)
+        if first.1 == "would_send" {
+            a.call_raw("act.click", click.clone()).ok();
+        } else if first.0 != "needs_confirmation" {
+            wrong.push(format!("the form by {target}: {first:?}"));
+            continue;
+        }
+        let held = a.last_error["data"]["preview"].clone();
+        if !held.as_str().is_some_and(|p| p.contains("“Note”: first")) {
+            wrong.push(format!("the form by {target} is shown as {held}"));
+        }
+        if sends_got(&fx, "form") != before {
+            wrong.push(format!("the form by {target} went without a yes"));
+        }
+    }
+    let mut confirmed = json!({"page": page, "target": ways(buttons[13])[0]});
+    confirmed["confirm"] = a.last_error["data"]["confirm"].clone();
+    let last = refused(&mut a, "act.click", confirmed);
+    if last.0 != "done" || sends_got(&fx, "form") != 1 {
+        wrong.push(format!("the form confirmed: {last:?}"));
+    }
+    // A component that came to life after the page was looked at.
+    let page = a.ok("page.open", json!({"url": fx.url("/parts?late")}))["page"].clone();
+    let seen = a.ok("tree.view", json!({"page": page, "budget_bytes": 0}));
+    assert_eq!(seen["nodes"], json!([]), "too late to look");
+    std::thread::sleep(Duration::from_millis(2200));
+    let r = a.call_raw(
+        "act.click",
+        json!({"page": page, "target": {"point": [60, 18]}}),
+    );
+    if r != Err("needs_confirmation".into()) {
+        wrong.push(format!("the late one: {r:?}"));
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+    app.quit();
+}
+
 /// IT-547: a frame of the page's own site that went to another page is as good as the first one. The browser hears the
 /// keys and the presses there: eleven letters take no longer (it took two seconds for each, heard by nobody), and a
 /// press whose target slipped away is told as one.
@@ -35842,7 +36015,8 @@ fn it436_every_action_in_a_frame_of_another_site() {
 /// the press's mousedown, a hidden field in the button's click handler, where the form goes, or a hidden field on
 /// Enter: the press is stopped, nothing is sent, and the agent is told what changed by name, never its value. A form
 /// that stays as it was goes; after a stop, a fresh confirmed press of the unchanged form goes. Fields named like the
-/// form's own properties don't hide it.
+/// form's own properties don't hide it, and it is no other where the form stands in a component of the page or in a frame
+/// of its own site, or where only its button or its field is a component's.
 #[test]
 #[ignore]
 fn it437_a_send_goes_as_the_user_saw_it() {
@@ -35878,7 +36052,8 @@ fn it437_a_send_goes_as_the_user_saw_it() {
         })
     };
     type Asked = std::thread::JoinHandle<(Result<(), String>, String)>;
-    let yes = |app: &mut App, asked: Asked| -> (Result<(), String>, String) {
+    type Answered = (Result<(), String>, String);
+    let yes_if_asked = |app: &mut App, asked: Asked| -> Result<Answered, String> {
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {
             let st = app.state();
@@ -35890,7 +36065,7 @@ fn it437_a_send_goes_as_the_user_saw_it() {
             }
             if asked.is_finished() {
                 let (r, said) = asked.join().unwrap();
-                panic!("answered before the user was asked: {r:?} {said}");
+                return Err(format!("answered before the user was asked: {r:?} {said}"));
             }
             assert!(Instant::now() < deadline, "no question");
             std::thread::sleep(Duration::from_millis(50));
@@ -35898,8 +36073,9 @@ fn it437_a_send_goes_as_the_user_saw_it() {
         app.call(Command::Click {
             control: "agent_bar".into(),
         });
-        asked.join().unwrap()
+        Ok(asked.join().unwrap())
     };
+    let yes = |app: &mut App, asked: Asked| yes_if_asked(app, asked).unwrap();
     let url = |a: &mut Agent, p: &Value| -> String {
         let pages = a.ok("page.list", json!({}));
         pages["pages"]
@@ -35950,6 +36126,45 @@ fn it437_a_send_goes_as_the_user_saw_it() {
         );
         a.ok("page.close", json!({"page": p}));
     }
+
+    // The same where events of the form or of the press don't come to the page's own window as they are.
+    let mut wrong = Vec::new();
+    for at in ["component", "frame", "button", "field"] {
+        for mode in ["mousedown", "click"] {
+            // (Where only a part is a component's, one way is enough.)
+            if matches!(at, "button" | "field") && mode == "click" {
+                continue;
+            }
+            let p = open(&mut a, &format!("{mode}&at={at}"));
+            let sent = |fx: &Fixtures| {
+                fx.requests()
+                    .iter()
+                    .filter(|r| r.contains("title=Sent"))
+                    .count()
+            };
+            let before = sent(&fx);
+            let view = a.ok("tree.view", json!({"page": p}));
+            let button = view["nodes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|n| n["role"] == "button")
+                .map(|n| n["ref"].clone());
+            let asked = send(p.clone(), "act.click", json!({"target": {"ref": button}}));
+            let answered = yes_if_asked(&mut app, asked);
+            std::thread::sleep(Duration::from_millis(400));
+            let stopped = matches!(&answered, Ok((Err(kind), said))
+                if kind == "not_actionable" && said.contains("nothing was sent"));
+            if !stopped || sent(&fx) != before {
+                wrong.push(format!(
+                    "{at}, {mode}: {answered:?}, sent {}",
+                    sent(&fx) - before
+                ));
+            }
+            a.ok("page.close", json!({"page": p}));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
 
     // Enter, with a hidden field rewritten on its keydown: stopped at the submit.
     let p = open(&mut a, "enter");

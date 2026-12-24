@@ -11878,7 +11878,10 @@ struct ViaButton {
     node: u32,
     role: String,
     name: String,
-    /// What a button with no name says of itself in the page's code.
+    /// Its name by the words of its own tree alone, without what a web component draws in it. Asked like the other: a
+    /// component's words never make less of a name.
+    plain: String,
+    /// What a button without a plain name says of itself in the page's code (empty for one that has it).
     hints: String,
 }
 
@@ -11886,7 +11889,8 @@ impl ViaButton {
     fn goes_out(&self) -> bool {
         use pw_protocol::sends as s;
         s::goes_out(&self.role, &self.name)
-            || (self.name.is_empty() && s::hints_go_out(&self.hints))
+            || s::goes_out(&self.role, &self.plain)
+            || s::hints_go_out(&self.hints)
     }
 }
 
@@ -11927,6 +11931,7 @@ struct Via {
     node: u32,
     role: String,
     name: String,
+    plain: String,
     hints: String,
     submit: bool,
     href: String,
@@ -11960,6 +11965,7 @@ impl Via {
             node: self.node,
             role: self.role.clone(),
             name: self.name.clone(),
+            plain: self.plain.clone(),
             hints: self.hints.clone(),
         }
     }
@@ -12018,7 +12024,9 @@ impl Via {
             Some(Sends::Address)
         } else if self.submit && submits {
             Some(Sends::Form)
-        } else if s::agrees(&self.name) && s::heading_goes_out(&self.heading) {
+        } else if (s::agrees(&self.name) || s::agrees(&self.plain))
+            && s::heading_goes_out(&self.heading)
+        {
             Some(Sends::Yes)
         } else {
             None

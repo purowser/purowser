@@ -1512,32 +1512,69 @@ fn serve(
         // IT-437: a form that changes as it is pressed (`mode`): its text on the press's mousedown, a hidden field in
         // the button's click handler (the form then submits as usual), where it goes on mousedown, a hidden field on
         // Enter's keydown; `once`: its text on the first press only; none: it stays as it was. Fields named
-        // `elements` and `action` stand in for the form's own properties. Sent, it lands on a page titled Sent.
+        // `elements` and `action` stand in for the form's own properties. Sent, it lands on a page titled Sent. `at`:
+        // the form stands in a component of the page (a closed root), or in a frame of its own site; or only its button
+        // or its field is a component's.
+        "/guard" if param("at").as_deref() == Some("frame") => (
+            200,
+            page(
+                "Guard in a frame",
+                &format!(
+                    "<iframe width=600 height=300 src='/guard?mode={}'></iframe>",
+                    param("mode").unwrap_or_default()
+                ),
+            ),
+        ),
         "/guard" => {
             let mode = param("mode").unwrap_or_default();
+            let at = param("at").unwrap_or_default();
             let script = match mode.as_str() {
                 // Sent by script (no submit event): only the click's compare stands in the way.
-                "mousedown" => "b.type = 'button'; b.addEventListener('mousedown', () => { m.value = 'changed by the page'; }); b.addEventListener('click', () => f.submit());",
+                "mousedown" => "if (b.type) b.type = 'button'; b.addEventListener('mousedown', () => { m.value = 'changed by the page'; }); b.addEventListener('click', () => f.submit());",
                 "click" => "b.addEventListener('click', () => { amount.value = '999'; });",
                 "action" => "b.addEventListener('mousedown', () => { f.setAttribute('action', '/page?title=Elsewhere'); });",
                 "enter" => "m.addEventListener('keydown', (e) => { if (e.key === 'Enter') amount.value = '999'; });",
                 "once" => "let n = 0; b.addEventListener('mousedown', () => { if (n++ === 0) m.value = 'changed once'; });",
                 _ => "",
             };
+            let field = match at.as_str() {
+                "field" => "<x-in id=in></x-in>",
+                _ => "<input id=m name=message>",
+            };
+            let button = match at.as_str() {
+                "button" => "<x-btn id=b>Send</x-btn>",
+                _ => "<button id=b type=submit>Send</button>",
+            };
+            // The form's markup goes into a component's root, with a script to put it there.
+            let (open, root) = match at.as_str() {
+                "component" => (
+                    "<div id=host></div><template id=inside>",
+                    "const root = document.getElementById('host').attachShadow({ mode: 'closed' });
+                     root.append(document.getElementById('inside').content);",
+                ),
+                _ => ("", "const root = document;"),
+            };
+            let close = if open.is_empty() { "" } else { "</template>" };
             (
                 200,
                 page(
                     "Guard",
                     &format!(
-                        r#"<form id=f action="/page" method=get>
+                        r#"{open}<form id=f action="/page" method=get>
                        <input type=hidden name=title value=Sent>
                        <input type=hidden name=amount id=amount value=10>
                        <input type=hidden name=elements value=x>
                        <input type=hidden name=action value=y>
-                       <label>Message <input id=m name=message></label>
-                       <button id=b type=submit>Send</button>
-                       </form>
-                       <script>const f = document.getElementById('f'), b = document.getElementById('b'), m = document.getElementById('m'), amount = document.getElementById('amount');
+                       <label>Message {field}</label>
+                       {button}
+                       </form>{close}
+                       <script>customElements.define('x-btn', class extends HTMLElement {{
+                         constructor() {{ super(); this.attachShadow({{ mode: 'closed' }}).innerHTML = '<button type=button><slot></slot></button>'; }} }});
+                       customElements.define('x-in', class extends HTMLElement {{
+                         constructor() {{ super(); this.attachShadow({{ mode: 'open' }}).innerHTML = '<input id=m aria-label=Message>'; }} }});
+                       {root}
+                       const f = root.getElementById('f'), b = root.getElementById('b'), amount = root.getElementById('amount');
+                       const m = root.getElementById('m') || root.getElementById('in').shadowRoot.getElementById('m');
                        {script}</script>"#
                     ),
                 ),
@@ -2028,6 +2065,72 @@ fn serve(
             };
             (200, page("Nothing yet", &body))
         }
+        // IT-548: controls made of web components, and the names a press on them is judged by. A button whose words a
+        // component draws, whole or in part; one that a component draws around what is put into it, words or an element,
+        // in a closed root and two components deep; the yes to a question whose heading was put into a component, whose
+        // heading and button both were, and one in a form of its own; buttons without words of their own, known by what
+        // the page calls them in its code (one shows a number); one that sends nothing; a field whose label is beside it
+        // inside its component. Then forms whose button a component is: one it sends by its script, one for Enter, one
+        // with a choice in it, and a box that is no form. And a button in a frame of the page's own site. `late`: a
+        // component that comes to life two seconds after the page, which changes nothing in the page's tree.
+        "/parts" if query.contains("late") => (
+            200,
+            page(
+                "Parts",
+                "<x-late>Delete it all</x-late><script>setTimeout(() => customElements.define('x-late',
+                   class extends HTMLElement { constructor() { super();
+                     this.attachShadow({ mode: 'open' }).innerHTML = '<button><slot></slot></button>'; } }), 2000);</script>",
+            ),
+        ),
+        "/parts" => (
+            200,
+            page(
+                "Parts",
+                r##"<style>body { display: flex; flex-wrap: wrap; gap: 8px }</style>
+                    <x-title>Danger zone</x-title><x-alert>All is well</x-alert>
+                    <button id=account><x-label words="Delete account"></x-label></button>
+                    <button id=key><x-label words="Delete"></x-label> key</button>
+                    <x-btn id=project>Delete project</x-btn>
+                    <x-btn id=repository kind=closed><span>Delete repository</span></x-btn>
+                    <x-wide id=everything><b>Delete everything</b></x-wide>
+                    <x-ask id=files><span slot=title>Delete all files?</span><button>OK</button></x-ask>
+                    <x-ask id=notes kind=closed><span slot=title>Delete all notes?</span><button>Yes</button></x-ask>
+                    <x-box id=list><h3>Delete the list?</h3><x-btn>OK</x-btn></x-box>
+                    <div role=dialog id=board><h3>Delete the board?</h3><form><button type=button>OK <x-label words="(3 notes)"></x-label></button></form></div>
+                    <button id=three data-action=delete><x-label words="3"></x-label></button>
+                    <button id=row><x-icon name=trash></x-icon></button>
+                    <x-btn id=memo data-testid=delete-memo><x-icon></x-icon></x-btn>
+                    <x-btn id=more><b>Show more</b></x-btn>
+                    <div id=tile style="cursor: pointer">Delete <x-label words="This takes the file out of its folder, and out of every device it was synced to"></x-label></div>
+                    <x-field></x-field>
+                    <form action="/hit?what=form" method=post><input aria-label=Note name=note value=first>
+                      <x-btn id=go>Go</x-btn></form>
+                    <form id=say><input aria-label=Say><x-btn>Send</x-btn></form>
+                    <form id=pick><select aria-label=Do><option>Nothing<option>Delete it</select><x-btn>Apply</x-btn></form>
+                    <div id=near><textarea aria-label=Words></textarea><x-btn>Post</x-btn></div>
+                    <iframe style="width: 200px; height: 60px" srcdoc="<button onclick=&quot;fetch('/hit?what=framed', { method: 'POST' })&quot;>Delete in a frame</button>"></iframe>
+                    <script>
+                    const part = (name, inside) => customElements.define(name, class extends HTMLElement {
+                      constructor() { super(); this.attachShadow({ mode: this.getAttribute('kind') || 'open' }).innerHTML = inside(this); }
+                    });
+                    part('x-title', () => '<h2><slot></slot></h2>');
+                    part('x-alert', () => '<div role=alert><slot></slot></div>');
+                    part('x-label', (e) => '<style>span { color: teal }</style><span>' + e.getAttribute('words') + '</span><i hidden>secret</i>');
+                    part('x-btn', () => '<style>button { padding: 4px 20px }</style><button class=base type=button><slot></slot></button>');
+                    part('x-wide', () => '<x-btn><slot></slot></x-btn>');
+                    part('x-ask', () => '<div role=dialog aria-labelledby=t><h2 id=t><slot name=title></slot></h2><slot></slot></div>');
+                    part('x-box', () => '<div role=dialog><slot></slot></div>');
+                    part('x-icon', () => '<svg width=16 height=16><rect width=16 height=16></rect></svg>');
+                    part('x-field', () => '<span id=l>City</span><input aria-labelledby=l aria-describedby=d><i id=d>In letters</i>');
+                    for (const e of document.querySelectorAll('body > [id]'))
+                      e.addEventListener('click', () => fetch('/hit?what=' + e.id, { method: 'POST' }));
+                    const go = document.getElementById('go');
+                    go.addEventListener('click', () => go.closest('form').requestSubmit());
+                    const say = document.getElementById('say');
+                    say.addEventListener('submit', (e) => { e.preventDefault(); fetch('/hit?what=said', { method: 'POST' }); });
+                    </script>"##,
+            ),
+        ),
         // IT-547: a page with a frame of its own site, whose link takes the frame on to the next part. Each part has a
         // field, and a button that is pushed on as the mouse button goes down on it.
         "/frame-moves" => (

@@ -25,9 +25,11 @@ says whether it asks.**
   click reaches it, and again when the form submits. If anything differs, the event is stopped there and nothing
   goes; the agent is told which field changed (by its name, and whether it was hidden, never its value) or that
   where the form goes changed. A no, no answer, an error, a page that left: the listener is taken off with the send,
-  and never outlives it. The form is read past the page's own names (a field named `elements` or `action` stands in
-  for the form's property of that name in every world). Only a send the user is asked about is compared: with
-  `allow`, D-48's hold is the check, as before.
+  and never outlives it. It stands where the events are: at the window of the document the form is in (a frame's events
+  don't come to the page's window), and at the root of the web component that holds the form (a `submit` doesn't leave
+  it). The snapshot has the fields that components in the form draw too, since the user is shown them. The form is read
+  past the page's own names (a field named `elements` or `action` stands in for the form's property of that name in
+  every world). Only a send the user is asked about is compared: with `allow`, D-48's hold is the check, as before.
 - **What it doesn't catch.** A rewrite before the click reaches the window (on the press's mousedown, or in a
   listener the page put on the window first) is caught, and so is one before a form's own submit. A handler that
   rewrites the form and then sends by script (`fetch`, `form.submit()` after the click went by), or a rewrite in the

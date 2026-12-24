@@ -304,6 +304,7 @@ if (!Object.hasOwn(globalThis, '__pw')) {
     facts = new WeakMap();
     rowWords = new WeakMap();
     draggables = null;
+    noParts = false;
   };
   const seen = (records) => {
     if (!records.length) return;
@@ -504,18 +505,23 @@ if (!Object.hasOwn(globalThis, '__pw')) {
     return n;
   };
 
-  const nameOf = (el) => {
+  // The elements an attribute of `el` names by their ids, in its own tree (a component's, a frame's, else the page's).
+  const namedIn = (el, attr) => {
+    const ids = (attrOf(el, attr) || '').split(/\s+/).filter(Boolean);
+    const root = ids.length ? rootOf(el) : null;
+    return kindOf(root) === 9 || kindOf(root) === 11 ? ids.map((id) => R(root).getElementById(id)).filter(Boolean) : [];
+  };
+
+  // `words`: what an element shows; for the rule on sends, also as its own tree has it (`plainName`).
+  const nameOf = (el, words = wordsOf) => {
     const label = attrOf(el, 'aria-label');
     if (label) return clean(label);
-    const by = attrOf(el, 'aria-labelledby');
-    if (by) {
-      const t = by.split(/\s+/).map((id) => innerTextOf(pageDoc.getElementById(id)) || '').join(' ');
-      if (clean(t)) return clean(t);
-    }
-    if (el.labels && el.labels.length) return clean([...el.labels].map((l) => innerTextOf(l)).join(' '));
+    const by = clean(namedIn(el, 'aria-labelledby').map((e) => words(e) || '').join(' '));
+    if (by) return by;
+    if (el.labels && el.labels.length) return clean([...el.labels].map((l) => words(l)).join(' '));
     const tag = tagOf(el).toLowerCase();
     if (tag === 'input' && ['button', 'submit', 'reset'].includes(el.type)) return clean(el.value);
-    const text = tag === 'input' || tag === 'select' || tag === 'textarea' ? '' : clean(innerTextOf(el));
+    const text = tag === 'input' || tag === 'select' || tag === 'textarea' ? '' : clean(words(el));
     return text || clean(attrOf(el, 'alt') || attrOf(el, 'title') || attrOf(el, 'placeholder') ||
       el.querySelector?.('img[alt]')?.getAttribute('alt'));
   };
@@ -642,20 +648,33 @@ if (!Object.hasOwn(globalThis, '__pw')) {
   // Whether something else is on top of the element at viewport point (x, y).
   const covered = (el, x, y) => {
     // Inside a shadow root, the document's hit test returns the host; ask the element's own root.
-    const root = rootOf(el);
-    const hit = hitRoot(root).elementFromPoint(x, y);
-    return !!hit && hit !== el && !containsOf(el, hit) && !containsOf(hit, el);
+    const hit = hitRoot(rootOf(el)).elementFromPoint(x, y);
+    return !!hit && !holds(el, hit) && !holds(hit, el);
   };
 
   // Elements that read where in them they were pressed: a press on another point of one is another press.
   const PLACE_MATTERS = 'canvas, img, svg, video, map, input[type=range], input[type=image], [role=slider], [role=scrollbar], [role=separator]';
 
-  // The deepest element at a point, through open shadow roots.
+  // The deepest element at a point, through shadow roots. (For words put into a web component the engine gives their
+  // slot, which has no box of its own: they stand in the element around it.)
   const deepAt = (root, x, y) => {
     let el = root.elementFromPoint(x, y);
     for (let inside = el && shadowOf(el); inside; inside = el && shadowOf(el)) {
       const inner = inside.elementFromPoint(x, y);
       if (!inner || inner === el) break;
+      el = inner;
+    }
+    while (tagOf(el) === 'SLOT') el = upOf(el);
+    return el;
+  };
+  // The same for a point of the page's viewport, into frames of its own site too.
+  const pageAt = (x, y) => {
+    let el = deepAt(pageDoc, x, y);
+    while (el && FRAMES.has(tagOf(el)) && frameDoc(el)) {
+      const inside = realDoc(frameDoc(el));
+      const [ox, oy] = frameOffset(inside.documentElement);
+      const inner = deepAt(inside, x - ox, y - oy);
+      if (!inner) break;
       el = inner;
     }
     return el;
@@ -712,7 +731,7 @@ if (!Object.hasOwn(globalThis, '__pw')) {
           const d = Math.hypot(px - x, py - y);
           if (d >= near || px < 0 || py < 0 || px >= view.innerWidth || py >= view.innerHeight) continue;
           const at = root.elementFromPoint(px, py);
-          if (at && (at === el || containsOf(el, at))) {
+          if (at && holds(el, at)) {
             near = d;
             free = [px, py];
           }
@@ -818,17 +837,16 @@ if (!Object.hasOwn(globalThis, '__pw')) {
   };
 
   const formName = (el) => {
-    const f = el.form || closestOf(el, 'form,[role=form],[role=search]');
+    let f = el.form;
+    for (let n = el; n && !f; n = rootOf(n).host) f = closestOf(n, 'form,[role=form],[role=search]');
     if (!f) return undefined;
-    const label = attrOf(f, 'aria-label') ||
-      (attrOf(f, 'aria-labelledby') && innerTextOf(pageDoc.getElementById(attrOf(f, 'aria-labelledby')))) ||
+    const label = attrOf(f, 'aria-label') || namedIn(f, 'aria-labelledby').map((e) => wordsOf(e) || '').join(' ') ||
       attrOf(f, 'name') || attrOf(f, 'id');
     return clean(label) || (attrOf(f, 'role') === 'search' ? 'search' : 'form');
   };
 
   const description = (el) => {
-    const by = attrOf(el, 'aria-describedby');
-    const t = by ? by.split(/\s+/).map((id) => innerTextOf(pageDoc.getElementById(id)) || '').join(' ') : '';
+    const t = namedIn(el, 'aria-describedby').map((e) => wordsOf(e) || '').join(' ');
     return clean(t || attrOf(el, 'aria-description') || attrOf(el, 'title')) || undefined;
   };
 
@@ -964,7 +982,9 @@ if (!Object.hasOwn(globalThis, '__pw')) {
     const w = R(kindOf(root) === 9 ? root : docOf(root)).createTreeWalker(root, NodeFilter.SHOW_ELEMENT);
     let n = 0;
     for (let el = w.nextNode(); el && n < SHADOW_SCAN_LIMIT; el = w.nextNode(), n++) {
-      if (shadowOf(el) || (FRAMES.has(tagOf(el)) && frameDoc(el))) local.push(el);
+      if (shadowOf(el)) noParts = false;
+      else if (!FRAMES.has(tagOf(el)) || !frameDoc(el)) continue;
+      local.push(el);
     }
     let i = 0;
     for (const host of local) {
@@ -994,6 +1014,7 @@ if (!Object.hasOwn(globalThis, '__pw')) {
       if (!trying) watch(root);
       else if (!watched.has(root)) trying.roots.add(root);
     }
+    noParts = true;
     if (!hosts.length) return Array.from(pageDoc.querySelectorAll(selector));
     return deepIn(document, selector);
   };
@@ -1030,6 +1051,72 @@ if (!Object.hasOwn(globalThis, '__pw')) {
       return assigned.length ? assigned : el.childNodes;
     }
     return el.childNodes;
+  };
+
+  // Up the tree as it is drawn: out of a shadow root to its host, and from what was put into a web component to the slot
+  // it stands in. (`assignedSlot` says nothing of a closed root's.)
+  const upOf = (el) => {
+    const up = parentOf(el);
+    if (!up) return kindOf(rootOf(el)) === 11 ? rootOf(el).host || null : null;
+    const shadow = shadowOf(up);
+    return (shadow && Array.from(shadow.querySelectorAll('slot')).find((s) => s.assignedNodes().includes(el))) || up;
+  };
+  // Whether `b` is `a` or is drawn inside it: in its own tree, or through the components between the two.
+  const holds = (a, b) => {
+    if (containsOf(a, b)) return true;
+    if (rootOf(a) === rootOf(b)) return false;
+    let n = b;
+    while (n && n !== a) n = upOf(n);
+    return !!n;
+  };
+  // The nearest element around `el`, itself included, that matches.
+  const aroundOf = (el, selector) => {
+    let n = el;
+    while (n && !matchesOf(n, selector)) n = upOf(n);
+    return n;
+  };
+  // Whether a web component draws some of what an element shows: it is one, or among the first `most` elements in it
+  // is one, or a slot. `noParts`: the last search of the whole page (`deepQuery`) met no web component.
+  let noParts = false;
+  const hasParts = (el, most = 200) => {
+    if (noParts || kindOf(el) !== 1) return false;
+    if (shadowOf(el)) return true;
+    const inside = qsaOf(el, '*');
+    for (let i = 0; i < inside.length && i < most; i++) if (tagOf(inside[i]) === 'SLOT' || shadowOf(inside[i])) return true;
+    return false;
+  };
+  // The elements that match drawn inside `el`, in the order drawn.
+  const drawnIn = (el, selector, most = 3000) => {
+    if (!hasParts(el, most)) return Array.from(qsaOf(el, selector));
+    const out = [];
+    const walk = (n) => {
+      for (const c of Array.from(rendered(n))) {
+        if (kindOf(c) !== 1 || most-- <= 0) continue;
+        if (matchesOf(c, selector)) out.push(c);
+        walk(c);
+      }
+    };
+    walk(el);
+    return out;
+  };
+  // The words an element shows. `innerText` has those of its own tree: none that a component in it draws, and none that
+  // were put into its slots. Where there are such parts, the words as drawn, parted as `innerText` parts them: by blocks.
+  const wordsOf = (el) => {
+    if (!hasParts(el)) return innerTextOf(el);
+    let said = '';
+    let most = 400;
+    const walk = (n, shows) => {
+      if (kindOf(n) === 3 && shows) said += n.data;
+      if (kindOf(n) !== 1 || most-- <= 0 || /^(svg|TEXTAREA|SELECT)$/.test(tagOf(n))) return;
+      const { display, visibility } = cs(n);
+      if (display === 'none') return;
+      const apart = tagOf(n) === 'BR' || !/^(inline|contents)/.test(display) ? ' ' : '';
+      said += apart;
+      for (const c of Array.from(rendered(n))) walk(c, visibility === 'visible');
+      said += apart;
+    };
+    walk(el, true);
+    return said;
   };
 
   // An item that elements say they are `within`: listed (once, before its first element) so its text is there.
@@ -1138,7 +1225,7 @@ if (!Object.hasOwn(globalThis, '__pw')) {
         continue;
       }
       if (matchesOf(el, ALERT) && !matchesOf(el, INTERACTIVE)) {
-        const said = clean(innerTextOf(el));
+        const said = clean(wordsOf(el));
         const r = rectOf(el);
         if (!said || !visible(el, r)) continue;
         const n = node(el);
@@ -1161,7 +1248,7 @@ if (!Object.hasOwn(globalThis, '__pw')) {
       }
       if (matchesOf(el, HEADING) && !matchesOf(el, INTERACTIVE)) {
         const r = rectOf(el);
-        const text = r.width > 0 && r.height > 0 && clean(innerTextOf(el));
+        const text = r.width > 0 && r.height > 0 && clean(wordsOf(el));
         if (text) headed(el, text);
         continue;
       }
@@ -1417,7 +1504,7 @@ if (!Object.hasOwn(globalThis, '__pw')) {
       return el ? { el } : { error: 'ref_not_found', reason: 'no element matches the selector (shadow roots included)' };
     }
     if (target.point !== undefined) {
-      const el = pageDoc.elementFromPoint(target.point[0], target.point[1]);
+      const el = pageAt(target.point[0], target.point[1]);
       return el ? { el, point: target.point } : { error: 'ref_not_found', reason: 'no element at that point' };
     }
     return { error: 'invalid_request', reason: 'empty target' };
@@ -1548,7 +1635,7 @@ if (!Object.hasOwn(globalThis, '__pw')) {
       const hy = y + off(r.height, target.hand[1]);
       const root = rootOf(el);
       const hit = hitRoot(root).elementFromPoint(hx, hy);
-      if (hit && (hit === el || containsOf(el, hit))) { x = hx; y = hy; }
+      if (hit && holds(el, hit)) { x = hx; y = hy; }
     }
     const [ox, oy] = frameOffset(el);
     placed = { ref: refOf(asked), el: new WeakRef(el), left: r.left + ox, top: r.top + oy };
@@ -1911,11 +1998,6 @@ if (!Object.hasOwn(globalThis, '__pw')) {
         .test((attrOf(el, 'role') || '').split(' ')[0]) ||
       hasAttrOf(el, 'onclick') || methodOf(el) !== '';
   };
-  // Up the tree, through shadow roots.
-  const upOf = (el) => {
-    const up = parentOf(el);
-    return kindOf(up) === 11 ? up.host || null : kindOf(up) === 1 ? up : null;
-  };
   // The element a press on `el` acts on: `el` where it takes text; else the nearest element around it that says
   // it is pressed (a button, a link, a role, a handler in its markup); else the one the page gave a pointer; else
   // `el` itself.
@@ -1935,30 +2017,40 @@ if (!Object.hasOwn(globalThis, '__pw')) {
     }
     return shown || el;
   };
-  // What an element with no name says of itself in the page's code: its action, its ids, its icon.
+  // What an element with no name of its own says of itself in the page's code: its action, its ids, its icon; and the
+  // web component whose only control it is.
   const hintsOf = (el) => {
-    const said = [attrOf(el, 'title'), attrOf(el, 'data-action'), attrOf(el, 'data-testid'), attrOf(el, 'data-test'),
-      attrOf(el, 'data-cy'), attrOf(el, 'data-qa'), el.id, attrOf(el, 'name'), attrOf(el, 'value'), attrOf(el, 'class')];
+    const ids = (n) => [attrOf(n, 'title'), attrOf(n, 'data-action'), attrOf(n, 'data-testid'), attrOf(n, 'data-test'),
+      attrOf(n, 'data-cy'), attrOf(n, 'data-qa'), n.id, attrOf(n, 'name'), attrOf(n, 'value'), attrOf(n, 'class')];
+    const said = ids(el);
     for (const icon of Array.from(qsaOf(el, 'svg, use, i, img, span[class*=icon]')).slice(0, 4)) {
       said.push(attrOf(icon, 'class'), attrOf(icon, 'href'), attrOf(icon, 'xlink:href'), attrOf(icon, 'data-icon'),
         attrOf(icon, 'aria-label'), (attrOf(icon, 'src') || '').split('/').pop());
     }
+    for (const part of drawnIn(el, '*').filter(shadowOf).slice(0, 4)) said.push(attrOf(part, 'name'), attrOf(part, 'icon'));
+    for (let root = rootOf(el); kindOf(root) === 11 && root.querySelectorAll(INTERACTIVE).length < 2; root = rootOf(root.host)) {
+      said.push(...ids(root.host));
+    }
     return said.filter(Boolean).join(' ').slice(0, 300);
   };
-  // The heading of the dialog or the form an element stands in: what a bare "OK" there agrees to.
+  // An element's name by the words of its own tree alone. The rule asks this one too: what else a component draws in it
+  // must not make less of it (a number beside "OK").
+  const plainName = (el) => nameOf(el, innerTextOf);
+  // The heading of the dialog or the form an element stands in, or of the next one around that has any: what a bare "OK"
+  // there agrees to.
   const headingOf = (el) => {
-    const box = closestOf(el, 'dialog, [role=dialog], [role=alertdialog], [aria-modal=true], form');
-    if (!box) return '';
-    const label = attrOf(box, 'aria-label');
-    if (label) return clean(label);
-    const by = attrOf(box, 'aria-labelledby');
-    const named = by && by.split(/\s+/).map((id) => innerTextOf(pageDoc.getElementById(id)) || '').join(' ');
-    if (named && clean(named)) return clean(named);
-    const h = qsOf(box, 'h1, h2, h3, h4, legend, [role=heading]');
-    return h ? clean(innerTextOf(h)) : '';
+    const BOX = 'dialog, [role=dialog], [role=alertdialog], [aria-modal=true], form';
+    for (let box = aroundOf(el, BOX); box; box = aroundOf(upOf(box), BOX)) {
+      const said = clean(attrOf(box, 'aria-label')) ||
+        clean(namedIn(box, 'aria-labelledby').map((e) => wordsOf(e) || '').join(' ')) ||
+        clean(wordsOf(drawnIn(box, 'h1, h2, h3, h4, legend, [role=heading]')[0]));
+      if (said) return said;
+    }
+    return '';
   };
-  const buttonOf = (b) => ({ ref: refOf(b), role: role(b), name: name(b), hints: name(b) ? '' : hintsOf(b) });
-  const typedInto = (root) => Array.from(qsaOf(root, 'input, textarea, select, [contenteditable=""], [contenteditable=true]'))
+  const buttonOf = (b) => ({ ref: refOf(b), role: role(b), name: name(b), plain: plainName(b), hints: plainName(b) ? '' : hintsOf(b) });
+  const BUTTONS = 'button, [role=button], input[type=button], input[type=submit]';
+  const typedInto = (root) => drawnIn(root, 'input, textarea, select, [contenteditable=""], [contenteditable=true]')
     .filter((e) => takesText(e) && typeOf(e) !== 'hidden' && shown(e));
   const formOf = (form, via) => {
     if (!form) return null;
@@ -1974,12 +2066,14 @@ if (!Object.hasOwn(globalThis, '__pw')) {
       }
     }
     const method = ((via && attrOf(via, 'formmethod')) || attrOf(form, 'method') || '').toLowerCase();
+    // A component's button is none of the form's own: the component sends the form by its script.
+    const made = drawnIn(form, BUTTONS).filter((b) => rootOf(b) !== rootOf(form));
     return {
       post: method === 'post',
       password: passwords.length > 0,
       // A sign-in by its shape: one password that isn't a new one, and little else to type.
       signIn: passwords.length === 1 && !/new-password/.test(attrOf(passwords[0], 'autocomplete') || '') && others.length <= 2,
-      buttons: els.filter(submits).slice(0, 12).map(buttonOf),
+      buttons: [...els.filter(submits), ...made].slice(0, 12).map(buttonOf),
       address: String((via && via.formAction) || FORM_ACTION.call(form) || ''),
       picks: picks.filter(Boolean).slice(0, 16),
       fields: els.filter((e) => takesText(e) && typeOf(e) !== 'hidden').length,
@@ -1990,7 +2084,7 @@ if (!Object.hasOwn(globalThis, '__pw')) {
     let box = upOf(el);
     for (let i = 0; box && i < 6 && tagOf(box) !== 'BODY'; i++, box = upOf(box)) {
       if (typedInto(box).length > 1) return [];
-      const buttons = Array.from(qsaOf(box, 'button, [role=button], input[type=button], input[type=submit]'));
+      const buttons = drawnIn(box, BUTTONS);
       if (buttons.length) return buttons.slice(0, 8).map(buttonOf);
     }
     return [];
@@ -2009,6 +2103,16 @@ if (!Object.hasOwn(globalThis, '__pw')) {
   // one that submits: the next press on it is held and shown. A form sent by `submit()` in the page's script raises
   // no event, and is not seen here.
   const submitsAnyway = new WeakSet();
+  // Hears a press and what its form does, before the page does: at the window of the document they are in (a frame's
+  // events don't come to the page's), and at the root of the component that holds the form (a `submit` doesn't leave it).
+  // Gives what stops the hearing.
+  const hear = (form, heard) => {
+    const at = [realDoc(docOf(form)).defaultView, rootOf(form)].filter((n, i) => i === 0 || kindOf(n) === 11);
+    for (const n of at) for (const type in heard) n.addEventListener(type, heard[type], true);
+    return () => {
+      for (const n of at) for (const type in heard) n.removeEventListener(type, heard[type], true);
+    };
+  };
   let pressWatch = null;
   const pressWatchEnd = () => {
     const w = pressWatch;
@@ -2027,14 +2131,14 @@ if (!Object.hasOwn(globalThis, '__pw')) {
       w.stopped = true;
       submitsAnyway.add(el);
     };
-    addEventListener('submit', onSubmit, true);
+    const deaf = hear(form, { submit: onSubmit });
     // Ended by the action that armed it, as soon as it has pressed (`press_watched`); never kept past a moment more
     // (a person who takes the tab over and sends the form themselves is not stopped).
     const timer = setTimeout(() => { if (pressWatch === w) pressWatchEnd(); }, 2500);
-    w.off = () => { removeEventListener('submit', onSubmit, true); clearTimeout(timer); };
+    w.off = () => { deaf(); clearTimeout(timer); };
     pressWatch = w;
   };
-  const NOTHING = { ref: 0, role: '', name: '', hints: '', submit: false, href: '', method: '', choice: false, watched: false,
+  const NOTHING = { ref: 0, role: '', name: '', plain: '', hints: '', submit: false, href: '', method: '', choice: false, watched: false,
     actsAtOnce: false, onChange: false, heading: '', keys: '', form: null, near: [], message: false, text: false,
     oneLine: false, manyLines: false, click: true };
   const sendsVia = ({ target, to, watch }) => {
@@ -2047,14 +2151,16 @@ if (!Object.hasOwn(globalThis, '__pw')) {
       at = activeElement();
     }
     if (!at) return NOTHING;
+    // (A component that came to life since the last look is no change of the page's tree.)
+    noParts = false;
     const el = pressedOf(at) || at;
     let click = true;
     if (to) {
       // A drag: a click only where both of its ends are in the same pressed element.
       const end = find(to);
-      click = !end.error && !takesText(el) && (el === end.el || containsOf(el, end.el));
+      click = !end.error && !takesText(el) && holds(el, end.el);
     }
-    const form = el.form || closestOf(el, 'form');
+    const form = el.form || aroundOf(el, 'form');
     const text = takesText(el);
     const choice = isChoice(el);
     const a = tagOf(el) === 'A' ? el : null;
@@ -2073,9 +2179,9 @@ if (!Object.hasOwn(globalThis, '__pw')) {
     return {
       // What the page calls it in its code: for an element with no name, and for a field (a chat's box is known by
       // its `name` as often as by its words).
-      ref: refOf(el), role: role(el), name: name(el), hints: name(el) && !text ? '' : hintsOf(el),
+      ref: refOf(el), role: role(el), name: name(el), plain: plainName(el), hints: plainName(el) && !text ? '' : hintsOf(el),
       submit, href, method: methodOf(el), choice, watched,
-      actsAtOnce: (choice || tagOf(el) === 'SELECT') && !(formed && formed.buttons.length),
+      actsAtOnce: (choice || tagOf(el) === 'SELECT') && !(form && formEls(form).some(submits)),
       onChange: (choice || tagOf(el) === 'SELECT') && (changes(el) || changes(form)),
       heading: headingOf(el), keys: keysOf(at === el ? el : at), form: formed,
       near: text && !form ? nearOf(el) : [],
@@ -2095,7 +2201,9 @@ if (!Object.hasOwn(globalThis, '__pw')) {
   // every world, so the prototype's getters are asked.
   let sendGuard = null;
   const formSnap = (form, via) => {
-    const rows = Array.from(FORM_ELEMENTS.call(form)).map((e) => {
+    // Its own fields, and the ones its components draw: the user is shown both.
+    const own = formEls(form);
+    const rows = [...own, ...drawnIn(form, 'input, textarea, select').filter((e) => !own.includes(e))].map((e) => {
       const tag = tagOf(e);
       const type = (attrOf(e, 'type') || '').toLowerCase();
       const value = tag === 'INPUT' && (type === 'checkbox' || type === 'radio') ? `${e.checked}:${e.value}`
@@ -2131,7 +2239,7 @@ if (!Object.hasOwn(globalThis, '__pw')) {
     const f = target ? find(target) : { el: activeElement() };
     if (f.error) return f;
     const el = f.el;
-    const form = el && (el.form || (el.closest && closestOf(el, 'form')));
+    const form = el && (el.form || aroundOf(el, 'form'));
     if (!form) return { armed: false };
     const at = formSnap(form, el);
     const g = { stopped: '', what: '', clicked: false, submitted: false };
@@ -2143,7 +2251,7 @@ if (!Object.hasOwn(globalThis, '__pw')) {
       if (!g.stopped) { g.stopped = how; g.what = what; }
     };
     const onClick = (e) => {
-      if (!e.isTrusted || !(e.target === el || containsOf(el, e.target))) return;
+      if (!e.isTrusted || !e.composedPath().includes(el)) return;
       g.clicked = true;
       stop(e, 'click');
     };
@@ -2152,15 +2260,10 @@ if (!Object.hasOwn(globalThis, '__pw')) {
       g.submitted = true;
       stop(e, 'submit');
     };
-    addEventListener('click', onClick, true);
-    addEventListener('submit', onSubmit, true);
+    const deaf = hear(form, { click: onClick, submit: onSubmit });
     // The user's answer has a time limit of its own; whatever happens, never kept past this.
     const timer = setTimeout(() => { if (sendGuard === g) sendGuardEnd(); }, 180000);
-    g.off = () => {
-      removeEventListener('click', onClick, true);
-      removeEventListener('submit', onSubmit, true);
-      clearTimeout(timer);
-    };
+    g.off = () => { deaf(); clearTimeout(timer); };
     sendGuard = g;
     return { armed: true };
   };
@@ -2847,8 +2950,8 @@ if (!Object.hasOwn(globalThis, '__pw')) {
   const textLines = (t) => t.split('\n').map(clean).filter(Boolean);
   const quoted = (words) => (words ? ' “' + words.slice(0, 60) + '”' : '');
   // The name a page gives a region: its label, or an element outside it. Never what the region says.
-  const labelOf = (r) => clean(attrOf(r, 'aria-label')) || clean((attrOf(r, 'aria-labelledby') || '').split(/\s+/)
-    .map((id) => pageDoc.getElementById(id)).filter((e) => e && !containsOf(r, e)).map((e) => innerTextOf(e) || '').join(' '));
+  const labelOf = (r) => clean(attrOf(r, 'aria-label')) ||
+    clean(namedIn(r, 'aria-labelledby').filter((e) => !containsOf(r, e)).map((e) => wordsOf(e) || '').join(' '));
   // A region that spoke, by its role and the name it had before (`was`): the journal keeps this and not the words, so
   // a name that came with them stays out.
   const regionName = (r, was) => {
