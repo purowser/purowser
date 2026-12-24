@@ -2328,6 +2328,7 @@ fn serve(
             String::from(
                 "<!doctype html><html lang=en><head><meta charset=utf-8><title>Extract</title>\
                  <meta name=description content=\"Prices and signup\"><meta property=og:title content=\"Extract OG\">\
+                 <meta property=og:description content=\"{long}\">\
                  <link rel=canonical href=\"http://127.0.0.1/extract\">\
                  <script type=application/ld+json>{\"@type\":\"Product\",\"name\":\"Widget\",\"offers\":{\"price\":\"9.99\"}}</script>\
                  <script type=application/ld+json>{ not json</script></head><body>\
@@ -2343,7 +2344,8 @@ fn serve(
                  <label for=plan>Plan</label><select id=plan name=plan><option>Free</option><option selected>Pro</option></select>\
                  <input type=hidden name=csrf value=t><button type=submit>Create account</button></form>\
                  <input aria-label=Search name=q></body></html>",
-            ),
+            )
+            .replace("{long}", &"y".repeat(600)),
         ),
         // IT-246: a page loading an image, a web font, a video and a third-party tracker script (resource policies).
         "/heavy-resources" => (

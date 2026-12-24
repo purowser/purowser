@@ -18641,6 +18641,7 @@ fn it228_extract() {
     assert_eq!(x["meta"]["title"], "Extract");
     assert_eq!(x["meta"]["description"], "Prices and signup");
     assert_eq!(x["meta"]["og:title"], "Extract OG");
+    assert_eq!(x["meta"]["og:description"], "y".repeat(500));
     assert_eq!(x["meta"]["lang"], "en");
 
     let only = a.ok(
@@ -19368,7 +19369,8 @@ fn it237_secret_placeholders() {
 /// IT-238: links say where they go, and typing can replace a field's content. `tree.view` gives links a `url` (a
 /// path on the page's own site, `#fragment` for a place on the same page, the full URL elsewhere, none for `#` and
 /// `javascript:`). `act.type` with `clear` replaces the content of an input and of a contenteditable editor with real
-/// keys, so the page sees the edit.
+/// keys, so the page sees the edit. What an editor holds is given whole up to 200 characters, and a longer text says
+/// that there is more.
 #[test]
 #[ignore]
 fn it238_link_urls_and_clearing_fields() {
@@ -19443,6 +19445,22 @@ fn it238_link_urls_and_clearing_fields() {
         json!({"page": p, "target": {"ref": field}, "text": "again", "clear": true}),
     );
     assert_eq!(out(&mut a), "field=again editor=fresh draft");
+    let tab: u64 = p
+        .as_str()
+        .unwrap()
+        .rsplit('.')
+        .next()
+        .unwrap()
+        .parse()
+        .unwrap();
+    for (length, given) in [(200, "x".repeat(200)), (201, "x".repeat(200) + "…")] {
+        app.call(Command::Eval {
+            tab: Some(tab),
+            js: format!("document.querySelector('[contenteditable]').textContent = 'x'.repeat({length}); 'ok'"),
+        });
+        let view = a.ok("tree.view", json!({"page": p}));
+        assert_eq!(node(&view, "textbox", "Editor")["value"], given);
+    }
     app.quit();
 }
 

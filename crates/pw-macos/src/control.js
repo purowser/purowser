@@ -496,7 +496,8 @@ if (!Object.hasOwn(globalThis, '__pw')) {
   const asText = (s) => (typeof s === 'string' ? s : s && typeof s.baseVal === 'string' ? s.baseVal : '');
   // The first `n` units of a text. Most emoji are two: a cut between them would leave half of one, which is no text.
   const cutAt = (s, n) => (s.length > n ? s.slice(0, n).replace(/[\ud800-\udbff]$/, '') : s);
-  const clean = (s) => cutAt(asText(s).replace(/\s+/g, ' ').trim(), 120);
+  const oneLine = (s) => asText(s).replace(/\s+/g, ' ').trim();
+  const clean = (s) => cutAt(oneLine(s), 120);
 
   const name = (el) => {
     let n = names.get(el);
@@ -932,8 +933,8 @@ if (!Object.hasOwn(globalThis, '__pw')) {
       n.value = el.value;
     } else if (hasAttrOf(el, 'contenteditable') && el.isContentEditable) {
       // A rich text box (a chat's message box): what it holds, as a field's value.
-      const t = clean(innerTextOf(el) || '');
-      n.value = t.length > 200 ? t.slice(0, 200) + '…' : t;
+      const t = oneLine(innerTextOf(el) || '');
+      n.value = t.length > 200 ? cutAt(t, 200) + '…' : t;
     }
     // A drop-down list's choices, so it is set with `select` at once instead of opened to see them (its menu
     // can't be opened anyway: `popsUp`). The first few and how many there are.
@@ -2422,7 +2423,7 @@ if (!Object.hasOwn(globalThis, '__pw')) {
         const key = (attrOf(m, 'property') || attrOf(m, 'name')).toLowerCase();
         const v = attrOf(m, 'content');
         if (v && (key === 'description' || key === 'author' || key === 'keywords' || key.startsWith('og:') ||
-            key.startsWith('twitter:') || key.startsWith('article:'))) meta[key] = clean(v).slice(0, 500);
+            key.startsWith('twitter:') || key.startsWith('article:'))) meta[key] = cutAt(oneLine(v), 500);
       }
       out.meta = meta;
     }
