@@ -1113,30 +1113,19 @@ pub fn assistant_read() -> pw_core::settings::AssistantRead {
     with_state(|s| s.settings.assistant_read).unwrap_or_default()
 }
 
-/// The model the user chose for the assistant, and its reasoning effort; `None`: the default.
-pub fn assistant_model() -> (Option<String>, Option<String>) {
-    with_state(|s| {
-        (
-            s.settings.assistant_model.clone(),
-            s.settings.assistant_thinking.clone(),
-        )
-    })
-    .unwrap_or_default()
+/// The model the user chose for the assistant at `provider`, and its reasoning effort.
+pub fn assistant_choice(provider: &str) -> pw_core::settings::AssistantChoice {
+    with_state(|s| s.settings.choice_at(provider)).unwrap_or_default()
 }
 
 /// Remembers the user's choice of provider, model and effort.
 pub fn set_assistant_model(provider: String, model: String, thinking: String) {
     with_state(|s| {
-        let (provider, model, thinking) = (Some(provider), Some(model), Some(thinking));
-        if s.settings.assistant_provider != provider
-            || s.settings.assistant_model != model
-            || s.settings.assistant_thinking != thinking
+        let moved = s.settings.talk_to(&provider);
+        let (model, thinking) = (Some(model), Some(thinking));
+        if moved || s.settings.assistant_model != model || s.settings.assistant_thinking != thinking
         {
-            (
-                s.settings.assistant_provider,
-                s.settings.assistant_model,
-                s.settings.assistant_thinking,
-            ) = (provider, model, thinking);
+            (s.settings.assistant_model, s.settings.assistant_thinking) = (model, thinking);
             s.settings_dirty = true;
         }
     });
@@ -1147,12 +1136,11 @@ pub fn assistant_provider() -> Option<String> {
     with_state(|s| s.settings.assistant_provider.clone()).flatten()
 }
 
-/// Remembers the provider the user means to talk to (a key just given); its model starts at the provider's default.
+/// Remembers the provider the user means to talk to (chosen, signed in with, or a key just given), with the model they
+/// had there last.
 pub fn set_assistant_provider(provider: &str) {
     with_state(|s| {
-        if s.settings.assistant_provider.as_deref() != Some(provider) {
-            s.settings.assistant_provider = Some(provider.to_string());
-            s.settings.assistant_model = None;
+        if s.settings.talk_to(provider) {
             s.settings_dirty = true;
         }
     });

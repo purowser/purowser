@@ -4,4 +4,5 @@
 pub mod app;
 pub mod baseline;
 pub mod fixtures;
+pub mod paw_providers;
 pub mod tls_fixture;

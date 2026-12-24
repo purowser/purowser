@@ -1,6 +1,7 @@
-//! The keys the user gave Paw's providers that take one (OpenRouter). Asked for in the browser's own bar (never
-//! in the panel's page), kept sealed in the profile (`pw_core::assistant_account::write_keys`), put on requests by the
-//! browser: the page has a stand-in and the model never sees a key.
+//! The keys the user gave Paw's providers that take one (OpenAI, Anthropic, Google, OpenRouter). Asked for in the
+//! browser's own bar (never in the panel's page), kept sealed in the profile
+//! (`pw_core::assistant_account::write_keys`), put on requests by the browser: the page has a stand-in and the model
+//! never sees a key.
 //!
 //! Main thread only, but for the file and Keychain work, which runs off it.
 

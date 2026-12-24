@@ -2,6 +2,7 @@
 //! and written off the main thread when changed. Each field is read on its own: a missing or unknown value takes
 //! that field's default and leaves the others as they were, so older and newer files both load.
 
+use std::collections::BTreeMap;
 use std::path::Path;
 
 use serde::de::DeserializeOwned;
@@ -38,6 +39,13 @@ pub enum BarSize {
     Compact,
     /// Taller tabs, a taller toolbar and a taller address field.
     Roomy,
+}
+
+/// A model of the assistant's and how hard it thinks, as the user chose them at one provider; `None`: the default.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AssistantChoice {
+    pub model: Option<String>,
+    pub thinking: Option<String>,
 }
 
 /// Whether the built-in assistant may read the page it sits beside.
@@ -166,8 +174,10 @@ pub struct Settings {
     /// The model the assistant talks to, and how hard it thinks (its reasoning effort); `None`: the default.
     pub assistant_model: Option<String>,
     pub assistant_thinking: Option<String>,
-    /// Which provider the assistant talks to (`chatgpt`, `openrouter`); `None`: whichever can be reached.
+    /// Which provider the assistant talks to (`chatgpt`, `anthropic`…); `None`: whichever can be reached.
     pub assistant_provider: Option<String>,
+    /// The model and effort chosen at the other providers, for when the user goes back to one.
+    pub assistant_choices: BTreeMap<String, AssistantChoice>,
     /// A page whose observers call each other without end is made to let go of its thread between turns, so its
     /// memory stays flat, and what looped is kept in the profile's logs. On by default. Kept under its own key: the
     /// old one (`loop_guard`) held the experiment's default (off), which every file wrote out; it is read no more.
@@ -203,6 +213,7 @@ impl Default for Settings {
             assistant_model: None,
             assistant_thinking: None,
             assistant_provider: None,
+            assistant_choices: BTreeMap::new(),
             loop_guard: true,
             pinch_zoom: true,
             language: None,
@@ -213,6 +224,38 @@ impl Default for Settings {
 }
 
 impl Settings {
+    /// What the user chose at `provider`, whether or not the assistant talks to it now.
+    pub fn choice_at(&self, provider: &str) -> AssistantChoice {
+        if self.assistant_provider.as_deref() == Some(provider) {
+            return AssistantChoice {
+                model: self.assistant_model.clone(),
+                thinking: self.assistant_thinking.clone(),
+            };
+        }
+        self.assistant_choices
+            .get(provider)
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    /// The assistant talks to `provider` from now on, with what was chosen there last. Whether that changes anything.
+    pub fn talk_to(&mut self, provider: &str) -> bool {
+        if self.assistant_provider.as_deref() == Some(provider) {
+            return false;
+        }
+        let there = self.assistant_choices.remove(provider).unwrap_or_default();
+        let here = AssistantChoice {
+            model: std::mem::replace(&mut self.assistant_model, there.model),
+            thinking: std::mem::replace(&mut self.assistant_thinking, there.thinking),
+        };
+        if let Some(before) = self.assistant_provider.replace(provider.to_string())
+            && here != AssistantChoice::default()
+        {
+            self.assistant_choices.insert(before, here);
+        }
+        true
+    }
+
     pub fn to_json(&self) -> Vec<u8> {
         serde_json::to_vec_pretty(self).unwrap_or_default()
     }
@@ -244,6 +287,7 @@ impl Settings {
             assistant_model: field(obj, "assistant_model"),
             assistant_thinking: field(obj, "assistant_thinking"),
             assistant_provider: field(obj, "assistant_provider"),
+            assistant_choices: field(obj, "assistant_choices"),
             loop_guard: obj
                 .get("guard_loops")
                 .and_then(serde_json::Value::as_bool)
@@ -321,6 +365,13 @@ mod tests {
             assistant_model: Some("gpt-6.2-sol".into()),
             assistant_thinking: Some("high".into()),
             assistant_provider: Some("openrouter".into()),
+            assistant_choices: BTreeMap::from([(
+                "anthropic".into(),
+                AssistantChoice {
+                    model: Some("claude-x".into()),
+                    thinking: None,
+                },
+            )]),
             loop_guard: true,
             pinch_zoom: true,
             language: Some("tr".into()),
@@ -411,5 +462,24 @@ mod tests {
         };
         Settings::save_bytes(dir.path(), &s.to_json()).unwrap();
         assert_eq!(Settings::load(dir.path()), s);
+    }
+
+    #[test]
+    fn each_provider_keeps_the_model_chosen_there() {
+        let mut s = Settings::default();
+        assert!(s.talk_to("chatgpt") && !s.talk_to("chatgpt"));
+        (s.assistant_model, s.assistant_thinking) = (Some("gpt-a".into()), Some("high".into()));
+        assert!(s.talk_to("anthropic"));
+        assert_eq!((&s.assistant_model, &s.assistant_thinking), (&None, &None));
+        s.assistant_model = Some("claude-b".into());
+        assert_eq!(s.choice_at("chatgpt").model.as_deref(), Some("gpt-a"));
+        assert_eq!(s.choice_at("anthropic").model.as_deref(), Some("claude-b"));
+        assert_eq!(s.choice_at("google"), AssistantChoice::default());
+        assert!(s.talk_to("chatgpt"));
+        assert_eq!(s.assistant_model.as_deref(), Some("gpt-a"));
+        assert_eq!(s.assistant_thinking.as_deref(), Some("high"));
+        assert!(s.talk_to("anthropic"));
+        assert_eq!(s.assistant_model.as_deref(), Some("claude-b"));
+        assert_eq!(s.assistant_choices.len(), 1, "{:?}", s.assistant_choices);
     }
 }

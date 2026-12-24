@@ -204,123 +204,9 @@ fn serve(
         let _ = stream.write_all(&plain(200, ty, &body));
         return;
     }
-    // A made-up model provider for the assistant (IT-355): takes a request as ChatGPT's backend does, notes the
-    // credential it came with, and answers as that backend streams (the event shapes were taken from it once).
-    if path == "/assistant/chatgpt/codex/responses" {
-        use std::io::Read;
-        let header = |n: &str| {
-            headers
-                .iter()
-                .find(|(k, _)| k == n)
-                .map(|(_, v)| v.clone())
-                .unwrap_or_default()
-        };
-        let length: usize = header("content-length").parse().unwrap_or(0);
-        let mut body = vec![0u8; length];
-        let _ = reader.read_exact(&mut body);
-        let asked: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
-        ASSISTANT_SEEN.lock().unwrap().push(AssistantRequest {
-            body: asked.clone(),
-            authorization: header("authorization"),
-            account: header("chatgpt-account-id"),
-            body_bytes: length,
-            model: asked["model"].as_str().unwrap_or_default().to_string(),
-            effort: asked["reasoning"]["effort"]
-                .as_str()
-                .unwrap_or_default()
-                .to_string(),
-        });
-        let mut stream = stream;
-        // A token the provider took back before its time (IT-357): refused.
-        let withdrawn = assistant_auth(|a| a.withdrawn.clone());
-        if withdrawn.is_some_and(|w| header("authorization").ends_with(&w)) {
-            let _ = stream.write_all(&plain(
-                401,
-                "application/json",
-                br#"{"error":"token_expired"}"#,
-            ));
-            return;
-        }
-        let _ = stream.write_all(
-            b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n",
-        );
-        let _ = stream.flush();
-        // A tool call the test queued, in place of the answer (IT-374).
-        let queued = ASSISTANT_CALLS.lock().unwrap().pop_front();
-        let events = match queued {
-            Some((name, args)) => assistant_call_events(&name, &args),
-            None => assistant_events(ASSISTANT_ANSWER),
-        };
-        for (event, gap) in events {
-            if stream.write_all(event.as_bytes()).is_err() {
-                return;
-            }
-            let _ = stream.flush();
-            std::thread::sleep(std::time::Duration::from_millis(gap));
-        }
-        return;
-    }
-    // A made-up OpenRouter for the assistant (IT-367): takes a chat-completions request, notes the key it came with,
-    // and streams the answer as chat-completion chunks.
-    if path == "/assistant/openrouter/chat/completions" {
-        use std::io::Read;
-        let header = |n: &str| {
-            headers
-                .iter()
-                .find(|(k, _)| k == n)
-                .map(|(_, v)| v.clone())
-                .unwrap_or_default()
-        };
-        let length: usize = header("content-length").parse().unwrap_or(0);
-        let mut body = vec![0u8; length];
-        let _ = reader.read_exact(&mut body);
-        let asked: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
-        ASSISTANT_SEEN.lock().unwrap().push(AssistantRequest {
-            body: asked.clone(),
-            authorization: header("authorization"),
-            account: String::new(),
-            body_bytes: length,
-            model: asked["model"].as_str().unwrap_or_default().to_string(),
-            effort: asked["reasoning"]["effort"]
-                .as_str()
-                .unwrap_or_default()
-                .to_string(),
-        });
-        let mut stream = stream;
-        let _ = stream.write_all(
-            b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n",
-        );
-        let chunk = |delta: serde_json::Value, finish: Option<&str>| {
-            format!(
-                "data: {}\n\n",
-                serde_json::json!({
-                    "id": "gen-367", "object": "chat.completion.chunk", "created": 1_795_000_000,
-                    "model": asked["model"],
-                    "choices": [{ "index": 0, "delta": delta, "finish_reason": finish }],
-                })
-            )
-        };
-        let mut events = vec![chunk(
-            serde_json::json!({ "role": "assistant", "content": "" }),
-            None,
-        )];
-        for word in ASSISTANT_ANSWER.split_inclusive(' ') {
-            events.push(chunk(serde_json::json!({ "content": word }), None));
-        }
-        events.push(chunk(serde_json::json!({}), Some("stop")));
-        events.push(format!(
-            "data: {}\n\ndata: [DONE]\n\n",
-            serde_json::json!({ "id": "gen-367", "object": "chat.completion.chunk", "choices": [],
-                "usage": { "prompt_tokens": 120, "completion_tokens": 14, "total_tokens": 134 } })
-        ));
-        for event in events {
-            if stream.write_all(event.as_bytes()).is_err() {
-                return;
-            }
-            let _ = stream.flush();
-            std::thread::sleep(std::time::Duration::from_millis(15));
-        }
-        return;
+    // Made-up model providers for the assistant.
+    if let Some((provider, at)) = crate::paw_providers::asked(path) {
+        return crate::paw_providers::serve((provider, at), query, &headers, &mut reader, stream);
     }
     // A made-up sign-in provider for the assistant (IT-357, IT-358): an authorization-code flow with a proof key,
     // as strict as a real one. Its sign-in page "signs the user in" by itself.
@@ -3939,91 +3825,6 @@ fn form_fields(text: &str) -> std::collections::HashMap<String, String> {
         .collect()
 }
 
-/// What the made-up model provider answers (IT-355).
-pub const ASSISTANT_ANSWER: &str = "The page sells a kettle, model K-417, for 37 euros.";
-
-/// A request the made-up model provider got.
-#[derive(Debug, Clone)]
-pub struct AssistantRequest {
-    /// The request as it was sent.
-    pub body: serde_json::Value,
-    pub authorization: String,
-    pub account: String,
-    pub body_bytes: usize,
-    /// The model it asked for, and its reasoning effort.
-    pub model: String,
-    pub effort: String,
-}
-
-static ASSISTANT_SEEN: Mutex<Vec<AssistantRequest>> = Mutex::new(Vec::new());
-
-/// The requests the made-up model provider got so far.
-pub fn assistant_seen() -> Vec<AssistantRequest> {
-    ASSISTANT_SEEN.lock().unwrap().clone()
-}
-
-/// Tool calls the made-up ChatGPT backend makes, one a request, before it answers (IT-374): a tool's name and its
-/// arguments.
-static ASSISTANT_CALLS: Mutex<std::collections::VecDeque<(String, serde_json::Value)>> =
-    Mutex::new(std::collections::VecDeque::new());
-
-pub fn assistant_calls(calls: Vec<(&str, serde_json::Value)>) {
-    let mut q = ASSISTANT_CALLS.lock().unwrap();
-    q.clear();
-    q.extend(calls.into_iter().map(|(n, a)| (n.to_string(), a)));
-}
-
-/// A tool call as ChatGPT's backend streams one: a function-call item, its arguments, done.
-fn assistant_call_events(name: &str, args: &serde_json::Value) -> Vec<(String, u64)> {
-    use serde_json::json;
-    static CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-    let n_call = CALLS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-    let arguments = args.to_string();
-    let item = |status: &str, arguments: &str| {
-        json!({ "type": "function_call", "id": format!("fc_fixture_{n_call}"), "call_id": format!("call_{n_call}_{name}"), "name": name,
-            "arguments": arguments, "status": status })
-    };
-    let response = |status: &str, done: bool| {
-        json!({ "id": "resp_fixture_call", "object": "response", "status": status, "model": "gpt-6.1-terra",
-            "output": if done { vec![item("completed", &arguments)] } else { vec![] },
-            "usage": if done { json!({ "input_tokens": 30, "input_tokens_details": { "cached_tokens": 0 },
-                "output_tokens": 8, "output_tokens_details": { "reasoning_tokens": 0 }, "total_tokens": 38 }) } else { json!(null) } })
-    };
-    let mut n = 0;
-    let mut event = |kind: &str, mut data: serde_json::Value| {
-        data["type"] = json!(kind);
-        data["sequence_number"] = json!(n);
-        n += 1;
-        (format!("event: {kind}\ndata: {data}\n\n"), 10)
-    };
-    vec![
-        event(
-            "response.created",
-            json!({ "response": response("in_progress", false) }),
-        ),
-        event(
-            "response.output_item.added",
-            json!({ "output_index": 0, "item": item("in_progress", "") }),
-        ),
-        event(
-            "response.function_call_arguments.delta",
-            json!({ "item_id": format!("fc_fixture_{n_call}"), "output_index": 0, "delta": arguments }),
-        ),
-        event(
-            "response.function_call_arguments.done",
-            json!({ "item_id": format!("fc_fixture_{n_call}"), "output_index": 0, "arguments": arguments }),
-        ),
-        event(
-            "response.output_item.done",
-            json!({ "output_index": 0, "item": item("completed", &arguments) }),
-        ),
-        event(
-            "response.completed",
-            json!({ "response": response("completed", true) }),
-        ),
-    ]
-}
-
 /// A one-page PDF with `lines` of text, laid out by hand (the offsets counted for its cross-reference table).
 pub fn tiny_pdf(lines: &[&str]) -> Vec<u8> {
     let text: String = lines
@@ -4058,76 +3859,6 @@ pub fn tiny_pdf(lines: &[&str]) -> Vec<u8> {
         .bytes(),
     );
     out
-}
-
-/// A text answer as ChatGPT's backend streams one: the events, each with the pause after it (ms). The answer comes
-/// word by word.
-fn assistant_events(answer: &str) -> Vec<(String, u64)> {
-    use serde_json::json;
-    let message = |status: &str, text: Option<&str>| {
-        json!({ "type": "message", "id": "msg_fixture", "role": "assistant", "status": status,
-            "content": text.map_or_else(Vec::new, |t| vec![json!({ "type": "output_text", "text": t, "annotations": [] })]) })
-    };
-    let response = |status: &str, done: bool| {
-        json!({ "id": "resp_fixture", "object": "response", "status": status, "model": "gpt-6.1-terra",
-            "output": if done { vec![message("completed", Some(answer))] } else { vec![] },
-            "usage": if done { json!({ "input_tokens": 21, "input_tokens_details": { "cached_tokens": 0 },
-                "output_tokens": 12, "output_tokens_details": { "reasoning_tokens": 0 }, "total_tokens": 33 }) } else { json!(null) } })
-    };
-    let mut n = 0;
-    let mut event = |kind: &str, mut data: serde_json::Value, gap: u64| {
-        data["type"] = json!(kind);
-        data["sequence_number"] = json!(n);
-        n += 1;
-        (format!("event: {kind}\ndata: {data}\n\n"), gap)
-    };
-    let mut events = vec![
-        event(
-            "response.created",
-            json!({ "response": response("in_progress", false) }),
-            0,
-        ),
-        event(
-            "response.in_progress",
-            json!({ "response": response("in_progress", false) }),
-            0,
-        ),
-        event(
-            "response.output_item.added",
-            json!({ "output_index": 0, "item": message("in_progress", None) }),
-            0,
-        ),
-        event(
-            "response.content_part.added",
-            json!({ "item_id": "msg_fixture", "output_index": 0, "content_index": 0,
-                "part": { "type": "output_text", "text": "", "annotations": [] } }),
-            0,
-        ),
-    ];
-    let words: Vec<&str> = answer.split_inclusive(' ').collect();
-    for word in words {
-        events.push(event(
-            "response.output_text.delta",
-            json!({ "item_id": "msg_fixture", "output_index": 0, "content_index": 0, "delta": word }),
-            60,
-        ));
-    }
-    events.extend([
-        event(
-            "response.output_text.done",
-            json!({ "item_id": "msg_fixture", "output_index": 0, "content_index": 0, "text": answer }),
-            0,
-        ),
-        event(
-            "response.content_part.done",
-            json!({ "item_id": "msg_fixture", "output_index": 0, "content_index": 0,
-                "part": { "type": "output_text", "text": answer, "annotations": [] } }),
-            0,
-        ),
-        event("response.output_item.done", json!({ "output_index": 0, "item": message("completed", Some(answer)) }), 0),
-        event("response.completed", json!({ "response": response("completed", true) }), 0),
-    ]);
-    events
 }
 
 fn store_route(path: &str, cookie: &str) -> Vec<u8> {
@@ -4519,7 +4250,7 @@ fn with_headers(status: u16, content_type: &str, body: &[u8], headers: &[(&str, 
     r
 }
 
-fn plain(status: u16, content_type: &str, body: &[u8]) -> Vec<u8> {
+pub(crate) fn plain(status: u16, content_type: &str, body: &[u8]) -> Vec<u8> {
     let mut r = format!(
         "HTTP/1.1 {status} {}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
         if status == 200 { "OK" } else { "Error" },

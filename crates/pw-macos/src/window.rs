@@ -5012,10 +5012,11 @@ impl BrowserWindow {
     /// The assistant needs a provider's key: asked in the browser's bar, where secrets are typed, never in the
     /// panel's page; kept sealed by the browser.
     fn ask_assistant_key(&mut self, provider: String) {
-        let name = match provider.as_str() {
-            "openrouter" => pw_i18n::ASSISTANT_PROVIDER_OPENROUTER(),
-            _ => return,
+        let Some(name) = crate::assistant::key_provider_name(&provider) else {
+            return;
         };
+        // Asked for another one before that was typed: this is the one meant.
+        self.secret_requests.retain(|r| r.text.is_none());
         let (tx, rx) = std::sync::mpsc::channel::<Option<String>>();
         self.secret_requests.push_back(SecretRequest {
             id: u64::MAX - self.secret_requests.len() as u64,
@@ -5027,13 +5028,15 @@ impl BrowserWindow {
         });
         self.refresh_all();
         std::thread::spawn(move || {
-            if let Ok(Some(key)) = rx.recv() {
-                let key = key.trim().to_string();
-                if !key.is_empty() {
-                    dispatch2::DispatchQueue::main()
-                        .exec_async(move || crate::assistant::set_key(&provider, Some(key)));
+            // An error: another question took this one's place, and that one answers for itself.
+            let Ok(answer) = rx.recv() else { return };
+            let key = answer.map(|k| k.trim().to_string());
+            dispatch2::DispatchQueue::main().exec_async(move || {
+                match key.filter(|k| !k.is_empty()) {
+                    Some(key) => crate::assistant::give_key(&provider, key),
+                    None => crate::assistant::no_key(&provider),
                 }
-            }
+            });
         });
     }
 
@@ -5664,7 +5667,7 @@ impl BrowserWindow {
             } => crate::assistant::choose_model(&provider, &id, &thinking),
             crate::assistant::Event::EnterKey(provider) => self.ask_assistant_key(provider),
             crate::assistant::Event::ForgetKey(provider) => {
-                crate::assistant::set_key(&provider, None);
+                crate::assistant::forget_key(&provider);
             }
             crate::assistant::Event::ChooseProvider(provider) => {
                 crate::assistant::choose_provider(&provider);
@@ -5780,7 +5783,7 @@ impl BrowserWindow {
 
     /// The assistant's sign-in changed, or one the user started ended (`outcome`): the panel is told its model.
     pub fn assistant_model_changed(&mut self, outcome: Option<crate::assistant::SignIn>) {
-        if outcome.is_some() {
+        if outcome.is_some_and(crate::assistant::SignIn::ends_sign_in) {
             self.assistant_sign_in = None;
         }
         if let Some(panel) = &self.assistant {

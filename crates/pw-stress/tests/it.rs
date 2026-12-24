@@ -2909,7 +2909,7 @@ fn it354_assistant_answers_from_a_scripted_model() {
             &mut app,
             "return [document.querySelector('.compose textarea').disabled, document.querySelector('.compose .send').disabled, document.querySelector('.compose .hint').textContent].join('|')"
         ),
-        "true|true|Paw needs a model to answer. Sign in to use the one in your ChatGPT plan."
+        format!("true|true|{ASSISTANT_NO_MODEL}")
     );
     app.call(Command::Click {
         control: "assistant".into(),
@@ -2925,6 +2925,7 @@ fn it354_assistant_answers_from_a_scripted_model() {
                     "The page sells a **kettle**.\n\n- Model `K-417`\n- Price 37 euros\n\n<img src=x onerror=alert(1)> See [the shop]({linked}) or [this](javascript:alert(1))."
                 ) }] },
                 { "blocks": [{ "text": "One two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty twenty-one twenty-two twenty-three twenty-four twenty-five twenty-six twenty-seven twenty-eight twenty-nine thirty." }] },
+                { "blocks": [{ "text": "It begins, and then" }], "stop": "length" },
             ],
         }),
     });
@@ -3043,6 +3044,24 @@ fn it354_assistant_answers_from_a_scripted_model() {
         !stopped["partial"].as_str().unwrap().contains("thirty"),
         "stopped before the end: {stopped}"
     );
+
+    // One that ran into the longest answer allowed doesn't pass for a whole one.
+    let cut = ask(
+        &mut app,
+        "const input = document.querySelector('.compose textarea'); input.value = 'Tell me all.'; input.dispatchEvent(new Event('input')); \
+         const go = document.querySelector('.compose .send'); go.click(); \
+         for (let i = 0; i < 100 && (go.dataset.state !== 'send' || document.querySelectorAll('.answer').length < 3); i++) await new Promise((r) => setTimeout(r, 20)); \
+         return [...document.querySelectorAll('.answer')].pop().nextElementSibling.textContent;",
+    );
+    assert_eq!(
+        cut,
+        "The answer is cut here: it reached its longest length. Ask Paw to go on."
+    );
+    if let Ok(path) = std::env::var("PW_SHOT") {
+        app.call(Command::Screenshot {
+            path: format!("{path}-cut.png"),
+        });
+    }
     app.quit();
 }
 
@@ -3064,7 +3083,7 @@ fn it355_assistant_model_requests_go_through_the_browser() {
     };
     // A made-up credential, shaped like the provider's: a token with the account in its claims.
     let key = "eyJhbGciOiJub25lIn0.eyJodHRwczovL2FwaS5vcGVuYWkuY29tL2F1dGgiOnsiY2hhdGdwdF9hY2NvdW50X2lkIjoiYWNjdC10ZXN0LTcifX0.REAL-SECRET-355";
-    let before = pw_stress::fixtures::assistant_seen().len();
+    let before = pw_stress::paw_providers::seen().len();
     let mut app = App::launch_env(
         &[&fx.url("/page?title=Shop")],
         &[
@@ -3072,7 +3091,7 @@ fn it355_assistant_model_requests_go_through_the_browser() {
             ("PUROWSER_ASSISTANT_TEST_PROVIDER", "chatgpt"),
             ("PUROWSER_ASSISTANT_TEST_MODEL", "gpt-6.1-terra"),
             ("PUROWSER_ASSISTANT_TEST_KEY", key),
-            ("PUROWSER_ASSISTANT_UPSTREAM", &fx.url("/assistant/chatgpt")),
+            ("PUROWSER_ASSISTANT_UPSTREAM", &fx.url("/assistant")),
         ],
     );
     app.wait(None, "finished", 0);
@@ -3095,7 +3114,7 @@ fn it355_assistant_model_requests_go_through_the_browser() {
     let drawn: Value = serde_json::from_str(&lengths).unwrap_or_else(|_| panic!("{lengths}"));
     assert_eq!(
         drawn["answer"],
-        pw_stress::fixtures::ASSISTANT_ANSWER,
+        pw_stress::paw_providers::ANSWER,
         "the provider's answer: {drawn}"
     );
     let seen: Vec<u64> = drawn["seen"]
@@ -3115,7 +3134,7 @@ fn it355_assistant_model_requests_go_through_the_browser() {
     );
 
     // The provider got the real credential; the page never had it.
-    let got = pw_stress::fixtures::assistant_seen();
+    let got = pw_stress::paw_providers::seen();
     assert_eq!(got.len(), before + 1, "one request: {got:?}");
     let request = got.last().unwrap();
     assert_eq!(
@@ -3156,7 +3175,7 @@ fn it355_assistant_model_requests_go_through_the_browser() {
         r#"{"wrongStandIn":403,"noStandIn":403,"otherPath":404,"otherProvider":404,"get":405}"#
     );
     assert_eq!(
-        pw_stress::fixtures::assistant_seen().len(),
+        pw_stress::paw_providers::seen().len(),
         before + 1,
         "none of those reached the provider"
     );
@@ -3180,13 +3199,13 @@ fn it374_assistant_sees_images_and_reads_files() {
             .to_string()
     };
     let key = "eyJhbGciOiJub25lIn0.eyJodHRwczovL2FwaS5vcGVuYWkuY29tL2F1dGgiOnsiY2hhdGdwdF9hY2NvdW50X2lkIjoiYWNjdC10ZXN0LTcifX0.SECRET-374";
-    pw_stress::fixtures::assistant_calls(vec![
+    pw_stress::paw_providers::calls(vec![
         ("open_page", json!({ "url": fx.url("/paw/media") })),
         ("view_image", json!({ "selector": "#photo" })),
         ("read_file", json!({ "selector": "a.pdf" })),
         ("read_file", json!({ "selector": "a.rtf" })),
     ]);
-    let before = pw_stress::fixtures::assistant_seen().len();
+    let before = pw_stress::paw_providers::seen().len();
     let mut app = App::launch_env(
         &[&fx.url("/page?title=Start")],
         &[
@@ -3194,7 +3213,7 @@ fn it374_assistant_sees_images_and_reads_files() {
             ("PUROWSER_ASSISTANT_TEST_PROVIDER", "chatgpt"),
             ("PUROWSER_ASSISTANT_TEST_MODEL", "gpt-6.1-terra"),
             ("PUROWSER_ASSISTANT_TEST_KEY", key),
-            ("PUROWSER_ASSISTANT_UPSTREAM", &fx.url("/assistant/chatgpt")),
+            ("PUROWSER_ASSISTANT_UPSTREAM", &fx.url("/assistant")),
         ],
     );
     app.wait(None, "finished", 0);
@@ -3217,11 +3236,7 @@ fn it374_assistant_sees_images_and_reads_files() {
            notes: [...document.querySelectorAll('.talk .note:not(.took)')].map((n) => n.textContent), took: [...document.querySelectorAll('.talk .note.took')].map((n) => n.textContent) });",
     );
     let drawn: Value = serde_json::from_str(&done).unwrap_or_else(|_| panic!("{done}"));
-    assert_eq!(
-        drawn["answer"],
-        pw_stress::fixtures::ASSISTANT_ANSWER,
-        "{drawn}"
-    );
+    assert_eq!(drawn["answer"], pw_stress::paw_providers::ANSWER, "{drawn}");
     // The time an answer took, in units a person reads, then how fast the model wrote (when it reports counts).
     let took = drawn["took"][0].as_str().unwrap_or_default().to_string();
     let mut parts = took.split(" \u{b7} ");
@@ -3255,7 +3270,7 @@ fn it374_assistant_sees_images_and_reads_files() {
         "each is a line in the chat: {drawn}"
     );
 
-    let seen = pw_stress::fixtures::assistant_seen();
+    let seen = pw_stress::paw_providers::seen();
     let seen = &seen[before..];
     assert_eq!(seen.len(), 5, "four tool calls, then the answer");
     // Offered: the model takes images.
@@ -3696,8 +3711,7 @@ const ASSISTANT_REQUEST: &str = "const boot = await (await fetch('strings.json')
      const one = (standIn) => fetch('model/chatgpt/codex/responses', { method: 'POST', \
      headers: { Authorization: 'Bearer ' + standIn, 'Content-Type': 'application/json' }, body: '{}' })\
      .then((r) => r.text().then(() => r.status));";
-const ASSISTANT_NO_MODEL: &str =
-    "Paw needs a model to answer. Sign in to use the one in your ChatGPT plan.";
+const ASSISTANT_NO_MODEL: &str = "Paw needs a model to answer: the one in your ChatGPT plan, or one you use with a key of your own.";
 
 /// The assistant's sealed sign-in in a test profile, if it is there.
 fn assistant_account_file(dir: &std::path::Path) -> Option<std::path::PathBuf> {
@@ -3726,7 +3740,8 @@ fn assistant_account_file(dir: &std::path::Path) -> Option<std::path::PathBuf> {
 #[test]
 #[ignore]
 fn it357_assistant_signs_in_with_the_provider() {
-    use pw_stress::fixtures::{AssistantAuth, assistant_auth, assistant_seen};
+    use pw_stress::fixtures::{AssistantAuth, assistant_auth};
+    use pw_stress::paw_providers::{list_asked, seen as assistant_seen};
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     let fx = Fixtures::start();
@@ -3784,13 +3799,13 @@ fn it357_assistant_signs_in_with_the_provider() {
             .cloned()
             .unwrap_or_default()
     };
-    let (auth, upstream) = (fx.url("/assistant/auth"), fx.url("/assistant/chatgpt"));
+    let (auth, upstream) = (fx.url("/assistant/auth"), fx.url("/assistant"));
     let env = [
         ("PUROWSER_ASSISTANT", "1"),
         ("PUROWSER_ASSISTANT_AUTH", auth.as_str()),
         ("PUROWSER_ASSISTANT_UPSTREAM", upstream.as_str()),
     ];
-    let before = assistant_seen().len();
+    let (before, before_listed) = (assistant_seen().len(), list_asked("chatgpt").len());
     let mut app = App::launch_env(&[&fx.url("/page?title=Shop")], &env);
     app.wait(None, "finished", 0);
     open(&mut app);
@@ -3810,7 +3825,7 @@ fn it357_assistant_signs_in_with_the_provider() {
     ask(
         &mut app,
         "const told = window.pwAssistant.setModel; window.pwTold = []; \
-         window.pwAssistant.setModel = (m, o) => { window.pwTold.push(JSON.stringify([m, o])); return told(m, o); }; return 'kept';",
+         window.pwAssistant.setModel = (...a) => { window.pwTold.push(JSON.stringify(a)); return told(...a); }; return 'kept';",
     );
 
     // "Sign in": the provider's page, in a tab of the user's, asked as the flow asks.
@@ -3916,6 +3931,18 @@ fn it357_assistant_signs_in_with_the_provider() {
         r#"[false,false,true,"chatgpt","gpt-6.1-terra",true,true]"#
     );
 
+    // Its models were asked for right after the sign-in, with a token renewed for it (this provider's end at once).
+    let listed = Instant::now();
+    while list_asked("chatgpt").len() == before_listed {
+        assert!(listed.elapsed() < Duration::from_secs(20), "never asked");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(
+        list_asked("chatgpt")[before_listed]
+            .authorization
+            .ends_with("ACCESS-CANARY-2")
+    );
+
     // The token is about to end. Two requests at once: renewed once, and both go out with the new one.
     assistant_auth(|a| a.expires_in = 3600);
     let both = ask(
@@ -3930,12 +3957,12 @@ fn it357_assistant_signs_in_with_the_provider() {
     assert!(
         seen[before..]
             .iter()
-            .all(|r| r.authorization.ends_with("ACCESS-CANARY-2")),
+            .all(|r| r.authorization.ends_with("ACCESS-CANARY-3")),
         "both requests carry the renewed token: {seen:?}"
     );
     assert_eq!(
         assistant_auth(|a| (a.renewals, a.refused.clone())),
-        (1, vec![]),
+        (2, vec![]),
         "renewed once"
     );
 
@@ -3948,21 +3975,21 @@ fn it357_assistant_signs_in_with_the_provider() {
          if (document.querySelector('.compose .send').dataset.state === 'send' && (document.querySelector('.answer') || document.querySelector('.note'))) break; } \
          return (document.querySelector('.answer') || document.querySelector('.note') || {}).textContent || '';",
     );
-    assert_eq!(answer, pw_stress::fixtures::ASSISTANT_ANSWER);
+    assert_eq!(answer, pw_stress::paw_providers::ANSWER);
     assert_eq!(
         assistant_auth(|a| a.renewals),
-        1,
+        2,
         "a token with time left isn't renewed"
     );
     // (The account travels with pi's own request: read by the page from its stand-in.)
     let asked = assistant_seen().last().cloned().unwrap();
     assert!(
-        asked.authorization.ends_with("ACCESS-CANARY-2") && asked.account == "acct-fixture",
+        asked.authorization.ends_with("ACCESS-CANARY-3") && asked.account == "acct-fixture",
         "{asked:?}"
     );
 
     // The provider takes the token back before its time: that request fails, and the next one goes out renewed.
-    assistant_auth(|a| a.withdrawn = Some("ACCESS-CANARY-2".into()));
+    assistant_auth(|a| a.withdrawn = Some("ACCESS-CANARY-3".into()));
     let after = ask(
         &mut app,
         &format!(
@@ -3970,13 +3997,13 @@ fn it357_assistant_signs_in_with_the_provider() {
         ),
     );
     assert_eq!(after, "[401,200]");
-    assert_eq!(assistant_auth(|a| a.renewals), 2);
+    assert_eq!(assistant_auth(|a| a.renewals), 3);
     assert!(
         assistant_seen()
             .last()
             .unwrap()
             .authorization
-            .ends_with("ACCESS-CANARY-3")
+            .ends_with("ACCESS-CANARY-4")
     );
     let profile = app.quit_keep_profile();
 
@@ -3999,11 +4026,11 @@ fn it357_assistant_signs_in_with_the_provider() {
             .last()
             .unwrap()
             .authorization
-            .ends_with("ACCESS-CANARY-3")
+            .ends_with("ACCESS-CANARY-4")
     );
     assert_eq!(
         assistant_auth(|a| (a.authorizes, a.exchanges, a.renewals, a.refused.clone())),
-        (2, 1, 2, vec![])
+        (2, 1, 3, vec![])
     );
     assert_eq!(tabs(&app.state()).len(), 1);
     app.quit();
@@ -4025,8 +4052,10 @@ fn it357_assistant_signs_in_with_the_provider() {
 #[test]
 #[ignore]
 fn it358_assistant_sign_in_refused_signed_out_withdrawn() {
-    use pw_stress::fixtures::{AssistantAuth, assistant_auth, assistant_seen};
+    use pw_stress::fixtures::{AssistantAuth, assistant_auth};
+    use pw_stress::paw_providers::{list_asked, seen as assistant_seen};
     let fx = Fixtures::start();
+    let before_listed = list_asked("chatgpt").len();
     assistant_auth(|a| *a = AssistantAuth::new("denied", 3600));
     let panel = |s: &Value| s["windows"][0]["assistant"].clone();
     let ask = |app: &mut App, js: &str| -> String {
@@ -4061,7 +4090,7 @@ fn it358_assistant_sign_in_refused_signed_out_withdrawn() {
             .cloned()
             .unwrap_or_default()
     };
-    let (auth, upstream) = (fx.url("/assistant/auth"), fx.url("/assistant/chatgpt"));
+    let (auth, upstream) = (fx.url("/assistant/auth"), fx.url("/assistant"));
     let mut app = App::launch_env(
         &[&fx.url("/page?title=Shop")],
         &[
@@ -4120,6 +4149,16 @@ fn it358_assistant_sign_in_refused_signed_out_withdrawn() {
         "return (await (await fetch('strings.json')).json()).model.stand_in;",
     );
     assert!(stand_in.contains("pw-standin-"), "{stand_in}");
+    // Its models were asked for (with the sign-in renewed for it).
+    let listed = |more: usize| {
+        let t = Instant::now();
+        while list_asked("chatgpt").len() < before_listed + more {
+            assert!(t.elapsed() < Duration::from_secs(20), "never asked");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assistant_auth(|a| a.renewals)
+    };
+    let renewed = listed(1);
 
     // "Sign Out": forgotten here and in the profile; the stand-in the page held gets nothing, and the provider
     // was never asked (the sign-in that was about to end isn't renewed for a request that is refused).
@@ -4143,7 +4182,7 @@ fn it358_assistant_sign_in_refused_signed_out_withdrawn() {
     );
     assert_eq!(
         (assistant_seen().len(), assistant_auth(|a| a.renewals)),
-        (seen, 0)
+        (seen, renewed)
     );
 
     // Signed in again, then the provider withdraws the sign-in: the renewal is refused, the request gets nothing,
@@ -4152,6 +4191,7 @@ fn it358_assistant_sign_in_refused_signed_out_withdrawn() {
     ask(&mut app, sign_in);
     composer(&mut app, "signed in again", &|c| c["account"].is_string());
     assert_eq!(assistant_auth(|a| a.exchanges), 2);
+    let renewed = listed(2);
     assistant_auth(|a| a.refuse_renewal = true);
     assert_eq!(
         ask(
@@ -4166,7 +4206,7 @@ fn it358_assistant_sign_in_refused_signed_out_withdrawn() {
     assert!(gone(&app), "the profile's sign-in is removed");
     assert_eq!(
         assistant_auth(|a| (a.renewals, a.refused.clone())),
-        (0, vec!["the sign-in was withdrawn".to_string()])
+        (renewed, vec!["the sign-in was withdrawn".to_string()])
     );
     assert_eq!(
         assistant_seen().len(),
@@ -4330,7 +4370,7 @@ fn it359_assistant_finds_where_links_go() {
 #[test]
 #[ignore]
 fn it360_assistant_model_and_effort_are_the_users() {
-    use pw_stress::fixtures::assistant_seen;
+    use pw_stress::paw_providers::seen as assistant_seen;
     let fx = Fixtures::start();
     let ask = |app: &mut App, js: &str| -> String {
         app.call(Command::AssistantCall { js: js.into() })
@@ -4339,7 +4379,7 @@ fn it360_assistant_model_and_effort_are_the_users() {
             .to_string()
     };
     let key = "eyJhbGciOiJub25lIn0.eyJodHRwczovL2FwaS5vcGVuYWkuY29tL2F1dGgiOnsiY2hhdGdwdF9hY2NvdW50X2lkIjoiYWNjdC10ZXN0LTcifX0.REAL-SECRET-360";
-    let upstream = fx.url("/assistant/chatgpt");
+    let upstream = fx.url("/assistant");
     let env = [
         ("PUROWSER_ASSISTANT", "1"),
         ("PUROWSER_ASSISTANT_TEST_PROVIDER", "chatgpt"),
@@ -4388,15 +4428,7 @@ fn it360_assistant_model_and_effort_are_the_users() {
     );
     assert_eq!(
         first["efforts"],
-        serde_json::json!([
-            "No reasoning",
-            "Minimal",
-            "Low",
-            "Medium",
-            "High",
-            "Extra high",
-            "Max"
-        ])
+        serde_json::json!(["No reasoning", "Low", "Medium", "High", "Extra high", "Max"])
     );
     let before = assistant_seen().len();
     assert_eq!(
@@ -4490,14 +4522,14 @@ fn it360_assistant_model_and_effort_are_the_users() {
 #[test]
 #[ignore]
 fn it541_a_chosen_model_that_is_gone() {
-    use pw_stress::fixtures::assistant_seen;
+    use pw_stress::paw_providers::seen as assistant_seen;
     let fx = Fixtures::start();
     let chatgpt = "eyJhbGciOiJub25lIn0.eyJodHRwczovL2FwaS5vcGVuYWkuY29tL2F1dGgiOnsiY2hhdGdwdF9hY2NvdW50X2lkIjoiYWNjdC10ZXN0LTcifX0.REAL-SECRET-541";
     for (provider, key, start) in [
         ("chatgpt", chatgpt, "gpt-6.1-terra"),
         ("openrouter", "sk-or-541", "openai/gpt-6.1-terra"),
     ] {
-        let upstream = fx.url(&format!("/assistant/{provider}"));
+        let upstream = fx.url("/assistant");
         let env = [
             ("PUROWSER_ASSISTANT_TEST_PROVIDER", provider),
             ("PUROWSER_ASSISTANT_TEST_MODEL", start),
@@ -4531,6 +4563,454 @@ fn it541_a_chosen_model_that_is_gone() {
         assert_eq!(assistant_seen()[before].model, start, "{provider}");
         app.quit();
     }
+}
+
+/// The models in Paw's menu, each `id=its name`, as the page would write them.
+const PAW_OFFERS: &str = "JSON.stringify([...document.querySelectorAll('.account .model option')].map((o) => o.value + '=' + o.textContent))";
+
+/// IT-542: the models in Paw's menu are the ones the user's account can use, as ChatGPT itself lists them: in its
+/// order, without those it hides, and with one this build never heard of, which answers like any other. The browser
+/// asks for the list, with the user's sign-in, and not again while it is young. The last list stays in use, over a
+/// relaunch too, while ChatGPT doesn't answer or gives an empty one; a model that leaves the list leaves the menu. A
+/// list that comes while Paw is writing doesn't cut the answer off.
+#[test]
+#[ignore]
+fn it542_paws_models_are_the_ones_the_provider_lists() {
+    use pw_stress::paw_providers::{ANSWER, Lists, chatgpt_model, list_asked, seen};
+    use serde_json::json;
+    let fx = Fixtures::start();
+    let lists = Lists::new();
+    let nova = || chatgpt_model("gpt-9-nova", "GPT-9-Nova", 2, "list");
+    let terra = || chatgpt_model("gpt-6.1-terra", "GPT-6.1-Terra", 3, "list");
+    let hidden = chatgpt_model("gpt-inner", "Inner", 1, "hide");
+    lists.tells(
+        "chatgpt",
+        200,
+        json!({ "models": [terra(), hidden, nova()] }),
+    );
+    let key = "eyJhbGciOiJub25lIn0.eyJodHRwczovL2FwaS5vcGVuYWkuY29tL2F1dGgiOnsiY2hhdGdwdF9hY2NvdW50X2lkIjoiYWNjdC10ZXN0LTcifX0.REAL-SECRET-542";
+    let upstream = fx.url("/assistant");
+    let env = [
+        ("PUROWSER_ASSISTANT_TEST_PROVIDER", "chatgpt"),
+        ("PUROWSER_ASSISTANT_TEST_MODEL", "gpt-6.1-terra"),
+        ("PUROWSER_ASSISTANT_TEST_KEY", key),
+        ("PUROWSER_ASSISTANT_UPSTREAM", upstream.as_str()),
+    ];
+    let both = format!(
+        "{PAW_OFFERS} === {:?}",
+        r#"["gpt-9-nova=GPT-9 Nova","gpt-6.1-terra=GPT-6.1 Terra"]"#
+    );
+    let asked = || list_asked("chatgpt").len();
+    let before = asked();
+
+    let mut app = App::launch_env(&[&fx.url("/page?title=Shop")], &env);
+    app.wait(None, "finished", 0);
+    assert_eq!(asked(), before, "nothing is asked before Paw is opened");
+    let mut paw = Paw::open(&mut app);
+    paw.until(&both);
+    let request = list_asked("chatgpt").pop().unwrap();
+    assert_eq!(request.authorization, format!("Bearer {key}"));
+    assert_eq!(request.account, "acct-test-7");
+    assert!(
+        request.query.starts_with("client_version="),
+        "{}",
+        request.query
+    );
+    // The new one, with the efforts ChatGPT says it has.
+    paw.ask("const m = document.querySelector('.account .model'); m.value = 'gpt-9-nova'; m.dispatchEvent(new Event('change')); return 'chosen';");
+    paw.until("[...document.querySelectorAll('.account .effort option')].map((o) => o.value).join() === 'low,medium,high'");
+    paw.say("What does this page sell?", 1);
+    let request = seen().pop().unwrap();
+    assert_eq!(
+        (request.model.as_str(), request.effort.as_str()),
+        ("gpt-9-nova", "medium")
+    );
+    assert_eq!(paw_was_told("a model the build doesn't know"), (1, 0));
+
+    // A list without it, while it writes: the answer comes whole, and the next question goes to a model there is.
+    paw.ask(
+        "const boot = await (await fetch('strings.json')).json(); \
+         const input = document.querySelector('.compose textarea'); input.value = 'And the price?'; input.dispatchEvent(new Event('input')); document.querySelector('.compose .send').click(); \
+         for (let i = 0; i < 200 && !(document.querySelectorAll('.talk .answer')[1] || {}).textContent; i++) await new Promise((r) => setTimeout(r, 10)); \
+         window.pwAssistant.setModel({ ...boot.model, models: [{ id: 'gpt-6.1-terra', name: 'GPT-6.1 Terra' }] }, null, null); return 'told';",
+    );
+    paw.until("document.querySelector('.compose .send').dataset.state === 'send'");
+    assert_eq!(
+        paw.ask("return document.querySelectorAll('.talk .answer')[1].textContent;"),
+        ANSWER
+    );
+    assert_eq!(seen().pop().unwrap().model, "gpt-9-nova");
+    paw.say("Anything else?", 3);
+    assert_eq!(seen().pop().unwrap().model, "gpt-6.1-terra");
+    assert_eq!(asked(), before + 1, "a young list isn't asked for again");
+    std::thread::sleep(Duration::from_millis(400));
+    let mut profile = app.quit_keep_profile();
+
+    // Another day (the list is old): asked again when Paw is opened.
+    let day = |profile: pw_stress::app::KeptProfile, env: &[(&str, &str)]| {
+        let file = profile.path().join("assistant-models.json");
+        let mut kept: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        assert!(!kept.to_string().contains("SECRET"), "{kept}");
+        kept["lists"]["chatgpt"]["asked_ms"] = json!(1);
+        std::fs::write(&file, kept.to_string()).unwrap();
+        let before = list_asked("chatgpt").len();
+        let mut app = App::launch_env_in(profile, &[&fx.url("/page?title=Shop")], env);
+        app.wait(None, "finished", 0);
+        Paw::open(&mut app);
+        let t = Instant::now();
+        while list_asked("chatgpt").len() == before {
+            assert!(t.elapsed() < Duration::from_secs(20), "not asked again");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        app
+    };
+    for (what, status, answer) in [
+        ("no list", 500, json!({ "error": "busy" })),
+        ("an empty one", 200, json!({ "models": [] })),
+    ] {
+        lists.tells("chatgpt", status, answer);
+        let mut app = day(profile, &env);
+        std::thread::sleep(Duration::from_millis(400));
+        let mut paw = Paw { app: &mut app };
+        assert_eq!(
+            paw.ask(&format!("return String({both});")),
+            "true",
+            "{what}: the last list stays"
+        );
+        let model = paw.ask("return document.querySelector('.account .model').value;");
+        assert_eq!(model, "gpt-9-nova", "{what}");
+        profile = app.quit_keep_profile();
+    }
+    // It left the list.
+    lists.tells("chatgpt", 200, json!({ "models": [terra()] }));
+    let mut app = day(profile, &env);
+    let mut paw = Paw { app: &mut app };
+    paw.until(&format!(
+        "{PAW_OFFERS} === {:?}",
+        r#"["gpt-6.1-terra=GPT-6.1 Terra"]"#
+    ));
+    app.quit();
+}
+
+/// Types `key` in the browser's bar, asked for from Paw's setup screen or, with a model there, its provider menu.
+fn give_paw_a_key(paw: &mut Paw, provider: &str, name: &str, key: &str) {
+    paw.ask(&format!(
+        "const b = document.querySelector('.compose .setup .keys [data-provider={provider}]'); \
+         if (b.closest('.setup').hidden) {{ const p = document.querySelector('.account .provider'); p.value = '+{provider}'; p.dispatchEvent(new Event('change')); }} \
+         else b.click(); return 'asked';"
+    ));
+    paw.app.until("the bar asks for the key", |s| {
+        s["windows"][0]["agent_bar"]
+            .as_str()
+            .is_some_and(|t| t.contains(&format!("{name} key")))
+    });
+    paw.app.call(Command::SetAgentSecret { text: key.into() });
+    paw.app.call(Command::Click {
+        control: "agent_bar".into(),
+    });
+}
+
+/// IT-543: Paw with the user's own key for OpenAI, Anthropic or Google. What the provider says isn't a key isn't
+/// kept, and the panel says so. One it takes is kept sealed and goes to that provider only, in the header it wants
+/// it in; the page never has it. The models offered are those the key can use. Every request says what Paw is told,
+/// in Ask mode and in Agent mode, and a tool's result goes back in the provider's own shape.
+#[test]
+#[ignore]
+fn it543_paw_with_a_key_for_each_provider() {
+    use pw_stress::paw_providers::{Lists, calls, list_asked, seen};
+    use serde_json::json;
+    let fx = Fixtures::start();
+    let lists = Lists::new();
+    let upstream = fx.url("/assistant");
+    let env = [("PUROWSER_ASSISTANT_UPSTREAM", upstream.as_str())];
+    let google = |id: &str, name: &str, way: &str| json!({ "name": format!("models/{id}"), "displayName": name, "supportedGenerationMethods": [way] });
+    let not_a_key = json!({ "type": "error", "error": { "type": "authentication_error", "message": "invalid key" } });
+    for (provider, name, carrier, before_key, start, answer, no, offered, efforts) in [
+        (
+            "openai",
+            "OpenAI",
+            "authorization",
+            "Bearer ",
+            "gpt-6.1-terra",
+            json!({ "object": "list", "data": [
+                { "id": "gpt-6.1-terra", "created": 20 }, { "id": "gpt-6.2-sol", "created": 30 },
+                { "id": "text-embedding-3-small", "created": 40 }, { "id": "gpt-99", "created": 50 },
+            ] }),
+            (401, not_a_key.clone()),
+            r#"["gpt-6.2-sol=GPT-6.2 Sol","gpt-6.1-terra=GPT-6.1 Terra"]"#,
+            "off,low,medium,high,xhigh,max",
+        ),
+        (
+            "anthropic",
+            "Anthropic",
+            "x-api-key",
+            "",
+            "claude-opus-5-6",
+            json!({ "has_more": false, "data": [
+                { "type": "model", "id": "claude-haiku-5-5", "display_name": "Claude Haiku 5.5", "created_at": "2026-10-01T00:00:00Z" },
+                { "type": "model", "id": "claude-opus-5-6", "display_name": "Claude Opus 5.6", "created_at": "2026-11-20T00:00:00Z" },
+            ] }),
+            (401, not_a_key.clone()),
+            r#"["claude-opus-5-6=Claude Opus 5.6","claude-haiku-5-5=Claude Haiku 5.5"]"#,
+            "low,medium,high,xhigh,max",
+        ),
+        (
+            "google",
+            "Google",
+            "x-goog-api-key",
+            "",
+            "gemini-helium",
+            json!({ "models": [
+                google("gemini-helium", "Gemini Helium", "generateContent"), google("gemini-3.8-flash", "Gemini 3.8 Flash", "generateContent"),
+                google("gemini-embedding-2", "Gemini Embedding 2", "embedContent"),
+            ] }),
+            (
+                400,
+                json!({ "error": { "code": 400, "message": "API key not valid.", "status": "INVALID_ARGUMENT",
+                    "details": [{ "@type": "type.googleapis.com/google.rpc.ErrorInfo", "reason": "API_KEY_INVALID" }] } }),
+            ),
+            r#"["gemini-helium=Gemini Helium","gemini-3.8-flash=Gemini 3.8 Flash"]"#,
+            "minimal,low,medium,high,xhigh",
+        ),
+    ] {
+        let key = format!("CANARY-543-{provider}");
+        let mut app = App::launch_env(&[&fx.url("/page?title=Shop")], &env);
+        app.wait(None, "finished", 0);
+        let mut paw = Paw::open(&mut app);
+        let hint = |paw: &mut Paw| {
+            paw.ask("return document.querySelector('.compose .setup .hint').textContent + '|' + ((b) => b.hidden ? '' : b.textContent)(document.querySelector('.compose .setup .get'));")
+        };
+        assert_eq!(hint(&mut paw), format!("{ASSISTANT_NO_MODEL}|"));
+
+        // Not a key: the provider's word for it. Nothing is kept, and Paw has no model.
+        lists.tells(provider, no.0, no.1);
+        let asked = list_asked(provider).len();
+        give_paw_a_key(&mut paw, provider, name, "not-a-key");
+        paw.until(&format!(
+            "document.querySelector('.compose .setup .hint').textContent.startsWith({:?})",
+            format!("{name} didn't accept this key.")
+        ));
+        let tried = list_asked(provider);
+        assert_eq!(tried.len(), asked + 1, "{provider}");
+        assert_eq!(
+            tried[asked].carried,
+            [(carrier.to_string(), format!("{before_key}not-a-key"))],
+            "{provider}"
+        );
+        assert!(
+            hint(&mut paw).ends_with(&format!("|Get a Key from {name}")),
+            "{provider}"
+        );
+        if let Ok(path) = std::env::var("PW_SHOT") {
+            paw.app.call(Command::Screenshot {
+                path: format!("{path}-{provider}-refused.png"),
+            });
+        }
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(!paw.app.profile().join("assistant-keys.json").exists());
+
+        // One it takes.
+        lists.tells(provider, 200, answer);
+        give_paw_a_key(&mut paw, provider, name, &key);
+        paw.until("!document.querySelector('.compose textarea').disabled");
+        assert_eq!(
+            paw.ask(&format!(
+                "return JSON.stringify([...document.querySelectorAll('.account select')].slice(0, 3).map((s) => s.value)) + {PAW_OFFERS} + [...document.querySelectorAll('.account .effort option')].map((o) => o.value).join();"
+            )),
+            format!(r#"["{provider}","{start}","medium"]{offered}{efforts}"#)
+        );
+        if let Ok(path) = std::env::var("PW_SHOT") {
+            paw.app.call(Command::Screenshot {
+                path: format!("{path}-{provider}.png"),
+            });
+        }
+        let only_the_key = |what: &str| {
+            let request = seen().pop().unwrap();
+            assert_eq!(request.provider, provider, "{what}");
+            assert_eq!(
+                request.carried,
+                [(carrier.to_string(), format!("{before_key}{key}"))],
+                "{provider}, {what}: the key, where it belongs, and nothing else"
+            );
+            request
+        };
+        paw.say("What does this page sell?", 1);
+        let request = only_the_key("asked");
+        assert_eq!(
+            (request.model.as_str(), request.effort.to_lowercase()),
+            (start, "medium".to_string())
+        );
+        assert_eq!(paw_was_told(provider), (1, 0));
+        if provider == "openai" {
+            // Its rate limit counts the longest answer allowed: an ordinary one's length.
+            assert_eq!(request.body["max_output_tokens"], 32000);
+        }
+
+        // Agent mode, a new conversation, a tool call: the result goes back, and Paw answers.
+        paw.ask("document.querySelector('.head [title=\"New Chat\"]').click(); document.querySelector('.modes [data-mode=agent]').click(); return 'agent';");
+        calls(vec![("read_page", json!({}))]);
+        let before = seen().len();
+        paw.say("Read it and tell me.", 1);
+        let requests = seen();
+        assert_eq!(requests.len(), before + 2, "{provider}: a call, an answer");
+        let request = only_the_key("a tool's result");
+        let body = request.body.to_string();
+        assert!(
+            body.contains(r"# Shop\nAddress: "),
+            "{provider}: what the page says went back: {body}"
+        );
+        assert_eq!(paw_was_told(&format!("{provider}, Agent mode")), (1, 1));
+
+        // The page never has the key.
+        let page = paw.ask("return document.documentElement.outerHTML + (await (await fetch('strings.json')).text()) + JSON.stringify(performance.getEntries().map((e) => e.name));");
+        assert!(
+            !page.contains("CANARY"),
+            "{provider}: the key reached the page"
+        );
+        std::thread::sleep(Duration::from_millis(500));
+        for file in ["assistant-keys.json", "assistant-models.json"] {
+            let kept = std::fs::read_to_string(paw.app.profile().join(file)).expect(file);
+            assert!(!kept.contains("CANARY"), "{provider}, {file}: {kept}");
+        }
+        app.quit();
+    }
+}
+
+/// IT-544: several providers at once, from Paw's own menu: a key for one, a key for another, signing in with ChatGPT.
+/// The conversation goes on with whichever is chosen, each provider gets its own credential and no other's, and each
+/// keeps the model and effort the user chose there. A key a provider refuses changes nothing. A forgotten key takes
+/// its provider out of the menu.
+#[test]
+#[ignore]
+fn it544_paws_providers_side_by_side() {
+    use pw_stress::fixtures::{AssistantAuth, assistant_auth};
+    use pw_stress::paw_providers::{Lists, seen};
+    use serde_json::json;
+    let fx = Fixtures::start();
+    let lists = Lists::new();
+    assistant_auth(|a| *a = AssistantAuth::new("redirect", 3600));
+    let (auth, upstream) = (fx.url("/assistant/auth"), fx.url("/assistant"));
+    let env = [
+        ("PUROWSER_ASSISTANT_AUTH", auth.as_str()),
+        ("PUROWSER_ASSISTANT_UPSTREAM", upstream.as_str()),
+    ];
+    let mut app = App::launch_env(&[&fx.url("/page?title=Shop")], &env);
+    app.wait(None, "finished", 0);
+    let mut paw = Paw::open(&mut app);
+    let now = "[...document.querySelectorAll('.account select')].slice(0, 3).map((s) => s.value).join('|')";
+    let choose = |paw: &mut Paw, menu: &str, value: &str| {
+        paw.ask(&format!(
+            "const m = document.querySelector('.account .{menu}'); m.value = '{value}'; m.dispatchEvent(new Event('change')); return 'chosen';"
+        ));
+    };
+    let carried = || {
+        let last = seen().pop().unwrap();
+        (last.provider, last.model, last.carried)
+    };
+    let one = |name: &str, value: &str| vec![(name.to_string(), value.to_string())];
+
+    // Neither of them lists its models here (no answer says nothing about a key): the ones this build knows.
+    give_paw_a_key(&mut paw, "anthropic", "Anthropic", "KEY-A");
+    paw.until(&format!("{now} === 'anthropic|claude-opus-5-6|medium'"));
+    choose(&mut paw, "model", "claude-haiku-5-5");
+    paw.until("document.querySelector('.account .effort option').value === 'off'");
+    choose(&mut paw, "effort", "high");
+    std::thread::sleep(Duration::from_millis(200));
+    paw.say("One?", 1);
+    assert_eq!(
+        carried(),
+        (
+            "anthropic".into(),
+            "claude-haiku-5-5".into(),
+            one("x-api-key", "KEY-A")
+        )
+    );
+
+    // A second one, from the menu. Refused first: the first goes on.
+    lists.tells("openai", 401, json!({ "error": { "message": "no" } }));
+    give_paw_a_key(&mut paw, "openai", "OpenAI", "KEY-NOT");
+    paw.until("[...document.querySelectorAll('.talk .note')].some((n) => n.textContent.startsWith(\"OpenAI didn't accept this key.\"))");
+    assert_eq!(
+        paw.ask(&format!("return {now};")),
+        "anthropic|claude-haiku-5-5|high"
+    );
+    lists.tells("openai", 500, json!({ "error": { "message": "busy" } }));
+    give_paw_a_key(&mut paw, "openai", "OpenAI", "KEY-O");
+    paw.until(&format!("{now} === 'openai|gpt-6.1-terra|medium'"));
+    paw.say("Two?", 2);
+    assert_eq!(
+        carried(),
+        (
+            "openai".into(),
+            "gpt-6.1-terra".into(),
+            one("authorization", "Bearer KEY-O")
+        )
+    );
+    let body = seen().pop().unwrap().body.to_string();
+    assert!(
+        body.contains("One?") && body.contains("Two?"),
+        "the conversation goes on: {body}"
+    );
+
+    // What another window's panel asked for isn't said here.
+    let notes = "document.querySelectorAll('.talk .note').length";
+    assert_eq!(
+        paw.ask(&format!(
+            "const [n, boot] = [{notes}, await (await fetch('strings.json')).json()]; \
+             for (const [what, of] of [['failed', null], ['key_tried', 'google'], ['key_refused', 'google']]) window.pwAssistant.setModel(boot.model, what, of); \
+             return String({notes} - n);"
+        )),
+        "0"
+    );
+    // ChatGPT, from the menu too. The user says no there first.
+    assistant_auth(|a| a.mode = "denied");
+    choose(&mut paw, "provider", "+sign_in");
+    paw.until("[...document.querySelectorAll('.talk .note')].pop().textContent === \"Signing in didn't work. Try again.\"");
+    assert_eq!(
+        paw.ask(&format!("return {now};")),
+        "openai|gpt-6.1-terra|medium"
+    );
+    assistant_auth(|a| a.mode = "redirect");
+    choose(&mut paw, "provider", "+sign_in");
+    paw.until(&format!("{now} === 'chatgpt|gpt-6.1-terra|medium'"));
+    paw.say("Three?", 3);
+    let (provider, _, all) = carried();
+    assert_eq!(provider, "chatgpt");
+    assert!(
+        all.len() == 1 && all[0].0 == "authorization" && all[0].1.contains("ACCESS-CANARY"),
+        "{all:?}"
+    );
+
+    choose(&mut paw, "effort", "high");
+    paw.until(&format!("{now} === 'chatgpt|gpt-6.1-terra|high'"));
+
+    // Back to the first: its model, its effort, its key.
+    choose(&mut paw, "provider", "anthropic");
+    paw.until(&format!("{now} === 'anthropic|claude-haiku-5-5|high'"));
+    paw.say("Four?", 4);
+    assert_eq!(
+        carried(),
+        (
+            "anthropic".into(),
+            "claude-haiku-5-5".into(),
+            one("x-api-key", "KEY-A")
+        )
+    );
+    if let Ok(path) = std::env::var("PW_SHOT") {
+        paw.app.call(Command::Screenshot { path });
+    }
+    // Forgotten: another one answers, as it was left, and the menu offers to add a key for the first again.
+    paw.ask("document.querySelector('.account .out').click(); return 'forgot';");
+    paw.until("document.querySelector('.account .provider').value !== 'anthropic'");
+    assert_eq!(
+        paw.ask(&format!("return {now};")),
+        "chatgpt|gpt-6.1-terra|high"
+    );
+    assert_eq!(
+        paw.ask("return [...document.querySelectorAll('.account .provider option')].map((o) => o.value).join();"),
+        "chatgpt,openai,+anthropic,+google,+openrouter"
+    );
+    app.quit();
 }
 
 /// IT-361: Paw acts in tabs of its own, with every tool outside agents get, and asks first only for what can't be
@@ -6115,10 +6595,7 @@ fn it367_assistant_openrouter_key() {
             .unwrap_or_default()
             .to_string()
     };
-    let env = [(
-        "PUROWSER_ASSISTANT_UPSTREAM",
-        fx.url("/assistant/openrouter"),
-    )];
+    let env = [("PUROWSER_ASSISTANT_UPSTREAM", fx.url("/assistant"))];
     let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (*k, v.as_str())).collect();
     let mut app = App::launch_env(&[&fx.url("/page?title=Shop")], &env);
     app.wait(None, "finished", 0);
@@ -6135,10 +6612,10 @@ fn it367_assistant_openrouter_key() {
         )
     };
     assert_eq!(composer(&mut app), "off", "no model yet");
-    // The key button: the bar above the page asks for it.
+    // The provider's button: the bar above the page asks for its key.
     ask(
         &mut app,
-        "document.querySelector('.compose .setup .key').click(); return 'pressed';",
+        "document.querySelector('.compose .setup .keys [data-provider=openrouter]').click(); return 'pressed';",
     );
     app.until("the bar asks for the key", |s| {
         s["windows"][0]["agent_bar"]
@@ -6184,7 +6661,7 @@ fn it367_assistant_openrouter_key() {
     );
     assert!(!page.contains("CANARY"), "the key reached the page");
 
-    let before = pw_stress::fixtures::assistant_seen().len();
+    let before = pw_stress::paw_providers::seen().len();
     ask(
         &mut app,
         "const input = document.querySelector('.compose textarea'); input.value = 'What does this page sell?'; input.dispatchEvent(new Event('input')); document.querySelector('.compose .send').click(); return 'asked';",
@@ -6200,8 +6677,8 @@ fn it367_assistant_openrouter_key() {
         }
         std::thread::sleep(Duration::from_millis(50));
     }
-    assert_eq!(answer, pw_stress::fixtures::ASSISTANT_ANSWER);
-    let seen = pw_stress::fixtures::assistant_seen();
+    assert_eq!(answer, pw_stress::paw_providers::ANSWER);
+    let seen = pw_stress::paw_providers::seen();
     let got = &seen[before..];
     assert_eq!(got.len(), 1, "{got:?}");
     assert_eq!(
@@ -6211,6 +6688,8 @@ fn it367_assistant_openrouter_key() {
     );
     assert_eq!(got[0].model, "openai/gpt-6.1-terra");
     assert_eq!(got[0].effort, "medium");
+    // It goes by the longest answer allowed when it looks at the credit left: an ordinary one's length.
+    assert_eq!(got[0].body["max_completion_tokens"], 32000);
     // What Paw is told goes with it on this path too: in this conversation, and in a new one in Agent mode.
     assert_eq!(paw_was_told("the other provider"), (1, 0));
     ask(
@@ -6219,7 +6698,7 @@ fn it367_assistant_openrouter_key() {
          const input = document.querySelector('.compose textarea'); input.value = 'Order one.'; input.dispatchEvent(new Event('input')); document.querySelector('.compose .send').click(); return 'asked';",
     );
     let t = Instant::now();
-    while pw_stress::fixtures::assistant_seen().len() < before + 2 {
+    while pw_stress::paw_providers::seen().len() < before + 2 {
         assert!(t.elapsed() < Duration::from_secs(20), "no second request");
         std::thread::sleep(Duration::from_millis(50));
     }
@@ -29799,9 +30278,10 @@ fn memory_bar_looks() {
     app.quit();
 }
 
-/// Paw with a real model, on real pages (`PW_PAW_BENCH=<out.jsonl>`; `PW_PAW_ARM=find|nofind`; the model's credential
-/// from `PW_PAW_KEY`): each question in a new conversation; one JSON line per answer with the transcript (tools
-/// called, usage) and the time. For measuring what a change to Paw does; never part of a run of the suite.
+/// Paw with a real model, on real pages (`PW_PAW_BENCH=<out.jsonl>`; `PW_PAW_ARM=find|nofind`; the model from
+/// `PW_PAW_MODEL` at `PW_PAW_PROVIDER`, its credential from `PW_PAW_KEY`): each question in a new conversation; one
+/// JSON line per answer with the transcript (tools called, usage) and the time. For measuring what a change to Paw
+/// does; never part of a run of the suite.
 #[test]
 #[ignore]
 fn paw_bench() {
@@ -29820,7 +30300,10 @@ fn paw_bench() {
     .map(|v: Vec<(String, Vec<String>)>| v)
     .unwrap();
     let mut env = vec![
-        ("PUROWSER_ASSISTANT_TEST_PROVIDER", "chatgpt".to_string()),
+        (
+            "PUROWSER_ASSISTANT_TEST_PROVIDER",
+            std::env::var("PW_PAW_PROVIDER").unwrap_or_else(|_| "chatgpt".into()),
+        ),
         (
             "PUROWSER_ASSISTANT_TEST_MODEL",
             std::env::var("PW_PAW_MODEL").unwrap_or_else(|_| "gpt-6.1-terra".into()),
@@ -40280,11 +40763,11 @@ fn it530_a_picture_says_what_it_shows() {
 #[test]
 #[ignore]
 fn it533_paws_instructions_are_in_every_request() {
-    use pw_stress::fixtures::assistant_seen;
+    use pw_stress::paw_providers::seen as assistant_seen;
     let told = paw_was_told;
     let fx = Fixtures::start();
     let key = "eyJhbGciOiJub25lIn0.eyJodHRwczovL2FwaS5vcGVuYWkuY29tL2F1dGgiOnsiY2hhdGdwdF9hY2NvdW50X2lkIjoiYWNjdC10ZXN0LTcifX0.REAL-SECRET-533";
-    let upstream = fx.url("/assistant/chatgpt");
+    let upstream = fx.url("/assistant");
     let env = [
         ("PUROWSER_ASSISTANT", "1"),
         ("PUROWSER_ASSISTANT_TEST_PROVIDER", "chatgpt"),
@@ -40298,7 +40781,7 @@ fn it533_paws_instructions_are_in_every_request() {
         let [.., before, last] = &seen[..] else {
             panic!("{what}: {}", seen.len())
         };
-        let items = |r: &pw_stress::fixtures::AssistantRequest| {
+        let items = |r: &pw_stress::paw_providers::Request| {
             r.body["input"].as_array().cloned().unwrap_or_default()
         };
         let (before, last) = (items(before), items(last));
@@ -40416,10 +40899,10 @@ fn it533_paws_instructions_are_in_every_request() {
 #[test]
 #[ignore]
 fn it534_paw_hears_that_the_page_is_another() {
-    use pw_stress::fixtures::{assistant_calls, assistant_seen};
+    use pw_stress::paw_providers::{calls as assistant_calls, seen as assistant_seen};
     let fx = Fixtures::start();
     let key = "eyJhbGciOiJub25lIn0.eyJodHRwczovL2FwaS5vcGVuYWkuY29tL2F1dGgiOnsiY2hhdGdwdF9hY2NvdW50X2lkIjoiYWNjdC10ZXN0LTcifX0.REAL-SECRET-534";
-    let upstream = fx.url("/assistant/chatgpt");
+    let upstream = fx.url("/assistant");
     let env = [
         ("PUROWSER_ASSISTANT", "1"),
         ("PUROWSER_ASSISTANT_TEST_PROVIDER", "chatgpt"),
@@ -40526,26 +41009,36 @@ fn it534_paw_hears_that_the_page_is_another() {
 fn paw_was_told(what: &str) -> (usize, usize) {
     const TOLD: &str = "You are Paw, the assistant built into the Purowser web browser.";
     const ACTING: &str = "You can also act in the browser, in tabs of your own";
-    let seen = pw_stress::fixtures::assistant_seen();
+    let seen = pw_stress::paw_providers::seen();
     let body = &seen.last().expect("a request").body;
-    let said = body["input"].as_array().or(body["messages"].as_array());
-    let said = said.unwrap_or_else(|| panic!("{what}: {body}"));
+    // Some providers take it beside the conversation, before all of it.
+    let beside = ["system", "systemInstruction"].iter().map(|k| &body[*k]);
+    let talk = ["input", "messages", "contents"]
+        .iter()
+        .find_map(|k| body[*k].as_array())
+        .unwrap_or_else(|| panic!("{what}: {body}"));
+    let said: Vec<(&str, String)> = beside
+        .filter(|v| !v.is_null())
+        .map(|v| ("system", v.to_string()))
+        .chain(talk.iter().map(|item| {
+            let role = item["role"].as_str().unwrap_or_default();
+            (role, item.to_string())
+        }))
+        .collect();
     let count = |words: &str| -> usize {
         said.iter()
-            .map(|item| {
-                let n = item.to_string().matches(words).count();
-                let role = item["role"].as_str().unwrap_or_default();
+            .map(|(role, text)| {
+                let n = text.matches(words).count();
                 assert!(
-                    n == 0 || role == "developer" || role == "system",
+                    n == 0 || matches!(*role, "developer" | "system"),
                     "{what}: {words:?} in what {role:?} said"
                 );
                 n
             })
             .sum()
     };
-    let first = |here: &dyn Fn(&Value) -> bool| said.iter().position(here);
-    let told = first(&|item| item.to_string().contains(TOLD));
-    let asked = first(&|item| item["role"] == "user");
+    let told = said.iter().position(|(_, text)| text.contains(TOLD));
+    let asked = said.iter().position(|(role, _)| *role == "user");
     assert!(
         told < asked,
         "{what}: before anything was said, not {told:?} after {asked:?}"

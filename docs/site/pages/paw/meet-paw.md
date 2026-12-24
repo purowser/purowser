@@ -31,9 +31,11 @@ What you type into a password, card or one-time code field is not in what Paw re
 Paw needs a model to answer. There are two ways to give it one:
 
 - **Sign In with ChatGPT** uses the models in your ChatGPT plan.
-- **Use an OpenRouter Key** uses any model there. You type the key in the bar above the page. The browser keeps it sealed, and the model never sees it.
+- **An API key** uses models you pay for as you go, from OpenAI, Anthropic, Google or OpenRouter. You type the key in the bar above the page. The browser tries it, keeps it sealed, and sends it to that provider only. The model never sees it.
 
-The menus under the box you type in choose the provider, the model and the effort: how hard it thinks.
+The menus under the box you type in choose the provider, the model and the effort: how hard it thinks. You can set up several providers. The chat goes on with the one you choose, and each keeps the model you last used there. **Sign Out** and **Forget the Key** are beside the menus.
+
+The models are the ones your plan or your key can use, as the provider lists them. With ChatGPT and OpenRouter, a new model is in the menu as soon as it is in their list. With the others it comes with an update of Purowser.
 
 ## Files, code and charts
 

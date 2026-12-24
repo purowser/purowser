@@ -3,6 +3,7 @@
 
 pub mod approvals;
 pub mod assistant_account;
+pub mod assistant_models;
 pub mod bookmarks;
 pub mod charset;
 pub mod highlight;

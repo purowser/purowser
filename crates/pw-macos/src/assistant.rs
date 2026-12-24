@@ -34,6 +34,7 @@ use objc2_web_kit::{
 };
 
 mod account;
+mod catalog;
 mod keys;
 pub mod media;
 mod model;
@@ -64,44 +65,85 @@ pub fn tab_closed(view: usize) {
     account::closed(view);
 }
 
-/// Reads the profile's sign-in and keys if they weren't yet (off the main thread). The panels hear when they are.
+/// Reads what the profile keeps for the assistant if it wasn't yet (off the main thread): the providers' lists of
+/// models, then the sign-in and the keys, so that a panel told its model has its provider's list. The panels hear.
 pub fn load_account() {
-    account::with_account(|_| {});
-    keys::load(|| crate::app::assistant_account_changed(None));
+    catalog::load(|| {
+        account::with_account(|_| {});
+        keys::load(|| crate::app::assistant_account_changed(None));
+    });
 }
 
 /// Signs out of the model provider.
 pub fn sign_out() {
+    catalog::forget(account::PROVIDER);
     account::sign_out();
 }
 
 /// Keeps the user's choice of model and effort, if it is one: every panel is told its model again.
 pub fn choose_model(provider: &str, id: &str, thinking: &str) {
-    if model::provider_id(provider) && model::model_id(id) && model::THINKING.contains(&thinking) {
+    if model::Provider::find(provider).is_some()
+        && model::model_id(id)
+        && model::THINKING.contains(&thinking)
+    {
         crate::app::set_assistant_model(provider.to_string(), id.to_string(), thinking.to_string());
         crate::app::assistant_account_changed(None);
     }
 }
 
-/// The user chose `provider` (one they signed in with or gave a key for): its model starts at its default.
+/// The user chose `provider` (one they signed in with or gave a key for): with the model they had there last, or its
+/// default.
 pub fn choose_provider(provider: &str) {
-    if model::provider_id(provider) {
+    if model::Provider::find(provider).is_some() {
         crate::app::set_assistant_provider(provider);
         crate::app::assistant_account_changed(None);
     }
 }
 
-/// The user gave a key for `provider` (`None`: forgot it): kept sealed, and the panels are told their model. A key
-/// given is the provider the user means to talk to.
-pub fn set_key(provider: &str, key: Option<String>) {
-    if !model::provider_id(provider) {
+/// `provider`'s name, if it is one the user can give a key for.
+pub fn key_provider_name(provider: &str) -> Option<&'static str> {
+    match model::Provider::keyed(provider)?.id {
+        "openai" => Some(pw_i18n::ASSISTANT_PROVIDER_OPENAI()),
+        "anthropic" => Some(pw_i18n::ASSISTANT_PROVIDER_ANTHROPIC()),
+        "google" => Some(pw_i18n::ASSISTANT_PROVIDER_GOOGLE()),
+        "openrouter" => Some(pw_i18n::ASSISTANT_PROVIDER_OPENROUTER()),
+        _ => None,
+    }
+}
+
+/// The user typed a key for `provider`: tried there first (its list of models is asked for with it). One the
+/// provider says isn't a key is not kept, and the panels say so; any other is kept sealed, and its provider is the
+/// one the user means to talk to.
+pub fn give_key(provider: &str, key: String) {
+    let Some(provider) = model::Provider::keyed(provider) else {
         return;
+    };
+    crate::app::assistant_account_changed(Some(SignIn::KeyTried(provider.id)));
+    catalog::forget(provider.id);
+    catalog::check(provider, key.clone(), move |refused| {
+        if refused {
+            return crate::app::assistant_account_changed(Some(SignIn::KeyRefused(provider.id)));
+        }
+        keys::set(provider.id, Some(key));
+        crate::app::set_assistant_provider(provider.id);
+        crate::app::assistant_account_changed(None);
+    });
+}
+
+/// Asked for a key, the user gave none.
+pub fn no_key(provider: &str) {
+    if let Some(provider) = model::Provider::keyed(provider) {
+        crate::app::assistant_account_changed(Some(SignIn::KeyCancelled(provider.id)));
     }
-    let given = key.is_some();
-    keys::set(provider, key);
-    if given {
-        crate::app::set_assistant_provider(provider);
-    }
+}
+
+/// The user forgot the key for `provider`, and with it what that key could use.
+pub fn forget_key(provider: &str) {
+    let Some(provider) = model::Provider::keyed(provider) else {
+        return;
+    };
+    keys::set(provider.id, None);
+    catalog::forget(provider.id);
     crate::app::assistant_account_changed(None);
 }
 
@@ -725,6 +767,10 @@ impl Host {
             ),
             // How the model's answers are drawn, its own blocks (charts, cards…) and the libraries it takes formulas and
             // code colours from.
+            "/models.js" => file(
+                "text/javascript; charset=utf-8",
+                include_str!("assistant/models.js"),
+            ),
             "/rich.js" => file(
                 "text/javascript; charset=utf-8",
                 include_str!("assistant/rich.js"),
@@ -922,6 +968,8 @@ impl Host {
             "scripted": scripted(),
             // Which model, and the stand-in the page sends in place of the credential (`model`).
             "model": model::setup().map(|s| s.json()),
+            // Who the user can give a key for, and where one is made.
+            "key_providers": model::key_providers(),
         })
     }
 
@@ -1136,17 +1184,23 @@ impl AssistantPanel {
         self.host.finish(&task);
     }
 
-    /// Tells the page which model it talks to now, and its stand-in (signed in, signed out, the sign-in was read);
-    /// `outcome`: how a sign-in the user started ended, if one just did. Nothing of the credential is in it.
+    /// Tells the page which model it talks to now, its stand-in and its provider's models (signed in, signed out, the
+    /// sign-in was read, a list came); `outcome`: how a sign-in or a key of the user's goes, if there is news of one.
+    /// Nothing of the credential is in it.
     pub fn set_model(&self, outcome: Option<SignIn>) {
         if !self.ready() {
             // Not built yet: it is told again when it is (`Event::Ready`).
             return;
         }
+        let setup = model::setup();
+        if let Some(setup) = &setup {
+            setup.refresh_list();
+        }
         let js = format!(
-            "window.pwAssistant && window.pwAssistant.setModel({}, {})",
-            model::setup().map_or(serde_json::Value::Null, |s| s.json()),
-            serde_json::json!(outcome.map(SignIn::name))
+            "window.pwAssistant && window.pwAssistant.setModel({}, {}, {})",
+            setup.map_or(serde_json::Value::Null, |s| s.json()),
+            serde_json::json!(outcome.map(SignIn::name)),
+            serde_json::json!(outcome.and_then(SignIn::provider))
         );
         self.eval(&js, |_| {});
     }
@@ -1329,6 +1383,7 @@ fn strings() -> serde_json::Value {
         ("stopped", l::ASSISTANT_STOPPED()),
         ("not_saved", l::ASSISTANT_NOT_SAVED()),
         ("failed", l::ASSISTANT_FAILED()),
+        ("cut", l::ASSISTANT_CUT()),
         ("sight_asks", l::ASSISTANT_SIGHT_ASKS()),
         ("permit_title", l::ASSISTANT_PERMIT_TITLE()),
         ("permit_goes", l::ASSISTANT_PERMIT_GOES()),
@@ -1421,12 +1476,19 @@ fn strings() -> serde_json::Value {
         ("send_fields", l::ASSISTANT_SEND_FIELDS()),
         ("send_refuse", l::ASSISTANT_SEND_REFUSE()),
         ("approvals", l::ASSISTANT_APPROVALS()),
-        ("key_openrouter", l::ASSISTANT_KEY_OPENROUTER()),
         ("provider", l::ASSISTANT_PROVIDER()),
+        ("sign_in_group", l::ASSISTANT_SIGN_IN_GROUP()),
+        ("key_or", l::ASSISTANT_KEY_OR()),
         ("key_waiting", l::ASSISTANT_KEY_WAITING()),
+        ("key_get", l::ASSISTANT_KEY_GET()),
+        ("key_tried", l::ASSISTANT_KEY_TRIED()),
+        ("key_refused", l::ASSISTANT_KEY_REFUSED()),
         ("key_forget", l::ASSISTANT_KEY_FORGET()),
         ("key_add", l::ASSISTANT_KEY_ADD()),
         ("provider_chatgpt", l::ASSISTANT_PROVIDER_CHATGPT()),
+        ("provider_openai", l::ASSISTANT_PROVIDER_OPENAI()),
+        ("provider_anthropic", l::ASSISTANT_PROVIDER_ANTHROPIC()),
+        ("provider_google", l::ASSISTANT_PROVIDER_GOOGLE()),
         ("provider_openrouter", l::ASSISTANT_PROVIDER_OPENROUTER()),
         ("approvals_ask", l::ASSISTANT_APPROVALS_ASK()),
         ("approvals_yolo", l::ASSISTANT_APPROVALS_YOLO()),

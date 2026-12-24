@@ -347,7 +347,12 @@ body {
 .chats .none { color: var(--ink-soft); font: 400 13px/1.4 var(--ui); }
 .icon[aria-pressed="true"] { background: var(--press); color: var(--ink); }
 
-.compose .setup .key { margin-left: 6px; }
+/* Or a key: the providers that take one, side by side; while one is asked for, the way to where it is made. */
+.compose .setup .keys { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 12px; }
+.compose .setup .keys p { flex: 1 0 100%; margin: 0; color: var(--ink-soft); font: 400 11px/1.3 var(--ui); }
+.compose .setup .keys button { appearance: none; border: 0; border-radius: 7px; padding: 6px 10px; font: 500 12px/1 var(--ui); background: var(--press); color: var(--ink); }
+.compose .setup .keys button:active { filter: brightness(0.94); }
+.compose .setup .get { display: block; appearance: none; border: 0; background: none; padding: 0; margin: -4px 0 12px; color: var(--accent); font: 500 12px/1.4 var(--ui); text-decoration: underline; text-underline-offset: 2px; }
 
 /* Files for the next question, and those a question was asked with. */
 .compose .attach { appearance: none; border: 0; background: none; color: var(--ink-soft); width: 24px; height: 26px; padding: 0; border-radius: 6px; display: grid; place-items: center; }

@@ -64,10 +64,56 @@ if (seen.tools.join() !== "read_page" || seen.text !== "A kettle, 37 euros.") {
   console.error("the bundle's scripted turn went wrong:", JSON.stringify(seen));
   process.exit(1);
 }
-if (pi.codex.api === undefined || Object.keys(pi.codex.models).length === 0 || pi.openrouter.api === undefined || Object.keys(pi.openrouter.models).length === 0) {
-  console.error("the bundle lacks a provider piece");
-  process.exit(1);
+
+// The providers: one question to each through the bundle and the panel's own list code, recorded instead of sent. What
+// the browser side counts on (`model.rs`): the address under `/model/<provider>`, the header the stand-in comes in; and
+// that what Paw is told is in the request.
+vm.runInContext(readFileSync(join(here, "../src/assistant/models.js"), "utf8"), sandbox, { filename: "models.js" });
+const counted = {
+  chatgpt: ["gpt-6.1-terra", "/codex/responses", "authorization"],
+  openai: ["gpt-6.1-terra", "/responses", "authorization"],
+  anthropic: ["claude-opus-5-6", "/v1/messages", "x-api-key"],
+  google: ["gemini-helium", "/models/gemini-helium:streamGenerateContent", "x-goog-api-key"],
+  openrouter: ["openai/gpt-6.1-terra", "/chat/completions", "authorization"],
+  "openrouter, Claude": ["anthropic/claude-opus-5.6", "/v1/messages", "x-api-key"],
+};
+const part = (v) => Buffer.from(JSON.stringify(v)).toString("base64").replace(/=+$/, "");
+// Shaped as ChatGPT's stand-in is; the others take any word.
+const standIn = `${part({ alg: "none" })}.${part({ "https://api.openai.com/auth": { chatgpt_account_id: "acct-1" } })}.stand-in`;
+for (const [what, [id, path, header]] of Object.entries(counted)) {
+  const provider = what.split(",")[0];
+  const own = pi.providers[provider];
+  const offered = sandbox.pwModels.of(provider, own, null);
+  const base = "https://panel.invalid/model/" + provider;
+  let sent = null;
+  sandbox.fetch = async (input, init) => {
+    const request = input instanceof Request ? input : new Request(input, { ...init, duplex: "half" });
+    sent = { url: request.url, headers: request.headers, body: await request.text() };
+    return new Response('{"error":{"message":"recorded"}}', { status: 400, headers: { "content-type": "application/json" } });
+  };
+  const all = pi.createModels();
+  all.setProvider(pi.createProvider({
+    id: own.id, name: provider, baseUrl: base, models: Object.values(offered), api: pi.api(own.apis),
+    auth: { apiKey: { name: provider, login: async () => {}, resolve: async ({ credential }) => (credential && credential.key ? { auth: { apiKey: credential.key } } : undefined) } },
+  }));
+  const talk = new pi.Agent({
+    initialState: { systemPrompt: "You are the check.", model: { ...offered[id], baseUrl: base }, thinkingLevel: "medium" },
+    streamFn: (model, context, options) => all.streamSimple(model, context, { ...options, transport: "sse", maxRetries: 0 }),
+    getApiKey: () => standIn,
+  });
+  await talk.prompt("What is this?");
+  const carried = sent && (sent.headers.get(header) || "").replace(/^Bearer /, "");
+  if (!sent || new URL(sent.url).pathname !== "/model/" + provider + path || carried !== standIn) {
+    console.error(`${what}: not asked as the browser expects:`, sent && sent.url, sent && [...sent.headers.keys()].join(" "));
+    process.exit(1);
+  }
+  // ChatGPT's body goes packed; its words are looked for in the browser's own tests.
+  if (!sent.headers.get("content-encoding") && !sent.body.includes("You are the check.")) {
+    console.error(`${what}: Paw's instructions aren't in the request:`, sent.body.slice(0, 400));
+    process.exit(1);
+  }
 }
+sandbox.fetch = globalThis.fetch;
 
 // Code mode: the QuickJS wasm next to the bundle (the browser serves it), and a script that calls a tool, run in it.
 const wasmFrom = join(here, "node_modules/quickjs-wasi/quickjs.wasm");
@@ -113,4 +159,4 @@ for (const [name, dir] of [...packages].sort()) {
 }
 writeFileSync(notices, text);
 const size = readFileSync(out).length;
-console.log(`pi.js: ${size} bytes, ${packages.size} packages (${[...packages.keys()].sort().join(", ")}); scripted turn ok`);
+console.log(`pi.js: ${size} bytes, ${packages.size} packages (${[...packages.keys()].sort().join(", ")}); scripted turn ok, ${Object.keys(counted).length} ways of asking ok`);

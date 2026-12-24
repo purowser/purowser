@@ -33,7 +33,7 @@ const ACCOUNT_CLAIM: &str = "https://api.openai.com/auth";
 /// An access token that ends within this long is renewed before it is used.
 const RENEW_WITHIN_MS: u64 = 5 * 60 * 1000;
 
-/// How a sign-in the user started ended.
+/// How what the user started goes: a sign-in, or a key they were asked for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Outcome {
     SignedIn,
@@ -41,6 +41,12 @@ pub enum Outcome {
     Failed,
     /// The user closed the tab it ran in.
     Cancelled,
+    /// The key they typed is being tried at this provider.
+    KeyTried(&'static str),
+    /// This provider says that it isn't one.
+    KeyRefused(&'static str),
+    /// They typed none after all.
+    KeyCancelled(&'static str),
 }
 
 impl Outcome {
@@ -50,7 +56,26 @@ impl Outcome {
             Outcome::SignedIn => "signed_in",
             Outcome::Failed => "failed",
             Outcome::Cancelled => "cancelled",
+            Outcome::KeyTried(_) => "key_tried",
+            Outcome::KeyRefused(_) => "key_refused",
+            Outcome::KeyCancelled(_) => "key_cancelled",
         }
+    }
+
+    /// The provider a key is about.
+    pub fn provider(self) -> Option<&'static str> {
+        match self {
+            Outcome::KeyTried(p) | Outcome::KeyRefused(p) | Outcome::KeyCancelled(p) => Some(p),
+            _ => None,
+        }
+    }
+
+    /// The sign-in the user started is over.
+    pub fn ends_sign_in(self) -> bool {
+        matches!(
+            self,
+            Outcome::SignedIn | Outcome::Failed | Outcome::Cancelled
+        )
     }
 }
 
@@ -381,6 +406,9 @@ pub fn redirect(view: usize, url: &str) -> bool {
             let outcome = match answer {
                 Answer::Account(account) => {
                     keep(*account);
+                    // Maybe another account, with other models; and who the user means to talk to now.
+                    super::catalog::forget(PROVIDER);
+                    crate::app::set_assistant_provider(PROVIDER);
                     Outcome::SignedIn
                 }
                 Answer::Refused | Answer::Failed => Outcome::Failed,

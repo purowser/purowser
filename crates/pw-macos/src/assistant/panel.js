@@ -142,34 +142,51 @@
   signIn.addEventListener('click', () => {
     signing = true;
     failed = false;
+    refused = keying = null;
     send({ kind: 'sign_in' });
     refresh();
   });
-  // Or a key for a provider that takes one: typed in the browser's bar above the page, never here.
-  const useKey = el('button', 'signin key', s.key_openrouter);
-  useKey.type = 'button';
-  useKey.addEventListener('click', () => {
-    keying = true;
-    send({ kind: 'enter_key', provider: 'openrouter' });
+  // Or a key for a provider that takes one: typed in the browser's bar above the page, never here. While it is asked
+  // for, the way to the provider's page where one is made.
+  const nameOf = (provider) => s['provider_' + provider] || provider;
+  const about = (words, provider) => words.replace('{provider}', nameOf(provider));
+  const askKey = (provider) => {
+    keying = provider;
+    refused = null;
+    send({ kind: 'enter_key', provider });
     refresh();
+  };
+  const getKey = el('button', 'get');
+  getKey.type = 'button';
+  getKey.addEventListener('click', () => {
+    const made = boot.key_providers.find((p) => p.id === (keying || refused));
+    if (made) send({ kind: 'open', url: made.made_at });
   });
-  setup.append(hint, signIn, useKey);
+  const keys = el('div', 'keys');
+  keys.append(el('p', null, s.key_or));
+  for (const { id } of boot.key_providers) {
+    const b = el('button', null, nameOf(id));
+    b.type = 'button';
+    b.dataset.provider = id;
+    b.addEventListener('click', () => askKey(id));
+    keys.append(b);
+  }
+  setup.append(hint, getKey, signIn, keys);
   // Under the composer while there is a model: which model answers and how hard it thinks (the user's to choose; the
   // browser keeps the choice), and, for the user's own sign-in, the way out.
   const account = el('div', 'account');
-  // Which provider: those the user signed in with or gave a key for, and the way to add a key.
+  // Which provider: those the user signed in with or gave a key for, and the way to the others.
   const providerPick = el('select', 'provider');
   providerPick.setAttribute('aria-label', s.provider);
   providerPick.title = s.provider;
   providerPick.addEventListener('change', () => {
-    if (providerPick.value === '+key') {
-      providerPick.value = (modelInfo && modelInfo.provider) || '';
-      keying = true;
-      send({ kind: 'enter_key', provider: 'openrouter' });
-      refresh();
-    } else {
-      send({ kind: 'choose_provider', provider: providerPick.value });
-    }
+    const picked = providerPick.value;
+    if (!picked.startsWith('+')) return send({ kind: 'choose_provider', provider: picked });
+    // Nothing changed yet: that comes with the key, or the sign-in.
+    providerPick.value = (modelInfo && modelInfo.provider) || '';
+    if (picked !== '+sign_in') return askKey(picked.slice(1));
+    signing = true;
+    send({ kind: 'sign_in' });
   });
   const modelPick = el('select', 'model');
   modelPick.setAttribute('aria-label', s.model);
@@ -203,69 +220,40 @@
   }
   const signOut = el('button', 'out', s.sign_out);
   signOut.type = 'button';
+  const takesKey = (provider) => boot.key_providers.some((p) => p.id === provider);
   signOut.addEventListener('click', () =>
-    send(modelInfo && modelInfo.provider === 'openrouter' ? { kind: 'forget_key', provider: 'openrouter' } : { kind: 'sign_out' })
+    send(takesKey(modelInfo.provider) ? { kind: 'forget_key', provider: modelInfo.provider } : { kind: 'sign_out' })
   );
   account.append(providerPick, modelPick, effortPick, approvalsPick, signOut);
-  // The models a provider has, as pi lists them (OpenRouter's: those that talk chat completions, as the browser
-  // sends only those on).
-  const modelsOf = (provider) => {
-    const p = globalThis.pwPi;
-    if (!p) return {};
-    if (provider === 'openrouter') {
-      return Object.fromEntries(Object.values(p.openrouter.models).filter((m) => m.api === 'openai-completions').map((m) => [m.id, m]));
-    }
-    return p.codex.models;
-  };
-  // The model that answers: the one the user chose or, while the provider doesn't have it (any more), the one it
-  // starts with. The choice stays as it was.
-  const inUse = () => {
-    const models = modelsOf(modelInfo.provider);
-    return models[modelInfo.id] || models[modelInfo.start] || Object.values(models)[0];
-  };
-  const LEVELS = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
-  // The levels a model takes: those its own map names.
-  const levelsOf = (m) => LEVELS.filter((l) => m && m.thinkingLevelMap && m.thinkingLevelMap[l] != null);
   const choose = () => {
-    const provider = (modelInfo && modelInfo.provider) || 'chatgpt';
-    const m = modelsOf(provider)[modelPick.value];
-    const levels = levelsOf(m);
-    const thinking = levels.includes(effortPick.value) ? effortPick.value : levels.includes('medium') ? 'medium' : levels[0] || 'medium';
-    send({ kind: 'choose_model', provider, id: modelPick.value, thinking });
+    const thinking = pwModels.effort(globalThis.pwPi, offered[modelPick.value], effortPick.value);
+    send({ kind: 'choose_model', provider: modelInfo.provider, id: modelPick.value, thinking });
   };
   modelPick.addEventListener('change', choose);
   effortPick.addEventListener('change', choose);
   // The pickers as the model there is now says.
+  const option = (value, label) => {
+    const o = el('option', null, label);
+    o.value = value;
+    return o;
+  };
+  const group = (label, options) => {
+    const g = el('optgroup');
+    g.label = label;
+    g.append(...options);
+    return g;
+  };
   const drawPickers = () => {
-    const provider = (modelInfo && modelInfo.provider) || 'chatgpt';
-    const ready = (modelInfo && modelInfo.available) || [provider];
-    providerPick.replaceChildren(...ready.map((p) => {
-      const o = el('option', null, s['provider_' + p] || p);
-      o.value = p;
-      return o;
-    }));
-    if (!ready.includes('openrouter')) {
-      const o = el('option', null, s.key_add);
-      o.value = '+key';
-      providerPick.append(o);
-    }
-    providerPick.value = provider;
-    const list = Object.values(modelsOf(provider)).sort((a, b) => String(a.name || a.id).localeCompare(String(b.name || b.id)));
-    const used = inUse();
-    modelPick.replaceChildren(...list.map((m) => {
-      const o = el('option', null, m.name || m.id);
-      o.value = m.id;
-      return o;
-    }));
+    const ready = modelInfo.available;
+    providerPick.replaceChildren(...ready.map((p) => option(p, nameOf(p))));
+    if (!ready.includes('chatgpt')) providerPick.append(group(s.sign_in_group, [option('+sign_in', nameOf('chatgpt'))]));
+    const more = boot.key_providers.filter((p) => !ready.includes(p.id));
+    if (more.length) providerPick.append(group(s.key_add, more.map((p) => option('+' + p.id, nameOf(p.id)))));
+    providerPick.value = modelInfo.provider;
+    modelPick.replaceChildren(...Object.values(offered).map((m) => option(m.id, m.name || m.id)));
     modelPick.value = used.id;
-    const levels = levelsOf(used);
-    const shown = levels.length ? levels : [modelInfo && modelInfo.thinking].filter(Boolean);
-    effortPick.replaceChildren(...shown.map((l) => {
-      const o = el('option', null, s['effort_' + l] || l);
-      o.value = l;
-      return o;
-    }));
-    effortPick.value = (modelInfo && modelInfo.thinking) || '';
+    effortPick.replaceChildren(...pwModels.levels(globalThis.pwPi, used).map((l) => option(l, s['effort_' + l] || l)));
+    effortPick.value = effort;
   };
   compose.append(tray, field, setup, account);
   // The list of conversations, in the conversation's place while it is shown.
@@ -276,13 +264,32 @@
   // ---- The agent ------------------------------------------------------------------------------------------------
   const pi = globalThis.pwPi;
   // Which model the browser set up, and the stand-in for its credential (the browser says so again when it changes).
-  let modelInfo = boot.model;
+  let modelInfo = null;
+  // What follows from it: the models its provider has, the one that answers (the one the user chose or, while the
+  // provider doesn't have it, the one it starts with: the choice stays as it was), and how hard it thinks.
+  let offered = {};
+  let used = null;
+  let effort = 'medium';
+  const take = (info) => {
+    modelInfo = info || null;
+    const own = modelInfo && pi && pi.providers[modelInfo.provider];
+    offered = own ? pwModels.of(modelInfo.provider, own, modelInfo.models) : {};
+    used = (own && (offered[modelInfo.id] || offered[modelInfo.start] || Object.values(offered)[0])) || null;
+    effort = used ? pwModels.effort(pi, used, modelInfo.thinking) : 'medium';
+  };
+  take(boot.model);
+  // What the pickers were drawn from.
+  let drawn = null;
   // A sign-in the user started is under way; the last one didn't work.
   let signing = false;
   let failed = false;
-  // The user asked to give a key (the bar above the page asks for it).
-  let keying = false;
+  // A provider's key: asked for in the bar above the page, being tried there, or not one (each: whose).
+  let keying = null;
+  let trying = null;
+  let refused = null;
   let agent = null;
+  // The provider's list named another model while an answer was being written: made anew before the next question.
+  let later = false;
   // The conversation: its id (its file, and the provider's cache key) and when it began. Before the agent is made.
   const newId = () => 's-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 8);
   let chatId = newId();
@@ -336,59 +343,33 @@
     let extra = {};
     let standIn = null;
     let thinking;
-    if (!model && modelInfo && modelInfo.provider === 'chatgpt') {
-      // ChatGPT: pi's API and model list. The credential is in the browser's keeping: the page has a stand-in, and
-      // its requests go to the browser over this page's own scheme, which sends them on.
-      const base = new URL('model/chatgpt', location.href).href;
-      const browserSignedIn = {
-        name: 'ChatGPT',
+    if (!model && used) {
+      // The user's provider, by pi's way of asking it. The credential is in the browser's keeping: the page has a
+      // stand-in, and its requests go to the browser over this page's own scheme, which sends them on.
+      const own = pi.providers[modelInfo.provider];
+      const base = new URL('model/' + modelInfo.provider, location.href).href;
+      const kept = {
+        name: nameOf(modelInfo.provider),
         login: async () => {
-          throw new Error('the browser signs in');
+          throw new Error('the browser keeps the credential');
         },
         resolve: async ({ credential }) =>
           credential && credential.key ? { auth: { apiKey: credential.key }, source: 'browser' } : undefined,
       };
       models.setProvider(
         pi.createProvider({
-          id: 'openai-codex',
-          name: 'ChatGPT',
+          id: own.id,
+          name: kept.name,
           baseUrl: base,
-          auth: { apiKey: browserSignedIn },
-          models: Object.values(pi.codex.models),
-          api: pi.codex.api(),
+          auth: { apiKey: kept },
+          models: Object.values(offered),
+          api: pi.api(own.apis),
         })
       );
-      const found = inUse();
-      if (found) {
-        model = { ...found, baseUrl: base };
-        // A page can't open the socket pi would rather use (it can't set the headers): a streamed answer instead.
-        extra = { transport: 'sse' };
-        standIn = modelInfo.stand_in;
-        thinking = modelInfo.thinking;
-      }
-    }
-    if (!model && modelInfo && modelInfo.provider === 'openrouter') {
-      // OpenRouter with the user's key: pi's chat-completions API and OpenRouter's models, the key in the browser's
-      // keeping like ChatGPT's credential.
-      const base = new URL('model/openrouter', location.href).href;
-      const keyed = {
-        name: 'OpenRouter',
-        login: async () => {
-          throw new Error('the browser keeps the key');
-        },
-        resolve: async ({ credential }) =>
-          credential && credential.key ? { auth: { apiKey: credential.key }, source: 'browser' } : undefined,
-      };
-      const list = Object.values(modelsOf('openrouter'));
-      models.setProvider(
-        pi.createProvider({ id: 'openrouter', name: 'OpenRouter', baseUrl: base, auth: { apiKey: keyed }, models: list, api: pi.openrouter.api() })
-      );
-      const found = inUse();
-      if (found) {
-        model = { ...found, baseUrl: base };
-        standIn = modelInfo.stand_in;
-        thinking = modelInfo.thinking;
-      }
+      model = { ...used, baseUrl: base };
+      extra = pwModels.options(modelInfo.provider, used, effort);
+      standIn = modelInfo.stand_in;
+      thinking = effort;
     }
     if (!model) return null;
     // Reading the page beside the panel. The page only asks the browser: whether the assistant may read, and what
@@ -798,7 +779,7 @@
       if (u.cacheWrite) rows.push([s.usage_written, count(u.cacheWrite)]);
       rows.push([s.usage_output, count(u.output)]);
       // A price only where the user pays per token (their own key); a subscription's calls cost nothing more.
-      if (u.cost > 0 && modelInfo && modelInfo.provider === 'openrouter') {
+      if (u.cost > 0 && modelInfo && takesKey(modelInfo.provider)) {
         rows.push([s.usage_cost, '$' + (u.cost < 0.01 ? u.cost.toPrecision(2) : u.cost.toFixed(2))]);
       }
     }
@@ -1009,6 +990,8 @@
       if (m && m.role === 'assistant' && m.stopReason === 'error') {
         note(m.errorMessage ? s.failed + ' ' + m.errorMessage : s.failed);
       }
+      // One that ran into the longest allowed doesn't look whole. (Cut in a tool call: the model is told, and goes on.)
+      if (m && m.role === 'assistant' && m.stopReason === 'length' && !m.content.some((c) => c.type === 'toolCall')) note(s.cut);
     } else if (event.type === 'tool_execution_start') {
       // A tool call is drawn where it happens: what the assistant is doing, then what it did.
       const was = atBottom();
@@ -1124,19 +1107,31 @@
     for (const b of starterButtons) b.disabled = !can || running;
     field.hidden = !can;
     setup.hidden = can;
-    hint.textContent = can ? '' : keying ? s.key_waiting : signing ? s.signing_in : failed ? s.sign_in_failed : s.not_set_up;
+    hint.textContent = can ? ''
+      : trying ? about(s.key_tried, trying)
+      : refused ? about(s.key_refused, refused)
+      : keying ? s.key_waiting
+      : signing ? s.signing_in
+      : failed ? s.sign_in_failed
+      : s.not_set_up;
     hint.hidden = can;
+    getKey.hidden = can || !!trying || !(keying || refused);
+    if (!getKey.hidden) getKey.textContent = about(s.key_get, keying || refused);
     const real = can && !boot.scripted && !!modelInfo;
     account.hidden = !real;
-    const keyed = real && modelInfo.provider === 'openrouter';
+    const keyed = real && takesKey(modelInfo.provider);
     signOut.textContent = keyed ? s.key_forget : s.sign_out;
     signOut.hidden = !(real && (modelInfo.signed_in || keyed));
-    if (real) drawPickers();
+    if (real && drawn !== modelInfo) {
+      drawPickers();
+      drawn = modelInfo;
+    }
   };
 
   async function ask(text) {
     const question = text.trim();
     if (!agent || running || (!question && !attached.length)) return;
+    if (later) remake();
     empty.remove();
     const files = attached;
     attached = [];
@@ -1193,6 +1188,14 @@
 
   agent = build();
   setRunning(false);
+  // The model there is now, in place of the one there was: the conversation goes on with it.
+  function remake() {
+    later = false;
+    const said = agent ? agent.state.messages : [];
+    if (agent && running) agent.abort();
+    agent = build();
+    if (agent && said.length) agent.state.messages = said;
+  }
 
   // The browser tells the page which tab it sits beside.
   // The question "may the assistant read this page?": for a request of the model's (`id`), drawn where the
@@ -1382,7 +1385,7 @@
           title: titleOf(messages),
           created: chatCreated,
           updated: Date.now(),
-          model: modelInfo && inUse().id,
+          model: used && used.id,
           // How far it may go and whether acting asks first: the conversation's own, back when it is opened again.
           mode,
           approvals: approvalsPick.value,
@@ -1625,18 +1628,30 @@
         usage: m.usage ? { input: m.usage.input, output: m.usage.output, cacheRead: m.usage.cacheRead, cacheWrite: m.usage.cacheWrite } : undefined,
       })));
     },
-    // Which model there is now (signed in, signed out, the sign-in was read), and how a sign-in the user started
-    // ended. What was said so far goes on with the model there is.
-    setModel(info, outcome) {
-      if (outcome || info) signing = false;
-      if (info) keying = false;
-      failed = outcome === 'failed' && !info;
-      if (!boot.scripted && JSON.stringify(info || null) !== JSON.stringify(modelInfo || null)) {
-        const said = agent ? agent.state.messages : [];
-        if (agent && running) agent.abort();
-        modelInfo = info;
-        agent = build();
-        if (agent && said.length) agent.state.messages = said;
+    // Which model there is now (signed in, signed out, the sign-in was read, its provider listed its models), and how
+    // a sign-in or a key of the user's goes (`of`: whose key). What was said so far goes on with the model there is.
+    setModel(info, outcome, of) {
+      // How it goes is for the panel it was started in: every window's hears of it.
+      failed = outcome === 'failed' && signing;
+      if (['signed_in', 'failed', 'cancelled'].includes(outcome)) signing = false;
+      if (outcome === 'key_tried' && keying === of) [keying, trying] = [null, of];
+      else if (outcome === 'key_refused' && trying === of) [trying, refused] = [null, of];
+      else if (outcome === 'key_cancelled' && keying === of) keying = null;
+      if (info && (info.provider === trying || info.provider !== (modelInfo && modelInfo.provider))) keying = trying = refused = null;
+      if (!boot.scripted) {
+        // What the user's choice makes of a request, and what the provider's list makes of it.
+        const chosen = () => modelInfo && JSON.stringify([modelInfo.provider, modelInfo.id, modelInfo.thinking, modelInfo.stand_in]);
+        const [was, wasUsed, wasEffort] = [chosen(), JSON.stringify(used), effort];
+        take(info);
+        if (chosen() !== was) remake();
+        // An answer being written goes on with the model it has.
+        else if (JSON.stringify(used) !== wasUsed || effort !== wasEffort) running ? (later = true) : remake();
+      }
+      // With a model there already, the composer stays: said in the conversation.
+      if (agent && (failed || refused)) {
+        note(failed ? s.sign_in_failed : about(s.key_refused, refused));
+        failed = false;
+        refused = null;
       }
       refresh();
     },
