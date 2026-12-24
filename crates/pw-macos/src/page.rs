@@ -909,6 +909,12 @@ define_class!(
                         return;
                     }
                 }
+                // A link that asks for its file to be saved (its `download` attribute, which WebKit heeds for the
+                // page's own site, `blob:` and `data:`): saved, where it would open a new tab too, and the page stays.
+                if action.shouldPerformDownload() {
+                    handler.call((WKNavigationActionPolicy::Download,));
+                    return;
+                }
                 if let Some(background) = link_to_new_tab(wv, action) {
                     if let Some(url) = action.request().URL().and_then(|u| u.absoluteString()) {
                         (self.ivars().sink)(PageEvent::OpenInNewTab { url: url.to_string(), background });

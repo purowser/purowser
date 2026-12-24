@@ -2168,6 +2168,35 @@ fn serve(
                    </script>"#,
             ),
         ),
+        // IT-550: links whose file is to be saved, not shown, and one to another site.
+        "/saves" => (
+            200,
+            page(
+                "Saves",
+                r#"<p><a id=named href="/saves/notes.html" download="Notes 😀.txt">Notes</a></p>
+                   <p><a id=unnamed href="/saves/list.html" download>List</a></p>
+                   <p><a id=tab href="/saves/notes.html" download="Tab.txt" target=_blank>In a new tab</a></p>
+                   <p><a id=half href="/saves/notes.html">Half</a></p>
+                   <p><a id=blob download="table.csv">Table</a></p>
+                   <p><a id=data href="data:text/plain,hello" download="data.txt">Data</a></p>
+                   <p><button id=export>Export</button></p>
+                   <p><a id=other download="Other.txt">Another site's</a></p>
+                   <script>
+                   const at = (id) => document.getElementById(id);
+                   const made = (text, type) => URL.createObjectURL(new Blob([text], { type }));
+                   at('half').download = 'Half ' + '😀'[0] + '.txt';
+                   at('blob').href = made('a,b', 'text/csv');
+                   at('export').onclick = () => setTimeout(() => {
+                     const a = document.createElement('a');
+                     a.href = made('{}', 'application/json');
+                     a.download = 'export.json';
+                     a.click();
+                   }, 50);
+                   at('other').href = `http://localhost:${location.port}/saves/notes.html`;
+                   </script>"#,
+            ),
+        ),
+        p if p.starts_with("/saves/") => (200, format!("what {p} says")),
         // As long as a page's request is given (8 million units), its last unit the first of an emoji's two.
         "/half/long" => (200, "x".repeat(7_999_999) + "😀"),
         // IT-547: a page with a frame of its own site, whose link takes the frame on to the next part. Each part has a

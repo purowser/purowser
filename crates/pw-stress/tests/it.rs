@@ -17589,6 +17589,100 @@ fn it549_half_of_a_character() {
     app.quit();
 }
 
+/// IT-550: a link that asks for its file to be saved (its `download` attribute) saves it under the name the page gave, and
+/// the page stays: a file the browser could show, one meant for a new tab, one with ⌘ held, what the page's script made
+/// (`blob:`, `data:`), a click by the script itself, and a name with half of a character in it. In an agent's tab the file
+/// goes to the agent's folder, and the press says which. Another site's file opens as with any link: the attribute counts
+/// on the page's own site only.
+#[test]
+#[ignore]
+fn it550_links_that_save_their_file() {
+    use serde_json::json;
+    let fx = Fixtures::start();
+    let saved = tempfile::tempdir().unwrap();
+    let mut app = App::launch(&["--control", &fx.url("/saves")]);
+    app.wait(None, "finished", 0);
+    app.call(policy(
+        false,
+        None,
+        vec![],
+        Some(saved.path().to_string_lossy().into_owned()),
+    ));
+    let says = |path: &std::path::Path| {
+        let start = Instant::now();
+        while !path.exists() && start.elapsed() < Duration::from_secs(5) {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        std::fs::read_to_string(path).unwrap_or_else(|e| format!("{}: {e}", path.display()))
+    };
+    let (notes, list) = ("what /saves/notes.html says", "what /saves/list.html says");
+    let half = "Half \u{fffd}.txt";
+    let tabs = |st: &Value| st["windows"][0]["tabs"].as_array().unwrap().len();
+    let mut wrong = vec![];
+    for (link, key, name, text) in [
+        ("#named", None, "Notes \u{1F600}.txt", notes),
+        ("#named", Some("cmd"), "Notes \u{1F600} (1).txt", notes),
+        ("#unnamed", None, "list.html", list),
+        ("#tab", None, "Tab.txt", notes),
+        ("#half", None, half, notes),
+        ("#blob", None, "table.csv", "a,b"),
+        ("#data", None, "data.txt", "hello"),
+        ("#export", None, "export.json", "{}"),
+    ] {
+        let s = app.seq();
+        app.call(Command::Navigate {
+            text: fx.url("/saves"),
+        });
+        app.wait(None, "finished", s);
+        let before = tabs(&app.state());
+        app.call(Command::ClickPage {
+            selector: link.into(),
+            modifiers: key.map(Into::into),
+        });
+        let got = says(&saved.path().join(name));
+        let (new, at) = (tabs(&app.state()) - before, app.eval("location.pathname"));
+        println!("{link} {key:?}: {got:?}, {new} new tab(s), at {at}");
+        if got != text || new != 0 || at != "/saves" {
+            wrong.push(link);
+        }
+    }
+    let mut a = Agent::connect(app.profile());
+    a.ok("hello", json!({"protocol": "0.1", "token": "saver"}));
+    let p = a.ok("page.open", json!({"url": fx.url("/saves")}))["page"].clone();
+    for (link, name, text) in [
+        ("#named", "Notes \u{1F600}.txt", notes),
+        ("#tab", "Tab.txt", notes),
+        ("#blob", "table.csv", "a,b"),
+        ("#export", "export.json", "{}"),
+    ] {
+        a.ok("page.navigate", json!({"page": p, "url": fx.url("/saves")}));
+        let pressed = a.ok(
+            "act.click",
+            json!({"page": p, "target": {"selector": link}}),
+        );
+        let got = says(&app.profile().join("agents/saver/assets").join(name));
+        println!("agent's {link}: {got:?}, {}", pressed["effects"]);
+        if got != text || pressed["effects"]["downloads"] != json!([name]) {
+            wrong.push(link);
+        }
+    }
+    let pages = a.ok("page.list", json!({}))["pages"].clone();
+    println!("the agent's pages: {pages}");
+    assert!(wrong.is_empty(), "{wrong:?}");
+    assert_eq!(pages.as_array().unwrap().len(), 1, "{pages}");
+    assert_eq!(pages[0]["url"], fx.url("/saves"), "{pages}");
+    app.call(Command::ClickPage {
+        selector: "#other".into(),
+        modifiers: None,
+    });
+    app.until_eval(
+        None,
+        "location.host.startsWith('localhost')",
+        "another site's",
+    );
+    app.quit();
+}
+
 /// IT-547: a frame of the page's own site that went to another page is as good as the first one. The browser hears the
 /// keys and the presses there: eleven letters take no longer (it took two seconds for each, heard by nobody), and a
 /// press whose target slipped away is told as one.

@@ -459,6 +459,7 @@ define_class!(
             suggested: &NSString,
             handler: &DynBlock<dyn Fn(*mut NSURL)>,
         ) {
+            let suggested = crate::words::of(suggested);
             if self.ivars().save.borrow().is_some() {
                 let refuse = |why: String| {
                     self.finish_save(Err(why));
@@ -491,7 +492,7 @@ define_class!(
                     .unwrap_or_default();
                 *self.ivars().encoding.borrow_mut() =
                     response.textEncodingName().map(|e| e.to_string());
-                let path = unique_path(&dir, &name.unwrap_or_else(|| suggested.to_string()));
+                let path = unique_path(&dir, &name.unwrap_or(suggested));
                 let url = NSURL::fileURLWithPath(&NSString::from_str(&path.to_string_lossy()));
                 *self.ivars().destination.borrow_mut() = Some(path);
                 // A length the server didn't say (or said wrong) is held to the limit as the bytes come, not once
@@ -503,7 +504,7 @@ define_class!(
             // io-ok: WebKit needs the destination synchronously; one mkdir per download, usually a no-op.
             let _ = std::fs::create_dir_all(&dir);
             // Written as `<name>.download` until it finishes: a half-done file never looks like a broken one.
-            let (path, partial) = unique_download_paths(&dir, &suggested.to_string());
+            let (path, partial) = unique_download_paths(&dir, &suggested);
             let url = NSURL::fileURLWithPath(&NSString::from_str(&partial.to_string_lossy()));
             *self.ivars().destination.borrow_mut() = Some(path.clone());
             *self.ivars().partial.borrow_mut() = Some(partial.clone());
