@@ -16960,6 +16960,106 @@ fn it392_a_press_follows_a_target_that_moved() {
     app.quit();
 }
 
+/// IT-545: something comes over a target while the pointer is on its way to it. A press never goes to another control
+/// than the one asked for: a notice that stays is refused as `covered`, or got away from by scrolling; a menu that opened
+/// on the way is gone when the pointer comes a second time; beside a button that shows in a card's middle the card's
+/// link is pressed, and one that lies all over it is named, a plain box that says "Buy now" too. What belongs to the
+/// target takes the press as for a person (a preview, a second link to the same page). A target that is gone, or runs
+/// from the pointer, isn't pressed blindly. A check box the page draws takes one way of the pointer, not two.
+#[test]
+#[ignore]
+fn it545_a_press_never_goes_to_what_came_over_its_target() {
+    use serde_json::json;
+    let fx = Fixtures::start();
+    let mut app = App::launch(&["--control", &fx.url("/page?title=Human")]);
+    app.wait(None, "finished", 0);
+    let mut a = Agent::connect(app.profile());
+    a.ok("hello", json!({"protocol": "0.1"}));
+    let mut wrong = Vec::new();
+    // What the press got, or what the refusal says.
+    for (case, title, refused) in [
+        (
+            "stays",
+            "Nothing yet",
+            Some("button “Accept all” in dialog “Cookies”"),
+        ),
+        (
+            "frame",
+            "Nothing yet",
+            Some("button “Accept all” in dialog “Cookies”"),
+        ),
+        ("corner", "go", None),
+        ("preview", "over", None),
+        ("twin", "over", None),
+        ("hand", "over", None),
+        ("query", "over", None),
+        ("inside", "over", None),
+        ("buys", "Nothing yet", Some("“Buy now”")),
+        ("nowhere", "Nothing yet", Some("link “Remove”")),
+        ("lift", "over", None),
+        ("middle", "go", None),
+        ("all", "Nothing yet", Some("button “Buy now”")),
+        ("menu", "go", None),
+        ("gone", "Nothing yet", Some("invisible")),
+        ("redrawn", "go", None),
+        ("swapped", "Nothing yet", Some("ref_not_found")),
+        ("runs", "Nothing yet", Some("moving")),
+        ("box", "checked:true:1", None),
+    ] {
+        let p = a.ok(
+            "page.open",
+            json!({"url": fx.url(&format!("/comes-over?case={case}"))}),
+        )["page"]
+            .clone();
+        if matches!(case, "menu" | "gone") {
+            a.ok(
+                "act.hover",
+                json!({"page": p, "target": {"selector": "#start"}}),
+            );
+        }
+        let t = Instant::now();
+        let r = a.call(
+            "act.click",
+            json!({"page": p, "target": {"selector": "#go"}}),
+        );
+        let took = t.elapsed().as_millis();
+        // The title travels to the browser after the click.
+        std::thread::sleep(Duration::from_millis(300));
+        let pages = a.ok("page.list", json!({}));
+        let now = pages["pages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|pg| pg["page"] == p || pg["id"] == p)
+            .map(|pg| pg["title"].as_str().unwrap_or_default().to_string())
+            .unwrap_or_default();
+        let error = a.last_error.clone();
+        println!(
+            "{case}: {now:?} in {took} ms, {}",
+            match &r {
+                Ok(_) => "clicked".to_string(),
+                Err(_) => error.to_string(),
+            }
+        );
+        let right = now == title
+            && match refused {
+                None => r.is_ok(),
+                // The page's words are in `data`: the journal keeps the message.
+                Some(says) => {
+                    r.is_err()
+                        && error["data"].to_string().contains(says)
+                        && (!says.contains('“') || !error["message"].to_string().contains(says))
+                }
+            };
+        if !right {
+            wrong.push(case);
+        }
+        a.ok("page.close", json!({"page": p}));
+    }
+    assert!(wrong.is_empty(), "{wrong:?}");
+    app.quit();
+}
+
 /// IT-546: what a page said stays out of the journal, also where the region it came up in has no name of its own (its
 /// words were taken for one), is named by an element inside it, or is given a new name as it speaks. The agent's answer
 /// has the words, and a region's own name stays in both.

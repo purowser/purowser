@@ -1474,7 +1474,7 @@
         },
         {
           "const": "not_actionable",
-          "description": "Invisible, disabled or covered; `data.reason` says which.",
+          "description": "Invisible, disabled, covered or moving; `data.reason` says which, `data.over` what covers it.",
           "type": "string"
         },
         {

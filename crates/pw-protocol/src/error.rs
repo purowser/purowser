@@ -18,7 +18,7 @@ pub enum ErrorKind {
     RefNotFound,
     /// The ref existed but its node is gone or changed identity.
     RefStale,
-    /// Invisible, disabled or covered; `data.reason` says which.
+    /// Invisible, disabled, covered or moving; `data.reason` says which, `data.over` what covers it.
     NotActionable,
     Timeout,
     /// A load failed before its page came (no such host, refused, the connection lost): the message has WebKit's

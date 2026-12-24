@@ -1778,6 +1778,136 @@ fn serve(
                    <script>addEventListener('mousemove', () => { document.getElementById('slot').style.height = '160px'; }, { once: true });</script>"#,
             ),
         ),
+        // IT-545: something comes over `#go` between the look that placed it and the press. The title says what the
+        // press got.
+        "/comes-over" => {
+            // A card whose link is `#go`; `#over` shows while the pointer is on the card.
+            let card = |over: &str| {
+                format!(
+                    r##"<style>#card {{ position: relative; width: 320px; height: 180px; margin: 40px; }}
+                       #card > a {{ display: block; height: 180px; background: #cdd; }}
+                       #card #over {{ display: none; }} #card:hover #over {{ display: block; }}
+                       .all {{ position: absolute; inset: -8px; background: #9ab; }}
+                       .middle {{ position: absolute; left: 110px; top: 65px; width: 100px; height: 50px; }}</style>
+                       <div id=card><a id=go href="#opened">A kettle</a>{over}</div>
+                       <script>document.addEventListener('click', (e) => {{ e.preventDefault(); document.title = e.target.id; }});</script>"##
+                )
+            };
+            let notice = |style: &str, go: &str| {
+                format!(
+                    r#"<style>body {{ margin: 0; }} #go {{ {go} }} #notice {{ display: none; position: fixed; {style} background: #eee; }}
+                       #yes {{ display: block; width: 100%; height: 100%; }}</style>
+                       <button id=go>Go</button><div id=notice aria-label="Cookies" role=dialog><button id=yes>Accept all</button></div>
+                       <div id=rest></div>
+                       <script>document.addEventListener('click', (e) => {{ document.title = e.target.id; }});
+                       addEventListener('mousemove', () => {{ document.getElementById('notice').style.display = 'block'; }}, {{ once: true }});</script>"#
+                )
+            };
+            let body = match param("case").as_deref() {
+                // A notice over the whole window: nowhere to bring the button to.
+                Some("stays") => notice(
+                    "inset: 0;",
+                    "margin: 60px; width: 200px; height: 60px;",
+                ),
+                // The same, with the button in a frame of the page's own site.
+                Some("frame") => {
+                    notice("inset: 0;", "display: none;").replace("<button id=go>Go</button>", "")
+                        + r#"<iframe style="width: 400px; height: 200px" srcdoc="<button id=go style='margin: 40px; width: 200px; height: 60px'
+                             onclick='parent.document.title = &quot;go&quot;'>Go</button>
+                             <script>addEventListener('mousemove', () => { parent.document.getElementById('notice').style.display = 'block'; }, { once: true });</script>"></iframe>"#
+                }
+                // A notice along the window's end, where the button is; further up the button is free of it.
+                Some("corner") => notice(
+                    "left: 0; right: 0; bottom: 0; height: 120px;",
+                    "position: absolute; left: 40px; top: calc(100vh - 60px); width: 200px; height: 40px;",
+                ) + "<style>#rest { height: 3000px; }</style>",
+                // A preview that is the link's own: a plain box, or a second link to the same address.
+                Some("preview") => card("<div id=over class=all></div>"),
+                Some("twin") => card(r##"<a id=over class=all href="#opened">Play</a>"##),
+                // A card that also rises a little under the pointer.
+                Some("lift") => {
+                    card("<div id=over class=all></div>")
+                        + "<style>#card:hover { transform: translateY(-6px); }</style>"
+                }
+                // The same with a pointer and a listener of its own, and a link that says where it was found besides.
+                Some("hand") => {
+                    card("<div id=over class=all style='cursor: pointer'>Preview</div>")
+                        + "<script>document.getElementById('over').addEventListener('click', () => {});</script>"
+                }
+                Some("query") => {
+                    card(r##"<a id=over class=all href="?v=1&from=hover">Play</a>"##)
+                        + "<script>document.getElementById('go').setAttribute('href', '?v=1');</script>"
+                }
+                // The card is itself something to press, and the preview is in it.
+                Some("inside") => {
+                    card("<div id=over class=all></div>")
+                        + "<script>document.getElementById('card').setAttribute('onclick', 'void 0');</script>"
+                }
+                // No button by its markup, but by its words one that buys.
+                Some("buys") => card("<div id=over class=all style='cursor: pointer'>Buy now</div>"),
+                // Two links that go nowhere by themselves: the same address says nothing of them.
+                Some("nowhere") => {
+                    card(r##"<a id=over class=all href="#">Remove</a>"##)
+                        + "<script>document.getElementById('go').setAttribute('href', '#');</script>"
+                }
+                // Another button: in the middle of the card, and all over it.
+                Some("middle") => card("<button id=over class=middle>Quick add</button>"),
+                Some("all") => card("<button id=over class=all>Buy now</button>"),
+                // A menu that opens while the pointer crosses the bar above, and closes a moment after it left.
+                Some("menu") => r##"<style>#start { position: absolute; left: 20px; top: 20px; }
+                       #bar { position: absolute; left: 0; right: 0; top: 110px; height: 170px; background: #ddd; z-index: 5; }
+                       #menu { display: none; position: absolute; left: 0; right: 0; top: 100%; }
+                       #sale { display: block; height: 300px; background: #bbb; }
+                       #go { position: absolute; left: 300px; top: 400px; width: 160px; height: 50px; }</style>
+                       <div id=root><button id=start>Start</button>
+                       <div id=bar>Shop<div id=menu><a id=sale href="#sale">Sale</a></div></div>
+                       <button id=go>Go</button></div>
+                       <script>let t; const bar = document.getElementById('bar'), menu = document.getElementById('menu');
+                       bar.addEventListener('mouseenter', () => { clearTimeout(t); menu.style.display = 'block'; });
+                       bar.addEventListener('mouseleave', () => { t = setTimeout(() => { menu.style.display = 'none'; }, 120); });
+                       document.addEventListener('click', (e) => { e.preventDefault(); document.title = e.target.id; });</script>"##
+                    .to_string(),
+                // A panel shown while the pointer is on `#start`, closed by the way to its button; another button is
+                // under it.
+                Some("gone") => r#"<style>#start { position: absolute; left: 20px; top: 20px; }
+                       #panel { display: none; position: absolute; left: 300px; top: 300px; z-index: 2; }
+                       #start:hover + #panel { display: block; } #panel button, #other { width: 160px; height: 50px; }
+                       #other { position: absolute; left: 300px; top: 300px; }</style>
+                       <button id=start>Start</button><div id=panel><button id=go>Rename</button></div>
+                       <button id=other>Delete</button>
+                       <script>document.addEventListener('click', (e) => { document.title = e.target.id; });</script>"#
+                    .to_string(),
+                // The page draws the button anew as the pointer comes: the same one, or another in its place.
+                Some(drawn @ ("redrawn" | "swapped")) => {
+                    let anew = if drawn == "redrawn" {
+                        "<button id=go>Follow</button>"
+                    } else {
+                        "<button id=other>Unfollow</button>"
+                    };
+                    format!(
+                        r#"<style>button {{ width: 160px; height: 50px; }}</style><p style="height: 90px">Intro</p>
+                       <div id=slot><button id=go>Follow</button></div>
+                       <script>document.addEventListener('click', (e) => {{ document.title = e.target.id; }});
+                       const slot = document.getElementById('slot');
+                       slot.addEventListener('mouseover', () => {{ slot.innerHTML = '{anew}'; }}, {{ once: true }});</script>"#
+                    )
+                }
+                // Changes places with another button each time the pointer gets to it.
+                Some("runs") => r#"<style>button { position: absolute; left: 40px; width: 160px; height: 50px; }</style>
+                       <button id=go style="top: 100px">Go</button><button id=other style="top: 240px">Other</button>
+                       <script>document.addEventListener('click', (e) => { document.title = e.target.id; });
+                       const go = document.getElementById('go'), other = document.getElementById('other');
+                       go.addEventListener('mouseenter', () => { [go.style.top, other.style.top] = [other.style.top, go.style.top]; });</script>"#
+                    .to_string(),
+                // A check box drawn by the page: its own is hidden, the label that shows is what a press goes to.
+                _ => r#"<style>input { display: none; } i { display: inline-block; width: 18px; height: 18px; background: #ccc; }</style>
+                       <p style="height: 90px">Intro</p><label id=label><input id=go type=checkbox><i></i> Gift wrap</label>
+                       <script>let ways = 0; document.getElementById('label').addEventListener('mouseenter', () => { ways++; });
+                       document.getElementById('go').addEventListener('change', (e) => { document.title = 'checked:' + e.target.checked + ':' + ways; });</script>"#
+                    .to_string(),
+            };
+            (200, page("Nothing yet", &body))
+        }
         // IT-546: live regions that say something when asked, some with a name of their own, some without.
         "/live-regions" => (
             200,

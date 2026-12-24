@@ -107,6 +107,17 @@ user's screen, keyboard or pointer.**
 - **A target that shows only under the pointer.** A message's own buttons, shown only while the message is under
   the pointer, can sit apart from it; when the pointer's way left the message and the buttons went, the pointer goes
   back and comes again over the message, crossing the gap in one step, as a hand that knows the way does.
+- **The press goes to its target, or nowhere.** Between the look that placed a target and the pointer's arrival a page
+  can take it away, move it, draw it anew, or lay something over it: a cookie notice, a menu the way crossed, a card's
+  own buttons. So there is a look right before the press: what the press would act on has to be the target, since that
+  is what the rule for sending and deleting was asked about. What lies over it may be there only because the pointer
+  is, so the pointer goes back to see. A notice stays: the target is looked for again, scrolled from under it, or
+  refused as covered with the name of what covers it. A menu closes, and the second way is one step that crosses
+  nothing. What comes each time leaves the press to a point of the target beside it. Where there is none it takes the
+  press as it would a person's (a preview, a second link to the same page), unless it is a control of its own or the
+  rule for sending and deleting would hold a click on it: then it is named in the refusal. A target drawn anew in its
+  place is pressed; one that is gone, or elsewhere each time the pointer gets to it, isn't. A target given as a point
+  is whatever is there, and at `instant` this look is left out (but in a frame of another site).
 - **Into view.** A target that lies whole and uncovered in the viewport, and that the boxes it is in show, is acted
   on where it is (the page was scrolled to centre every target, seen or not). One out of sight comes in by the
   wheel, in steps, over what has to scroll: the page until the box the target is in shows, then that box, up and

@@ -3626,6 +3626,9 @@ pub fn call_tool(client: &mut Client, params: &Value) -> Value {
             {
                 text.push_str(&format!(" ({reason})"));
             }
+            if let Some(over) = e.data.detail.get("over").and_then(Value::as_str) {
+                text.push_str(&format!(" (over it: {over})"));
+            }
             if e.kind() == pw_protocol::ErrorKind::RefNotFound
                 && arguments.get("selector").is_some()
                 && let Some(page_id) = arguments.get("page").and_then(Value::as_str)

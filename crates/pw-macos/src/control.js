@@ -629,7 +629,6 @@ if (!globalThis.__pw) {
     return hit === el;
   };
 
-  // Whether something else is on top of the element at viewport point (x, y).
   // A dialog shown over the page, in the viewport: a modal `<dialog>`, or an element that says it is a dialog.
   const openDialog = () => [...document.querySelectorAll('dialog[open], [role=dialog], [role=alertdialog], [aria-modal=true]')]
     .some((d) => {
@@ -638,11 +637,87 @@ if (!globalThis.__pw) {
         && getComputedStyle(d).visibility !== 'hidden';
     });
 
+  // Whether something else is on top of the element at viewport point (x, y).
   const covered = (el, x, y) => {
     // Inside a shadow root, the document's hit test returns the host; ask the element's own root.
     const root = rootOf(el);
     const hit = hitRoot(root).elementFromPoint(x, y);
     return !!hit && hit !== el && !containsOf(el, hit) && !containsOf(hit, el);
+  };
+
+  // Elements that read where in them they were pressed: a press on another point of one is another press.
+  const PLACE_MATTERS = 'canvas, img, svg, video, map, input[type=range], input[type=image], [role=slider], [role=scrollbar], [role=separator]';
+
+  // The deepest element at a point, through open shadow roots.
+  const deepAt = (root, x, y) => {
+    let el = root.elementFromPoint(x, y);
+    for (let inside = el && shadowOf(el); inside; inside = el && shadowOf(el)) {
+      const inner = inside.elementFromPoint(x, y);
+      if (!inner || inner === el) break;
+      el = inner;
+    }
+    return el;
+  };
+
+  // Whether two links lead to one page: the same address, but for what only one of them says besides (`&from=hover`).
+  // Not of links that go nowhere by themselves (`#`): what those do is in their page's code.
+  const samePage = (a, b) => {
+    const [p, q] = [a, b].map((n) => {
+      if (tagOf(n) !== 'A' || /^\s*(#?\s*$|javascript:)/i.test(attrOf(n, 'href') || '')) return null;
+      try { return new URL(n.href); } catch (e) { return null; }
+    });
+    const within = (s, all) => [...s.searchParams].every(([k, v]) => all.searchParams.getAll(k).includes(v));
+    return !!p && !!q && p.origin + p.pathname + p.hash === q.origin + q.pathname + q.hash && (within(p, q) || within(q, p));
+  };
+
+  // What lies over an element at a point of its own (in its document's viewport), or null. `ref`: it. `by`: it in
+  // words, for an answer to the agent. `other`: a press there acts on another control (`pressedOf`, as the rule for
+  // what sends or deletes sees it), and not on one the element is in, nor on a second link to the same page. `free`:
+  // the nearest point of the element that a press reaches.
+  const overAt = (el, x, y) => {
+    if (!covered(el, x, y)) {
+      // Nothing in its own document; the frame it is in can lie under something of the page around it.
+      const view = docOf(el) !== document && docOf(el).defaultView;
+      const frame = view && view.frameElement;
+      if (!frame) return null;
+      const [ox, oy] = frameOffset(el);
+      const [fx, fy] = frameOffset(frame);
+      const over = overAt(frame, x + ox - fx, y + oy - fy);
+      return over && { ...over, free: null };
+    }
+    const root = hitRoot(rootOf(el));
+    const hit = deepAt(root, x, y);
+    const around = new Set();
+    for (let n = el; n; n = upOf(n)) around.add(n);
+    const takes = pressedOf(hit);
+    const control = declaresPress(takes) || takesText(takes);
+    const other = control && !around.has(takes) && !samePage(takes, pressedOf(el));
+    let box = hit;
+    while (box && !around.has(box) && !ownRegion(box)) box = upOf(box);
+    const by = [
+      (control || cs(takes).cursor === 'pointer') && ((role(takes) === 'generic' ? '' : role(takes)) + quoted(nameOf(takes))).trim(),
+      box && !around.has(box) && ownRegion(box) + quoted(labelOf(box)),
+    ].filter(Boolean).join(' in ') || quoted(clean(innerTextOf(hit))).trim() || 'something else';
+    let free = null;
+    if (!closestOf(el, PLACE_MATTERS)) {
+      const part = shownPart(el, rectOf(el));
+      const view = realDoc(docOf(el)).defaultView;
+      let near = Infinity;
+      for (const u of [0.5, 0.25, 0.75, 0.08, 0.92]) {
+        for (const v of [0.5, 0.25, 0.75, 0.08, 0.92]) {
+          const px = part.left + (part.right - part.left) * u;
+          const py = part.top + (part.bottom - part.top) * v;
+          const d = Math.hypot(px - x, py - y);
+          if (d >= near || px < 0 || py < 0 || px >= view.innerWidth || py >= view.innerHeight) continue;
+          const at = root.elementFromPoint(px, py);
+          if (at && (at === el || containsOf(el, at))) {
+            near = d;
+            free = [px, py];
+          }
+        }
+      }
+    }
+    return { ref: refOf(hit), by, other, free };
   };
 
   // The part of the element's box `r` that the boxes it is in show: a box that clips what overflows it (a strip
@@ -1430,7 +1505,11 @@ if (!globalThis.__pw) {
   const locate = (target) => {
     const f = find(target);
     if (f.error) return f;
-    if (f.point) return { ref: refOf(f.el), x: f.point[0], y: f.point[1], pressable: !!keysOf(f.el) };
+    if (f.point) {
+      // Whatever is there is what was asked for.
+      placed = null;
+      return { ref: refOf(f.el), x: f.point[0], y: f.point[1], pressable: !!keysOf(f.el) };
+    }
     // Where to act: the element, or the label in its place; what was asked for keeps its ref and its own state.
     const asked = f.el;
     const el = labelInstead(asked) || asked;
@@ -1451,14 +1530,14 @@ if (!globalThis.__pw) {
     const shows = part.right > part.left && part.bottom > part.top;
     let x = shows ? (part.left + part.right) / 2 : r.left + r.width / 2;
     let y = shows ? (part.top + part.bottom) / 2 : r.top + r.height / 2;
-    if (!shows || covered(el, x, y)) return { error: 'not_actionable', reason: 'covered' };
+    const over = shows ? overAt(el, x, y) : null;
+    if (!shows || over) return { error: 'not_actionable', reason: 'covered', over: over ? over.by : undefined };
     // A hand doesn't land on the exact middle every time: with `target.hand` (two numbers in 0..1), a few pixels
     // off it (at most six, and a quarter of the element's size), where that point is the element's own. Not where
     // the place of a press is its meaning: an element that reads it (a slider, a picture, a canvas) gets the
     // middle, and so does a field across, unless it is a text field with nothing in it (where a press lands in
     // text is where the caret goes; other fields have parts side by side).
-    if (Array.isArray(target.hand) &&
-        !closestOf(el, 'canvas, img, svg, video, map, input[type=range], input[type=image], [role=slider], [role=scrollbar], [role=separator]')) {
+    if (Array.isArray(target.hand) && !closestOf(el, PLACE_MATTERS)) {
       const off = (size, u) => Math.min(6, size / 4) * (2 * u - 1);
       const field = el.isContentEditable || matchesOf(el, 'input, textarea, select');
       const TEXT = ['text', 'search', 'email', 'url', 'tel', 'password', 'number'];
@@ -1470,7 +1549,7 @@ if (!globalThis.__pw) {
       if (hit && (hit === el || containsOf(el, hit))) { x = hx; y = hy; }
     }
     const [ox, oy] = frameOffset(el);
-    placed = { ref: refOf(asked), left: r.left + ox, top: r.top + oy };
+    placed = { ref: refOf(asked), el: new WeakRef(el), left: r.left + ox, top: r.top + oy };
     return { ref: placed.ref, x: x + ox, y: y + oy, pressable: !!keysOf(asked) };
   };
 
@@ -2989,7 +3068,8 @@ if (!globalThis.__pw) {
   // (moves travel in a queue of their own, which a script call doesn't wait for), and whether the element is still
   // shown there. One that shows only under the pointer (a message's buttons) goes when the way to it leaves what
   // showed it. `moved`: it is shown, but no longer where it was located: the page moved it while the pointer was on
-  // its way (something came in above it), and a press where it was would land on something else.
+  // its way (something came in above it). `away`: so far that the point is no longer on it, and a press there would land
+  // on something else. `over`: what lies over it at the point now (`overAt`), and would take the press.
   let pointer = null;
   const under = ({ ref, x, y, arm }) => {
     countIn(window);
@@ -2999,16 +3079,35 @@ if (!globalThis.__pw) {
     }
     // Before the pointer sets off: where it was last seen is forgotten, so only its arrival counts.
     if (arm) pointer = null;
-    const el = els.get(ref) && els.get(ref).deref();
+    // What the pointer went to: the element, or the label in its place.
+    const at = placed && placed.ref === ref ? placed : null;
+    let el = (at && at.el.deref()) || (els.get(ref) && els.get(ref).deref());
+    const [ox, oy] = el ? frameOffset(el) : [0, 0];
+    const [px, py] = [x - ox, y - oy];
+    const still = (n) => {
+      const r = rectOf(n);
+      return Math.abs(r.left + ox - at.left) <= 2 && Math.abs(r.top + oy - at.top) <= 2;
+    };
+    // Drawn anew by the page as the pointer came: what says the same in the same place is it.
+    if (at && el && !connectedOf(el)) {
+      const says = (n) => nameOf(n) || hintsOf(n);
+      let n = deepAt(realDoc(docOf(el)), px, py);
+      while (n && !(tagOf(n) === tagOf(el) && still(n) && says(n) === says(el))) n = upOf(n);
+      el = n || el;
+    }
     const there = !!el && connectedOf(el) && rectsOf(el).length > 0;
     const seen = !!pointer && Math.abs(pointer[0] - x) < 1.5 && Math.abs(pointer[1] - y) < 1.5;
     let moved = false;
-    if (there && placed && placed.ref === ref) {
+    let away = false;
+    let over = null;
+    if (there && at) {
       const r = rectOf(el);
-      const [ox, oy] = frameOffset(el);
-      moved = Math.abs(r.left + ox - placed.left) > 2 || Math.abs(r.top + oy - placed.top) > 2;
+      moved = !still(el);
+      away = px < r.left || px > r.right || py < r.top || py > r.bottom;
+      over = away ? null : overAt(el, px, py);
+      if (over && over.free) over.free = [over.free[0] + ox, over.free[1] + oy];
     }
-    return { seen, there, moved };
+    return { seen, there, moved, away, over };
   };
 
   // Keyboard sync: counts `keyup` and `input` the page has dispatched, so the sender can wait for each stroke to be
@@ -3749,12 +3848,7 @@ if (!globalThis.__pw) {
   // the words it shows, whether they are a heading's, whether it is a picture nobody described, whether it looks like
   // something to press.
   const whatAt = ({ x, y }) => {
-    let el = R(document).elementFromPoint(x, y);
-    for (let root = el && shadowOf(el); root; root = el && shadowOf(el)) {
-      const inner = root.elementFromPoint(x, y);
-      if (!inner || inner === el) break;
-      el = inner;
-    }
+    const el = deepAt(pageDoc, x, y);
     if (!el) return {};
     const picture = /^(IMG|SVG|CANVAS|VIDEO|PICTURE)$/i.test(tagOf(el));
     // Words of its own, not only of what is in it.

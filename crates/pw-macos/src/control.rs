@@ -6681,8 +6681,10 @@ fn helper_value<T: DeserializeOwned>(op: &str, text: String) -> Rpc<T> {
                     .unwrap_or(kind_text(kind))
             ),
         );
-        if let Some(r) = value.get("reason") {
-            e = e.with("reason", r.clone());
+        for detail in ["reason", "over"] {
+            if let Some(v) = value.get(detail) {
+                e = e.with(detail, v.clone());
+            }
         }
         return Err(e);
     }
@@ -7762,7 +7764,7 @@ fn frame_origin_for(agent: &AgentId, page: &PageId, target: Option<&Target>) -> 
     };
     for _ in 0..3 {
         let at = located(agent, page, "locate", target)?;
-        if mouse_at(agent, page, at.x, at.y, Some(at.node), None, false)? {
+        if let Way::Done = mouse_at(agent, page, at.x, at.y, Some(at.node), None, false)? {
             return Ok(FRAME_ORIGIN.with(|o| o.get()));
         }
     }
@@ -11745,8 +11747,8 @@ fn mouse(
 }
 
 /// The presses on a located target. A page can move it while the pointer is on its way (something came in above
-/// it): it is then located again and the pointer goes on to where it is now, twice at most; a target that keeps
-/// moving is pressed where it was last seen.
+/// it), or lay something over it: it is then located again and the pointer goes on to where it is now, twice at most. A
+/// target that stays covered, or keeps moving out from under the pointer, isn't pressed.
 fn pressed(
     agent: &AgentId,
     page: &PageId,
@@ -11756,7 +11758,8 @@ fn pressed(
     leave: &Leave,
 ) -> Rpc<Located> {
     for last in [false, false, true] {
-        if mouse_at(
+        let refused = |how: &str| RpcError::new(ErrorKind::NotActionable, how);
+        match mouse_at(
             agent,
             page,
             at.x,
@@ -11765,7 +11768,28 @@ fn pressed(
             Some((kinds, leave)),
             last,
         )? {
-            break;
+            Way::Done => break,
+            Way::Covered { by, stays: false } => {
+                return Err(refused(
+                    "covered: something else comes over it when the pointer gets there",
+                )
+                .with("reason", "covered")
+                .with("over", by));
+            }
+            Way::Covered { by, .. } if last => {
+                return Err(refused(
+                    "covered: something came over it while the pointer was on its way",
+                )
+                .with("reason", "covered")
+                .with("over", by));
+            }
+            Way::Moved if last => {
+                return Err(
+                    refused("moving: it is elsewhere each time the pointer gets to it")
+                        .with("reason", "moving"),
+                );
+            }
+            Way::Moved | Way::Covered { .. } => {}
         }
         at = located(agent, page, "locate", target)?;
     }
@@ -13772,7 +13796,7 @@ fn select_by_pointer(
         });
     };
     let from = Departure::of(agent, page);
-    if !mouse_at(
+    let Way::Done = mouse_at(
         agent,
         page,
         at.x,
@@ -13780,10 +13804,11 @@ fn select_by_pointer(
         Some(at.node),
         Some((&[MouseKind::Down], leave)),
         false,
-    )? {
+    )?
+    else {
         forget();
         return Ok(None);
-    }
+    };
     let deadline = Instant::now() + dwell + Duration::from_millis(1500);
     let answered = loop {
         if let Some(a) = on_main(move |_| Ok(crate::popup::answered(view)))? {
@@ -13899,7 +13924,7 @@ fn select_in_list(
             }
             Pick::At { node, index, x, y } => {
                 let from = Departure::of(agent, page);
-                if !mouse_at(
+                let Way::Done = mouse_at(
                     agent,
                     page,
                     x,
@@ -13907,9 +13932,10 @@ fn select_in_list(
                     Some(node),
                     Some((&[MouseKind::Down, MouseKind::Up], leave)),
                     false,
-                )? {
+                )?
+                else {
                     return Ok(None);
-                }
+                };
                 sent.set(true);
                 let check = json!({ "target": target_json(target), "index": index });
                 let deadline = Instant::now() + Duration::from_millis(500);
@@ -14895,57 +14921,118 @@ fn second_approach(agent: &AgentId, page: &PageId, from: (f64, f64), to: (f64, f
 /// web view, so no window becomes key and the user's focus and pointer are untouched. A press holds its button
 /// for a moment, as a finger does.
 ///
-/// `node`: the element the press is for. One that shows only under the pointer (a message's buttons, shown while
-/// the message is hovered) is gone when the pointer's way to it left what showed it: the pointer then goes back to
-/// where it was and comes to the target in one step, as a hand that knows the way does.
+/// `node`: the element the press is for. The press goes to it, or nowhere: between the look that placed it and the
+/// pointer's arrival a page can take it away, move it, or lay something over it.
 ///
-/// `false`: nothing was pressed, because the element is no longer where it was located (never with `anyway`).
+/// One that shows only under the pointer (a message's buttons, shown while the message is hovered) is gone when the
+/// pointer's way to it left what showed it: the pointer then goes back to where it was and comes to the target in one
+/// step, as a hand that knows the way does.
+///
+/// Something that came over the element would take the press. The pointer goes back to see whether it is there because
+/// the pointer is. A notice stays: nothing is pressed. A menu the way led over closes, and the second way doesn't cross
+/// it. What comes each time the pointer is there (a preview, a card's own buttons) leaves the press to a point of the
+/// element beside it, or takes it as it would a person's, but only where it is no other control and nothing a click on
+/// it would have to be asked about.
+///
 /// Takes the pointer to a point of the page and, with `press`, presses there (the presses, and the leave for them).
 fn mouse_at(
     agent: &AgentId,
     page: &PageId,
-    x: f64,
-    y: f64,
+    mut x: f64,
+    mut y: f64,
     node: Option<u32>,
     press: Option<(&[MouseKind], &Leave)>,
     anyway: bool,
-) -> Rpc<bool> {
+) -> Rpc<Way> {
     use crate::pointer::Step;
     let (a, pg) = (agent.clone(), page.clone());
     let from = on_main(move |_| Ok(crate::pointer::at(live_page(&a, &pg)?.0.webview())))?;
     point_at(agent, page, x, y, false)?;
     let pace = crate::pointer::pace();
     let in_a_frame = ACT_FRAME.with(|f| f.get()).is_some();
+    // Arrived: a moment's rest before the press, and at its end a look at what the press would land on.
+    let rest = || std::thread::sleep(crate::pointer::between(pace.aim));
+    rest();
     if let Some(node) = node
         && (in_a_frame || !pace.move_gap.is_zero())
     {
-        match still_under(agent, page, node, x, y) {
+        let mut now = still_under(agent, page, node, x, y);
+        if in_a_frame {
             // A frame of another site that never saw the pointer come is not where it was taken to be: the page
-            // moved it meanwhile, or it was taken for another. Located again; never pressed unseen.
-            None if in_a_frame && !anyway => return Ok(false),
-            // Seen there; and the page still shows the frame where it was measured (it can move it after).
-            Some(_) if in_a_frame && !anyway && frame_moved(agent, page) => return Ok(false),
-            None if in_a_frame => {
+            // moved it meanwhile, or it was taken for another. Located again; never pressed unseen. Seen there, the
+            // page still has to show the frame where it was measured (it can move it after).
+            let seen = now.as_ref().is_some_and(|u| u.seen);
+            if !anyway && (!seen || frame_moved(agent, page)) {
+                return Ok(Way::Moved);
+            }
+            if !seen {
                 return Err(RpcError::new(
                     ErrorKind::NotActionable,
                     "the frame didn't see the pointer arrive at this element: look at the page again and retry",
                 )
                 .with("reason", "frame_moved"));
             }
-            Some(Under { there: false, .. }) => {
-                pointer_step(agent, page, from.0, from.1, Step::Move)?;
-                std::thread::sleep(pace.move_gap * 2);
-                second_approach(agent, page, from, (x, y))?;
-                std::thread::sleep(pace.move_gap * 2);
+        }
+        if let Some(u) = &now
+            && u.moved
+            && u.over.is_none()
+            && !anyway
+        {
+            return Ok(Way::Moved);
+        }
+        // Gone, or under something that came. The pointer goes back to see whether that is because it came, and comes
+        // a second time.
+        if let Some(u) = &now
+            && (!u.there || (u.over.is_some() && press.is_some()))
+        {
+            pointer_step(agent, page, from.0, from.1, Step::Move)?;
+            if let Some(over) = &u.over
+                && !clears(agent, page, node, x, y)
+            {
+                return Ok(Way::Covered {
+                    by: over.by.clone(),
+                    stays: true,
+                });
             }
-            Some(Under { moved: true, .. }) if !anyway => return Ok(false),
+            std::thread::sleep(pace.move_gap * 2);
+            if u.over.is_some() {
+                // In one step: the first way may have crossed what opened it.
+                pointer_step(agent, page, x, y, Step::Move)?;
+            } else {
+                second_approach(agent, page, from, (x, y))?;
+            }
+            std::thread::sleep(pace.move_gap * 2);
+            rest();
+            now = still_under(agent, page, node, x, y);
+            // Beside what comes each time, where a press reaches the element.
+            if let Some(to) = now.as_ref().and_then(|u| u.over.as_ref()?.free) {
+                let way = crate::pointer::path((x, y), to, &pace, 0.0);
+                walk(agent, page, way, false, pace.move_gap)?;
+                (x, y) = to;
+                rest();
+                now = still_under(agent, page, node, x, y);
+            }
+        }
+        match now {
+            Some(u) if !u.there || u.away => return Ok(Way::Moved),
+            Some(Under {
+                over: Some(over), ..
+            }) if press.is_some() => {
+                // No control of its own takes the press as it would a person's, unless a click on it is one to ask
+                // about: the leave is for the element, not for this.
+                let land = Target::Ref(pw_protocol::types::NodeRef(over.node));
+                if over.other || judged(agent, page, MaySend::Click(&land), true)?.is_some() {
+                    return Ok(Way::Covered {
+                        by: over.by,
+                        stays: false,
+                    });
+                }
+            }
             _ => {}
         }
     }
-    // Arrived: a moment's rest before the press.
-    std::thread::sleep(crate::pointer::between(pace.aim));
     let Some((kinds, leave)) = press else {
-        return Ok(true);
+        return Ok(Way::Done);
     };
     for (i, kind) in kinds.iter().enumerate() {
         let step = match kind {
@@ -14963,7 +15050,38 @@ fn mouse_at(
             std::thread::sleep(crate::pointer::between(pace.hold));
         }
     }
-    Ok(true)
+    Ok(Way::Done)
+}
+
+/// What came of the pointer's way to an element (`mouse_at`).
+enum Way {
+    /// It is there, and pressed where a press was asked for.
+    Done,
+    /// Nothing was pressed: the element is gone, or no longer where it was located. With `anyway` one that moved is
+    /// pressed all the same while the pointer is on it.
+    Moved,
+    /// Nothing was pressed: `by` lies over the element. `stays`: without the pointer there too, so that the element may
+    /// be free of it elsewhere (scrolled from under it).
+    Covered { by: String, stays: bool },
+}
+
+/// How long something that lies over an element is given to go once the pointer left (a menu closes a moment after).
+const COVER_GOES: Duration = Duration::from_millis(400);
+
+/// Whether nothing lies over the element any more, now that the pointer is elsewhere.
+fn clears(agent: &AgentId, page: &PageId, node: u32, x: f64, y: f64) -> bool {
+    let deadline = Instant::now() + COVER_GOES;
+    loop {
+        match under(agent, page, node, x, y) {
+            Some(u) if u.over.is_none() => return true,
+            None => return false,
+            _ => {}
+        }
+        if Instant::now() > deadline {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(15));
+    }
 }
 
 /// Whether the page's document now shows the action's frame elsewhere than where it was measured.
@@ -14993,28 +15111,49 @@ struct Under {
     /// Shown, but not where it was located.
     #[serde(default)]
     moved: bool,
+    /// So far from there that the point is no longer on it.
+    #[serde(default)]
+    away: bool,
+    /// What lies over it at that point.
+    #[serde(default)]
+    over: Option<Over>,
 }
 
-/// After the pointer's way to (`x`, `y`): whether the element it went for is still shown and still there, once the
-/// page has seen the pointer arrive. `None`: the page never saw it (a page that takes no pointer moves, or a frame
-/// of another site).
-fn still_under(agent: &AgentId, page: &PageId, node: u32, x: f64, y: f64) -> Option<Under> {
+/// What would take a press meant for the element under it (`overAt` in control.js).
+#[derive(serde::Deserialize)]
+struct Over {
+    #[serde(rename = "ref")]
+    node: u32,
+    by: String,
+    /// Another control than the element's.
+    other: bool,
+    /// The nearest point of the element that a press reaches.
+    free: Option<(f64, f64)>,
+}
+
+/// The page's look at the element the pointer goes for, and at the point (`x`, `y`) it goes to.
+fn under(agent: &AgentId, page: &PageId, node: u32, x: f64, y: f64) -> Option<Under> {
     // In a frame of another site the question is the frame's document's, in its own coordinates.
-    let (x, y) = match ACT_FRAME.with(|f| f.get()) {
-        Some(_) => {
-            let (fx, fy) = FRAME_ORIGIN.with(|o| o.get());
-            (x - fx, y - fy)
-        }
-        None => (x, y),
+    let (fx, fy) = match ACT_FRAME.with(|f| f.get()) {
+        Some(_) => FRAME_ORIGIN.with(|o| o.get()),
+        None => (0.0, 0.0),
     };
+    let arg = json!({ "ref": node, "x": x - fx, "y": y - fy });
+    let mut u: Under = helper(agent, page, "under", arg).ok()?;
+    if let Some((px, py)) = u.over.as_mut().and_then(|o| o.free.as_mut()) {
+        (*px, *py) = (*px + fx, *py + fy);
+    }
+    Some(u)
+}
+
+/// `under` once the page has seen the pointer arrive at (`x`, `y`), or after a moment without (`seen: false`: a page
+/// that takes no pointer moves, or a frame of another site that isn't there). `None`: the page doesn't answer.
+fn still_under(agent: &AgentId, page: &PageId, node: u32, x: f64, y: f64) -> Option<Under> {
     let deadline = Instant::now() + Duration::from_millis(80);
     loop {
-        let u: Under = helper(agent, page, "under", json!({ "ref": node, "x": x, "y": y })).ok()?;
-        if u.seen {
+        let u = under(agent, page, node, x, y)?;
+        if u.seen || Instant::now() > deadline {
             return Some(u);
-        }
-        if Instant::now() > deadline {
-            return None;
         }
         std::thread::sleep(Duration::from_millis(4));
     }
