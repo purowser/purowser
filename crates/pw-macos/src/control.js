@@ -2048,6 +2048,13 @@ if (!Object.hasOwn(globalThis, '__pw')) {
     }
     return '';
   };
+  // The elements of the form a press is about, or of the region the page calls one: what a send is shown by.
+  const membersOf = (el, form) => {
+    const box = form || aroundOf(el, '[role=form], [role=search]');
+    const all = new Set(form ? formEls(form) : []);
+    for (const e of box ? drawnIn(box, INTERACTIVE) : []) if (!form || !e.form || e.form === form) all.add(e);
+    return [...all].map(refOf);
+  };
   const buttonOf = (b) => ({ ref: refOf(b), role: role(b), name: name(b), plain: plainName(b), hints: plainName(b) ? '' : hintsOf(b) });
   const BUTTONS = 'button, [role=button], input[type=button], input[type=submit]';
   const typedInto = (root) => drawnIn(root, 'input, textarea, select, [contenteditable=""], [contenteditable=true]')
@@ -2139,7 +2146,7 @@ if (!Object.hasOwn(globalThis, '__pw')) {
     pressWatch = w;
   };
   const NOTHING = { ref: 0, role: '', name: '', plain: '', hints: '', submit: false, href: '', method: '', choice: false, watched: false,
-    actsAtOnce: false, onChange: false, heading: '', keys: '', form: null, near: [], message: false, text: false,
+    actsAtOnce: false, onChange: false, heading: '', keys: '', form: null, members: [], near: [], message: false, text: false,
     oneLine: false, manyLines: false, click: true };
   const sendsVia = ({ target, to, watch }) => {
     let at;
@@ -2183,7 +2190,7 @@ if (!Object.hasOwn(globalThis, '__pw')) {
       submit, href, method: methodOf(el), choice, watched,
       actsAtOnce: (choice || tagOf(el) === 'SELECT') && !(form && formEls(form).some(submits)),
       onChange: (choice || tagOf(el) === 'SELECT') && (changes(el) || changes(form)),
-      heading: headingOf(el), keys: keysOf(at === el ? el : at), form: formed,
+      heading: headingOf(el), keys: keysOf(at === el ? el : at), form: formed, members: membersOf(el, form),
       near: text && !form ? nearOf(el) : [],
       message: text && (attrOf(el, 'enterkeyhint') || '').toLowerCase() === 'send',
       text, click,

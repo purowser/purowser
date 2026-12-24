@@ -1116,6 +1116,21 @@ fn serve(
                 include_str!("sends.html")
             ),
         ),
+        // Forms the page gives no name: a search box, and rows that differ only by what they hold; a field of the third
+        // stands outside it, and one inside the second is another's. The last is a form by its role, its button outside
+        // the element that is one (IT-508).
+        "/unnamed" => (
+            200,
+            page(
+                "Unnamed",
+                r#"<form action="/hit"><input aria-label=Find value=shoes><button>Go</button></form>
+                   <form method=post action="/form?what=n-1" target=sink><input name=item aria-label=Item value="Invoice 1"><button id=one>Delete</button></form>
+                   <form method=post action="/form?what=n-7" target=sink><input name=item aria-label=Item value="Invoice 7"><input form=eight name=more aria-label=More value=8><button id=seven>Delete</button></form>
+                   <form id=eight method=post action="/form?what=n-8" target=sink><div contenteditable=true role=textbox aria-label=Notes>eight</div><button id=eighth>Delete</button></form><input form=eight name=item aria-label=Item value="Invoice 8">
+                   <div role=form><form><textarea aria-label=Words>nine</textarea></form><button id=ninth>Post</button></div>
+                   <iframe name=sink></iframe>"#,
+            ),
+        ),
         // A form whose city list appears only after a country is picked (`act.fill_form`, IT-278).
         "/apply" => (
             200,
@@ -2102,8 +2117,7 @@ fn serve(
                     <x-btn id=memo data-testid=delete-memo><x-icon></x-icon></x-btn>
                     <x-btn id=more><b>Show more</b></x-btn>
                     <div id=tile style="cursor: pointer">Delete <x-label words="This takes the file out of its folder, and out of every device it was synced to"></x-label></div>
-                    <x-field></x-field>
-                    <form action="/hit?what=form" method=post><input aria-label=Note name=note value=first>
+                    <form action="/hit?what=form" method=post><input aria-label=Note name=note value=first><x-field></x-field>
                       <x-btn id=go>Go</x-btn></form>
                     <form id=say><input aria-label=Say><x-btn>Send</x-btn></form>
                     <form id=pick><select aria-label=Do><option>Nothing<option>Delete it</select><x-btn>Apply</x-btn></form>

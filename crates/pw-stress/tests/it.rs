@@ -17306,7 +17306,8 @@ fn it548_controls_made_of_web_components() {
             continue;
         }
         let held = a.last_error["data"]["preview"].clone();
-        if !held.as_str().is_some_and(|p| p.contains("“Note”: first")) {
+        let holds = |what: &str| held.as_str().is_some_and(|p| p.contains(what));
+        if !holds("“Note”: first") || !holds("“City”") {
             wrong.push(format!("the form by {target} is shown as {held}"));
         }
         if sends_got(&fx, "form") != before {
@@ -37872,7 +37873,8 @@ fn it514_a_press_is_asked_about_wherever_it_lands() {
 }
 
 /// IT-508: of several buttons that look the same, what is shown and guarded is the one the target names. The
-/// second row's "Delete" shows the second row's form, and that form is the one that goes.
+/// second row's "Delete" shows the second row's form, and that form is the one that goes. Also where the page gives its
+/// forms no name: only what is the form's own is shown, and what is typed into another meanwhile changes nothing.
 #[test]
 #[ignore]
 fn it508_what_is_shown_is_the_row_that_goes() {
@@ -37900,6 +37902,26 @@ fn it508_what_is_shown_is_the_row_that_goes() {
     confirmed["confirm"] = a.last_error["data"]["confirm"].clone();
     a.ok("act.click", confirmed);
     assert_eq!((sends_got(&fx, "r-7"), sends_got(&fx, "r-1")), (1, 0));
+    let p = a.ok("page.open", json!({"url": fx.url("/unnamed")}))["page"].clone();
+    let held = |a: &mut Agent, button: &str| {
+        let click = json!({"page": p, "target": {"selector": button}});
+        let r = a.call_raw("act.click", click.clone());
+        assert_eq!(r, Err("needs_confirmation".into()), "{button}");
+        let data = a.last_error["data"].clone();
+        let shown = data["preview"].as_str().unwrap();
+        let fields = shown.split_once(":\n").unwrap().1.to_string();
+        (click, data["confirm"].clone(), fields)
+    };
+    let eight = "textbox “More”: 8\ntextbox “Notes”: eight\ntextbox “Item”: Invoice 8";
+    assert_eq!(held(&mut a, "#eighth").2, eight);
+    assert_eq!(held(&mut a, "#ninth").2, "textbox “Words”: nine");
+    let (mut click, key, shown) = held(&mut a, "#seven");
+    assert_eq!(shown, "textbox “Item”: Invoice 7");
+    let find = json!({"page": p, "target": {"selector": "[aria-label=Find]"}, "text": "boots"});
+    a.ok("act.type", find);
+    click["confirm"] = key;
+    a.ok("act.click", click);
+    assert_eq!((sends_got(&fx, "n-7"), sends_got(&fx, "n-1")), (1, 0));
     app.quit();
 }
 

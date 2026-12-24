@@ -11945,6 +11945,8 @@ struct Via {
     /// Which of Enter and Space press the element when it has the keys: `both`, `enter`, `space` or neither.
     keys: String,
     form: Option<ViaForm>,
+    /// The elements of that form, or of the region the page calls one.
+    members: Vec<u32>,
     /// For a field in no form: the buttons of the box around it.
     near: Vec<ViaButton>,
     message: bool,
@@ -12167,26 +12169,22 @@ fn judged(agent: &AgentId, page: &PageId, what: MaySend, acting: bool) -> Rpc<Op
     }
     let mut all = Vec::new();
     walk(&tree.nodes, &mut all);
-    let node = |id: u32| all.iter().find(|n| n.node.0 == id).copied();
-    let button = node(id);
-    // The form whose fields go: the button's; for Enter in a field, the field's.
-    let form = button
-        .and_then(|b| b.form.clone())
-        .or_else(|| node(via.node).and_then(|n| n.form.clone()));
+    let button = all.iter().find(|n| n.node.0 == id);
     let name = match picked {
         Some(label) => label.to_string(),
         None if said.is_empty() => button.map(|b| b.name.clone()).unwrap_or_default(),
         None => said,
     };
-    // Of radio buttons and check boxes the chosen ones alone: the others don't go, and a choice changed after the hold
-    // changes the key.
+    // What goes is the form's own: by the name of a form, every one that has none would be the same form. Of radio
+    // buttons and check boxes the chosen ones alone: the others don't go, and a choice changed after the hold changes the
+    // key.
     let option = |n: &m::Node| matches!(n.role.as_str(), "radio" | "checkbox" | "switch");
     let in_form: Vec<&m::Node> = all
         .iter()
-        .filter(|n| match &form {
-            Some(_) => n.form == form && n.node.0 != id,
+        .filter(|n| match via.members.is_empty() {
+            false => via.members.contains(&n.node.0) && n.node.0 != id,
             // A message box in no form: what it holds is what goes.
-            None => enter && n.node.0 == via.node,
+            true => enter && n.node.0 == via.node,
         })
         .filter(|n| !option(n) || n.state.checked == Some(true))
         .copied()
