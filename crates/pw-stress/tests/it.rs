@@ -17162,6 +17162,79 @@ fn it545_a_press_never_goes_to_what_came_over_its_target() {
     app.quit();
 }
 
+/// IT-547: a frame of the page's own site that went to another page is as good as the first one. The browser hears the
+/// keys and the presses there: eleven letters take no longer (it took two seconds for each, heard by nobody), and a
+/// press whose target slipped away is told as one.
+#[test]
+#[ignore]
+fn it547_a_frame_that_went_to_another_page() {
+    use serde_json::json;
+    let fx = Fixtures::start();
+    let mut app = App::launch(&["--control", &fx.url("/page?title=Human")]);
+    app.wait(None, "finished", 0);
+    let mut a = Agent::connect(app.profile());
+    a.ok("hello", json!({"protocol": "0.1"}));
+    let p = a.ok("page.open", json!({"url": fx.url("/frame-moves")}))["page"].clone();
+    let tab: u64 = p
+        .as_str()
+        .unwrap()
+        .rsplit('.')
+        .next()
+        .unwrap()
+        .parse()
+        .unwrap();
+    // An element of the frame's part, once that is there.
+    let there = |a: &mut Agent, name: &str| -> Value {
+        let start = Instant::now();
+        loop {
+            let view = a.ok("tree.view", json!({"page": p}));
+            let nodes = view["nodes"].as_array().unwrap();
+            if let Some(n) = nodes.iter().find(|n| n["name"] == name) {
+                return json!({"ref": n["ref"]});
+            }
+            assert!(
+                start.elapsed() < Duration::from_secs(5),
+                "no {name}: {view:#}"
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    };
+    let mut wrong = Vec::new();
+    for part in 1..=3 {
+        let field = there(&mut a, &format!("Field {part}"));
+        let t = Instant::now();
+        a.ok(
+            "act.type",
+            json!({"page": p, "target": field, "text": "hello there"}),
+        );
+        let typed = t.elapsed();
+        app.until_eval(
+            Some(tab),
+            &format!("document.title === '{part}: hello there'"),
+            "the words in the field",
+        );
+        let go = there(&mut a, &format!("Go {part}"));
+        let t = Instant::now();
+        let pressed = a.call("act.click", json!({"page": p, "target": go}));
+        let reason = a.last_error["data"]["reason"].clone();
+        println!(
+            "part {part}: typed in {} ms, pressed in {} ms: {pressed:?} {reason}",
+            typed.as_millis(),
+            t.elapsed().as_millis()
+        );
+        if typed > Duration::from_secs(8) {
+            wrong.push(format!("part {part}: typed in {typed:?}"));
+        }
+        if pressed.is_ok() || reason != "moved_at_press" {
+            wrong.push(format!("part {part}: {pressed:?} {reason}"));
+        }
+        let next = there(&mut a, "Next part");
+        a.ok("act.click", json!({"page": p, "target": next}));
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+    app.quit();
+}
+
 /// IT-546: what a page said stays out of the journal, also where the region it came up in has no name of its own (its
 /// words were taken for one), is named by an element inside it, or is given a new name as it speaks. The agent's answer
 /// has the words, and a region's own name stays in both.

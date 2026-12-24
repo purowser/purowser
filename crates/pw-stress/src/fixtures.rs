@@ -2022,6 +2022,32 @@ fn serve(
             };
             (200, page("Nothing yet", &body))
         }
+        // IT-547: a page with a frame of its own site, whose link takes the frame on to the next part. Each part has a
+        // field, and a button that is pushed on as the mouse button goes down on it.
+        "/frame-moves" => (
+            200,
+            page(
+                "Outer",
+                r#"<h2>Outer</h2><iframe src="/frame-moves/part?n=1" width=600 height=300></iframe>"#,
+            ),
+        ),
+        "/frame-moves/part" => {
+            let n: u32 = param("n").and_then(|n| n.parse().ok()).unwrap_or(1);
+            (
+                200,
+                page(
+                    "Part",
+                    &format!(
+                        r#"<div id=slot></div><button id=go>Go {n}</button><p><input aria-label="Field {n}"></p>
+                           <a href="/frame-moves/part?n={}">Next part</a>
+                           <script>document.querySelector('input').addEventListener('input', (e) => {{ parent.document.title = '{n}: ' + e.target.value; }});
+                           addEventListener('pointerdown', (e) => {{ if (e.target.id === 'go') setTimeout(() => {{
+                             document.getElementById('slot').style.height = '60px'; }}, 5); }});</script>"#,
+                        n + 1
+                    ),
+                ),
+            )
+        }
         // IT-546: live regions that say something when asked, some with a name of their own, some without.
         "/live-regions" => (
             200,

@@ -3192,10 +3192,12 @@ if (!globalThis.__pw) {
   // Keyboard sync: counts `keyup` and `input` the page has dispatched, so the sender can wait for each stroke to be
   // handled before sending the next (WebKit queues key events; a script round trip doesn't wait for them).
   const counts = { keyup: 0, input: 0, keydown: 0 };
-  const counted = new WeakSet();
+  // The mark is on the window itself: when a frame goes to another page, its `defaultView` stays the same object here,
+  // with a new window behind it that has none of the listeners.
+  const COUNTED = Symbol('counted');
   const countIn = (win) => {
-    if (counted.has(win)) return;
-    counted.add(win);
+    if (win[COUNTED]) return;
+    win[COUNTED] = true;
     win.addEventListener('keyup', () => counts.keyup++, true);
     win.addEventListener('keydown', () => counts.keydown++, true);
     win.addEventListener('input', () => counts.input++, true);
