@@ -20,7 +20,9 @@
 <!-- (Apart from the sections: they are drawn anew whenever a setting changes.) -->
 <dialog id="add" aria-labelledby="add-title">
   <h2 id="add-title"></h2>
-  <p id="add-how"></p>
+  <label id="add-which" for="add-name"></label>
+  <input id="add-name" type="text" maxlength="40" autocomplete="off" spellcheck="false" aria-describedby="add-how" autofocus>
+  <p id="add-how" role="status"></p>
   <button id="add-copy" class="copy" type="button"></button>
   <div class="folder">
     <span id="add-folder"></span>

@@ -9,13 +9,13 @@ translate the interface in minutes. A pack is a file of lines, `key = value`, so
 well as when it is built.
 
 ## Decision
-**Any other language is a file of the user's own.** `<code>.lang` in
+**Any other language is a file of the user's own.** `<language>.lang` in
 `~/Library/Application Support/Purowser/languages`, in the format of the built-in packs, is read once as Purowser opens
 and stands in the list after the built-in ones. The folder is beside the profiles, not in one: an agent is sent there, and
 it should find nothing else.
 
-**No file replaces a built-in language**, by its code or by its name in the list. A file for a language that becomes
-built in later is no longer used.
+**No file replaces a built-in language**, by its code or by its name in the list. When a language is built in later, the
+user's own file for it stays in the list beside it.
 
 **It is in force only when the user chooses it.** "System" picks among the built-in languages. A file that appears in the
 folder changes nothing by itself, since the texts include the questions by which the user allows or refuses.
@@ -24,13 +24,18 @@ folder changes nothing by itself, since the texts include the questions by which
 text that is missing, empty or has other placeholders is in English, a key nobody knows is ignored, and a file that isn't
 a pack isn't listed. Settings says which files aren't used and how many texts are in English; the log says why.
 
-**The file is named by a language code**: a language, and a script or a region where it takes one. Pages hand the code to
-the engine, which throws at one that isn't well formed.
+**The file is named by the language, in plain letters**: `german.lang`, `brazilian_portuguese.lang`. The user writes the
+language's name and Purowser makes the file's name of it: lowercase, without accents, words joined by `_`. A name with
+digits or other signs is refused, and so is a built-in language by any of its names. The name a language has in the list
+means the file it has.
 
-**An agent makes the file.** Add Language… in the list copies what it has to know: where the English texts are, where the
-new file goes, and what must stay as it is. The English texts are those of the running version, written into a folder of
-their own inside, where they aren't taken for a language. The window doesn't show the instructions; it says to copy them
-and shows the folder.
+**The language's code is a line of the file**, `language.code`. Pages hand it to the engine, which throws at one that isn't
+well formed; without one that is, dates and numbers are written as in English.
+
+**An agent makes the file.** Add Language… in the list asks which language and copies what the agent has to know: the
+language, where the English texts are, where the new file goes, and what must stay as it is. The English texts are those
+of the running version, written into a folder of their own inside, where they aren't taken for a language. The window
+doesn't show the instructions; it says to copy them and shows the folder.
 
 **A pack is text.** It is shown as text everywhere and never becomes part of a page.
 

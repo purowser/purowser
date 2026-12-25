@@ -543,7 +543,7 @@ pub fn words() -> serde_json::Value {
         .iter()
         .map(|(k, v)| (k.to_string(), serde_json::json!(v)))
         .collect();
-    serde_json::json!({ "lang": l::language(), "words": words })
+    serde_json::json!({ "lang": l::LANGUAGE_CODE(), "words": words })
 }
 
 // ── What is drawn over the page ─────────────────────────────────────────────────────────────────────────────────

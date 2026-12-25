@@ -571,7 +571,7 @@ fn history_post(route: &str, body: &serde_json::Value) -> Option<serde_json::Val
 fn about_strings() -> serde_json::Value {
     use pw_i18n as l;
     serde_json::json!({
-        "lang": l::language(),
+        "lang": l::LANGUAGE_CODE(),
         "title": l::ABOUT_TITLE(),
         "lede": l::ABOUT_LEDE(),
         "version": l::ABOUT_VERSION(),
@@ -672,7 +672,7 @@ fn about_post(route: &str, _body: &serde_json::Value) -> Option<serde_json::Valu
 fn history_strings() -> serde_json::Value {
     use pw_i18n as l;
     serde_json::json!({
-        "lang": l::language(),
+        "lang": l::LANGUAGE_CODE(),
         "title": l::HISTORY_TITLE(),
         "search": l::HISTORY_SEARCH(),
         "clear": l::HISTORY_CLEAR(),

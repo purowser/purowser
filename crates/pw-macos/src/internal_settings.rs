@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 
 pub fn strings() -> Value {
     let mut strings = json!({
-        "lang": l::language(),
+        "lang": l::LANGUAGE_CODE(),
         "title": l::SETTINGS_TITLE(),
         "appearance": l::SETTINGS_APPEARANCE(),
         "appearance_system": l::SETTINGS_APPEARANCE_SYSTEM(),
@@ -82,12 +82,16 @@ pub fn strings() -> Value {
             ("bars_hint", l::SETTINGS_BARS_HINT()),
             ("bars_compact", l::SETTINGS_BARS_COMPACT()),
             ("bars_roomy", l::SETTINGS_BARS_ROOMY()),
+            ("language_waits", l::SETTINGS_LANGUAGE_WAITS()),
             ("language_missing", l::SETTINGS_LANGUAGE_MISSING()),
             ("language_refused", l::SETTINGS_LANGUAGE_REFUSED()),
             ("language_wish", l::SETTINGS_LANGUAGE_WISH()),
             ("language_wish_open", l::SETTINGS_LANGUAGE_WISH_OPEN()),
             ("language_add", l::SETTINGS_LANGUAGE_ADD()),
             ("language_add_title", l::SETTINGS_LANGUAGE_ADD_TITLE()),
+            ("language_add_which", l::SETTINGS_LANGUAGE_ADD_WHICH()),
+            ("language_add_letters", l::SETTINGS_LANGUAGE_ADD_LETTERS()),
+            ("language_add_built_in", l::SETTINGS_LANGUAGE_ADD_BUILT_IN()),
             ("language_add_how", l::SETTINGS_LANGUAGE_ADD_HOW()),
             ("language_add_copy", l::SETTINGS_LANGUAGE_ADD_COPY()),
             ("language_add_done", l::SETTINGS_LANGUAGE_ADD_DONE()),
@@ -119,9 +123,15 @@ pub fn post(route: &str, body: &Value) -> Option<Value> {
             Some(json!({ "undone": crate::import::undo(body["id"].as_str().unwrap_or_default()) }))
         }
         "set" => Some(set(mtm, body)),
-        // Add Language…: the window with the folder, what an agent is given, and the folder in the Finder.
+        // Add Language…: the window with the folder, the language typed in it, what an agent is given, and the folder in
+        // the Finder.
         "language_add" => Some(crate::languages::add()),
-        "language_copy" => Some(crate::languages::copy_for_agent()),
+        "language_name" => Some(crate::languages::name(
+            body["name"].as_str().unwrap_or_default(),
+        )),
+        "language_copy" => Some(crate::languages::copy_for_agent(
+            body["name"].as_str().unwrap_or_default(),
+        )),
         "language_folder" => Some(crate::languages::show_folder()),
         "passwords" => {
             crate::window::defer(move || {
@@ -209,7 +219,9 @@ pub fn state() -> Value {
         "language": s.language,
         "language_system": pw_i18n::fill(l::SETTINGS_LANGUAGE_SYSTEM(), &[("language", system_language)]),
         "languages": languages,
+        "language_to_come": crate::app::language_to_come(),
         "language_missing": pw_i18n::missing(),
+        "language_in_force": pw_i18n::language(),
         "languages_refused": crate::languages::refused(),
         "language_issue": crate::languages::issue(),
         "share_passwords": crate::passwords::shared_setting(),

@@ -44,7 +44,8 @@ pub fn add_own(packs: Vec<own::Pack>) -> bool {
     OWN.set(packs).is_ok()
 }
 
-/// Every language there is, the built-in ones first: their codes and names (each in its own language).
+/// Every language there is, the built-in ones first: what each is chosen by (a built-in one's code, the name of the
+/// user's own file) and its name in its own language.
 pub fn languages() -> impl Iterator<Item = (&'static str, &'static str)> {
     let own = own_packs().iter().map(|p| (&*p.code, &*p.name));
     LANGUAGES.iter().copied().chain(own)
@@ -57,11 +58,21 @@ pub fn missing() -> usize {
         .map_or(0, own::Pack::missing)
 }
 
-/// Puts the pack for `code` in force: the one of just that name (`"tr"`, `"pt-BR"`), else the built-in one for its
-/// language (`"tr-TR"`: its first part counts). False, and nothing changes, when no pack has that language.
+/// The pack for `code`: the one chosen by just that (`"tr"`, `"brazilian_portuguese"`), else the built-in one for its
+/// language (`"tr-TR"`: its first part counts).
+fn find(code: &str) -> Option<usize> {
+    let named = languages().position(|(c, _)| c.eq_ignore_ascii_case(code));
+    named.or_else(|| built_in(code))
+}
+
+/// What `set_language(code)` would put in force: what it is chosen by, and its name.
+pub fn found(code: &str) -> Option<(&'static str, &'static str)> {
+    languages().nth(find(code)?)
+}
+
+/// Puts the pack for `code` in force. False, and nothing changes, when no pack has that language.
 pub fn set_language(code: &str) -> bool {
-    let named = own::tag(code).and_then(|tag| languages().position(|(c, _)| c == tag));
-    match named.or_else(|| built_in(code)) {
+    match find(code) {
         Some(i) => {
             CURRENT.store(i, Ordering::Relaxed);
             true
@@ -70,7 +81,7 @@ pub fn set_language(code: &str) -> bool {
     }
 }
 
-/// The code of the pack in force.
+/// What the pack in force is chosen by. (What a page is told is `LANGUAGE_CODE()`: a language tag in every pack.)
 pub fn language() -> &'static str {
     languages().nth(current()).map_or("en", |(code, _)| code)
 }
@@ -132,21 +143,29 @@ mod tests {
         // Packs of the user's own.
         let own = |code: &str, text: &str| own::read(code.into(), text, &[]).unwrap().0;
         assert!(add_own(vec![
-            own("es-MX", "language.name = Mexicano\nmenu.file = Expediente"),
-            own("pt-BR", "language.name = Português\nmenu.file = Arquivo"),
+            own(
+                "mexican",
+                "language.name = Mexicano\nmenu.file = Expediente"
+            ),
+            own(
+                "brazilian_portuguese",
+                "language.name = Português\nlanguage.code = pt-BR\nmenu.file = Arquivo"
+            ),
         ]));
         assert!(!add_own(Vec::new()), "once");
         assert_eq!(missing(), 0);
         let codes: Vec<&str> = languages().map(|(code, _)| code).collect();
-        assert_eq!(codes, ["en", "es", "tr", "es-MX", "pt-BR"]);
-        assert!(set_language("pt-BR"));
-        assert_eq!((language(), MENU_FILE()), ("pt-BR", "Arquivo"));
+        assert_eq!(codes, ["en", "es", "tr", "mexican", "brazilian_portuguese"]);
+        assert!(set_language("brazilian_portuguese"));
+        assert_eq!((MENU_FILE(), LANGUAGE_CODE()), ("Arquivo", "pt-BR"));
+        assert_eq!(language(), "brazilian_portuguese");
         assert_eq!(MENU_HELP(), "Help", "in English where the pack has nothing");
-        assert_eq!(missing(), KEYS.len() - 2);
-        assert!(!set_language("pt-PT"), "another Portuguese");
+        assert_eq!(missing(), KEYS.len() - 3);
+        assert!(!set_language("pt-BR"), "by its file's name only");
         assert_eq!(pick(&["pt-BR".into()]), "en", "only when it is chosen");
-        assert!(set_language("es-MX"));
-        assert_eq!((language(), MENU_FILE()), ("es-MX", "Expediente"));
+        assert!(set_language("mexican"));
+        assert_eq!((MENU_FILE(), LANGUAGE_CODE()), ("Expediente", "en"));
+        assert_eq!(found("es-AR"), Some(("es", "Español")));
         assert!(set_language("es-AR"));
         assert_eq!((language(), MENU_FILE()), ("es", "Archivo"));
         assert!(set_language("en"));

@@ -22,7 +22,7 @@ const MOST: usize = 5000;
 pub fn strings() -> Value {
     use pw_i18n as l;
     let words = [
-        ("lang", l::language()),
+        ("lang", l::LANGUAGE_CODE()),
         ("title", l::JOURNAL_TITLE()),
         ("search", l::JOURNAL_SEARCH()),
         ("every", l::JOURNAL_EVERY()),

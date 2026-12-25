@@ -56,6 +56,11 @@ fn main() {
                 "{code}.lang: `{k}` has other placeholders than in English"
             );
         }
+        assert_eq!(
+            pack.get("language.code"),
+            Some(code),
+            "{code}.lang: `language.code` is its file's name"
+        );
         packs.push(pack);
     }
 

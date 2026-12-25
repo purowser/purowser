@@ -1,4 +1,4 @@
-//! Language packs of the user's own: `<code>.lang` files in a folder of theirs, beside the packs compiled in. Such a file
+//! Language packs of the user's own: `<language>.lang` files in a folder of theirs, beside the packs compiled in. Such a file
 //! was written for some version of Purowser, by someone or something: whatever in it can't be used is left out, and
 //! that text is in English. A built-in language can't be replaced.
 
@@ -11,11 +11,13 @@ use crate::{KEYS, LANGUAGES, TEXT};
 const MOST_BYTES: u64 = 1024 * 1024;
 const MOST_PACKS: usize = 100;
 /// A longer name isn't a language's.
-const LONGEST_NAME: usize = 40;
+pub const LONGEST_NAME: usize = 40;
+/// The text that is a language tag.
+const CODE: &str = "language.code";
 
 #[derive(Debug)]
 pub struct Pack {
-    /// Its language tag as such are written: `ja`, `pt-BR`, `zh-Hant`.
+    /// What it is chosen by, its file's name: `japanese`, `brazilian_portuguese`. (A built-in one is by its code.)
     pub code: String,
     /// What the list calls it.
     pub name: String,
@@ -43,7 +45,7 @@ pub struct Found {
 /// A language tag as such are written, from one in any case, also with `_`: a language of two or three letters, then,
 /// if it has them, a script of four and a region of two letters or three digits. (Nothing else is let in: the pages
 /// give it to `Intl`, which throws at a tag that isn't one.)
-pub fn tag(code: &str) -> Option<String> {
+fn tag(code: &str) -> Option<String> {
     let letters = |s: &str, n: std::ops::RangeInclusive<usize>| {
         n.contains(&s.len()) && s.bytes().all(|b| b.is_ascii_alphabetic())
     };
@@ -64,6 +66,14 @@ pub fn tag(code: &str) -> Option<String> {
     parts.next().is_none().then_some(out)
 }
 
+/// What a language is chosen by, from its file's name without `.lang`: plain letters, words joined by `_`. (`system` is
+/// the Mac's language in the settings.)
+fn chosen_by(file: &str) -> Option<String> {
+    let word = |w: &str| !w.is_empty() && w.bytes().all(|b| b.is_ascii_alphabetic());
+    let name = file.to_ascii_lowercase();
+    (name.split('_').all(word) && name != "system").then_some(name)
+}
+
 /// The packs in `dir`, by their files' names. A folder that isn't there has none.
 pub fn load(dir: &Path) -> Found {
     let mut found = Found::default();
@@ -78,12 +88,12 @@ pub fn load(dir: &Path) -> Found {
     files.sort();
     files.truncate(MOST_PACKS);
     for file in files {
-        let code = tag(&file[..file.len() - ".lang".len()]);
+        let code = chosen_by(&file[..file.len() - ".lang".len()]);
         let taken = |code: &String| {
             LANGUAGES.iter().any(|(c, _)| c == code) || found.packs.iter().any(|p| p.code == *code)
         };
         let read = match code {
-            None => Err("its name isn't a language code".to_string()),
+            None => Err("its name has more than plain letters and `_`".to_string()),
             Some(code) if taken(&code) => Err(format!("there is a pack for {code} already")),
             Some(code) => {
                 text_of(&dir.join(&file)).and_then(|text| read(code, &text, &found.packs))
@@ -139,6 +149,13 @@ pub(crate) fn read(
             if placeholders(&value) != placeholders(en) {
                 wrong.push(format!("`{key}` has other placeholders than in English"));
                 return None;
+            }
+            if *key == CODE {
+                let tag = tag(&value);
+                if tag.is_none() {
+                    wrong.push(format!("`{key}` isn't a language code"));
+                }
+                return tag;
             }
             Some(value)
         })
@@ -197,7 +214,8 @@ mod tests {
     fn what_cannot_be_used_is_left_out() {
         let (pack, wrong) = texts(
             "\u{feff}# a note\r\nmenu.file = Datei\r\nno equals sign\nMenu.Edit = X\nmenu.file = Twice\nmenu.view =\n\
-             settings.journal_n_days = {m} Tage\nsettings.language.system = System\nnot.a.key = x\nmenu.help = a\\nb = c",
+             settings.journal_n_days = {m} Tage\nsettings.language.system = System\nnot.a.key = x\nmenu.help = a\\nb = c\n\
+             language.code = German",
         );
         assert_eq!(of(&pack, "menu.file"), Some("Datei"), "the first one holds");
         assert_eq!(of(&pack, "menu.help"), Some("a\nb = c"));
@@ -206,11 +224,12 @@ mod tests {
             "menu.view",
             "settings.journal_n_days",
             "settings.language.system",
+            "language.code",
         ] {
             assert_eq!(of(&pack, key), None, "{key}");
         }
         assert_eq!(pack.missing(), KEYS.len() - 2);
-        assert_eq!(wrong.len(), 6, "{wrong:?}");
+        assert_eq!(wrong.len(), 7, "{wrong:?}");
         assert!(read("xx".into(), "nothing\nhere = to use", &[]).is_err());
     }
 
@@ -218,27 +237,58 @@ mod tests {
     fn a_name_in_the_list_is_nobody_elses() {
         let name = |text: &str, others: &[Pack]| {
             let text = format!("menu.file = x\n{text}");
-            read("pt-BR".into(), &text, others).unwrap().0.name
+            read("brazilian".into(), &text, others).unwrap().0.name
         };
         assert_eq!(name("language.name = Português", &[]), "Português");
-        assert_eq!(name("", &[]), "pt-BR");
-        assert_eq!(name("language.name = ENGLISH", &[]), "ENGLISH (pt-BR)");
+        assert_eq!(name("", &[]), "brazilian");
+        assert_eq!(name("language.name = ENGLISH", &[]), "ENGLISH (brazilian)");
         assert_eq!(
             name(&format!("language.name = {}", "x".repeat(41)), &[]),
-            "pt-BR"
+            "brazilian"
         );
-        assert_eq!(name("language.name = a\\nb", &[]), "pt-BR");
-        let other = read("pt-PT".into(), "language.name = Português", &[])
+        assert_eq!(name("language.name = a\\nb", &[]), "brazilian");
+        let other = read("european".into(), "language.name = Português", &[])
             .unwrap()
             .0;
         assert_eq!(
             name("language.name = Português", &[other]),
-            "Português (pt-BR)"
+            "Português (brazilian)"
         );
     }
 
     #[test]
-    fn a_file_is_named_by_a_language_code() {
+    fn a_file_is_named_in_plain_letters() {
+        for (from, to) in [
+            ("japanese", "japanese"),
+            ("Brazilian_Portuguese", "brazilian_portuguese"),
+        ] {
+            assert_eq!(chosen_by(from).as_deref(), Some(to), "{from}");
+        }
+        for no in [
+            "",
+            "_",
+            "a_",
+            "a__b",
+            "pt-BR",
+            "german2",
+            "a b",
+            "português",
+            "../ja",
+            "+",
+            "System",
+        ] {
+            assert_eq!(chosen_by(no), None, "{no}");
+        }
+    }
+
+    #[test]
+    fn a_language_code_is_one_the_pages_can_use() {
+        let code = |code: &str| {
+            let (pack, _) = texts(&format!("menu.file = x\nlanguage.code = {code}"));
+            of(&pack, CODE).map(str::to_string)
+        };
+        assert_eq!(code("pt_br").as_deref(), Some("pt-BR"));
+        assert_eq!(code("Portuguese"), None);
         for (from, to) in [
             ("ja", "ja"),
             ("PT_br", "pt-BR"),
@@ -263,14 +313,15 @@ mod tests {
         std::fs::create_dir_all(dir.join("reference")).unwrap();
         for (file, text) in [
             (
-                "pt_br.lang",
+                "Brazilian_Portuguese.lang",
                 "language.name = Português\nmenu.file = Arquivo",
             ),
             ("pt-BR.lang", "menu.file = Ficheiro"),
             ("EN.lang", "menu.file = Mine"),
             ("tr.lang", "menu.file = Mine"),
-            ("es-MX.lang", "menu.file = Archivo"),
-            ("Portuguese.lang", "menu.file = Arquivo"),
+            ("mexican.lang", "menu.file = Archivo"),
+            ("português.lang", "menu.file = Arquivo"),
+            ("system.lang", "menu.file = Mine"),
             ("ja.lang", "nothing to use"),
             (".fr.lang", "menu.file = Fichier"),
             ("fr.txt", "menu.file = Fichier"),
@@ -285,17 +336,18 @@ mod tests {
         let found = load(&dir);
         std::fs::remove_dir_all(&dir).unwrap();
         let codes: Vec<&str> = found.packs.iter().map(|p| p.code.as_str()).collect();
-        assert_eq!(codes, ["es-MX", "pt-BR"]);
+        assert_eq!(codes, ["brazilian_portuguese", "mexican"]);
         assert_eq!(
             found.refused,
             [
                 "EN.lang",
-                "Portuguese.lang",
                 "it.lang",
                 "ja.lang",
                 "ko.lang",
                 "nl.lang",
-                "pt_br.lang",
+                "português.lang",
+                "pt-BR.lang",
+                "system.lang",
                 "tr.lang"
             ]
         );

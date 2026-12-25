@@ -28,7 +28,7 @@ Open them with **Purowser → Settings…** or <kbd>⌘ ,</kbd>.
 
 | Row | What it does |
 |---|---|
-| Purowser's language | English, Spanish, Turkish or one you added, or the Mac's. Takes effect when Purowser opens again |
+| Purowser's language | English, Spanish, Turkish or one you added, or the Mac's. Takes effect when Purowser opens again: restart it to see your choice |
 
 It changes Purowser's own words. Web pages keep the Mac's language, and so do the few texts macOS adds.
 
@@ -37,12 +37,13 @@ It changes Purowser's own words. Web pages keep the Mac's language, and so do th
 Your agent can translate Purowser into any other language.
 
 1. Choose **Add Language…** at the end of the list.
-2. Press **Copy for Your Agent** and paste it to an agent that can write files on this Mac.
-3. Quit Purowser and open it again. The language is in the list.
+2. Write which language you want, in letters and spaces only.
+3. Press **Copy for Your Agent** and paste it to an agent that can write files on this Mac.
+4. Quit Purowser and open it again. The language is in the list.
 
-The language is a file, `<code>.lang`, in `~/Library/Application Support/Purowser/languages`. A built-in language can't be replaced. A text your file doesn't have, or that lost a placeholder such as `{name}`, is shown in English.
+The language is a file in `~/Library/Application Support/Purowser/languages`, named in plain letters: `brazilian_portuguese.lang` for Brazilian Portuguese. A built-in language can't be replaced. A text your file doesn't have, or that lost a placeholder such as `{name}`, is shown in English.
 
-After an update of Purowser a few texts may be in English again. The Settings page says how many: give your agent the same instructions once more, and it adds them.
+After an update of Purowser a few texts may be in English again. The Settings page says how many, and which name to write in **Add Language…** so that your agent adds them to the file you have.
 
 To have a language built in, use **Suggest It on GitHub** below the list.
 

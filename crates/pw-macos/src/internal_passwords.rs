@@ -27,7 +27,7 @@ thread_local! {
 
 pub fn strings() -> Value {
     json!({
-        "lang": l::language(),
+        "lang": l::LANGUAGE_CODE(),
         "title": l::PASSWORDS_TITLE(),
         "search": l::PASSWORDS_SEARCH(),
         "empty": l::PASSWORDS_EMPTY(),

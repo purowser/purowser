@@ -45,7 +45,7 @@ fn site_of(w: &Workflow) -> String {
 pub fn strings() -> Value {
     use pw_i18n as l;
     json!({
-        "lang": l::language(),
+        "lang": l::LANGUAGE_CODE(),
         "title": l::WORKFLOWS_WINDOW_TITLE(),
         "search": l::WORKFLOWS_WINDOW_SEARCH(),
         "empty": l::WORKFLOWS_WINDOW_EMPTY(),

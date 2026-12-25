@@ -75,7 +75,7 @@ fn write(kept: Kept) {
 pub fn strings() -> Value {
     use pw_i18n as l;
     json!({
-        "lang": l::language(),
+        "lang": l::LANGUAGE_CODE(),
         "title": l::PLAY_PAGE_TITLE(),
         "picture": l::PLAY_PAGE_PICTURE(),
         "start": l::PLAY_PAGE_START(),

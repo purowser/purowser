@@ -222,7 +222,7 @@ pub fn sentence(
     if let Some(first) = letters.next().filter(|c| c.is_lowercase()) {
         // (Turkish has two of them: a large `i` keeps its dot there.)
         let first: String = match first {
-            'i' if pw_i18n::language() == "tr" => "İ".into(),
+            'i' if pw_i18n::LANGUAGE_CODE() == "tr" => "İ".into(),
             c => c.to_uppercase().collect(),
         };
         text = format!("{first}{}", letters.as_str());
@@ -270,7 +270,7 @@ fn told(said: &Sentence, name: Option<String>, agent: Option<&str>) -> String {
     };
     let mut letters = said.text.chars();
     let first: String = match letters.next() {
-        Some('I') if pw_i18n::language() == "tr" => "ı".into(),
+        Some('I') if pw_i18n::LANGUAGE_CODE() == "tr" => "ı".into(),
         Some('İ') => "i".into(),
         Some(c) => c.to_lowercase().collect(),
         None => String::new(),

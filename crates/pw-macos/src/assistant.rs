@@ -961,7 +961,7 @@ impl Host {
             // Never answered whether the assistant may read: the page says what it can do, and asks.
             "first": crate::app::assistant_read() == pw_core::settings::AssistantRead::Undecided,
             "accent": crate::theme::accent_css(),
-            "language": pw_i18n::language(),
+            "language": pw_i18n::LANGUAGE_CODE(),
             "page": self.ivars().beside.borrow().json(),
             "prompt": if page_find() { PROMPT.to_string() } else { PROMPT.replace(PAGE_FIND_LINE, "") },
             "page_find": page_find(),

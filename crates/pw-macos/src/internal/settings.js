@@ -145,7 +145,11 @@ function swatches(key, current, firstValue, firstLabel, firstCss) {
   return col;
 }
 
-// Add Language…: a small window with what the user copies for an agent, and the folder the language goes into.
+// Add Language…: a small window that asks which one, and has what the user copies for an agent and the folder the
+// language goes into.
+let languagesFolder = '';
+let nameAsked = 0;
+
 async function addLanguage() {
   let answer;
   try {
@@ -153,22 +157,52 @@ async function addLanguage() {
   } catch (e) {
     return;
   }
-  $('add-how').textContent = answer.failed
-    ? S.language_add_failed.replace('{why}', () => answer.failed) : S.language_add_how;
-  $('add-copy').hidden = !!answer.failed;
-  $('add-folder').textContent = answer.folder || '';
-  $('add-folder').parentElement.hidden = !answer.folder;
+  languagesFolder = answer.folder || '';
+  for (const id of ['add-which', 'add-name', 'add-copy']) $(id).hidden = !!answer.failed;
+  $('add-folder').parentElement.hidden = !languagesFolder;
+  $('add-name').value = '';
+  nameAsked++;
+  named({});
+  if (answer.failed) $('add-how').textContent = S.language_add_failed.replace('{why}', () => answer.failed);
+  $('add-how').style.minHeight = '';
   if (!$('add').open) $('add').showModal();
+  // (A shorter text in its place doesn't move the button under the pointer.)
+  $('add-how').style.minHeight = $('add-how').offsetHeight + 'px';
+}
+
+// What the browser says about the name in the field: the file it would be, or why it can't be one.
+function named(answer) {
+  const no = answer.built_in ? S.language_add_built_in.replace('{language}', () => answer.built_in)
+    : answer.letters ? S.language_add_letters : '';
+  $('add-how').textContent = no || S.language_add_how;
+  $('add-how').classList.toggle('no', !!no);
+  $('add-name').setAttribute('aria-invalid', String(!!no));
+  $('add-copy').disabled = !answer.file;
+  $('add-folder').textContent = languagesFolder + (answer.file ? '/' + answer.file : '');
+}
+
+async function checkName(e) {
+  // (A letter that is still being composed isn't one yet.)
+  if (e.isComposing) return;
+  const n = ++nameAsked;
+  const answer = await api('/api/language_name', { name: $('add-name').value }).catch(() => ({}));
+  if (n === nameAsked) named(answer);
 }
 
 function readyToAdd() {
   $('add-title').textContent = S.language_add_title;
+  $('add-which').textContent = S.language_add_which;
   $('add-copy').textContent = S.language_add_copy;
   $('add-show').textContent = S.show_in_finder;
   $('add-done').textContent = S.language_add_done;
+  $('add-name').addEventListener('input', checkName);
+  $('add-name').addEventListener('compositionend', checkName);
+  $('add-name').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && !e.isComposing) $('add-copy').click();
+  });
   let copied = 0;
   $('add-copy').addEventListener('click', async () => {
-    const answer = await api('/api/language_copy', {}).catch(() => ({}));
+    const answer = await api('/api/language_copy', { name: $('add-name').value }).catch(() => ({}));
     if (!answer.copied) return;
     $('add-copy').textContent = S.copied;
     clearTimeout(copied);
@@ -196,8 +230,12 @@ function languages(st) {
   const add = el('option', '', S.language_add);
   add.value = ADD;
   list.append(el('hr'), add);
-  const hints = [S.language_hint];
-  if (st.language_missing) hints.push(S.language_missing.replace('{n}', () => st.language_missing));
+  const hints = st.language_to_come ? [] : [S.language_hint];
+  if (st.language_missing) {
+    // (What its file is named by: written so, it is the same file again.)
+    hints.push(S.language_missing.replace('{n}', () => st.language_missing)
+      .replace('{name}', () => st.language_in_force.replaceAll('_', ' ')));
+  }
   if (st.languages_refused.length) {
     hints.push(S.language_refused.replace('{files}', () => st.languages_refused.join(', ')));
   }
@@ -205,7 +243,13 @@ function languages(st) {
   wish.href = st.language_issue;
   wish.target = '_blank';
   wish.rel = 'noopener';
-  return section(S.language, [row(S.ui_language, list, hints.join(' ')), row(S.language_wish, wish)]);
+  const choice = row(S.ui_language, list, hints.join(' '));
+  if (st.language_to_come) {
+    const waits = el('div', 'set-waits', S.language_waits.replace('{language}', () => st.language_to_come));
+    waits.setAttribute('role', 'status');
+    choice.querySelector('.set-label').after(waits);
+  }
+  return section(S.language, [choice, row(S.language_wish, wish)]);
 }
 
 function render() {

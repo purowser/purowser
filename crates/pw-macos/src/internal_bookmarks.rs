@@ -8,7 +8,7 @@ use pw_i18n as l;
 
 pub fn strings() -> serde_json::Value {
     serde_json::json!({
-        "lang": l::language(),
+        "lang": l::LANGUAGE_CODE(),
         "title": l::BOOKMARKS_PAGE_TITLE(),
         "search": l::BOOKMARKS_PAGE_SEARCH(),
         "empty": l::BOOKMARKS_PAGE_EMPTY(),

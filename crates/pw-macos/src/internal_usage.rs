@@ -41,7 +41,7 @@ struct Places {
 pub fn strings() -> serde_json::Value {
     use pw_i18n as l;
     serde_json::json!({
-        "lang": l::language(),
+        "lang": l::LANGUAGE_CODE(),
         "title": l::USAGE_TITLE(),
         "lede": l::USAGE_LEDE(),
         "memory": l::USAGE_MEMORY(),

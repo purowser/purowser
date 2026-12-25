@@ -2,6 +2,7 @@
 
 app.name = Purowser
 language.name = Türkçe
+language.code = tr
 
 menu.app.about = Purowser Hakkında
 menu.app.usage = Kullanım
@@ -40,12 +41,16 @@ settings.bars.roomy = Dolgun
 settings.language = Dil
 settings.language.system = Sistem ({language})
 settings.language_hint = Purowser yeniden açıldığında geçerli olur.
-settings.language_missing = Hâlâ İngilizce olan metin: {n}. Ajanınız bunları ekleyebilir: yeniden Dil Ekle… seçeneğini seçin.
-settings.language_refused = Listede olmayan dosyalar: {files}. Dil dosyasının adı dilin kodudur, örneğin ja.lang. Yerleşik bir dilin yerine geçemez.
+settings.language_waits = {language}, Purowser'ın bir sonraki açılışında uygulanır. Görmek için Purowser'ı yeniden başlatın.
+settings.language_missing = Hâlâ İngilizce olan metin: {n}. Ajanınız bunları ekleyebilir: yeniden Dil Ekle… seçeneğini seçip şunu yazın: {name}.
+settings.language_refused = Listede olmayan dosyalar: {files}. Dil dosyasının adı düz harflerle yazılır, örneğin brezilya_portekizcesi.lang. Yerleşik bir dilin yerine geçemez.
 settings.language_wish = Başka bir dil de yerleşik olsun mu?
 settings.language_wish_open = GitHub'da Önerin
 settings.language_add = Dil Ekle…
 settings.language_add_title = Dil ekleyin
+settings.language_add_which = Hangi dili eklemek istiyorsunuz?
+settings.language_add_letters = Dilin adını yalnızca harf ve boşlukla yazın, örneğin Brezilya Portekizcesi.
+settings.language_add_built_in = {language} zaten yerleşik.
 settings.language_add_how = Bunu kopyalayıp bu Mac'te dosya yazabilen bir ajana verin. Dil, Purowser yeniden açıldığında listede olur.
 settings.language_add_copy = Ajanınız İçin Kopyalayın
 settings.language_add_done = Bitti
