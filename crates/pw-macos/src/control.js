@@ -3773,6 +3773,10 @@ if (!Object.hasOwn(globalThis, '__pw')) {
     return best || pageDoc.body || pageDoc.documentElement;
   };
 
+  // Where a heading isn't the page's.
+  const BESIDE = 'nav, aside, footer, dialog, [role=navigation], [role=complementary], [role=contentinfo], [role=dialog], ' +
+    '[role=alertdialog]';
+
   // `absolute`: every link as its full address (the built-in assistant tells the user where a link goes), not a path
   // on the page's own site as `view` gives it.
   const markdown = (given) => {
@@ -3970,7 +3974,17 @@ if (!Object.hasOwn(globalThis, '__pw')) {
     // a paper's journal and date).
     const top = body.split('\n\n', 8);
     const titled = top[0].startsWith('# ') || top.some((b) => b.startsWith('# ') && title.includes(b.slice(2)));
-    const text = title && !titled ? `# ${title}\n\n${body}` : body;
+    // Or with the title and the heading over the content ("Thank you", while the title is still the shop's). (One that
+    // links to the front page is the site's name.)
+    const logo = (h) => (closestOf(h, 'a[href]') || qsOf(h, 'a[href]') || {}).pathname === '/';
+    const over = () => {
+      const h = Array.from(pageDoc.querySelectorAll('h1, [role=heading][aria-level="1"]'))
+        .filter((el) => el.compareDocumentPosition(root) & Node.DOCUMENT_POSITION_FOLLOWING &&
+          shown(el) && !closestOf(el, BESIDE) && !logo(el)).pop();
+      return h && !title.includes(clean(textOf(h))) ? inOneLine(h).replace(/\s+/g, ' ').trim() : '';
+    };
+    const lead = titled ? [] : [title, over()].filter((l) => l).map((l) => `# ${l}`);
+    const text = [...lead, body].join('\n\n');
     return { text: text.replace(/\n{3,}/g, '\n\n') };
   };
 

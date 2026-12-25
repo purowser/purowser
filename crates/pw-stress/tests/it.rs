@@ -15779,6 +15779,7 @@ fn it210_tree_context() {
 
 /// IT-211: Markdown reading mode (`tree.read format=markdown`) on a golden article: main content only, structure
 /// kept, chrome / hidden / dialog parts dropped; a link on the page's own site as its path.
+/// A heading that stands over the main content comes along where that has none.
 #[test]
 #[ignore]
 fn it211_markdown_reading_mode() {
@@ -15813,6 +15814,42 @@ fn it211_markdown_reading_mode() {
     );
     assert!(md.contains("[The Road to ...](/b/2)"), "{md}");
     assert!(md.contains("[Full Moon over …](/b/3)"), "{md}");
+    // A heading over the main content says what the page is now, while the tab still has the shop's name. Not one in a
+    // menu or beside it, a hidden one, one the title has already, or any where the content has its own.
+    let mut read = |html: &str| {
+        let put = format!("document.title = 'Mug Shop', document.body.innerHTML = {html:?}, ''");
+        eval_text(&mut app, Some(page_tab(&shelf)), &put);
+        let read = agent.ok("tree.read", json!({"page": shelf, "format": "markdown"}));
+        read["text"].as_str().unwrap().to_string()
+    };
+    let order = "<main><p>Order 1024, two mugs.</p></main>";
+    for (over, said) in [
+        (
+            "<div><h1>Thank <b>you</b></h1></div>",
+            "# Mug Shop\n\n# Thank **you**\n\n",
+        ),
+        (
+            "<header><h1>Thank you</h1></header>",
+            "# Mug Shop\n\n# Thank you\n\n",
+        ),
+        ("<h1>Mug Shop</h1>", "# Mug Shop\n\n"),
+        ("<h1><a href='/'>Mugs and more</a></h1>", "# Mug Shop\n\n"),
+        (
+            "<nav><h1>Menu</h1></nav><aside><h1>Offers</h1></aside>",
+            "# Mug Shop\n\n",
+        ),
+        (
+            "<h1>Thank you</h1><h1 style='visibility:hidden'>Sorry</h1>",
+            "# Mug Shop\n\n# Thank you\n\n",
+        ),
+    ] {
+        let md = read(&format!("{over}{order}"));
+        assert_eq!(md, format!("{said}Order 1024, two mugs."), "{over}");
+    }
+    let below = read(&format!("{order}<h1>More</h1>"));
+    assert_eq!(below, "# Mug Shop\n\nOrder 1024, two mugs.");
+    let own = "<h1>Welcome</h1><main><h1>Your order</h1><p>Two mugs.</p></main><h1>More</h1>";
+    assert_eq!(read(own), "# Your order\n\nTwo mugs.");
     app.quit();
 }
 
