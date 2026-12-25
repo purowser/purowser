@@ -159,14 +159,11 @@ pub(super) fn from_journal(
     }
     // Other tabs used meanwhile (a mailbox): what was done there isn't in it.
     if let Some(first) = out.first {
-        let others: BTreeSet<String> =
+        let meanwhile =
             crate::journal::query(&agent.0, first, None, Some("action.done"), None, 1000)
                 .map(|o| o.entries)
-                .unwrap_or_default()
-                .into_iter()
-                .filter(|e| e.page.as_ref() != Some(page) && e.data["method"] == "page.open")
-                .filter_map(|e| e.data["url"].as_str().map(str::to_owned))
-                .collect();
+                .unwrap_or_default();
+        let others = opened_beside(&meanwhile, page);
         out.tabs = others.len();
         out.notes.extend(others.into_iter().map(|u| {
             let advice = if goal == For::Agent {
@@ -179,6 +176,16 @@ pub(super) fn from_journal(
         }));
     }
     out
+}
+
+/// The addresses of the other tabs the agent opened, of these entries.
+fn opened_beside(entries: &[Event], page: &PageId) -> BTreeSet<String> {
+    entries
+        .iter()
+        .filter(|e| e.kind == "action.done" && e.data["method"] == "page.open")
+        .filter(|e| e.page.as_ref() != Some(page))
+        .filter_map(|e| e.data["url"].as_str().map(str::to_owned))
+        .collect()
 }
 
 /// `work`: the entries of one page, in order.
@@ -271,6 +278,15 @@ fn dids_of(e: &Event, typed: &dyn Fn(String, &Value) -> Typed) -> Vec<Did> {
                 }
             })
             .collect();
+    }
+    if e.kind == "request.done" {
+        return vec![Did {
+            method: method.into(),
+            params: params.clone(),
+            el: Value::Null,
+            url: None,
+            typed: Typed::Unknown,
+        }];
     }
     // Opening a tab, asking for one and closing it aren't done on the page.
     let on_page = !matches!(
@@ -569,6 +585,10 @@ impl<'a> Drafting<'a> {
             "act.copy_image" => self.left("copy the image", did),
             "page.dialog" => self.left("answer the page's dialog", did),
             "net.save" => self.left("save the file", did),
+            // (An agent makes a step of it itself: a workflow has one for requests.)
+            "net.fetch" | "net.send" | "net.replay" | "net.resolve" if self.goal != For::Agent => {
+                self.left("send the request to", did)
+            }
             // The journal says when the user had the tab, not what they did in it.
             "tab.takeover" => self.left("what the user did by hand while they had the tab", did),
             _ => {}
@@ -887,28 +907,80 @@ pub struct Made {
 /// Not the agent's own call: it leaves no trace, and needs no page the agent may still act on.
 pub fn made(page: &PageId, goal: For) -> Option<Made> {
     let agent = AgentId(steps::agent_on(page)?);
-    let mut draft = from_journal(&agent, page, &Inputs::new(), None, goal);
+    let draft = from_journal(&agent, page, &Inputs::new(), None, goal);
     if draft.lines.is_empty() {
         return None;
     }
-    // The page may have gone on since: then its heading isn't where the steps end.
-    let heading = look::ends_at(page)
+    let heading = heading_at_end(page);
+    let url = draft.opened.clone().or_else(|| steps::ended_at(page))?;
+    Some(Made::of(agent, draft, url, heading))
+}
+
+/// The heading of a page as the steps on it left it. (It may have gone on since: then there is none.)
+fn heading_at_end(page: &PageId) -> Option<String> {
+    look::ends_at(page)
         .ok()
         .filter(|(_, url)| steps::ended_at(page).is_none_or(|ended| ended == *url))
         .map(|(heading, _)| plain(&heading))
-        .filter(|h| !h.is_empty());
-    let url = draft.opened.clone().or_else(|| steps::ended_at(page))?;
-    let name = named(&draft.lines).unwrap_or_else(|| slug(site_of(&url)));
-    draft.lines.insert(0, Line::Step(Step::Open { url }));
-    Some(Made {
-        agent,
-        name,
-        draft,
-        heading,
-    })
+        .filter(|h| !h.is_empty())
+}
+
+/// What a piece of work did in one of its tabs, also when that tab is long gone.
+pub fn made_of(work: &crate::journal::Work, page: &PageId, goal: For) -> Option<Made> {
+    let agent = AgentId(work.agent.clone());
+    let all = crate::journal::entries_of(work, None);
+    let here: Vec<Event> = all
+        .iter()
+        .filter(|e| e.page.as_ref() == Some(page))
+        .cloned()
+        .collect();
+    let mut draft = from_entries(&agent, &here[begins(&here)..], &Inputs::new(), goal);
+    if draft.lines.is_empty() {
+        return None;
+    }
+    draft.gap = work.cut;
+    let first = draft.first.unwrap_or_default();
+    let since = all.iter().position(|e| e.seq > first).unwrap_or(all.len());
+    draft.tabs = opened_beside(&all[since..], page).len();
+    let url = draft.opened.clone()?;
+    // Where it ended only the page itself can say, while nothing else was done on it.
+    let still_there = crate::journal::on_page(page)
+        .last()
+        .is_some_and(|w| w.id == work.id && work.last_seq > crate::journal::before_launch());
+    let heading = still_there.then(|| heading_at_end(page)).flatten();
+    Some(Made::of(agent, draft, url, heading))
+}
+
+/// How many of these entries of one page can be done again.
+pub fn again(agent: &str, entries: &[Event]) -> usize {
+    let agent = AgentId(agent.into());
+    let draft = from_entries(
+        &agent,
+        &entries[begins(entries)..],
+        &Inputs::new(),
+        For::Code,
+    );
+    match draft.opened {
+        Some(_) => {
+            let left = |l: &&Line| matches!(l, Line::Left(_));
+            draft.lines.len() - draft.lines.iter().filter(left).count()
+        }
+        None => 0,
+    }
 }
 
 impl Made {
+    fn of(agent: AgentId, mut draft: Draft, url: String, heading: Option<String>) -> Self {
+        let name = named(&draft.lines).unwrap_or_else(|| slug(site_of(&url)));
+        draft.lines.insert(0, Line::Step(Step::Open { url }));
+        Self {
+            agent,
+            name,
+            draft,
+            heading,
+        }
+    }
+
     /// The code, as `name`.
     pub fn code(&self, format: m::ExportFormat, name: &str) -> String {
         let Some(Line::Step(Step::Open { url })) = self.draft.lines.first() else {
@@ -1150,6 +1222,27 @@ mod tests {
 
     fn el(role: &str, name: &str) -> Value {
         json!({ "ref": 7, "role": role, "name": name, "of": 1 })
+    }
+
+    /// A request of its own isn't a step on the page: who has it made into code or a workflow hears that it is missing.
+    /// The agent makes a step for it itself.
+    #[test]
+    fn a_request_of_its_own_is_left_out_by_name() {
+        let mut all = entries(&[("act.click", json!({}), el("button", "Add"))]);
+        let sent = json!({ "method": "net.fetch", "params": { "method": "POST", "url": "https://api.test/orders" } });
+        let sent = json!({ "seq": 3, "ts": 3, "kind": "request.done", "data": sent });
+        all.push(serde_json::from_value(sent).unwrap());
+        let left = "left out: send the request to “https://api.test/orders”";
+        for goal in [For::Code, For::User] {
+            assert!(drafted(&all, &[], goal).iter().any(|l| l == left));
+        }
+        assert!(!drafted(&all, &[], For::Agent).iter().any(|l| l == left));
+        // What can be done again is counted without it, and is nothing without an address to begin at.
+        assert_eq!(
+            again("drafter", &all),
+            drafted(&all[..2], &[], For::Code).len()
+        );
+        assert_eq!(again("drafter", &all[2..]), 0);
     }
 
     #[test]

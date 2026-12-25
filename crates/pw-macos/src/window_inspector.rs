@@ -1043,9 +1043,22 @@ impl BrowserWindow {
     /// Asks where the test goes, and writes it there.
     fn save_test(&self, page: &PageId, made: Made) {
         let (me, page) = (self.me.clone(), page.clone());
+        self.save_as_test(made, move |said| {
+            let page = page.clone();
+            with(&me, move |w| {
+                let i = w.inspector.as_ref();
+                if let Some(i) = i.filter(|i| i.on.as_ref().is_some_and(|on| on.page == page)) {
+                    i.panel.tell("made", &said.unwrap_or_default());
+                }
+            });
+        });
+    }
+
+    /// (`done` gets what the user should know of it; nothing when they chose no place.)
+    pub fn save_as_test(&self, made: Made, done: impl Fn(Option<serde_json::Value>) + 'static) {
         let name = format!("test_{}.py", made.name.replace('-', "_"));
         self.ask_where(&name, move |path| {
-            let said = path.map(|path| {
+            done(path.map(|path| {
                 let (format, name) = test_file(&path);
                 let wrote = std::fs::write(&path, made.code(format, &name)); // io-ok: the user's save, on their click
                 let mut told = made.told(Some(format));
@@ -1060,15 +1073,21 @@ impl BrowserWindow {
                     }
                 }
                 told
-            });
-            let page = page.clone();
-            with(&me, move |w| {
-                let i = w.inspector.as_ref();
-                if let Some(i) = i.filter(|i| i.on.as_ref().is_some_and(|on| on.page == page)) {
-                    i.panel.tell("made", &said.unwrap_or_default());
-                }
-            });
+            }));
         });
+    }
+
+    /// Opens the inspector with the steps under the page.
+    pub fn show_strip(&mut self) {
+        STRIP.store(true, Ordering::Relaxed);
+        match &mut self.inspector {
+            // Told again, also the steps it has: they say whether they show.
+            Some(i) => {
+                i.steps = None;
+                self.tell_steps();
+            }
+            None => self.toggle_inspector(),
+        }
     }
 
     fn keep_workflow(&mut self, name: String) {
@@ -1176,6 +1195,11 @@ impl BrowserWindow {
             Event::Keep(name) => self.keep_workflow(name),
             Event::Workflows => self.show_internal("purowser://workflows"),
             Event::KeepJournal(on) => self.keep_journal(on),
+            Event::JournalPage => {
+                let work = i.works.iter().flatten().last();
+                let part = work.map_or(String::new(), |w| format!("#w{}", w.id));
+                self.show_internal(&format!("purowser://journal{part}"));
+            }
             Event::Hover(node) => {
                 i.over = false;
                 i.scene.borrow_mut().hot = node;

@@ -43,6 +43,7 @@ mod import;
 /// The Agent Inspector: a page beside what an agent is given of it.
 mod inspector;
 mod internal_bookmarks;
+mod internal_journal;
 mod internal_pages;
 mod internal_passwords;
 mod internal_play;

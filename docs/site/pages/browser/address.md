@@ -51,6 +51,7 @@ They open from the menus, or from the field:
 | `purowser://bookmarks` | [Bookmarks](bookmarks-history.md#bookmarks) |
 | `purowser://passwords` | [Passwords](passwords.md) |
 | `purowser://workflows` | [the workflows your agents saved](../agents/workflows.md#the-workflows-page) |
+| `purowser://journal` | [what your agents did](../agents/journal.md) |
 | `purowser://usage` | [what the browser uses](usage.md) |
 | `purowser://about` | the version, the engine and your profile |
 | `purowser://play` | [a small game](#when-there-is-no-connection) |

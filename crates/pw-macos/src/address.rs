@@ -803,6 +803,7 @@ fn show_suggestions(
     };
     // The browser's own pages, first, while `purowser:` is being typed.
     let own = crate::internal_pages::suggestions(text);
+    let pages = own.len();
     if !own.is_empty() {
         items.retain(|e| !crate::internal_pages::is_internal(&e.url));
         items.splice(0..0, own);
@@ -818,7 +819,12 @@ fn show_suggestions(
         .iter()
         .filter(|r| matches!(r.kind, Kind::Tab | Kind::Bookmark))
         .count();
-    items.truncate(room.saturating_sub(taken).max(1));
+    let mut left = room.saturating_sub(taken).max(1);
+    // Asked for by their scheme, all of them.
+    if crate::internal_pages::is_internal(typed) {
+        left = left.max(pages);
+    }
+    items.truncate(left);
     for e in items {
         rows.push(Item {
             kind: Kind::History,

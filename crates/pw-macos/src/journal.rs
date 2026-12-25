@@ -76,6 +76,8 @@ static BEFORE: AtomicU64 = AtomicU64::new(0);
 static DAYS: AtomicU32 = AtomicU32::new(UNKNOWN);
 const NEVER: u32 = 0;
 const UNKNOWN: u32 = u32::MAX;
+/// Rises whenever something in the journal may have changed.
+static VERSION: AtomicU64 = AtomicU64::new(0);
 /// Disk full: entries are being dropped until writing works again.
 static PAUSED: AtomicBool = AtomicBool::new(false);
 
@@ -152,7 +154,8 @@ fn connect(path: &Path) -> rusqlite::Result<Connection> {
          CREATE INDEX IF NOT EXISTS entries_agent ON entries(agent, seq);
          CREATE TABLE IF NOT EXISTS works(id INTEGER PRIMARY KEY AUTOINCREMENT, agent TEXT NOT NULL,
              first_seq INTEGER NOT NULL, last_seq INTEGER NOT NULL, first_ts INTEGER NOT NULL, last_ts INTEGER NOT NULL,
-             since INTEGER NOT NULL, days INTEGER NOT NULL, bytes INTEGER NOT NULL, kept INTEGER NOT NULL DEFAULT 0);
+             since INTEGER NOT NULL, days INTEGER NOT NULL, bytes INTEGER NOT NULL, kept INTEGER NOT NULL DEFAULT 0,
+             cut INTEGER NOT NULL DEFAULT 0);
          CREATE INDEX IF NOT EXISTS works_agent ON works(agent, id);
          CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT);
          CREATE TABLE IF NOT EXISTS requests(agent TEXT NOT NULL, id TEXT NOT NULL, digest TEXT NOT NULL,
@@ -378,7 +381,7 @@ fn writer(mut c: Connection, rx: mpsc::Receiver<Msg>) {
         // Entries dropped on a full queue happened around here: older cursors are incomplete from now on.
         if OVERFLOW.swap(false, Ordering::SeqCst) {
             lost = true;
-            mark_gap(&c, last_seq(&c) + 1);
+            entries_lost(&c, last_seq(&c) + 1);
             eprintln!("purowser: journal queue full, entries dropped");
         }
         let due = pending.len() >= BATCH
@@ -396,11 +399,12 @@ fn writer(mut c: Connection, rx: mpsc::Receiver<Msg>) {
                 let first_new = if resumed { last_seq(&c) + 1 } else { 0 };
                 match write_batch(&mut c, &pending) {
                     Ok(()) => {
+                        VERSION.fetch_add(1, Ordering::Relaxed);
                         if resumed {
                             full_since = None;
                             PAUSED.store(false, Ordering::SeqCst);
                             let _ = write_batch(&mut c, &[marker("journal.resumed")]);
-                            mark_gap(&c, first_new);
+                            entries_lost(&c, first_new);
                         }
                         commits += 1;
                         if commits.is_multiple_of(CHECK_EVERY) {
@@ -428,11 +432,15 @@ fn writer(mut c: Connection, rx: mpsc::Receiver<Msg>) {
             }
             lost = false;
         }
-        jobs.drain(..).for_each(|job| job(&mut c));
+        if !jobs.is_empty() {
+            jobs.drain(..).for_each(|job| job(&mut c));
+            VERSION.fetch_add(1, Ordering::Relaxed);
+        }
         // (By the clock: a timer stands still while the Mac sleeps.)
         if pending.is_empty() && now_ms().abs_diff(pruned) >= PRUNE_EVERY_MS {
             pruned = now_ms();
             prune(&mut c, pruned, today());
+            VERSION.fetch_add(1, Ordering::Relaxed);
         }
         if closed && pending.is_empty() {
             return;
@@ -630,7 +638,7 @@ fn ids(c: &Connection, sql: &str, value: i64) -> rusqlite::Result<Vec<i64>> {
 /// Some entries of a piece of work are gone: it is what is left of it, or gone too.
 fn mend(c: &Connection, id: i64) -> rusqlite::Result<()> {
     c.execute(
-        "UPDATE works SET (first_seq, last_seq, first_ts, last_ts, bytes) =
+        "UPDATE works SET cut = 1, (first_seq, last_seq, first_ts, last_ts, bytes) =
              (SELECT coalesce(min(e.seq), 0), coalesce(max(e.seq), 0), coalesce(min(e.ts), 0), coalesce(max(e.ts), 0),
                  coalesce(sum(length(e.data) + ?2), 0)
               FROM entries e WHERE e.agent = works.agent AND e.seq BETWEEN works.first_seq AND works.last_seq)
@@ -707,8 +715,81 @@ fn take_away(c: &mut Connection, works: &[i64], since: u64) -> rusqlite::Result<
 #[derive(Debug, Clone, PartialEq)]
 pub struct Work {
     pub id: i64,
+    pub agent: String,
+    pub first_seq: u64,
+    pub last_seq: u64,
+    pub first_ts: u64,
+    pub last_ts: u64,
     pub ends: Option<u64>,
     pub kept: bool,
+    /// Some of its entries are gone.
+    pub cut: bool,
+}
+
+const WORK: &str = "id, agent, first_seq, last_seq, first_ts, last_ts, since, days, kept, cut";
+
+fn work_of(r: &rusqlite::Row) -> rusqlite::Result<Work> {
+    let number = |i| r.get::<_, i64>(i).map(|n| n as u64);
+    let kept: bool = r.get(8)?;
+    Ok(Work {
+        id: r.get(0)?,
+        agent: r.get(1)?,
+        first_seq: number(2)?,
+        last_seq: number(3)?,
+        first_ts: number(4)?,
+        last_ts: number(5)?,
+        ends: ends(number(6)?, r.get(7)?, today()).filter(|_| !kept),
+        kept,
+        cut: r.get(9)?,
+    })
+}
+
+/// Rises whenever something in the journal may have changed.
+pub fn version() -> u64 {
+    VERSION.load(Ordering::Relaxed)
+}
+
+/// Every piece of work there is, the one that began last first.
+pub fn works() -> Vec<Work> {
+    let read = |c: Connection| -> rusqlite::Result<Vec<Work>> {
+        c.prepare(&format!(
+            "SELECT {WORK} FROM works ORDER BY first_ts DESC, id DESC"
+        ))?
+        .query_map([], work_of)?
+        .collect()
+    };
+    reader().and_then(|c| read(c).ok()).unwrap_or_default()
+}
+
+pub fn work(id: i64) -> Option<Work> {
+    let sql = format!("SELECT {WORK} FROM works WHERE id = ?1");
+    reader()?.query_row(&sql, [id], work_of).ok()
+}
+
+/// What a piece of work did, step by step (`page`: only there).
+pub fn entries_of(work: &Work, page: Option<&PageId>) -> Vec<Event> {
+    let read = |c: Connection| -> rusqlite::Result<Vec<Event>> {
+        c.prepare(
+            "SELECT seq, ts, page, kind, action, data FROM entries
+             WHERE agent = ?1 AND seq BETWEEN ?2 AND ?3 AND (?4 IS NULL OR page = ?4) ORDER BY seq",
+        )?
+        .query_map(
+            params![
+                work.agent,
+                work.first_seq as i64,
+                work.last_seq as i64,
+                page.map(|p| &p.0)
+            ],
+            event_of,
+        )?
+        .collect()
+    };
+    reader().and_then(|c| read(c).ok()).unwrap_or_default()
+}
+
+/// Deletes a piece of work, also one the user keeps. Whether it is gone. Not for the main thread.
+pub fn delete(id: i64) -> bool {
+    on_writer(move |c| take_away(c, &[id], 0).and_then(|_| wipe(c)).is_ok()).unwrap_or(false)
 }
 
 /// The pieces of work since this launch that `page` had a part in, the oldest first.
@@ -718,19 +799,11 @@ pub fn on_page(page: &PageId) -> Vec<Work> {
     };
     let read = || -> rusqlite::Result<Vec<Work>> {
         c.prepare(
-            "SELECT id, since, days, kept FROM works w WHERE last_seq > ?1 AND EXISTS (SELECT 1 FROM entries e
+            &format!("SELECT {WORK} FROM works w WHERE last_seq > ?1 AND EXISTS (SELECT 1 FROM entries e
                  WHERE e.agent = w.agent AND e.seq BETWEEN max(w.first_seq, ?1 + 1) AND w.last_seq AND e.page = ?2)
-             ORDER BY id",
+             ORDER BY id"),
         )?
-        .query_map(params![before_launch() as i64, page.0], |r| {
-            let since = r.get::<_, i64>(1)? as u64;
-            let (days, kept): (_, bool) = (r.get(2)?, r.get(3)?);
-            Ok(Work {
-                id: r.get(0)?,
-                ends: ends(since, days, today()).filter(|_| !kept),
-                kept,
-            })
-        })?
+        .query_map(params![before_launch() as i64, page.0], work_of)?
         .collect()
     };
     read().unwrap_or_default()
@@ -767,23 +840,27 @@ pub fn over_at(age: JournalAge) -> usize {
     on_writer(move |c| over(c, now_ms(), days_of(age)).map_or(0, |o| o.len())).unwrap_or(0)
 }
 
-/// Deletes what agents did from `since` on (in milliseconds since 1970), but not what the user keeps. Whether it is
-/// gone. Not for the main thread.
-pub fn clear(since: u64) -> bool {
+/// Deletes what agents did from `since` on (in milliseconds since 1970), and what the user keeps only with `kept`.
+/// Whether it is gone. Not for the main thread.
+pub fn clear(since: u64, kept: bool) -> bool {
     // Without a journal there is nothing to clear.
-    sender().is_none() || on_writer(move |c| clear_in(c, since).is_ok()).unwrap_or(false)
+    sender().is_none() || on_writer(move |c| clear_in(c, since, kept).is_ok()).unwrap_or(false)
 }
 
-fn clear_in(c: &mut Connection, since: u64) -> rusqlite::Result<()> {
+fn clear_in(c: &mut Connection, since: u64, kept: bool) -> rusqlite::Result<()> {
     let from = since as i64;
-    let works = ids(
-        c,
-        "SELECT id FROM works WHERE NOT kept AND last_ts >= ?1",
-        from,
-    )?;
+    let which = match kept {
+        true => "SELECT id FROM works WHERE last_ts >= ?1",
+        false => "SELECT id FROM works WHERE NOT kept AND last_ts >= ?1",
+    };
+    let works = ids(c, which, from)?;
     take_away(c, &works, since)?;
     c.execute("DELETE FROM entries WHERE agent = '*' AND ts >= ?1", [from])?;
-    // Out of the file as well, and out of the log beside it.
+    wipe(c)
+}
+
+/// What was deleted goes out of the file as well, and out of the log beside it.
+fn wipe(c: &Connection) -> rusqlite::Result<()> {
     c.execute_batch("PRAGMA incremental_vacuum;")?;
     let _ = c.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()));
     Ok(())
@@ -804,6 +881,13 @@ fn last_seq(c: &Connection) -> i64 {
 /// Entries were lost just before `seq`: a query from a cursor below it isn't complete.
 fn mark_gap(c: &Connection, seq: i64) {
     gap(c, GAP, seq);
+}
+
+/// Entries of whoever was at work were lost just before `seq`.
+fn entries_lost(c: &Connection, seq: i64) {
+    mark_gap(c, seq);
+    let since = now_ms().saturating_sub(PAUSE_MS) as i64;
+    let _ = c.execute("UPDATE works SET cut = 1 WHERE last_ts >= ?1", [since]);
 }
 
 /// The key of the gap in everybody's entries; an agent has one of its own beside it (`gap_of`).
@@ -829,6 +913,22 @@ fn gap_below(c: &Connection, agent: &str) -> i64 {
         |r| r.get(0),
     )
     .unwrap_or(0)
+}
+
+/// An entry, of `seq, ts, page, kind, action, data`.
+fn event_of(r: &rusqlite::Row) -> rusqlite::Result<Event> {
+    let data: Option<String> = r.get(5)?;
+    Ok(Event {
+        seq: r.get::<_, i64>(0)? as u64,
+        ts: r.get::<_, i64>(1)? as u64,
+        page: r.get::<_, Option<String>>(2)?.map(PageId),
+        kind: r.get(3)?,
+        action: r.get::<_, Option<String>>(4)?.map(ActionId),
+        data: data
+            .filter(|d| !d.is_empty())
+            .and_then(|d| serde_json::from_str(&d).ok())
+            .unwrap_or(Value::Null),
+    })
 }
 
 pub struct Queried {
@@ -879,20 +979,7 @@ pub fn query(
                 limit as i64,
                 since_ts.map(|t| t as i64)
             ],
-            |r| {
-                let data: Option<String> = r.get(5)?;
-                Ok(Event {
-                    seq: r.get::<_, i64>(0)? as u64,
-                    ts: r.get::<_, i64>(1)? as u64,
-                    page: r.get::<_, Option<String>>(2)?.map(PageId),
-                    kind: r.get(3)?,
-                    action: r.get::<_, Option<String>>(4)?.map(ActionId),
-                    data: data
-                        .filter(|d| !d.is_empty())
-                        .and_then(|d| serde_json::from_str(&d).ok())
-                        .unwrap_or(Value::Null),
-                })
-            },
+            event_of,
         )
         .map_err(|e| e.to_string())?;
     let entries: Vec<Event> = rows.collect::<Result<_, _>>().map_err(|e| e.to_string())?;
@@ -1075,6 +1162,16 @@ mod tests {
         .unwrap()
     }
 
+    /// Whose work has entries missing.
+    fn cut(c: &Connection) -> Vec<String> {
+        c.prepare("SELECT agent FROM works WHERE cut ORDER BY id")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap()
+    }
+
     fn first_seq(c: &Connection) -> i64 {
         c.query_row("SELECT min(seq) FROM entries", [], |r| r.get(0))
             .unwrap()
@@ -1247,15 +1344,30 @@ mod tests {
         )
         .unwrap();
         keep_in(&mut c, &[2], true, T, 30).unwrap();
-        clear_in(&mut c, from).unwrap();
+        clear_in(&mut c, from, false).unwrap();
         assert_eq!(pieces(&c), [piece("a", 1, false), piece("kept", 1, true)]);
+        assert_eq!(cut(&c), ["a"], "some of its entries are gone");
         assert_eq!(count(&c, "a") + count(&c, "kept") + count(&c, "new"), 2);
         assert_eq!((gap_below(&c, "a"), gap_below(&c, "kept")), (4, 0));
         // What is left counts from where it did, and its next entry finds the end where it is now.
         write_batch(&mut c, &[did("a", T + 35 * MINUTE)]).unwrap();
         assert_eq!(pieces(&c).len(), 3);
-        clear_in(&mut c, 0).unwrap();
+        clear_in(&mut c, 0, false).unwrap();
         assert_eq!(pieces(&c), [piece("kept", 1, true)]);
+        // Unless what is kept is to go as well.
+        clear_in(&mut c, 0, true).unwrap();
+        assert_eq!(pieces(&c), []);
+    }
+
+    /// Entries that couldn't be written are missing from what was being done then, not from what was over.
+    #[test]
+    fn lost_entries_are_missing_from_the_work_of_then() {
+        let (_dir, mut c) = fresh("pw-journal-lost");
+        let now = now_ms();
+        write_batch(&mut c, &[did("before", now - 31 * MINUTE)]).unwrap();
+        write_batch(&mut c, &[did("a", now - MINUTE), did("b", now)]).unwrap();
+        entries_lost(&c, 4);
+        assert_eq!(cut(&c), ["a", "b"]);
     }
 
     /// What was cleared isn't in the files either.
@@ -1274,7 +1386,7 @@ mod tests {
             })
         };
         assert!(held());
-        clear_in(&mut c, 0).unwrap();
+        clear_in(&mut c, 0, false).unwrap();
         assert!(!held());
     }
 
@@ -1303,7 +1415,7 @@ mod tests {
         );
         assert_eq!(gap_below(&c, "a"), 11_001);
         // Nothing but what is kept.
-        clear_in(&mut c, 0).unwrap();
+        clear_in(&mut c, 0, false).unwrap();
         cap(&mut c, 1);
         assert_eq!(count(&c, "kept"), 10_000);
     }

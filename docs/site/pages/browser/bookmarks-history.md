@@ -20,7 +20,7 @@ There are no folders. Bookmarks imported from another browser come as one list, 
 
 **History → Show All History** lists the pages you visited, by day. Search it, or remove one page. It keeps the 5,000 pages that matter most: the ones you visited last and most often.
 
-Pages that agents visit are not in your history. What an agent did is in its [journal](../sdks/cli.md#what-happened).
+Pages that agents visit are not in your history. What an agent did is in the [Agent Journal](../agents/journal.md).
 
 **Clear History…** on that page forgets the last hour, the last 24 hours, the last 7 days, or everything. Open tabs, bookmarks and saved passwords stay, and you stay signed in.
 
@@ -33,7 +33,7 @@ Pages that agents visit are not in your history. What an agent did is in its [jo
 | Browsing history | the pages you visited, and the address field's suggestions from them |
 | Cookies and site data | what sites keep on this Mac. You are signed out of them, **and so are your agents** |
 | Cached images and files | copies kept to load pages faster |
-| Agent journal | what agents did, but not the journals you [keep](../agents/inspector.md#how-long-it-is-kept) |
+| Agent journal | what agents did, but not the journals you [keep](../agents/journal.md#keep-it-or-delete-it) |
 
 Open tabs, bookmarks and settings stay. To clear a single site, use [its panel](sites.md#stored-data).
 

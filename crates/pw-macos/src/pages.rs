@@ -106,6 +106,17 @@ pub fn find(id: &PageId) -> Result<Option<PageRef>, Busy> {
     }))
 }
 
+/// Shows the user a page, with the steps agents took there under it.
+pub fn show_steps(id: &PageId) {
+    if let Ok(Some(page)) = find(id)
+        && let Ok(mut w) = page.window.try_borrow_mut()
+    {
+        w.select_tab(page.tab);
+        w.show_strip();
+        w.ns_window().makeKeyAndOrderFront(None);
+    }
+}
+
 /// Opens a page for `owner` in the background (an agent never takes the user's focus). `light`: a tab read for its
 /// text only (no images, fonts or media).
 pub fn open_as(

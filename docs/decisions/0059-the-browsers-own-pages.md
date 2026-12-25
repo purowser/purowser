@@ -1,7 +1,8 @@
 # D-59: The browser's own pages
 
 - Status: Decided (built: `purowser://history`, `purowser://workflows`, `purowser://bookmarks`,
-  `purowser://settings`, `purowser://passwords`, `purowser://about`, `purowser://usage`, `purowser://play`)
+  `purowser://settings`, `purowser://passwords`, `purowser://about`, `purowser://usage`, `purowser://play`,
+  `purowser://journal`)
 
 ## Context
 History lived in a window of its own: it had no way to remove one page or a span of time, and it stayed on the

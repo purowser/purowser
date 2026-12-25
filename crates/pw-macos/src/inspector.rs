@@ -94,6 +94,8 @@ pub enum Event {
     Workflows,
     /// The journal of what was done here stays on this Mac, or no longer.
     KeepJournal(bool),
+    /// The browser's page with every journal is asked for.
+    JournalPage,
     /// The pointer is on this element's row.
     Hover(Option<u32>),
     /// The element kept.
@@ -128,6 +130,7 @@ impl Event {
             "keep" => Event::Keep(v["name"].as_str()?.into()),
             "workflows" => Event::Workflows,
             "keep_journal" => Event::KeepJournal(v["on"].as_bool()?),
+            "journal_page" => Event::JournalPage,
             "hover" => Event::Hover(node()),
             "pin" => Event::Pin(node()),
             "pick" => Event::Pick(v["on"].as_bool()?),
@@ -505,6 +508,7 @@ pub fn words() -> serde_json::Value {
         ("age_kept", l::INSPECTOR_AGE_KEPT()),
         ("age_keep", l::INSPECTOR_AGE_KEEP()),
         ("age_let", l::INSPECTOR_AGE_LET()),
+        ("all_journals", l::INSPECTOR_ALL_JOURNALS()),
         ("days", l::TIME_DAYS()),
         ("days_one", l::TIME_DAYS_ONE()),
         ("hours", l::TIME_HOURS()),

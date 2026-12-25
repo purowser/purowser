@@ -1629,6 +1629,8 @@ if (!Object.hasOwn(globalThis, '__pw')) {
     // Where to act: the element, or the label in its place; what was asked for keeps its ref and its own state.
     const asked = f.el;
     const el = labelInstead(asked) || asked;
+    // What it is comes along with a no, too: the journal names what couldn't be acted on.
+    const no = (reason, over) => ({ error: 'not_actionable', reason, over, desc: descOf(asked) });
     let r = rectOf(el);
     const inView = docOf(el) === document && r.width > 0 && r.height > 0 && r.top >= 0 && r.left >= 0 &&
       r.bottom <= innerHeight && r.right <= innerWidth && !covered(el, r.left + r.width / 2, r.top + r.height / 2) &&
@@ -1639,15 +1641,15 @@ if (!Object.hasOwn(globalThis, '__pw')) {
       el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
       r = rectOf(el);
     }
-    if (!visible(el, r)) return { error: 'not_actionable', reason: 'invisible' };
-    if (!enabled(asked)) return { error: 'not_actionable', reason: 'disabled' };
+    if (!visible(el, r)) return no('invisible');
+    if (!enabled(asked)) return no('disabled');
     // The middle of what shows of it (all of it, unless a box it is in cuts it).
     const part = shownPart(el, r);
     const shows = part.right > part.left && part.bottom > part.top;
     let x = shows ? (part.left + part.right) / 2 : r.left + r.width / 2;
     let y = shows ? (part.top + part.bottom) / 2 : r.top + r.height / 2;
     const over = shows ? overAt(el, x, y) : null;
-    if (!shows || over) return { error: 'not_actionable', reason: 'covered', over: over ? over.by : undefined };
+    if (!shows || over) return no('covered', over ? over.by : undefined);
     // A hand doesn't land on the exact middle every time: with `target.hand` (two numbers in 0..1), a few pixels
     // off it (at most six, and a quarter of the element's size), where that point is the element's own. Not where
     // the place of a press is its meaning: an element that reads it (a slider, a picture, a canvas) gets the

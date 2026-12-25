@@ -78,7 +78,7 @@ The pictures, the lists and the answers are kept in memory only. They go when th
 
 What the agent did is also written to its journal, on this Mac: the calls and the addresses, never what it typed. The line at the top says when that journal is deleted, 30 days after the last thing in it. **Keep on this Mac** beside it keeps it until you say otherwise.
 
-A journal is one piece of work: everything the agent did, in all its tabs, until it paused for half an hour or you quit Purowser. For another time than 30 days, or none, see [Settings](../browser/settings.md#agent-journal). To delete it now, use [Clear Browsing Data](../browser/bookmarks-history.md#clear-browsing-data).
+A journal is one piece of work: everything the agent did, in all its tabs, until it paused for half an hour or you quit Purowser. For another time than 30 days, or none, see [Settings](../browser/settings.md#agent-journal). **All Journals** opens [the page with all of them](journal.md), also of tabs that are gone. There you can delete one, too.
 
 ## Have it done again
 

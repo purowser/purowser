@@ -15,6 +15,7 @@ nav = [
     { "Connecting" = ["agents/quick-start.md", "agents/connect.md", "agents/watch.md", "agents/sessions.md"] },
     { "What agents may do" = ["agents/approvals.md", "agents/sends.md", "agents/sites.md", "agents/sign-ins.md", "agents/checks.md", "agents/security.md"] },
     { "Repeating a task" = ["agents/workflows.md", "agents/workflow-steps.md", "agents/background-runs.md", "agents/scripts.md", "agents/tests.md"] },
+    { "Looking back" = ["agents/journal.md"] },
     { "Behind the page" = ["agents/inspector.md", "agents/network.md"] },
   ] },
   { "SDKs" = [

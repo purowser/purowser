@@ -10116,9 +10116,14 @@ fn it320_history_page() {
     app.call(Command::TypeAddress {
         text: "purowser:".into(),
     });
-    app.until("the pages suggested", |s| {
+    let pages = app.call(Command::InternalPages);
+    let pages: Vec<String> = serde_json::from_value(pages).unwrap();
+    assert!(pages.len() > 8, "{pages:?}");
+    app.until("every page suggested", |s| {
         let list = s["windows"][0]["suggestions"].to_string();
-        list.contains("purowser://history") && list.contains("purowser://about")
+        pages
+            .iter()
+            .all(|p| list.contains(&format!("purowser://{p}")))
     });
     app.call(Command::TypeAddress {
         text: "purowser://ab".into(),
@@ -42899,6 +42904,376 @@ fn it562_how_long_the_journal_is_kept() {
     let profile = later(App::launch_in(profile, &args), 400, &args[1..]).quit_keep_profile();
     let left = "select distinct agent from entries where kind = 'action.done'";
     assert_eq!(ask(&profile, left), "keeper\n");
+}
+
+/// IT-563: the browser's page of what agents did. Each piece of work is in it with its steps, what the user was asked and
+/// said, and what was sent; it can be looked through, kept, deleted and cleared, and made into a workflow, a test or a
+/// program as from the strip, also once the browser was opened again. An agent's own request to a site is in it too. The
+/// strip leads there, and the page to the tab.
+#[test]
+#[ignore]
+fn it563_the_page_of_what_agents_did() {
+    use serde_json::json;
+    let fx = Fixtures::start();
+    let args = [
+        "--control",
+        "--approval",
+        "sends=ask",
+        &fx.url("/page?title=Human"),
+    ];
+    let mut app = App::launch(&args);
+    app.wait(None, "finished", 0);
+    let saved = tempfile::tempdir().unwrap();
+    let into = saved.path().to_string_lossy().to_string();
+    app.call(policy(false, None, vec![], Some(into)));
+    let connect = |profile: &std::path::Path, name: &str| {
+        let mut a = Agent::connect(profile);
+        a.ok("hello", json!({"protocol": "0.1", "token": name}));
+        a
+    };
+    // A call that waits for the user, and what they say to it.
+    let asked = |app: &mut App, name: &str, method: &'static str, params: Value, yes: bool| {
+        let (profile, name) = (app.profile().to_path_buf(), name.to_string());
+        let call = std::thread::spawn(move || connect(&profile, &name).call(method, params));
+        let bar = |app: &mut App| app.state()["windows"][0]["agent_bar"].to_string();
+        let started = Instant::now();
+        while !(bar(app).contains("wants to") || bar(app).contains("asks for your help")) {
+            assert!(
+                started.elapsed() < Duration::from_secs(10),
+                "no question about {method}: {}",
+                bar(app)
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let control = if yes {
+            "agent_bar"
+        } else {
+            "agent_bar_secondary"
+        };
+        app.call(Command::Click {
+            control: control.into(),
+        });
+        // Help is given by hand: the tab is taken, and given back.
+        if method == "page.ask_help" {
+            app.until("the tab is the user's", |s| {
+                let bar = s["windows"][0]["agent_bar"].to_string();
+                bar.contains("You have control")
+            });
+            app.call(Command::Click {
+                control: control.into(),
+            });
+        }
+        call.join().unwrap()
+    };
+    let mut buyer = connect(app.profile(), "buyer");
+    let p = buyer.ok("page.open", json!({"url": fx.url("/mugs")}))["page"].clone();
+    let button = |a: &mut Agent, p: &Value, name: &str| -> Value {
+        let started = Instant::now();
+        loop {
+            let tree = a.ok("tree.view", json!({"page": p, "budget_bytes": 0}));
+            let nodes = tree["nodes"].as_array().unwrap();
+            let is = |x: &&Value| x["role"] == "button" && x["name"] == name;
+            if let Some(x) = nodes.iter().find(is) {
+                return json!({"page": p, "target": {"ref": x["ref"]}});
+            }
+            assert!(started.elapsed() < Duration::from_secs(10), "no {name}");
+            std::thread::sleep(Duration::from_millis(200));
+        }
+    };
+    let add = button(&mut buyer, &p, "Add");
+    buyer.ok("act.click", add);
+    let tree = buyer.ok("tree.view", json!({"page": p, "budget_bytes": 0}));
+    let coupon = json!({"ref": node(&tree, "textbox", "Coupon")["ref"]});
+    buyer.ok(
+        "act.type",
+        json!({"page": p, "target": coupon, "text": "MUG10"}),
+    );
+    let go_on = button(&mut buyer, &p, "Continue");
+    buyer.ok("act.click", go_on);
+    let place = button(&mut buyer, &p, "Place order");
+    app.call(Command::SelectTab { tab: page_tab(&p) });
+    // (Named by a selector: no view of the agent's says what that is.)
+    let by_place = json!({"page": p, "target": {"selector": "#last button"}});
+    let said_no = asked(&mut app, "buyer", "act.click", by_place, false);
+    assert_eq!(said_no.map(|_| ()), Err("forbidden".into()));
+    asked(&mut app, "buyer", "act.click", place, true).unwrap();
+
+    let mut poster = connect(app.profile(), "poster");
+    let q = poster.ok("page.open", json!({"url": fx.url("/sends")}))["page"].clone();
+    app.call(Command::SelectTab { tab: page_tab(&q) });
+    let help = json!({"page": q, "reason": "Pick a colour", "timeout_ms": 15000});
+    asked(&mut app, "poster", "page.ask_help", help, true).unwrap();
+    let mut post =
+        json!({"page": q, "method": "POST", "url": fx.url("/hit?what=q-post"), "body": "amount=5"});
+    let held = poster.call_raw("net.fetch", post.clone());
+    assert_eq!(held, Err("needs_confirmation".into()));
+    post["confirm"] = poster.last_error["data"]["confirm"].clone();
+    asked(&mut app, "poster", "net.fetch", post, true).unwrap();
+    assert_eq!(sends_got(&fx, "q-post"), 1);
+    poster.ok(
+        "net.fetch",
+        json!({"page": q, "url": fx.url("/hit?what=q-get")}),
+    );
+
+    // What the page shows, as text.
+    let words = |app: &mut App, part: &str| -> String {
+        app.eval(&format!(
+            "((e) => e && e.checkVisibility() ? e.innerText : '')(document.querySelector({part:?}))"
+        ))
+    };
+    let says = |app: &mut App, part: &str, text: &str| -> String {
+        let started = Instant::now();
+        loop {
+            let now = words(app, part);
+            if now.contains(text) {
+                return now;
+            }
+            assert!(
+                started.elapsed() < Duration::from_secs(10),
+                "no {text:?} in {part}: {now}"
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    };
+    let press = |app: &mut App, at: &str| {
+        let js = format!(
+            "((e) => e ? (e.click(), 'pressed') : 'not there')(document.querySelector({at:?}))"
+        );
+        assert_eq!(app.eval(&js), "pressed", "{at}");
+    };
+    let titles = |app: &mut App| -> Vec<String> {
+        let js = "JSON.stringify([...document.querySelectorAll('.wk')].map((b) => b.querySelector('.who').textContent))";
+        serde_json::from_str(&app.eval(js)).unwrap()
+    };
+    let until_titles = |app: &mut App, want: &[&str]| {
+        let started = Instant::now();
+        while titles(app) != want {
+            assert!(
+                started.elapsed() < Duration::from_secs(10),
+                "{want:?}: {:?}",
+                titles(app)
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    };
+    let row = |app: &mut App, line: &str| -> String {
+        let js = format!(
+            "((b) => b ? b.dataset.id : '')([...document.querySelectorAll('.st')].find((b) => b.innerText.includes({line:?})))"
+        );
+        let id = app.eval(&js);
+        assert!(!id.is_empty(), "no step {line:?}: {}", words(app, ".steps"));
+        format!("[data-id=\"{id}\"]")
+    };
+
+    // From the strip to the page, at this very work.
+    app.call(Command::SelectTab { tab: page_tab(&p) });
+    inspector(&mut app, "toggle");
+    inspector_settled(&mut app, |s| s["tab"] == page_tab(&p));
+    inspector_told(&mut app, "the way there", |t| {
+        t["under"].as_str().unwrap().contains("All Journals")
+    });
+    assert_eq!(inspector(&mut app, "press:All Journals"), "1");
+    app.until("the journal's page", |s| {
+        s["windows"][0]["tabs"].as_array().unwrap().iter().any(|t| {
+            let url = t["url"].as_str().unwrap_or_default();
+            t["active"] == true && url.starts_with("purowser://journal")
+        })
+    });
+    let page = tab_id(&app.active_tab());
+    let all = says(&mut app, "#detail", "buyer, today at");
+    for words in ["6 steps", "Asked you 2 times", "Sent something once"] {
+        assert!(all.contains(words), "{words}: {all}");
+    }
+    assert!(
+        all.contains("This journal is deleted in 29 days 23 hours"),
+        "{all}"
+    );
+    until_titles(&mut app, &["poster, 3 steps", "buyer, 6 steps"]);
+    let steps = words(&mut app, ".steps");
+    for line in [
+        "Clicked “Add”",
+        "Typed into “Coupon”",
+        "5 characters",
+        "Wanted to click “Place order”",
+        "you said no",
+        "Clicked “Place order”",
+        "you allowed it",
+    ] {
+        assert!(steps.contains(line), "{line}: {steps}");
+    }
+    assert!(
+        !steps.contains("MUG10") && !steps.contains("held back"),
+        "{steps}"
+    );
+    let no = row(&mut app, "you said no");
+    press(&mut app, &no);
+    let open = says(&mut app, ".open", "You said no, so it wasn’t done");
+    assert!(open.contains("“Place order”, button"), "{open}");
+    assert!(open.contains("#last button"), "{open}");
+
+    // The other one: a request of its own, which no page made, and the user's help. What only reads isn't there.
+    let chosen = |app: &mut App, who: &str| {
+        let js = format!(
+            "[...document.querySelectorAll('.wk')].find((b) => b.innerText.includes({who:?})).click(), ''"
+        );
+        app.eval(&js);
+        says(app, "#detail .by", who);
+    };
+    chosen(&mut app, "poster");
+    let steps = says(&mut app, ".steps", "Sent a request to");
+    assert_eq!(steps.matches("Sent a request to").count(), 1, "{steps}");
+    assert!(steps.contains("you helped"), "{steps}");
+    let sent = row(&mut app, "Sent a request to");
+    press(&mut app, &sent);
+    let open = says(&mut app, ".open", "The site answered with 404");
+    assert!(
+        open.contains("[8 characters]") && !open.contains("amount"),
+        "{open}"
+    );
+
+    // The list goes as far back as the work asked for. One that the page has asked past stops.
+    let listed = |app: &mut App, more: &str| -> Value {
+        app.eval(&format!(
+            "window.told = '', api('/api/list', {{ query: '', filter: 'all', agent: '', limit: 1, {more} }}).then((v) => {{ window.told = JSON.stringify([v.works.length, v.more]); }}), ''"
+        ));
+        let started = Instant::now();
+        loop {
+            let told = app.eval("window.told");
+            if !told.is_empty() {
+                return serde_json::from_str(&told).unwrap();
+            }
+            assert!(started.elapsed() < Duration::from_secs(10), "no answer");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+    let buyers = "to: works.find((w) => w.agent === 'buyer').id";
+    assert_eq!(listed(&mut app, "view: 'x', turn: 2"), json!([1, true]));
+    assert_eq!(
+        listed(&mut app, &format!("view: 'x', turn: 3, {buyers}")),
+        json!([2, false])
+    );
+    assert_eq!(listed(&mut app, "view: 'x', turn: 1"), json!([0, false]));
+
+    // The filters, one agent's, and what is looked for.
+    press(&mut app, "[data-id=failed]");
+    says(&mut app, "#empty", "Nothing in the journal matches.");
+    press(&mut app, "[data-id=sent]");
+    until_titles(&mut app, &["poster, 3 steps", "buyer, 6 steps"]);
+    press(&mut app, "[data-id=all]");
+    let look_for = |app: &mut App, text: &str| {
+        app.eval(&format!(
+            "$('q').value = {text:?}, $('q').dispatchEvent(new Event('input')), ''"
+        ));
+    };
+    look_for(&mut app, "coupon");
+    until_titles(&mut app, &["buyer, 6 steps"]);
+    look_for(&mut app, "");
+    until_titles(&mut app, &["poster, 3 steps", "buyer, 6 steps"]);
+    // A list that takes its time comes, though the journal has changed since the last one.
+    app.eval(
+        "window.quick = window.fetch, window.fetch = async (to, how) => { if (String(to).includes('/api/list')) await new Promise((r) => setTimeout(r, 2600)); return window.quick(to, how); }, ''",
+    );
+    app.eval("version = -1, ''");
+    look_for(&mut app, "coupon");
+    until_titles(&mut app, &["buyer, 6 steps"]);
+    app.eval("window.fetch = window.quick, ''");
+    look_for(&mut app, "");
+    until_titles(&mut app, &["poster, 3 steps", "buyer, 6 steps"]);
+    app.eval("$('who').value = 'buyer', $('who').dispatchEvent(new Event('change')), ''");
+    until_titles(&mut app, &["buyer, 6 steps"]);
+
+    // What the strip's buttons give.
+    says(&mut app, "#detail .by", "buyer");
+    let export = |a: &mut Agent, format: &str| {
+        let how = json!({"page": p, "format": format, "name": "place-order"});
+        a.ok("journal.export", how)["code"].clone()
+    };
+    press(&mut app, "[data-id=make-python]");
+    says(&mut app, ".made", "Copied.");
+    let copied = app.call(Command::TestClipboardText { set: None });
+    assert_eq!(copied, export(&mut buyer, "python"));
+    press(&mut app, "[data-id=make-test]");
+    says(&mut app, ".made", "Saved as test_place_order.py.");
+    assert!(saved.path().join("test_place_order.py").exists());
+
+    // Its tab, with the steps under it, also where the user had closed them.
+    app.call(Command::SelectTab { tab: page_tab(&p) });
+    inspector_settled(&mut app, |s| s["tab"] == page_tab(&p));
+    assert_eq!(inspector(&mut app, "press:Close the Journal"), "1");
+    inspector_told(&mut app, "closed", |t| t["strip"].is_null());
+    app.call(Command::SelectTab { tab: page });
+    press(&mut app, "[data-id=show]");
+    inspector_settled(&mut app, |s| s["tab"] == page_tab(&p));
+    assert_eq!(tab_id(&app.active_tab()), page_tab(&p));
+    inspector_told(&mut app, "its steps", |t| {
+        t["strip"]["steps"]
+            .as_array()
+            .is_some_and(|s| !s.is_empty())
+    });
+    app.call(Command::SelectTab { tab: page });
+
+    // Kept: it stays when the rest is cleared. An agent at work is seen without a word from the user.
+    press(&mut app, "[data-id=keep]");
+    says(&mut app, "#detail .age", "This journal stays on this Mac");
+    app.eval("$('who').value = '', $('who').dispatchEvent(new Event('change')), ''");
+    let mut late = connect(app.profile(), "late");
+    let l = late.ok("page.open", json!({"url": fx.url("/inspect")}))["page"].clone();
+    let hidden = json!({"page": l, "target": {"selector": "#under"}});
+    assert_eq!(
+        late.call_raw("act.click", hidden),
+        Err("not_actionable".into())
+    );
+    until_titles(
+        &mut app,
+        &["late, 2 steps", "poster, 3 steps", "buyer, 6 steps"],
+    );
+    says(&mut app, "#detail .by", "buyer");
+    press(&mut app, "[data-id=failed]");
+    until_titles(&mut app, &["late, 2 steps"]);
+    let steps = says(&mut app, ".steps", "Couldn’t click “Hidden deal”");
+    assert!(steps.contains("covered"), "{steps}");
+    press(&mut app, "[data-id=kept]");
+    until_titles(&mut app, &["buyer, 6 steps"]);
+    press(&mut app, "[data-id=all]");
+    press(&mut app, "#clear");
+    press(&mut app, "#go");
+    until_titles(&mut app, &["buyer, 6 steps"]);
+
+    // Opened again: the tab is gone, the steps are not.
+    let profile = app.quit_keep_profile();
+    let mut app = App::launch_in(profile, &args);
+    app.wait(None, "finished", 0);
+    app.call(Command::ShowPage {
+        page: "journal".into(),
+    });
+    let all = says(&mut app, "#detail", "This journal stays on this Mac");
+    assert!(!all.contains("Show Its Tab"), "{all}");
+    press(&mut app, "[data-id=make-workflow]");
+    says(&mut app, ".naming", "Name of the workflow");
+    app.eval("document.querySelector('.naming input').value = 'Buy a mug', ''");
+    press(&mut app, "[data-id=save]");
+    says(&mut app, ".made", "Saved as “buy-a-mug”.");
+    let mut buyer = connect(app.profile(), "buyer");
+    let flow = buyer.ok("workflow.get", json!({"name": "buy-a-mug"}));
+    assert!(flow.to_string().contains("Place order"), "{flow}");
+
+    // Deleted only after a yes, also one that is kept.
+    let answer = |app: &mut App, button: usize| {
+        press(app, "[data-id=delete]");
+        let started = Instant::now();
+        while app.call(Command::HasSheet) != true {
+            assert!(started.elapsed() < Duration::from_secs(10), "no sheet");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        app.call(Command::AnswerSheet { button });
+    };
+    answer(&mut app, 1);
+    std::thread::sleep(Duration::from_millis(300));
+    until_titles(&mut app, &["buyer, 6 steps"]);
+    answer(&mut app, 0);
+    says(&mut app, "#empty", "No agent has done anything here yet.");
+    let left = buyer.ok("journal.query", json!({"since": 0, "kind": "action.done"}));
+    assert_eq!(left["entries"], json!([]));
 }
 
 /// IT-553: what a step shows is the page of that moment, however soon its agent goes on: its picture is the one the

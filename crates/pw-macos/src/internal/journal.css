@@ -1,0 +1,111 @@
+/* What agents did: the pieces of work on the left, the chosen one on the right. */
+
+.wrap.wide { max-width: 1120px; }
+
+.filters { display: flex; align-items: center; gap: 12px; padding: 0 0 6px; }
+.segmented { display: inline-flex; gap: 2px; padding: 2px; border-radius: 9px; background: var(--fill); }
+.segmented button { height: 26px; padding: 0 12px; border: 0; border-radius: 7px; background: transparent; font-size: 13px; }
+.segmented button[aria-pressed="true"] { background: Canvas; box-shadow: 0 0 0 .5px var(--line), 0 1px 2px color-mix(in srgb, black 12%, transparent); font-weight: 600; }
+.filters select { margin-left: auto; }
+select { height: 28px; padding: 0 8px; border: 1px solid var(--line); border-radius: 8px; background: Canvas; color: var(--text); font: inherit; font-size: 13px; }
+
+.split { display: grid; grid-template-columns: 320px minmax(0, 1fr); gap: 32px; align-items: start; }
+.split[hidden], .empty[hidden], .filters select[hidden] { display: none; }
+
+.works { position: sticky; top: 84px; max-height: calc(100vh - 96px); overflow: auto; padding: 0 3px 12px; margin-left: -3px; }
+.works .day { padding: 16px 10px 6px; }
+.wk {
+  display: grid;
+  grid-template-columns: 24px minmax(0, 1fr) auto;
+  gap: 1px 10px;
+  align-items: center;
+  width: 100%;
+  padding: 8px 10px;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  text-align: left;
+}
+.wk:hover { background: var(--fill); }
+.wk[aria-current="true"] { background: color-mix(in srgb, var(--accent) 16%, transparent); }
+.wk:focus-visible { outline-offset: -2px; }
+.wk .tile { grid-row: 1 / 3; width: 24px; height: 24px; border-radius: 6px; font-size: 12px; }
+.wk b { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-weight: 600; }
+.wk time { color: var(--soft); font-size: 12px; font-variant-numeric: tabular-nums; }
+.wk .meta { grid-column: 2 / -1; display: flex; align-items: center; gap: 8px; color: var(--soft); font-size: 12.5px; }
+.wk .who { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; margin-right: auto; }
+.flag { display: inline-flex; align-items: center; gap: 3px; font-variant-numeric: tabular-nums; }
+.works > .plain, .steps > .plain { margin: 8px 10px; }
+.works .note { margin: 14px 10px 0; }
+
+.sign { flex: none; width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
+
+.work { min-width: 0; padding-top: 14px; }
+.work h2 { margin: 0; font-size: 22px; font-weight: 700; letter-spacing: -0.01em; overflow-wrap: anywhere; }
+.work .by { margin: 3px 0 0; color: var(--soft); }
+.facts { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0 0; }
+.fact { display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border-radius: 7px; background: var(--fill); font-size: 13px; }
+
+.age { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 14px 0 0; color: var(--soft); font-size: 13px; }
+.age span { margin-right: 4px; }
+.age .plain, .acts .plain, .name-row .plain { height: 28px; padding: 0 12px; color: var(--text); font-size: 13px; }
+.which { display: flex; align-items: center; gap: 8px; margin: 14px 0 0; font-size: 13px; }
+.which span { color: var(--soft); white-space: nowrap; }
+.which select { min-width: 0; max-width: 100%; }
+.acts { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0 0; }
+.made { margin: 10px 0 0; font-size: 13px; }
+.made p, .naming p { margin: 3px 0; line-height: 1.45; }
+.jump { padding: 0; border: 0; background: none; color: var(--accent); }
+.jump:hover { text-decoration: underline; }
+.naming { margin: 14px 0 0; padding: 12px 14px; border-radius: 12px; background: var(--fill); font-size: 13px; }
+.naming h3 { margin: 0 0 8px; font-size: 13px; font-weight: 600; }
+.naming p { color: var(--soft); }
+.naming .no { color: var(--red); }
+.naming .no:empty { display: none; }
+.name-row { display: flex; gap: 8px; margin: 0 0 8px; }
+.name-row input { flex: 1; min-width: 0; height: 28px; padding: 0 9px; border: 1px solid var(--line); border-radius: 8px; background: Canvas; color: var(--text); font: inherit; }
+.go { height: 28px; padding: 0 14px; border: 0; border-radius: 8px; background: var(--accent); color: white; font-weight: 600; }
+
+/* The steps: when, what, and what to know of it. */
+.steps { margin: 18px 0 0; padding: 8px 0 0; border-top: 1px solid var(--line); }
+.steps h3 { margin: 14px 0 4px; padding: 0 10px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--soft); font-size: 12.5px; font-weight: 600; }
+.steps h3:first-child { margin-top: 4px; }
+.st {
+  display: grid;
+  grid-template-columns: 74px 16px minmax(0, 1fr) auto;
+  gap: 9px;
+  align-items: center;
+  width: 100%;
+  min-height: 32px;
+  padding: 5px 10px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  text-align: left;
+}
+.st:hover, .st[aria-expanded="true"] { background: var(--fill); }
+.st:focus-visible { outline-offset: -2px; }
+.st time { color: var(--soft); font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.st > .sign { color: var(--k); }
+.st .line { overflow-wrap: anywhere; }
+.aside { display: inline-flex; align-items: center; gap: 5px; color: var(--soft); font-size: 12.5px; white-space: nowrap; }
+.aside.warn { color: var(--warn); }
+.k-link { --k: var(--link); } .k-button { --k: var(--button); } .k-field { --k: var(--field); } .k-choice { --k: var(--choice); } .k-group { --k: var(--soft); }
+:root { --link: #0a66d6; --button: #8a3fd1; --field: #0b7a55; --choice: #a14f00; --warn: #a14f00; }
+@media (prefers-color-scheme: dark) { :root { --link: #6cb0ff; --button: #cf9bff; --field: #58d0a0; --choice: #ffb35c; --warn: #ffb35c; } }
+
+.open { margin: 2px 10px 10px 93px; font-size: 13px; user-select: text; -webkit-user-select: text; }
+.open dl { display: grid; grid-template-columns: minmax(58px, max-content) minmax(0, 1fr); gap: 4px 14px; margin: 4px 0 8px; }
+.open dt { color: var(--soft); }
+.open dd { margin: 0; overflow-wrap: anywhere; }
+.open code { display: block; padding: 7px 10px; border-radius: 8px; background: var(--fill); font: 12px/1.5 ui-monospace, Menlo, monospace; overflow-wrap: anywhere; }
+
+.also { display: flex; align-items: center; gap: 9px; margin: 6px 0 0; padding: 8px 8px 0; border-top: 1px solid var(--line); }
+.also input { margin: 0; }
+.empty { margin: 60px 0; text-align: center; color: var(--soft); }
+
+@media (max-width: 860px) {
+  .split { grid-template-columns: 1fr; gap: 12px; }
+  .works { position: static; max-height: 300px; }
+  .top { flex-wrap: wrap; }
+}

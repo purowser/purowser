@@ -34,7 +34,7 @@ Every program that drives the browser speaks one protocol over a local socket: t
 | Session | a browser without a window, with a profile of its own |
 | Ref | the number a view gives an element, so that a call can name it |
 | Held | stopped before it went out, until someone says yes |
-| Journal | the browser's record of what each agent did |
+| Journal | the browser's record of what each agent did. You read it [here](agents/journal.md) |
 
 ## For agents that read this
 

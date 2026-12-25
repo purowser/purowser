@@ -55,6 +55,8 @@ struct PageDef {
     strings: fn() -> serde_json::Value,
     /// `path` under `/api/`, the request's body → the answer; `None`: no such route.
     post: fn(&str, &serde_json::Value) -> Option<serde_json::Value>,
+    /// The same for what takes longer, or waits for the user: the answer is given when there is one.
+    later: Option<fn(&str, &serde_json::Value, Answer)>,
 }
 
 /// Every page the browser has. The handler, the navigation guard and the tests read this one table.
@@ -66,6 +68,7 @@ static PAGES: &[PageDef] = &[
         js: include_str!("internal/history.js"),
         strings: history_strings,
         post: history_post,
+        later: None,
     },
     PageDef {
         name: "workflows",
@@ -74,6 +77,16 @@ static PAGES: &[PageDef] = &[
         js: include_str!("internal/workflows.js"),
         strings: crate::internal_workflows::strings,
         post: crate::internal_workflows::post,
+        later: None,
+    },
+    PageDef {
+        name: "journal",
+        html: include_str!("internal/journal.html"),
+        css: include_str!("internal/journal.css"),
+        js: include_str!("internal/journal.js"),
+        strings: crate::internal_journal::strings,
+        post: crate::internal_journal::post,
+        later: Some(crate::internal_journal::later),
     },
     PageDef {
         name: "bookmarks",
@@ -82,6 +95,7 @@ static PAGES: &[PageDef] = &[
         js: include_str!("internal/bookmarks.js"),
         strings: crate::internal_bookmarks::strings,
         post: crate::internal_bookmarks::post,
+        later: None,
     },
     PageDef {
         name: "passwords",
@@ -90,6 +104,7 @@ static PAGES: &[PageDef] = &[
         js: include_str!("internal/passwords.js"),
         strings: crate::internal_passwords::strings,
         post: crate::internal_passwords::post,
+        later: None,
     },
     PageDef {
         name: "settings",
@@ -98,6 +113,7 @@ static PAGES: &[PageDef] = &[
         js: include_str!("internal/settings.js"),
         strings: crate::internal_settings::strings,
         post: crate::internal_settings::post,
+        later: None,
     },
     PageDef {
         name: "about",
@@ -106,6 +122,7 @@ static PAGES: &[PageDef] = &[
         js: include_str!("internal/about.js"),
         strings: about_strings,
         post: about_post,
+        later: None,
     },
     PageDef {
         name: "usage",
@@ -114,6 +131,7 @@ static PAGES: &[PageDef] = &[
         js: include_str!("internal/usage.js"),
         strings: crate::internal_usage::strings,
         post: crate::internal_usage::post,
+        later: None,
     },
     // Last: where the address field has room for only some of the pages, the last ones are left out (typing more of
     // the name finds them).
@@ -124,6 +142,7 @@ static PAGES: &[PageDef] = &[
         js: include_str!("internal/play.js"),
         strings: crate::internal_play::strings,
         post: crate::internal_play::post,
+        later: None,
     },
 ];
 
@@ -390,8 +409,9 @@ define_class!(
         }
 
         #[unsafe(method(webView:stopURLSchemeTask:))]
-        fn stop(&self, _wv: &WKWebView, _task: &ProtocolObject<dyn WKURLSchemeTask>) {
-            // Every answer is given at once, in `start`: nothing is left to stop.
+        fn stop(&self, _wv: &WKWebView, task: &ProtocolObject<dyn WKURLSchemeTask>) {
+            // One that waits for its answer is never given it now. (The others had theirs in `start`.)
+            WAITING.with(|w| w.borrow_mut().retain(|_, (t, _)| !std::ptr::eq(&**t, task)));
         }
     }
 );
@@ -415,6 +435,58 @@ fn may_answer(wv: &WKWebView, task: &ProtocolObject<dyn WKURLSchemeTask>, page: 
     let game =
         page == "play" && GAME.with(|g| g.borrow().contains(&(wv as *const WKWebView as usize)));
     page_of(&document) == Some(page) && (page_of(&shown) == Some(page) || game)
+}
+
+type Waiting = (
+    Retained<ProtocolObject<dyn WKURLSchemeTask>>,
+    Retained<NSURL>,
+);
+
+thread_local! {
+    /// The requests whose answer is still to come. (The main thread's.)
+    static WAITING: RefCell<std::collections::HashMap<u64, Waiting>> = RefCell::default();
+}
+
+/// An answer still owed to a page, from any thread. One that is dropped fails its request.
+pub struct Answer(u64);
+
+impl Answer {
+    fn to(task: &ProtocolObject<dyn WKURLSchemeTask>, url: &NSURL) -> Self {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let waits = (objc2::Message::retain(task), objc2::Message::retain(url));
+        WAITING.with(|w| w.borrow_mut().insert(id, waits));
+        Self(id)
+    }
+
+    pub fn give(self, v: serde_json::Value) {
+        let id = self.0;
+        std::mem::forget(self);
+        Self::end(id, Some(v));
+    }
+
+    fn end(id: u64, v: Option<serde_json::Value>) {
+        let end = move || {
+            // (The page may have gone meanwhile.)
+            let Some((task, url)) = WAITING.with(|w| w.borrow_mut().remove(&id)) else {
+                return;
+            };
+            match v {
+                Some(v) => respond(&task, &url, "application/json", v.to_string().as_bytes()),
+                None => fail(&task),
+            }
+        };
+        match MainThreadMarker::new() {
+            Some(_) => end(),
+            None => dispatch2::DispatchQueue::main().exec_async(end),
+        }
+    }
+}
+
+impl Drop for Answer {
+    fn drop(&mut self) {
+        Self::end(self.0, None);
+    }
 }
 
 fn serve(wv: &WKWebView, task: &ProtocolObject<dyn WKURLSchemeTask>) {
@@ -446,9 +518,13 @@ fn serve(wv: &WKWebView, task: &ProtocolObject<dyn WKURLSchemeTask>) {
             crate::log::log("internal page: a request without the page's key was refused");
             return fail(task);
         }
-        path.strip_prefix("/api/")
-            .and_then(|route| (def.post)(route, &body))
-            .and_then(json)
+        let Some(route) = path.strip_prefix("/api/") else {
+            return fail(task);
+        };
+        match ((def.post)(route, &body), def.later) {
+            (None, Some(later)) => return later(route, &body, Answer::to(task, &url)),
+            (answer, _) => answer.and_then(json),
+        }
     } else {
         match path.as_str() {
             "" | "/" => {

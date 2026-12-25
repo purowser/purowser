@@ -123,6 +123,9 @@ fn forms(method: &str, params: &Value, aimed: bool) -> Forms {
         "act.paste" => forms!(STEP_PASTE STEP_PASTE_NO STEP_PASTE_TO),
         "act.copy_image" => forms!(STEP_COPY STEP_COPY_NO STEP_COPY_TO),
         "net.save" => forms!(STEP_SAVE STEP_SAVE_NO STEP_SAVE_TO),
+        "net.fetch" | "net.send" | "net.replay" | "net.resolve" => {
+            forms!(STEP_REQUEST STEP_REQUEST_NO STEP_REQUEST_TO)
+        }
         "tree.view" | "tree.read" if words(params, "find").is_some() => {
             forms!(STEP_FIND STEP_FIND_NO STEP_FIND_TO)
         }
@@ -171,6 +174,7 @@ pub fn sentence(
     }
     let name = match method {
         "page.open" | "page.navigate" => url.or_else(|| words(params, "url")).map(host),
+        "net.fetch" | "net.send" | "net.replay" | "net.resolve" => words(params, "url").map(host),
         "act.press" => words(params, "key").map(str::to_string),
         "tree.view" | "tree.read" => words(params, "find").map(str::to_string),
         "wait.text" => words(params, "text").map(str::to_string),
@@ -218,7 +222,10 @@ pub fn sentence(
     Sentence {
         text,
         name,
-        site: matches!(method, "page.open" | "page.navigate"),
+        site: matches!(
+            method,
+            "page.open" | "page.navigate" | "net.fetch" | "net.send" | "net.replay" | "net.resolve"
+        ),
         alone: state == State::Going,
     }
 }
@@ -283,6 +290,7 @@ pub fn sign(method: &str, params: &Value, aim: Option<&Aim>) -> &'static str {
         | "tab.return" => "person",
         "act.press" => "key",
         "act.scroll" | "net.save" => "down",
+        "net.fetch" | "net.send" | "net.replay" | "net.resolve" => "send",
         "tree.view" | "tree.read" if words(params, "find").is_some() => "more",
         "wait.text" | "wait.selector" => "more",
         "tree.view" | "tree.read" | "tree.extract" => "group",

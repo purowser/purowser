@@ -56,22 +56,24 @@ pub struct What {
     pub journal: bool,
 }
 
-/// Removes what agents did in `range` from the journal, but not from what the user keeps of it, and with it the steps
-/// and the pictures the Agent Inspector has in memory.
-fn clear_journal(since: f64) {
-    std::thread::spawn(move || {
-        let kept = |page: &_| {
-            let works = crate::journal::on_page(page);
-            !works.is_empty() && works.iter().all(|w| w.kept)
-        };
-        let mut pages = steps::pages();
-        pages.retain(|p| !kept(p));
-        if !crate::journal::clear((since * 1000.0) as u64) {
-            crate::log::log("clear data: the journal wasn't cleared");
-        }
-        let since = std::time::UNIX_EPOCH + std::time::Duration::from_secs_f64(since);
-        pages.iter().for_each(|p| steps::clear(p, since));
-    });
+/// Removes what agents did in `range` from the journal, and with it the steps and the pictures the Agent Inspector has in
+/// memory. What the user keeps of it goes only with `all`. Whether it is gone. Not for the main thread.
+pub fn clear_journal(range: Range, all: bool) -> bool {
+    let since = range.since();
+    let kept = |page: &_| {
+        let works = crate::journal::on_page(page);
+        !all && !works.is_empty() && works.iter().all(|w| w.kept)
+    };
+    let mut pages = steps::pages();
+    pages.retain(|p| !kept(p));
+    let cleared = crate::journal::clear((since * 1000.0) as u64, all);
+    if !cleared {
+        crate::log::log("clear data: the journal wasn't cleared");
+    }
+    let since = std::time::UNIX_EPOCH + std::time::Duration::from_secs_f64(since);
+    let now = std::time::SystemTime::now();
+    pages.iter().for_each(|p| steps::clear(p, since..=now));
+    cleared
 }
 
 /// Removes the history of `range`: the pages last visited in it (a page visited before it too goes whole).
@@ -96,7 +98,7 @@ pub fn clear(mtm: MainThreadMarker, what: What, range: Range, done: impl FnOnce(
         clear_history(range);
     }
     if what.journal {
-        clear_journal(since);
+        std::thread::spawn(move || clear_journal(range, false));
     }
     let Some(store) = crate::app::with_state(|s| crate::page::PageConfig::for_profile(&s.profile))
         .map(|c| c.data_store(mtm))

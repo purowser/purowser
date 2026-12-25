@@ -1049,7 +1049,7 @@ export interface JournalNoteParams {
 
 export interface JournalQueryParams {
   /**
-   * Exact kind (`action.done`) or a family prefix ending in `.` (`page.`).
+   * Exact kind (`action.done`, `action.failed`, `request.done`…) or a family prefix ending in `.` (`page.`).
    */
   kind?: string | null;
   /**
@@ -2731,7 +2731,7 @@ export interface Methods {
    */
   "journal.note": { params: JournalNoteParams; result: Empty };
   /**
-   * The caller's journal: what happened in its pages and every action it took, durable across restarts.
+   * The caller's journal: what happened in its pages, every action it took and every request of its own that may change something at a site, durable across restarts. An entry says whether the user was asked and what they said (`asked`: `yes`, `no` or `nothing`), and whether something went out that can't be taken back (`sends`).
    */
   "journal.query": { params: JournalQueryParams; result: JournalQueryResult };
   /**

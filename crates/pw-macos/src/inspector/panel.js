@@ -69,6 +69,7 @@
     check: 'M3.5 8.5l3 3 6-7',
     no: 'M8 2.25a5.75 5.75 0 110 11.5 5.75 5.75 0 010-11.5zM8 5v3.75M8 11v.01',
     down: 'M8 3v9.5M4 8.75l4 4 4-4',
+    send: 'M8 13V3.5M4 7.25l4-4 4 4',
     person: 'M8 2.5a2.6 2.6 0 110 5.2 2.6 2.6 0 010-5.2zM3 13.5a5 5 0 0110 0',
     key: 'M13 4v3.25a1.75 1.75 0 01-1.75 1.75H3.25M5.75 6.25L3 9l2.75 2.75',
     play: 'M5 3.25l7.5 4.75L5 12.75z',
@@ -363,7 +364,8 @@
     return w('age_ends', { time: parts.filter(Boolean).join(' ') });
   };
   const aged = () => age && (age.ends || age.kept) && el('div', 'age', el('span', '', age.kept ? w('age_kept') : left()),
-    button('go', w(age.kept ? 'age_let' : 'age_keep'), null, () => say('keep_journal', { on: !age.kept })));
+    button('go', w(age.kept ? 'age_let' : 'age_keep'), null, () => say('keep_journal', { on: !age.kept })),
+    button('jump', w('all_journals'), null, () => say('journal_page')));
   setInterval(() => { const said = root.under.querySelector('.age span'); if (said && !age.kept) said.textContent = left(); }, 60000);
   // The steps, to be taken again: as a workflow, a test or a program.
   const MAKES = ['workflow', 'test', 'python', 'typescript'];

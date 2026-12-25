@@ -151,6 +151,17 @@ pub(super) enum Said {
     Nothing,
 }
 
+impl Said {
+    /// As the journal has it.
+    pub(super) fn word(self) -> &'static str {
+        match self {
+            Said::Yes => "yes",
+            Said::No => "no",
+            Said::Nothing => "nothing",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 struct Failed {
     kind: String,
@@ -780,7 +791,7 @@ pub(super) fn opened(page: &PageId, url: &str) {
 }
 
 /// The element a call names, as its agent's last view of the page has it.
-fn aim_of(agent: &str, page: &PageId, params: &Value) -> Option<Aim> {
+pub(super) fn aim_of(agent: &str, page: &PageId, params: &Value) -> Option<Aim> {
     let target = params.get("target").or_else(|| {
         let fields = params.get("fields")?.as_array()?;
         fields.last()?.get("target")
@@ -865,6 +876,19 @@ pub(super) fn answered(said: Said) {
             Said::No | Said::Nothing => State::Refused,
         };
     });
+}
+
+/// What the user said to a question about the call this thread is making, if they were asked one.
+pub(super) fn said() -> Option<Said> {
+    let (asked, kept) = NOW.with(|n| {
+        let now = n.borrow();
+        now.as_ref().map(|n| (n.asked, n.kept.clone()))
+    })?;
+    if let Some(said) = asked {
+        return said;
+    }
+    let (page, id, _) = kept?;
+    tabs().get_mut(&page)?.step(id)?.asked?
 }
 
 /// The user is asked about a call before it is made (`ask`: whether they said yes): the question is its step's, and the
@@ -1484,11 +1508,11 @@ pub fn pages() -> Vec<PageId> {
     tabs().keys().cloned().collect()
 }
 
-/// What was done on a page since then is forgotten, and how it looked: the user cleared it.
-pub fn clear(page: &PageId, since: SystemTime) {
+/// What was done on a page in that time is forgotten, and how it looked: the user deleted it.
+pub fn clear(page: &PageId, when: std::ops::RangeInclusive<SystemTime>) {
     if let Some(tab) = tabs().get_mut(page) {
-        tab.steps.retain(|s| s.at < since);
-        tab.moments.retain(|m| m.at < since);
+        tab.steps.retain(|s| !when.contains(&s.at));
+        tab.moments.retain(|m| !when.contains(&m.at));
     }
     told(page);
 }

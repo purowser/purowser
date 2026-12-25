@@ -637,9 +637,13 @@ fn assistant_call(call: AssistantCall, method: &str, mut params: Value) -> Rpc<V
         None
     };
     let says_yes = |ask: Ask, params: &Value| {
-        steps::asked_before(&agent, method, params, || {
+        let yes = steps::asked_before(&agent, method, params, || {
             crate::assistant::ask_user(call.window, ask) != Choice::Refuse
-        })
+        });
+        if !yes {
+            journal_refused(&agent, method, params);
+        }
+        yes
     };
     if let Some(ask) = ask
         && !call.yolo
@@ -1215,7 +1219,7 @@ pub mod steps;
 
 #[path = "draft.rs"]
 mod draft;
-pub use draft::{For, Made, keep, made, recording_to_test};
+pub use draft::{For, Made, again, keep, made, made_of, recording_to_test};
 
 /// Running scripts: id → (agent, worker pid), for `script.cancel`.
 static RUNNING_SCRIPTS: std::sync::LazyLock<Mutex<HashMap<String, (String, u32)>>> =
@@ -1705,6 +1709,10 @@ fn redact(method: &str, params: &Value) -> Value {
         if matches!(method, "act.type" | "act.fill" | "page.dialog") {
             typed(o);
         }
+        // A request's body and headers, a workflow's inputs.
+        if (method.starts_with("net.") && method != "net.save") || method.starts_with("workflow.") {
+            o.retain(|k, _| matches!(k.as_str(), "page" | "method" | "url" | "name" | "id"));
+        }
         if method == "act.fill_form"
             && let Some(fields) = o.get_mut("fields").and_then(Value::as_array_mut)
         {
@@ -1768,7 +1776,28 @@ thread_local! {
     static ACTION_ON: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
 }
 
+/// Something that can't be taken back, as a call was judged to do it.
+#[derive(Debug, Clone, Default)]
+struct Judged {
+    /// The approvals let it go.
+    gone: bool,
+    /// A request of the agent's own: what of it is kept.
+    request: Option<Value>,
+}
+
+thread_local! {
+    /// What the call now running on this thread sends, if it was judged to send something: for its journal entry.
+    static SENDS: std::cell::RefCell<Option<Judged>> = const { std::cell::RefCell::new(None) };
+}
+
+/// The call this thread is making sends something, and may.
+fn let_go() {
+    SENDS.with(|s| s.borrow_mut().get_or_insert_default().gone = true);
+}
+
 fn mark_action_start() {
+    SENDS.with(|s| s.take());
+    ACT_DESC.with(|d| d.take());
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
@@ -2037,6 +2066,8 @@ fn journal_action_in(
         let framed = node.is_some_and(|n| frame_of_ref(page, n as u32).is_some());
         steps::aimed(&d.role, &d.name, d.at.filter(|_| !framed));
         data["target_desc"] = d.kept();
+    } else if let (None, Some(page), Err(_)) = (&desc, &page, result) {
+        seen_as(agent, page, params, &mut data);
     }
     // A form's fields, and a digest of what was typed into each: those before one that couldn't be filled too.
     let form = ACT_FIELDS.with(|f| f.take());
@@ -2049,6 +2080,7 @@ fn journal_action_in(
         }
         data["fields_desc"] = json!(filled);
     }
+    asked_and_sent(&mut data);
     let (kind, action) = match result {
         Ok(v) => {
             for key in [
@@ -2079,8 +2111,7 @@ fn journal_action_in(
             ("action.done", action)
         }
         Err(e) => {
-            data["error"] = serde_json::to_value(e.kind()).unwrap_or_default();
-            data["message"] = json!(e.message);
+            failed(&mut data, e);
             // A form that was filled in part: what was typed goes by its id.
             ("action.failed", form.map(|(id, _)| id))
         }
@@ -2095,6 +2126,84 @@ fn journal_action_in(
         show_last_action(agent, page, method, params, result);
     }
     written
+}
+
+/// The element of a call that ended before the page named it: as its agent's last view of the page has it.
+fn seen_as(agent: &AgentId, page: &PageId, params: &Value, data: &mut Value) {
+    if let Some(aim) = steps::aim_of(&agent.0, page, params).filter(|a| !a.role.is_empty()) {
+        data["target_desc"] = json!({ "role": aim.role, "name": aim.name });
+    }
+}
+
+/// What the user said, if the call was put to them, and whether it sent something.
+fn asked_and_sent(data: &mut Value) {
+    if let Some(said) = steps::said() {
+        data["asked"] = json!(said.word());
+    }
+    if SENDS.with(|s| s.take()).is_some_and(|s| s.gone) {
+        data["sends"] = json!(true);
+    }
+}
+
+fn failed(data: &mut Value, e: &RpcError) {
+    data["error"] = serde_json::to_value(e.kind()).unwrap_or_default();
+    data["message"] = json!(e.message);
+    for key in ["reason", "over"] {
+        if let Some(says) = e.data.detail.get(key).filter(|v| v.is_string()) {
+            data[key] = says.clone();
+        }
+    }
+}
+
+/// A request of the agent's own that a site doesn't take as a read, sent or not: an entry like an action's. The rest of
+/// them are reads, and those aren't journaled.
+fn journal_request_in(
+    agent: &AgentId,
+    method: &str,
+    page: Option<&PageId>,
+    result: &Rpc<Value>,
+    script: Option<&str>,
+) -> bool {
+    let request = SENDS.with(|s| s.borrow().as_ref().and_then(|s| s.request.clone()));
+    let Some(request) = request else {
+        return true;
+    };
+    let mut data = json!({ "method": method, "params": request });
+    if let Some(started) = ACTION_STARTED.with(|c| c.take()) {
+        data["started"] = json!(started);
+    }
+    if let Some(s) = script {
+        data["script"] = json!(s);
+    }
+    asked_and_sent(&mut data);
+    let kind = match result {
+        Ok(v) => {
+            if let Some(status) = v.get("status").filter(|s| s.is_u64()) {
+                data["status"] = status.clone();
+            }
+            "request.done"
+        }
+        Err(e) => {
+            failed(&mut data, e);
+            "request.failed"
+        }
+    };
+    crate::journal::record(&agent.0, page, kind, None, &data);
+    crate::journal::commit()
+}
+
+/// A call of the assistant's the user said no to, before it was made.
+fn journal_refused(agent: &AgentId, method: &str, params: &Value) {
+    let page = params["page"].as_str().map(|p| PageId(p.to_owned()));
+    let mut data = json!({ "method": method, "params": redact(method, params), "asked": "no" });
+    failed(
+        &mut data,
+        &RpcError::new(ErrorKind::Forbidden, "the user said no"),
+    );
+    if let Some(page) = &page {
+        seen_as(agent, page, params, &mut data);
+    }
+    crate::journal::record(&agent.0, page.as_ref(), "action.failed", None, &data);
 }
 
 /// Puts a short description of the action into the agent bar ("clicked “Send”"). The target is named from the
@@ -2619,8 +2728,10 @@ impl Exec {
         }
         let journaled = match logged {
             Some(params) => journal_action_in(agent, name, &params, &result, script),
-            None if key.is_some() => crate::journal::commit(),
-            None => true,
+            None => {
+                let written = key.is_none() || crate::journal::commit();
+                journal_request_in(agent, name, p_page.as_ref(), &result, script) && written
+            }
         };
         if !journaled {
             mark_unjournaled(&mut result);
@@ -4868,18 +4979,19 @@ fn history_nav(agent: &AgentId, page: &PageId, step: &'static str) -> Rpc<m::Nav
     forget_shortened(page);
     // A page reached by posting a form is loaded again by sending the form again: a send, asked of the user as one
     // (the assistant's is asked in its own panel).
-    if step == "reload" && agent.0 != ASSISTANT_AGENT {
+    if step == "reload" {
         let (a, pg) = (agent.clone(), page.clone());
-        if on_main(move |_| Ok(live_page(&a, &pg)?.0.reached_by_post()))?
-            && let Some(question) = send_question(agent, page, None)?
-        {
-            send_ask(
-                agent,
-                question,
-                crate::pages::SendHow::Reload,
-                "",
-                Vec::new(),
-            )?;
+        if on_main(move |_| Ok(live_page(&a, &pg)?.0.reached_by_post()))? {
+            if let Some(question) = send_question(agent, page, None)? {
+                send_ask(
+                    agent,
+                    question,
+                    crate::pages::SendHow::Reload,
+                    "",
+                    Vec::new(),
+                )?;
+            }
+            let_go();
         }
     }
     // A stuck page never reloads (its process doesn't answer): asked first, and restarted if it doesn't.
@@ -6691,7 +6803,7 @@ fn page_dialog(agent: &AgentId, p: m::DialogParams) -> Rpc<m::Empty> {
             }
             // The page's own "are you sure?": the yes is the send. Asked of the user as a held button is (the
             // assistant's is asked in its own panel).
-            Some((DialogKind::Confirm, message)) if agent.0 != ASSISTANT_AGENT => {
+            Some((DialogKind::Confirm, message)) => {
                 if let Some(question) = send_question(agent, &p.page, None)? {
                     send_ask(
                         agent,
@@ -6701,6 +6813,7 @@ fn page_dialog(agent: &AgentId, p: m::DialogParams) -> Rpc<m::Empty> {
                         vec![message],
                     )?;
                 }
+                let_go();
             }
             _ => {}
         }
@@ -6724,6 +6837,11 @@ fn helper_value<T: DeserializeOwned>(op: &str, text: String) -> Rpc<T> {
     let value: Value = from_js(&text)
         .map_err(|e| RpcError::new(ErrorKind::EngineCrashed, format!("bad helper output: {e}")))?;
     if let Some(kind) = value.get("error").and_then(Value::as_str) {
+        acts_on(
+            value
+                .get("desc")
+                .and_then(|d| serde_json::from_value(d.clone()).ok()),
+        );
         let kind = serde_json::from_value(json!(kind)).unwrap_or(ErrorKind::InvalidRequest);
         let mut e = RpcError::new(
             kind,
@@ -7956,6 +8074,15 @@ struct Desc {
 }
 
 impl Desc {
+    fn of(role: String, name: &str, node: u32) -> Self {
+        Self {
+            role,
+            name: name.to_string(),
+            at: None,
+            rest: serde_json::Map::from_iter([("ref".to_string(), json!(node))]),
+        }
+    }
+
     /// As the journal keeps it, to find the element again on another visit (`draft`).
     fn kept(&self) -> Value {
         let mut kept = self.rest.clone();
@@ -8994,7 +9121,17 @@ fn hold_request(
     confirm: Option<&str>,
 ) -> Rpc<()> {
     use pw_protocol::sends as s;
-    if s::request_reads(method, url, body) || agent.0 == ASSISTANT_AGENT {
+    if s::request_reads(method, url, body) {
+        return Ok(());
+    }
+    let kept = json!({
+        "method": method.to_ascii_uppercase(),
+        "url": crate::net::mask_url(url.to_string()),
+        "body": redacted(body.unwrap_or_default()),
+    });
+    SENDS.with(|s| s.borrow_mut().get_or_insert_default().request = Some(kept));
+    if agent.0 == ASSISTANT_AGENT {
+        let_go();
         return Ok(());
     }
     let in_workflow = IN_WORKFLOW.with(std::cell::Cell::get);
@@ -9032,6 +9169,7 @@ fn hold_request(
             fields,
         )?;
     }
+    let_go();
     Ok(())
 }
 
@@ -11781,13 +11919,17 @@ fn hold_send<'a>(
     };
     let Hold {
         button,
+        role,
         name,
         fields,
         shown,
         key,
         field,
-        ..
     } = hold;
+    // What the journal names, should it not come to the press. (Enter's step is on the field.)
+    if !field && !name.is_empty() {
+        acts_on(Some(Desc::of(role, &name, button)));
+    }
     // A learned workflow's send is a side effect its run was let do (`allow_side_effects`, D-38): that stands in for
     // the agent's confirm. The user's yes is asked as for any send (D-50).
     let in_workflow = IN_WORKFLOW.with(std::cell::Cell::get);
@@ -11799,6 +11941,7 @@ fn hold_send<'a>(
         };
         let framed = target.and_then(|t| frame_site(page, t));
         let Some(question) = send_question(agent, page, framed)? else {
+            let_go();
             return Ok((Leave(()), None));
         };
         // What the yes lets go is what the form holds at the press (D-50): its snapshot is taken first, then the
@@ -11821,6 +11964,7 @@ fn hold_send<'a>(
                     &again.name,
                     again.shown,
                 )?;
+                let_go();
                 return Ok((Leave(()), guard));
             }
             _ => {
@@ -12720,6 +12864,7 @@ fn page_ask_help(agent: &AgentId, p: m::AskHelpParams) -> Rpc<m::Empty> {
         ));
     }
     someone_to_ask()?;
+    let (asked_at, for_journal) = (Instant::now(), reason.clone());
     let id = NEXT_FORK.fetch_add(1, Ordering::Relaxed);
     let (tx, rx) = mpsc::channel();
     let (name, pg) = (agent.0.clone(), p.page.clone());
@@ -12748,11 +12893,20 @@ fn page_ask_help(agent: &AgentId, p: m::AskHelpParams) -> Rpc<m::Empty> {
             other => break other,
         }
     };
-    steps::answered(match answer {
+    let said = match answer {
         Ok(crate::window::HelpAnswer::Done) => steps::Said::Yes,
         Ok(crate::window::HelpAnswer::Declined) => steps::Said::No,
         Err(_) => steps::Said::Nothing,
-    });
+    };
+    steps::answered(said);
+    let took = asked_at.elapsed().as_millis() as u64;
+    crate::journal::record(
+        &agent.0,
+        Some(&p.page),
+        m::PageAskHelp::NAME,
+        None,
+        &json!({ "reason": for_journal, "asked": said.word(), "ms": took }),
+    );
     match answer {
         Ok(crate::window::HelpAnswer::Done) => {
             // A check (CAPTCHA, 2FA) the user may have solved: gone now, it ends as the user's doing.

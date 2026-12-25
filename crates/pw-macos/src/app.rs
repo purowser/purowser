@@ -510,6 +510,11 @@ define_class!(
             show_internal_page(self.mtm(), "purowser://workflows");
         }
 
+        #[unsafe(method(showJournal:))]
+        fn show_journal(&self, _sender: Option<&AnyObject>) {
+            show_internal_page(self.mtm(), "purowser://journal");
+        }
+
         #[unsafe(method(showSettings:))]
         fn show_settings(&self, _sender: Option<&AnyObject>) {
             show_internal_page(self.mtm(), "purowser://settings");
