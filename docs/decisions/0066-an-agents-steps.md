@@ -25,6 +25,11 @@ agent's tab opens on its steps, unless the user looked at something else last. A
 too, and says there that none did: a name that comes and goes reads as a fault. While a tab is looked at, nothing swaps
 its view but the user.
 
+**Beside the steps the page is left as it is.** Frames around everything say what an agent has to choose from, which is
+what *Elements* and *Text* are for. Beside the steps they only stood between the user and the one element a step is about.
+So there only that one has a frame, with what came with the step, what is pointed at, and what an agent touched last.
+Where there is no picture of a moment the frames are all there is to see, and they are all drawn.
+
 **Choosing one takes the page back to that moment.** *Before* is the page the agent had when it decided, with a frame
 around what it went for. *After* is what came of it. The picture of then lies over the page, which goes on underneath, with
 the frames, the list and the text of then. In *After* the text is the answer the agent got, word for word. Under the page

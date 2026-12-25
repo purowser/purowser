@@ -983,6 +983,7 @@ inspector.hint_point = Sayfayı ya da listeyi göster. Tıklarsan öğe burada k
 inspector.hint_use = Sayfayı ya da listeyi göster. Listede tıkladığın öğe burada kalır.
 inspector.hint_xray = Ajanın basamadığı ya da dolduramadığı her yeri karartmak için {key} tuşunu basılı tut.
 inspector.hint_steps = Bir adım seç, sayfa o ana dönsün. {agent} bundan etkilenmez, çalışmaya devam eder.
+inspector.hint_page = Sayfada bir şeyi göster, ajana ne söylendiği burada yazsın.
 inspector.make = {agent} ne yaptıysa, yeniden yapmak için
 inspector.make_workflow = İş Akışı Yap…
 inspector.make_test = Test Olarak Ver…

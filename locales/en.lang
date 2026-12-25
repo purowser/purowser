@@ -988,6 +988,7 @@ inspector.hint_point = Point at the page or at the list. A click keeps an elemen
 inspector.hint_use = Point at the page or at the list. A click in the list keeps an element here.
 inspector.hint_xray = Hold {key} to darken everything an agent can’t press or fill in.
 inspector.hint_steps = Choose a step, and the page goes back to that moment. {agent} isn’t held up by it.
+inspector.hint_page = Point at something on the page to see what an agent is told of it.
 inspector.make = What {agent} did, to do it again
 inspector.make_workflow = Make a Workflow…
 inspector.make_test = Export as Test…

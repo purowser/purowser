@@ -79,6 +79,10 @@ pub enum Event {
     Close,
     /// The agents' steps are chosen to show, or something else is.
     Steps(bool),
+    /// What stands beside the page now: the steps, or else its elements or its text.
+    View {
+        steps: bool,
+    },
     /// To the page as it was before a step, or after it.
     Step {
         id: u64,
@@ -115,6 +119,9 @@ impl Event {
             "ready" => Event::Ready,
             "close" => Event::Close,
             "steps" => Event::Steps(v["on"].as_bool()?),
+            "view" => Event::View {
+                steps: v["steps"].as_bool()?,
+            },
             "step" => Event::Step {
                 id: v["id"].as_u64()?,
                 after: v["after"].as_bool()?,
@@ -482,6 +489,7 @@ pub fn words() -> serde_json::Value {
         ("hint_point", l::INSPECTOR_HINT_POINT()),
         ("hint_use", l::INSPECTOR_HINT_USE()),
         ("hint_steps", l::INSPECTOR_HINT_STEPS()),
+        ("hint_page", l::INSPECTOR_HINT_PAGE()),
         ("make", l::INSPECTOR_MAKE()),
         ("make_workflow", l::INSPECTOR_MAKE_WORKFLOW()),
         ("make_test", l::INSPECTOR_MAKE_TEST()),
@@ -590,6 +598,8 @@ pub struct Scene {
     /// How strongly the box around it was drawn last (test hooks).
     #[cfg(feature = "test-hooks")]
     pub touched_drawn: Cell<f64>,
+    /// Beside the page stand the steps, not its elements: only what a step is about has a frame, and what is pointed at.
+    pub quiet: bool,
     /// ⌥ is held: everything an agent can't press or fill in goes dark.
     pub xray: bool,
     /// The page moves (it is being scrolled): the frames would be off.
@@ -985,7 +995,10 @@ impl Scene {
         if let Some(f) = hot(self.hot).filter(|f| Some(f.node) != self.pinned) {
             self.draw_one(f, &pen, 1.0, true);
         }
-        for f in self.framed.iter().filter(|f| f.asks && !self.xray) {
+        let shows =
+            |f: &&Framed| self.has_frame(f) || [self.hot, self.pinned].contains(&Some(f.node));
+        let asks = |f: &&Framed| f.asks && !self.xray;
+        for f in self.framed.iter().filter(asks).filter(shows) {
             self.draw_hand(f, &pen, page.origin.y);
         }
         NSGraphicsContext::restoreGraphicsState_class();
@@ -1022,10 +1035,25 @@ impl Scene {
         self.hot.is_some() || self.pinned.is_some() || mine.is_some() || !fresh.is_empty()
     }
 
+    /// Whether an element has a frame of its own, pointed at or not. (Where there is no picture of the page, the frames
+    /// are all there is to see of it.)
+    fn has_frame(&self, f: &Framed) -> bool {
+        let (mine, fresh) = self.of_step();
+        let own = mine == Some(f.node) || fresh.contains(&f.node);
+        f.kind != Kind::Group && (own || !self.quiet || !self.pictured())
+    }
+
+    /// The elements that have one (test hooks).
+    #[cfg(feature = "test-hooks")]
+    pub fn drawn(&self) -> Vec<u32> {
+        let framed = self.framed.iter().filter(|f| self.has_frame(f));
+        framed.map(|f| f.node).collect()
+    }
+
     fn draw_frames(&self, pen: &Pen) {
         let (mine, fresh) = self.of_step();
         let dim = if self.steps_back() { 0.42 } else { 1.0 };
-        for f in self.framed.iter().filter(|f| f.kind != Kind::Group) {
+        for f in self.framed.iter().filter(|f| self.has_frame(f)) {
             let fresh = fresh.contains(&f.node);
             let own = fresh || mine == Some(f.node);
             self.draw_one(f, pen, if own { 1.0 } else { dim }, fresh);
@@ -1495,6 +1523,56 @@ pub fn is_dark_ground(c: &NSColor) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn beside_the_steps_only_their_own_have_frames() {
+        let framed = |node, kind| Framed {
+            node,
+            name: String::new(),
+            kind,
+            told: true,
+            covered: false,
+            off: false,
+            asks: false,
+            at: Vec::new(),
+            frames: Vec::new(),
+        };
+        let kinds = [Kind::Link, Kind::Button, Kind::Group, Kind::Field];
+        let framed: Vec<Framed> = (1..).zip(kinds).map(|(n, k)| framed(n, k)).collect();
+        let mut scene = Scene {
+            framed,
+            ..Default::default()
+        };
+        let drawn = |scene: &Scene| -> Vec<u32> {
+            let has = scene.framed.iter().filter(|f| scene.has_frame(f));
+            has.map(|f| f.node).collect()
+        };
+        assert_eq!(drawn(&scene), [1, 2, 4]);
+        scene.quiet = true;
+        assert_eq!(drawn(&scene), [0u32; 0]);
+        let past = |picture: Option<Vec<u8>>| Past {
+            picture: picture.map(std::sync::Arc::new),
+            stand: crate::control::steps::Stand {
+                size: [100.0, 100.0],
+                scroll: [0.0, 0.0],
+                seen: [0.0, 0.0, 1.0],
+            },
+            dark: false,
+            mine: None,
+            away: None,
+            agent: String::new(),
+        };
+        let then = |picture| Then {
+            past: Some(past(picture)),
+            mine: Some(2),
+            fresh: vec![4],
+        };
+        scene.then = Some(then(Some(vec![1])));
+        assert_eq!(drawn(&scene), [2, 4]);
+        // No picture of the page: they are all there is of it.
+        scene.then = Some(then(None));
+        assert_eq!(drawn(&scene), [1, 2, 4]);
+    }
 
     #[test]
     fn the_box_around_a_touch_stays_then_fades() {

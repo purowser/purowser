@@ -178,7 +178,9 @@ impl BrowserWindow {
             let w = weak.clone();
             defer(move || with(&w, move |w| w.on_inspector(event)));
         });
+        // (Until the panel says what stands beside the page: no frames that would go again at once.)
         let scene = Rc::new(RefCell::new(Scene::default()));
+        scene.borrow_mut().quiet = true;
         let marks = PwView::new(mtm);
         marks.set_passthrough(true);
         let drawn = scene.clone();
@@ -1234,6 +1236,10 @@ impl BrowserWindow {
                 self.close_inspector();
             }
             Event::Steps(on) => STRIP.store(on, Ordering::Relaxed),
+            Event::View { steps } => {
+                i.scene.borrow_mut().quiet = steps;
+                self.redraw_marks();
+            }
             Event::Step { id, after } => self.go_back_to(id, after),
             Event::ToLive => self.go_live(),
             Event::Make(what) => self.make_of_steps(what),
@@ -1678,6 +1684,7 @@ impl BrowserWindow {
             "page_keys": page.as_ref().is_some_and(|p| self.first_responder_in(p.webview())),
             "panel_keys": self.first_responder_in(i.panel.view()),
             "frames": scene.frames(),
+            "drawn": scene.drawn(),
             "hot": scene.hot,
             "pinned": scene.pinned,
             "touched": scene.touched.as_ref().map(|t| t.node),

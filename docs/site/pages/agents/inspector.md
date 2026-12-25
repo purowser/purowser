@@ -39,6 +39,8 @@ An agent's page stays read-only until you [take over](watch.md). Until then a cl
 
 ## Read the marks
 
+Beside **Elements** and **Text**, everything in the list has a frame on the page. Beside **Steps** only what a step was about has one, and what you point at.
+
 | Mark | What it means |
 |---|---|
 | a frame in color | a link, a button, a field or a choice. The colors are named under the page |

@@ -42113,6 +42113,11 @@ fn it551_the_journal_under_the_page() {
     ];
     assert_eq!(t["steps"], json!(listed));
     assert!(t["side"].as_str().unwrap().contains("1 step failed"));
+    // Beside the steps the page has no frames, but for what is pointed at.
+    let framed = |s: &Value| s["drawn"].as_array().unwrap().len();
+    let all = |s: &Value| s["frames"].as_u64().unwrap() as usize;
+    let s = inspector_settled(&mut app, |s| s["looks"] == true);
+    assert_eq!((framed(&s), all(&s) > 3), (0, true), "{s:#}");
     let heard = "JSON.stringify([saw, innerWidth, innerHeight, scrollY])";
     let quiet = eval_text(&mut app, Some(tab), heard);
 
@@ -42134,6 +42139,7 @@ fn it551_the_journal_under_the_page() {
     let near = mine_at.iter().zip(was).all(|(a, b)| (a - b).abs() < 1.5);
     assert!(near, "Add to cart was at {was:?}: {s:#}");
     assert_eq!(s["past"]["mine"], add);
+    assert_eq!(s["drawn"], json!([add]), "only what the step is about");
     let t = inspector_told(&mut app, "before it", |t| {
         t["under"].as_str().unwrap().contains("It was covered")
     });
@@ -42151,6 +42157,8 @@ fn it551_the_journal_under_the_page() {
     });
     assert_eq!(t["strip"]["chosen"], id(2), "{t:#}");
     assert!(elements(&t).contains("That’s fine"), "{t:#}");
+    let s = inspector_settled(&mut app, |s| framed(s) > 1);
+    assert_eq!(framed(&s), all(&s), "all of them beside their list");
     assert_eq!(inspector(&mut app, "press:Text"), "1");
     let t = inspector_told(&mut app, "what it had been answered", |t| {
         t["side"]
@@ -42206,6 +42214,11 @@ fn it551_the_journal_under_the_page() {
     let look = step_shown(&mut app, tab, &id(4), true);
     let (cart, ..) = inspected(&look, "View cart");
     assert_eq!(s["past"]["fresh"], json!([cart]), "{s:#}");
+    assert_eq!(framed(&s), all(&s), "beside the elements still");
+    assert_eq!(inspector(&mut app, "press:Steps"), "1");
+    let s = inspector_settled(&mut app, |s| framed(s) < all(s));
+    assert_eq!(s["drawn"], json!([add, cart]), "{s:#}");
+    inspector(&mut app, "press:Elements");
 
     // Back at the page as it is, among the steps again; then its elements, with no steps beside or under it.
     let strip = |t: &Value| !t["strip"].is_null();
@@ -42215,9 +42228,11 @@ fn it551_the_journal_under_the_page() {
     inspector_told(&mut app, "the page now", |t| {
         live(t) && t["view"] == "steps"
     });
+    inspector_settled(&mut app, |s| framed(s) == 0 && all(s) > 3);
     assert_eq!(inspector(&mut app, "press:Elements"), "1");
     let t = inspector_told(&mut app, "its elements", |t| !strip(t));
     assert!(elements(&t).contains("One more, 2 so far"), "{t:#}");
+    inspector_settled(&mut app, |s| framed(s) == all(s) && all(s) > 3);
     inspector(&mut app, "toggle");
     inspector_closed(&mut app);
     inspector(&mut app, "toggle");
@@ -42298,7 +42313,10 @@ fn it551_the_journal_under_the_page() {
     assert_eq!(inspector(&mut app, "press:Steps"), "1");
     inspector_told(&mut app, "no steps, and why", |t| {
         let has = |place: &str, words: &str| t[place].as_str().unwrap().contains(words);
-        has("side", "No agent has worked in this tab.") && has("under", "Links") && !strip(t)
+        has("side", "No agent has worked in this tab.")
+            && has("under", "Point at something on the page")
+            && !has("under", "Links")
+            && !strip(t)
     });
     let high = "eval:String(document.querySelector('.empty').getBoundingClientRect().bottom < 120)";
     assert_eq!(inspector(&mut app, high), "true", "right under the head");

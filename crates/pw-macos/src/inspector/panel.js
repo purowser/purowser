@@ -361,9 +361,13 @@
     const row = box && first !== undefined && first !== null && box.querySelector(`[data-ref="${first}"]`);
     if (row) box.scrollTop = row.offsetTop - box.offsetTop - box.clientHeight / 2;
   };
+  // The page has frames for all its elements beside their list and their text; beside the steps, for what they are about.
+  let framed = null;
+  const tellView = () => { if (framed !== view) { framed = view; say('view', { steps: view === 'steps' }); } };
   // Why there is nothing of the page.
   const why = () => [el('b', '', w('why_' + state.why)), el('p', '', state.note || '')];
   const draw = () => {
+    tellView();
     drawMissed();
     const typing = document.activeElement && document.activeElement.closest('.find') ? document.activeElement : null;
     const caret = typing ? [typing.selectionStart, typing.selectionEnd] : null;
@@ -412,6 +416,15 @@
   const nothing = (p) => el('div', 'card k-group', el('h2', '', w('nothing_here')),
     el('div', 'row plain', sign('more'), el('span', '', w(p.picture ? 'nothing_picture' : p.text ? (p.heading ? 'nothing_heading' : 'nothing_text') : p.presses ? 'nothing_press' : 'nothing_at_all'))),
     p.text ? el('code', '', p.text) : null, p.tag ? el('div', 'row plain', sign('group'), el('span', '', w('nothing_tag', { tag: p.tag }))) : null);
+  // What can be done with the page beside the steps, where there are none yet.
+  const hintPage = () => [el('div', 'tips', el('p', '', w('hint_page')), hintDark())];
+  const hintDark = () => {
+    const alt = el('p', '');
+    // The key stands where the pack put it.
+    const [before, after] = w('hint_xray').split('{key}');
+    alt.append(before, el('kbd', '', '⌥'), after || '');
+    return alt;
+  };
   const hint = () => {
     const found = listed();
     const key = el('div', 'key', ...['link', 'button', 'field', 'choice'].map((k) => [k, found.filter((e) => e.kind === k).length]).filter(([, n]) => n)
@@ -419,11 +432,7 @@
     found.some((e) => !e.told && e.at && e.at.length) && el('span', 'later', el('i'), w('key_late')),
     found.some((e) => e.covered) && el('span', 'cov', el('i'), w('key_covered')),
     found.some((e) => e.sends) && el('span', 'asks', sign('hand'), w('key_asks')));
-    const alt = el('p', '');
-    // The key stands where the pack put it.
-    const [before, after] = w('hint_xray').split('{key}');
-    alt.append(before, el('kbd', '', '⌥'), after || '');
-    return [key, el('div', 'tips', el('p', '', w(keeps() ? 'hint_point' : 'hint_use')), alt)];
+    return [key, el('div', 'tips', el('p', '', w(keeps() ? 'hint_point' : 'hint_use')), hintDark())];
   };
   // Under the page with the steps: what one can do with them.
   const did = () => (work && work.steps > 0
@@ -501,7 +510,7 @@
   // Under the page while nothing is pointed at.
   const standing = () => {
     const steps = view === 'steps' && stepped() ? [...(state && state.why ? why() : []), ...did()] : [];
-    return steps.length ? steps : !state || state.why || !look ? [] : hint();
+    return steps.length ? steps : !state || state.why || !look ? [] : view === 'steps' ? hintPage() : hint();
   };
   const drawUnder = () => {
     if (pressing) return;
