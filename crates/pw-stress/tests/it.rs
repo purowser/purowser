@@ -42409,16 +42409,13 @@ fn it566_a_moment_gone_by_says_so() {
     // The address field has the last one, the page then had another.
     assert_eq!(
         tag(&mut app, 1, false),
-        (json!(["Step 2 of 4: before", was]), json!("above"))
+        (json!(["Step 2/4 (before)", was]), json!("above"))
     );
     let (said, drawn) = tag(&mut app, 2, false);
-    assert_eq!(said, json!(["Step 3 of 4: before", was]));
+    assert_eq!(said, json!(["Step 3/4 (before)", was]));
     assert_eq!(drawn, "below", "the pressed button is at the top");
-    assert_eq!(tag(&mut app, 2, true).0, json!(["Step 3 of 4: after", was]));
-    assert_eq!(
-        tag(&mut app, 3, true).0,
-        json!(["Step 4 of 4: after", null])
-    );
+    assert_eq!(tag(&mut app, 2, true).0, json!(["Step 3/4 (after)", was]));
+    assert_eq!(tag(&mut app, 3, true).0, json!(["Step 4/4 (after)", null]));
 
     // The agent goes on, and somewhere else.
     let past = |app: &mut App, what: &str, tag: Value| {
@@ -42434,7 +42431,7 @@ fn it566_a_moment_gone_by_says_so() {
     past(
         &mut app,
         "one more, elsewhere",
-        json!(["Step 4 of 5: after", cart]),
+        json!(["Step 4/5 (after)", cart]),
     );
     // The page went on by itself, with all known of the agent's last step: nothing but another address.
     rest();
@@ -42443,7 +42440,7 @@ fn it566_a_moment_gone_by_says_so() {
         Some(tab),
         "history.replaceState(0, '', '#cart'), 0",
     );
-    past(&mut app, "back there", json!(["Step 4 of 5: after", null]));
+    past(&mut app, "back there", json!(["Step 4/5 (after)", null]));
 
     // The user's turn isn't one of the agent's steps.
     for _ in 0..2 {

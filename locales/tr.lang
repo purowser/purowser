@@ -1206,8 +1206,8 @@ step.this_answer = Bu adımın cevabı
 step.no_answer = {agent} bu adım için ayrı bir cevap almadı
 step.other_moment = O anın resmi yok. Bu, sayfanın {time} anındaki hâli.
 step.no_picture = Sayfanın o ana ait resmi yok.
-step.tag_before = Adım {n}/{all}: öncesi
-step.tag_after = Adım {n}/{all}: sonrası
+step.tag_before = Adım {n}/{all} (önce)
+step.tag_after = Adım {n}/{all} (sonra)
 step.edge_above = {name} daha yukarıda
 step.edge_below = {name} daha aşağıda
 
