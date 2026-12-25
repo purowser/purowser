@@ -5,7 +5,7 @@ icon: rules
 ---
 Open them with **Purowser → Settings…** or <kbd>⌘ ,</kbd>.
 
-![The Settings page, with the rows for appearance, tabs, language and typing.](../img/settings-light.webp){ data-look="24 26.5 50.5 28.5" }
+![The Settings page, with the rows for appearance, tabs and language.](../img/settings-light.webp){ data-look="24 26.5 50.5 28.5" }
 
 ## Appearance
 
@@ -28,7 +28,7 @@ Open them with **Purowser → Settings…** or <kbd>⌘ ,</kbd>.
 
 | Row | What it does |
 |---|---|
-| Purowser's language | English, Spanish or Turkish, or the Mac's. or one you added. Takes effect when Purowser opens again |
+| Purowser's language | English, Spanish, Turkish or one you added, or the Mac's. Takes effect when Purowser opens again |
 
 It changes Purowser's own words. Web pages keep the Mac's language, and so do the few texts macOS adds.
 

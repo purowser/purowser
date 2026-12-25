@@ -183,8 +183,9 @@ function readyToAdd() {
 function languages(st) {
   // (No language's code.)
   const ADD = '+';
-  const now = st.language || 'system';
   const known = [['system', st.language_system]].concat(st.languages.map((x) => [x.code, x.name]));
+  // (A language the user added is the system's again once its file is gone.)
+  const now = known.some(([code]) => code === st.language) ? st.language : 'system';
   const list = select(known, now, (v) => {
     if (v !== ADD) return set('language', v);
     // It is no language: the list stays on the one it was on.

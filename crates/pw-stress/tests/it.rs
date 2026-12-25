@@ -9709,6 +9709,16 @@ fn it568_a_language_the_user_added() {
     let mut app = App::launch_env_in(profile, &[], &ENGLISH);
     assert_eq!(app.state()["ui_language"], "en");
     assert_eq!(codes(&settings(&mut app, "state")), ["en", "es", "tr"]);
+    // The list says so, also after Add Language… was chosen in it.
+    settings(&mut app, "open");
+    let list = "document.querySelector('[data-key=language]')";
+    app.until_eval(None, &format!("!!{list}"), "the list");
+    let shown = format!("{list}.selectedOptions[0]?.textContent ?? 'nothing'");
+    assert_eq!(app.eval(&shown), "System (English)");
+    app.eval(&format!(
+        "(() => {{ const l = {list}; l.value = '+'; l.dispatchEvent(new Event('change')); return ''; }})()"
+    ));
+    assert_eq!(app.eval(&shown), "System (English)");
     app.quit();
 }
 
