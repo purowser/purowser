@@ -1126,10 +1126,11 @@ if (!Object.hasOwn(globalThis, '__pw')) {
   };
 
   // An item that elements say they are `within`: listed (once, before its first element) so its text is there.
+  const itemName = (item) => cutAt(matchesOf(item, ROW) ? rowText(item) : name(item) || clean(innerTextOf(item)) || '', 200);
   const itemNode = (item) => {
     const n = node(item);
     n.ops = [];
-    n.name = cutAt(matchesOf(item, ROW) ? rowText(item) : n.name || clean(innerTextOf(item)) || '', 200);
+    n.name = itemName(item);
     delete n.within;
     return n;
   };
@@ -1168,6 +1169,11 @@ if (!Object.hasOwn(globalThis, '__pw')) {
     const input = uploadVia.get(el);
     return input && connectedOf(input) ? input : null;
   };
+
+  // What the last walk over the page (`all`) listed, as words only, for what the journal says of an element acted on
+  // (`descOf`): the list, where an element stands in it (`at`), and what was found out from it (`apart`). Nothing of
+  // it goes to an agent, and no element is kept by it.
+  let walked = { list: [], at: new WeakMap(), apart: new WeakMap() };
 
   // Interactive nodes in document order, each with the heading it stands under (`_h`): the nearest one before it, as
   // a rule. A card is named further on, though: a link or a button around a heading stands under that one, and so does
@@ -1275,7 +1281,20 @@ if (!Object.hasOwn(globalThis, '__pw')) {
       listed.add(n.ref);
       list(n, el);
     }
+    walked = { at: new WeakMap(), apart: new WeakMap(),
+      list: out.map((n) => ({ ref: n.ref, role: n.role, name: n.name || '', url: n.url || '', within: n.within, under: n._h })) };
+    at.forEach((el, i) => walked.at.set(el, walked.list[i]));
     return out;
+  };
+
+  // A walk for `walked` alone: what an agent was given, and a look of the inspector's going on, stay as they are.
+  const walkAgain = () => {
+    const going = tried;
+    try {
+      trial({}, 0, all);
+    } finally {
+      tried = going;
+    }
   };
 
   // Replaces each node's heading text with an index into a shared `headings` list.
@@ -1650,12 +1669,140 @@ if (!Object.hasOwn(globalThis, '__pw')) {
     return { ref: placed.ref, x: x + ox, y: y + oy, pressable: !!keysOf(asked), desc: descOf(asked) };
   };
 
-  // The element an action is about to act on, as the journal names it (it may be gone after the action).
+  // ── An element's address, for another visit ─────────────────────────────────────────────────────────────────
+  // What the journal says of an element acted on, so that a workflow, a test or a program finds it again: never its
+  // number. Every one of them looks in this order: the role, the name, the heading over it, which one it is
+  // (`find` in workflow_runner.js and export.rs).
+
+  // The part of an element's name that stays from one visit to the next, without what counts things: of "0 reposts.
+  // Repost" it is "Repost", of "Cart (3)" "Cart".
+  const steadyName = (name) => {
+    const runs = [[]];
+    for (const part of name.replace(/\s*[([]\d[\d.,\s]*[)\]]$/, '').split('. ')) {
+      if (/\d/.test(part)) runs.push([]); else runs[runs.length - 1].push(part);
+    }
+    return runs.map((r) => r.join('. ').trim()).reduce((x, y) => (y.length > x.length ? y : x)) || name;
+  };
+  // The words of a text between its numbers (a price, an hour, a count), each run on its own.
+  const runsOf = (words) => words.split(/\S*\d\S*/).map((r) => r.trim());
+  // A heading's words that stay.
+  const steadyWords = (words) => {
+    const run = runsOf(words).reduce((x, y) => (y.length > x.length ? y : x));
+    return run.length > 2 ? run : words;
+  };
+  // Those of `list` whose `text` is `want`, else those that have it in theirs.
+  const fitting = (list, text, want) => {
+    const low = (n) => String(text(n) || '').toLowerCase();
+    const same = list.filter((n) => low(n) === want.toLowerCase());
+    return same.length ? same : list.filter((n) => low(n).includes(want.toLowerCase()));
+  };
+  // The words an item is found by, which no other item of its role has: its title, else the name of a link in it, else
+  // how a run of its words begins. Where there are none, which of those that have its words it is (`nth`).
+  const itemWords = (item, title) => {
+    const kind = walked.list.filter((n) => n.role === item.role);
+    const own = (w) => w.length > 2 && fitting([item], (n) => n.name, w).length > 0 &&
+      !kind.some((n) => n !== item && n.name.toLowerCase().includes(w.toLowerCase()));
+    const trim = (w) => w.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}!?.)%]+$/gu, '');
+    // The fewest words of a run, from its first on, that will do.
+    const fewest = (run) => {
+      const words = run.split(' ');
+      for (let k = 1; k <= words.length; k++) {
+        const w = trim(words.slice(0, k).join(' '));
+        if ((w.length >= 8 || k === words.length) && own(w)) return w;
+      }
+      return null;
+    };
+    const links = walked.list.filter((n) => n.within === item.ref && n.role === 'link' && /^\p{L}/u.test(n.name)).map((n) => n.name);
+    const by = [title || '', ...links.filter((l) => !/\d/.test(l))].find(own) || fewest(runsOf(item.name)[0]) || links.find(own) ||
+      runsOf(item.name).slice(1).filter((r) => r.length > 7 && r.includes(' ')).map(fewest).find(Boolean) || fewest(item.name);
+    if (by) return { by };
+    const words = trim(cutAt(item.name, 60)) || item.name;
+    const nth = fitting(kind, (n) => n.name, words).indexOf(item) + 1;
+    return nth > 1 ? { by: words, nth } : { by: words };
+  };
+  // What the addresses of two links share: the longest run of parts that are the same at the same places ("/status/" of
+  // "/anna/status/12" and "/ben/status/345").
+  const sharedPath = (a, b) => {
+    const [x, y] = [a, b].map((u) => u.replace(/^\w+:\/\/[^/?#]*/, '').replace(/[?#].*$/, '').split('/').filter(Boolean));
+    if (x.length !== y.length) return '';
+    let best = '';
+    let run = '';
+    x.forEach((part, i) => {
+      run = part === y[i] ? `${run || '/'}${part}${i < x.length - 1 ? '/' : ''}` : '';
+      if (run.length > best.length) best = run;
+    });
+    return best;
+  };
+  // Controls with a name of their own, whatever list they stand in.
+  const FIELDS = ['textbox', 'searchbox', 'combobox', 'listbox', 'spinbutton', 'slider', 'checkbox', 'radio', 'switch'];
+  // What tells an element from the others of its role that have its name (`me` and the item it is in, as the last walk
+  // listed them): the words to look for, where its whole name isn't it (`by`); how many a look for them comes to on the
+  // page (`of`); and where that isn't one, the item's words, the heading over it where that says something (`under`),
+  // and which one it is there (`nth`, from the second on). `among`: others of the item's kind have an element like it;
+  // how each of them finds its own (by its words, else by what such links' addresses share, by its place).
+  const tellApart = (me, item) => {
+    const kind = walked.list.filter((n) => n.role === me.role);
+    const near = item ? kind.filter((n) => n.within === me.within) : kind;
+    const named = (list, words) => (words ? fitting(list, (n) => n.name, words) : list);
+    const only = (words) => named(near, words).length === 1 && named(near, words)[0] === me;
+    // A number that tells it from its neighbours is no count: "Page (2)" next to "Page (3)".
+    const steady = steadyName(me.name);
+    const want = named(near, steady).includes(me) && (only(steady) || !only(me.name)) ? steady : me.name;
+    const nth = (list) => (list.indexOf(me) > 0 ? { nth: list.indexOf(me) + 1 } : {});
+    const place = () => {
+      const alike = named(near, want);
+      const words = me.under && alike.length > 1 && steadyWords(me.under);
+      const there = words ? fitting(alike, (n) => n.under, words) : alike;
+      return there.length < alike.length && there.includes(me) ? { under: words, ...nth(there) } : nth(alike);
+    };
+    const own = { of: Math.max(named(kind, want).length, 1) };
+    if (want !== me.name) own.by = want;
+    if (own.of > 1) Object.assign(own, place());
+    if (!item) return { own };
+    const items = new Set(walked.list.filter((n) => n.role === item.role && n !== item).map((n) => n.ref));
+    const others = kind.filter((n) => items.has(n.within));
+    if (want && named(others, want).length) {
+      own.among = { by: want, ...place() };
+    } else if (others.length && !(want && FIELDS.includes(me.role))) {
+      const url = others.map((n) => sharedPath(me.url, n.url)).reduce((x, y) => (y.length > x.length ? y : x));
+      own.among = { ...(url && { url }), ...nth(near.filter((n) => n.url.includes(url))) };
+    }
+    return { own, item: itemWords(item, me.under) };
+  };
+  // The element an action is about to act on, as the journal names it (it may be gone after the action): by its role
+  // and name as an agent's view lists it, and with what tells it from others (`tellApart`).
   const descOf = (el) => {
     const f = factsOf(el);
     const r = rectOf(el);
     const [ox, oy] = frameOffset(el);
-    return { role: f.role, name: cutAt(f.name || '', 200), at: [[r.left + ox, r.top + oy, r.width, r.height], [scrollX, scrollY]] };
+    // What isn't a control is listed as what it is (a message, a card), or found by its words alone (`textHits`).
+    const plain = !matchesOf(el, INTERACTIVE);
+    // A control the last walk didn't list (it came since, or nobody looked at the page: a script's own selector, the
+    // user's recording) is walked for: what is like it isn't known otherwise.
+    if (!plain && !walked.at.has(el)) walkAgain();
+    const me = walked.at.get(el);
+    const known = plain && me ? me : { role: plain && f.role === 'generic' ? 'text' : f.role, name: f.name || (plain && clean(innerTextOf(el))) || '' };
+    const desc = {
+      ref: refOf(el),
+      role: known.role,
+      name: cutAt(known.name, 200),
+      at: [[r.left + ox, r.top + oy, r.width, r.height], [scrollX, scrollY]],
+    };
+    if (f.url) desc.url = f.url;
+    const around = f.within === undefined ? undefined : weakOf(f.within).deref();
+    const listed = around && walked.at.get(around);
+    const words = around && (listed ? listed.name : itemName(around));
+    // An item that is nothing but the element, and maybe a number (a menu's entry), is no item to look for.
+    const bare = (w) => runsOf(w).filter(Boolean).join(' ') || w;
+    const item = words === undefined || bare(words) === bare(desc.name) ? undefined : around;
+    let apart = walked.apart.get(el);
+    if (me && !apart) {
+      apart = tellApart(me, item && listed);
+      walked.apart.set(el, apart);
+    }
+    if (apart) Object.assign(desc, apart.own);
+    if (item) desc.within = { role: listed ? listed.role : role(item), name: words, ...(apart && apart.item) };
+    return desc;
   };
 
   // A trusted click on these opens a menu or panel of the browser itself, drawn on the user's screen over whatever
@@ -2310,6 +2457,13 @@ if (!Object.hasOwn(globalThis, '__pw')) {
     const r = rectOf(el);
     return r.width > 0 && r.height > 0 && cs(el).visibility !== 'hidden';
   };
+  // The page's main heading as it shows, one line of it and without its numbers (an order's, a date's): what a test of
+  // what was done here looks for at its end.
+  const mainHeading = () => {
+    const h = deepIn(document, 'h1, [role=heading][aria-level="1"]').find((el) => shown(el) && oneLine(innerTextOf(el)));
+    const lines = h ? innerTextOf(h).split('\n').map(oneLine) : [''];
+    return { text: steadyWords(lines.reduce((x, y) => (y.length > x.length ? y : x))) };
+  };
   const extract = ({ kinds, target, max }) => {
     let root = document;
     if (target) {
@@ -2852,7 +3006,7 @@ if (!Object.hasOwn(globalThis, '__pw')) {
     if (tagOf(el) !== 'SELECT') return { ref: refOf(el), already: false, desc: descOf(el) };
     const opt = [...el.options].find((o) =>
       value !== undefined && value !== null ? o.value === value : clean(textOf(o)) === clean(label));
-    return { ref: refOf(el), already: !!opt && shownAlready(el, opt), desc: descOf(el) };
+    return { ref: refOf(el), already: !!opt && shownAlready(el, opt), desc: { ...descOf(el), option: opt ? clean(opt.label || textOf(opt)) : undefined } };
   };
 
   const select = ({ target, value, label }) => {
@@ -3333,12 +3487,14 @@ if (!Object.hasOwn(globalThis, '__pw')) {
   };
   countIn(window);
   // Same-origin frames too: their key events don't reach the top window.
-  const keyCounts = () => {
+  // `who`: with what has the keys now, for the journal (keys that are typed without naming a field).
+  const keyCounts = (asked) => {
     for (const f of deepQuery('iframe,frame')) {
       const d = frameDoc(f);
       if (d) countIn(realDoc(d).defaultView);
     }
-    return { ...counts };
+    const at = asked && asked.who ? activeElement() : null;
+    return { ...counts, desc: at && matchesOf(at, INTERACTIVE) ? descOf(at) : undefined };
   };
 
   // ── Markdown reading mode ──────────────────────────────────────────────────────────────────────────────────
@@ -3966,16 +4122,12 @@ if (!Object.hasOwn(globalThis, '__pw')) {
         // Not recording any more.
       }
     };
-    const describeEl = (el) => {
-      const n = node(el);
-      const item = parentOf(el) && closestOf(parentOf(el), 'article, [role="article"], li, [role="listitem"]');
-      return {
-        role: n.role,
-        name: n.name,
-        url: n.url || null,
-        within: item ? { role: role(item), name: clean(innerTextOf(item)) } : null,
-      };
-    };
+    let looks = 0;
+    const describeEl = (el) => trial('recording ' + ++looks, 0, () => {
+      all();
+      const { ref, at, ...desc } = descOf(el);
+      return desc;
+    })[0];
     const field = (el) => tagOf(el) === 'TEXTAREA' || tagOf(el) === 'SELECT' ||
       (tagOf(el) === 'INPUT' && !['button', 'submit', 'reset', 'image'].includes(el.type));
     pageDoc.addEventListener('click', (e) => {
@@ -4127,5 +4279,5 @@ if (!Object.hasOwn(globalThis, '__pw')) {
 
   // How many of the elements it gave refs to this document still keeps an entry for.
   const refsKept = () => ({ kept: els.size, roots: roots.length });
-  globalThis.__pw = { trial, marks, sendsOf, whatAt, tell, bring, secretsCover, pressWatchEnd, sendGuardArm, sendGuardEnd, refsKept, frameBox, frameHost, frameSelf, pointerSeen, refsFrom, contentSince, uploadPlan, setFiles, heldFiles, extract, noteTarget, noteRefs, drag, hasText, activityMark, activitySince, quietness, describe, sendsVia, stepFacts, exists, selectorRef, frameElements, markdown, links, keyCounts, view, locate, locateMarked, focusPopsUp, hover, pointerOver, under, aim, aimed, dragPlan, dragTold, gapless, wheelPlan, wheelLeft, wheelFinish, selectPlan, selectShown, listPick, selectedIs, fill, read, state, focused, standIn, keysMayOverlap, selectContents, place, scroll, scrollMark, focus, checkedOf, select, imageOf, fileOf, pasteFile, readiness, challenge, record };
+  globalThis.__pw = { trial, marks, sendsOf, whatAt, tell, bring, mainHeading, secretsCover, pressWatchEnd, sendGuardArm, sendGuardEnd, refsKept, frameBox, frameHost, frameSelf, pointerSeen, refsFrom, contentSince, uploadPlan, setFiles, heldFiles, extract, noteTarget, noteRefs, drag, hasText, activityMark, activitySince, quietness, describe, sendsVia, stepFacts, exists, selectorRef, frameElements, markdown, links, keyCounts, view, locate, locateMarked, focusPopsUp, hover, pointerOver, under, aim, aimed, dragPlan, dragTold, gapless, wheelPlan, wheelLeft, wheelFinish, selectPlan, selectShown, listPick, selectedIs, fill, read, state, focused, standIn, keysMayOverlap, selectContents, place, scroll, scrollMark, focus, checkedOf, select, imageOf, fileOf, pasteFile, readiness, challenge, record };
 }

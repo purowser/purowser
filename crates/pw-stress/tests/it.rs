@@ -21408,6 +21408,735 @@ fn it243_journal_export() {
     app.quit();
 }
 
+/// IT-556: what an agent did on a page, done again from the journal: by a script, by a workflow learned from it, by a
+/// pytest test, and by a program of the Python and of the TypeScript SDK. The page (`/mugs`) tells its server what
+/// was done there, and that has to be the same each time. Its controls are told apart by their item, the heading over
+/// them and their number; one is called after a count, one comes late, one part of the list only when scrolled to. A
+/// form is filled in one call, a text in two, and a button orders: held each time, and refused where nobody can be
+/// asked unless `PUROWSER_APPROVAL` allows it.
+#[test]
+#[ignore]
+fn it556_done_again() {
+    use serde_json::json;
+    use std::process::{Command as Run, Stdio};
+    let fx = Fixtures::start();
+    let mut app = App::launch(&["--control", &fx.url("/page?title=Human")]);
+    app.wait(None, "finished", 0);
+    let mut a = Agent::connect(app.profile());
+    a.ok("hello", json!({"protocol": "0.1", "token": "buyer"}));
+    let p = a.ok("page.open", json!({"url": fx.url("/mugs")}))["page"].clone();
+    // The `n`th (from 0) of `role` named `name`, inside the item that holds `item`.
+    let at = |a: &mut Agent, role: &str, name: &str, item: &str, n: usize| -> Value {
+        let started = Instant::now();
+        loop {
+            let tree = a.ok("tree.view", json!({"page": p, "budget_bytes": 0}));
+            let nodes = tree["nodes"].as_array().unwrap();
+            let inside = |x: &Value| {
+                item.is_empty()
+                    || nodes.iter().any(|i| {
+                        i["ref"] == x["within"]
+                            && i["name"].as_str().is_some_and(|w| w.contains(item))
+                    })
+            };
+            let mut like = nodes
+                .iter()
+                .filter(|x| x["role"] == role && x["name"] == name && inside(x));
+            if let Some(x) = like.nth(n) {
+                return json!({ "ref": x["ref"] });
+            }
+            assert!(
+                started.elapsed() < Duration::from_secs(10),
+                "no {role} {name} in {tree}"
+            );
+            std::thread::sleep(Duration::from_millis(200));
+        }
+    };
+    let act = |a: &mut Agent, method: &str, target: Option<Value>, more: Value| {
+        let mut params = json!({ "page": p });
+        for (k, v) in more.as_object().into_iter().flatten() {
+            params[k] = v.clone();
+        }
+        if let Some(target) = target {
+            params["target"] = target;
+        }
+        a.ok(method, params)
+    };
+    let none = json!({});
+    let r = at(&mut a, "button", "Add", "Blue mug", 1);
+    act(&mut a, "act.click", Some(r), none.clone());
+    let r = at(&mut a, "link", "12 reviews", "Blue mug", 0);
+    act(&mut a, "act.click", Some(r), none.clone());
+    let r = at(&mut a, "button", "Basket (1)", "", 0);
+    act(&mut a, "act.click", Some(r), none.clone());
+    let r = at(&mut a, "button", "Account", "", 0);
+    act(&mut a, "act.hover", Some(r), none.clone());
+    let r = at(&mut a, "link", "Past orders", "", 0);
+    act(&mut a, "act.click", Some(r), none.clone());
+    act(&mut a, "act.scroll", None, json!({ "dy": 900 }));
+    let r = at(&mut a, "button", "Add", "Yellow mug", 0);
+    act(&mut a, "act.click", Some(r), none.clone());
+    act(&mut a, "act.press", None, json!({ "key": "Escape" }));
+    let text = |target: Value, text: &str| json!({ "target": target, "text": text });
+    let form = [
+        text(at(&mut a, "textbox", "Name", "", 0), "Ada"),
+        text(at(&mut a, "textbox", "City", "", 0), "London"),
+        text(at(&mut a, "textbox", "Name", "", 1), "Byron"),
+        json!({ "target": at(&mut a, "combobox", "Delivery", "", 0), "label": "Fast" }),
+    ];
+    act(&mut a, "act.fill_form", None, json!({ "fields": form }));
+    let r = at(&mut a, "textbox", "Note", "", 0);
+    act(
+        &mut a,
+        "act.type",
+        Some(r.clone()),
+        json!({ "text": "Two " }),
+    );
+    act(&mut a, "act.type", Some(r), json!({ "text": "ribbons" }));
+    let r = at(&mut a, "textbox", "Coupon", "", 0);
+    act(&mut a, "act.type", Some(r), json!({ "text": "MUG10" }));
+    act(&mut a, "act.press", None, json!({ "key": "Enter" }));
+    let r = at(&mut a, "textbox", "Greeting", "", 0);
+    act(&mut a, "act.fill", Some(r), json!({ "value": "" }));
+    let r = at(&mut a, "checkbox", "Newsletter", "", 0);
+    act(&mut a, "act.check", Some(r), json!({ "checked": false }));
+    let r = at(&mut a, "button", "Edit", "Gift box", 0);
+    act(&mut a, "act.dblclick", Some(r), none.clone());
+    let r = at(&mut a, "button", "Continue", "", 0);
+    act(&mut a, "act.click", Some(r), none.clone());
+    let r = at(&mut a, "button", "Place order", "", 0);
+    act(&mut a, "act.click", Some(r), none.clone());
+    a.ok("wait.text", json!({"page": p, "text": "Thank you, Ada"}));
+    // What the page told its server, order after order.
+    let orders = || -> Vec<String> {
+        let all = fx.net_requests().into_iter();
+        all.filter_map(|r| r.split_once(" body=").map(|(_, body)| body.to_string()))
+            .collect()
+    };
+    let first = orders();
+    assert_eq!(first.len(), 1, "{first:?}");
+    let first = &first[0];
+    for part in [
+        "add Blue large",
+        "reviews of Blue",
+        "look at Basket (1)",
+        "past orders",
+        "add Yellow small",
+        "escape",
+        "enter in Coupon",
+        "gift opened",
+        "Two ribbons",
+        "as above",
+        "Byron",
+    ] {
+        assert!(first.contains(part), "{part}: {first}");
+    }
+    assert!(!first.contains("birthday"), "a field emptied: {first}");
+
+    let export = |a: &mut Agent, format: &str| -> (String, String) {
+        let inputs = json!({ "name": "Ada", "town": "London" });
+        let made = a.ok(
+            "journal.export",
+            json!({"page": p, "format": format, "name": "order mugs", "inputs": inputs}),
+        );
+        let code = made["code"].as_str().unwrap().to_string();
+        for typed in ["Byron", "ribbons", "MUG10"] {
+            assert!(!code.contains(typed), "{format} has what was typed: {code}");
+        }
+        (code, made["notes"].to_string())
+    };
+    let typed = [
+        ("name_text", "Byron"),
+        ("note_text", "Two "),
+        ("note_text_2", "ribbons"),
+        ("coupon_text", "MUG10"),
+    ];
+
+    // A script: it says what it would order, and orders when it is told that it may.
+    let (code, notes) = export(&mut a, "js");
+    for (name, _) in typed {
+        assert!(notes.contains(&format!("`{name}` has no value")), "{notes}");
+    }
+    let mut args: Value = typed
+        .iter()
+        .map(|(k, v)| (k.to_string(), json!(v)))
+        .collect::<serde_json::Map<_, _>>()
+        .into();
+    let ran = a.call("script.run", json!({"source": code, "args": args}));
+    assert_eq!(ran, Err("script_failed".into()), "{code}");
+    assert!(
+        a.last_error.to_string().contains("confirm_sends"),
+        "{}\n{code}",
+        a.last_error
+    );
+    assert_eq!(orders().len(), 1, "nothing ordered yet");
+    args["confirm_sends"] = json!(true);
+    let ran = a.call("script.run", json!({"source": code, "args": args}));
+    assert_eq!(
+        ran.map(|r| r["result"].clone()),
+        Ok(json!("passed")),
+        "{}\n{code}",
+        a.last_error
+    );
+    assert_eq!(orders().get(1), Some(first), "{code}");
+
+    // A program in Python, as it stands but for what was typed: it asks in the terminal.
+    let dir = tempfile::tempdir().unwrap();
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let filled = |mut code: String, line: &dyn Fn(&str, &str) -> String| -> String {
+        for (name, value) in typed {
+            let empty = line(name, "");
+            assert_eq!(code.matches(&empty).count(), 1, "{empty}: {code}");
+            code = code.replace(&empty, &line(name, value));
+        }
+        code
+    };
+    let run = |mut cmd: Run, answer: &str| -> (bool, String) {
+        use std::io::Write;
+        let mut child = cmd
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let _ = child.stdin.take().unwrap().write_all(answer.as_bytes());
+        let out = child.wait_with_output().unwrap();
+        let said = [out.stdout, out.stderr]
+            .map(|b| String::from_utf8_lossy(&b).to_string())
+            .join("\n");
+        (out.status.success(), said)
+    };
+    let (code, _) = export(&mut a, "python");
+    let code = filled(code, &|name, value| {
+        format!("\n{} = {value:?}\n", name.to_uppercase())
+    });
+    std::fs::write(dir.path().join("order.py"), &code).unwrap();
+    // `Browser()` in the user's browser is one in the test's.
+    let wrapper = "import runpy, sys, purowser\nreal = purowser.Browser\npurowser.Browser = lambda: real(profile=sys.argv[1], secret=False)\nrunpy.run_path(sys.argv[2], run_name='__main__')\n";
+    std::fs::write(dir.path().join("run.py"), wrapper).unwrap();
+    let python = || {
+        let mut cmd = Run::new("python3");
+        cmd.arg(dir.path().join("run.py"))
+            .arg(app.profile())
+            .arg(dir.path().join("order.py"));
+        cmd.env("PYTHONPATH", root.join("sdk/python"))
+            .env("PYTHONDONTWRITEBYTECODE", "1");
+        cmd
+    };
+    let (ok, said) = run(python(), "n\n");
+    assert!(
+        !ok && said.contains("not done") && said.contains("Place order"),
+        "{said}\n{code}"
+    );
+    assert_eq!(orders().len(), 2, "not ordered: {said}");
+    let (ok, said) = run(python(), "y\n");
+    assert!(ok, "{said}\n{code}");
+    assert_eq!(orders().get(2), Some(first), "{code}");
+
+    // The same in TypeScript, where Node runs it (22.18 and later: the types are stripped).
+    let (code, _) = export(&mut a, "typescript");
+    let code = filled(code, &|name, value| format!("\n  {name}: {value:?},\n"));
+    std::fs::write(dir.path().join("order.mts"), &code).unwrap();
+    let package = dir.path().join("node_modules/purowser");
+    std::fs::create_dir_all(&package).unwrap();
+    let source = root
+        .join("sdk/typescript/src/index.ts")
+        .canonicalize()
+        .unwrap();
+    let built = root.join("sdk/typescript/dist/index.js");
+    std::fs::write(
+        package.join("package.json"),
+        r#"{"name": "purowser", "type": "module", "exports": {".": {"types": "./index.d.ts", "default": "./index.js"}}}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        package.join("index.js"),
+        format!(
+            "export * from {source:?};\nimport {{ Browser as Real }} from {source:?};\nexport class Browser extends Real {{\n  \
+             static connect() {{ return Real.connect({{ profile: {:?}, secret: false }}); }}\n}}\n",
+            app.profile()
+        ),
+    )
+    .unwrap();
+    let mut node = Run::new("node");
+    node.arg("--no-warnings").arg(dir.path().join("order.mts"));
+    let (ok, said) = run(node, "y\n");
+    assert!(ok, "{said}\n{code}");
+    assert_eq!(orders().get(3), Some(first), "{code}");
+    // With its types, checked strictly, where the SDK was built.
+    let tsc = root.join("sdk/typescript/node_modules/.bin/tsc");
+    if tsc.exists() && built.exists() {
+        std::fs::write(
+            package.join("index.d.ts"),
+            format!("export * from {:?};\n", built.canonicalize().unwrap()),
+        )
+        .unwrap();
+        let mut check = Run::new(tsc);
+        check.args([
+            "--noEmit",
+            "--strict",
+            "--noUnusedLocals",
+            "--noUnusedParameters",
+            "--target",
+            "es2022",
+            "--module",
+            "nodenext",
+            "--types",
+            "node",
+            "--typeRoots",
+        ]);
+        check
+            .arg(
+                root.join("sdk/typescript/node_modules/@types")
+                    .canonicalize()
+                    .unwrap(),
+            )
+            .arg(dir.path().join("order.mts"));
+        let (ok, said) = run(check, "");
+        assert!(ok, "{said}\n{code}");
+    } else {
+        eprintln!(
+            "IT-556: the TypeScript program's types aren't checked (npm install and npm run build in sdk/typescript)"
+        );
+    }
+
+    // A pytest test, in a browser of its own without windows: it says first that it needs leave to order.
+    let (code, _) = export(&mut a, "pytest");
+    std::fs::write(dir.path().join("test_order_mugs.py"), &code).unwrap();
+    let test = |leave: Option<&str>| {
+        let mut cmd = Run::new("uv");
+        cmd.args([
+            "run",
+            "--no-project",
+            "--with",
+            "pytest",
+            "python",
+            "-m",
+            "pytest",
+            "-q",
+            "-p",
+            "purowser.pytest_plugin",
+            "-p",
+            "no:cacheprovider",
+        ]);
+        cmd.arg(dir.path().join("test_order_mugs.py"))
+            .env("PYTHONPATH", root.join("sdk/python"));
+        cmd.env("PUROWSER_APP", pw_stress::app::bundle_path().unwrap())
+            .env("PYTHONDONTWRITEBYTECODE", "1");
+        for (name, value) in typed {
+            cmd.env(format!("PW_PARAM_{}", name.to_uppercase()), value);
+        }
+        if let Some(leave) = leave {
+            cmd.env("PUROWSER_APPROVAL", leave);
+        }
+        run(cmd, "")
+    };
+    let (ok, said) = test(None);
+    assert!(
+        !ok && said.contains("run it with PUROWSER_APPROVAL=sends=allow"),
+        "{said}\n{code}"
+    );
+    assert_eq!(orders().len(), 4, "not ordered: {said}");
+    let (ok, said) = test(Some("sends=allow"));
+    assert!(ok, "{said}\n{code}");
+    assert_eq!(orders().get(4), Some(first), "{code}");
+
+    // A workflow learned from it, for another mug: the texts it doesn't know are asked for, then the order.
+    let learned = a.ok(
+        "workflow.learn",
+        json!({"name": "order-mugs", "page": p, "inputs": {"mug": "Blue mug", "more": "Yellow mug", "name": "Ada", "town": "London", "payer": "Byron", "code": "MUG10"}}),
+    );
+    let mut spec = learned["draft"].clone();
+    spec["description"] = json!("Orders two mugs");
+    a.ok("workflow.save", spec);
+    let params = json!({"mug": "Green mug", "more": "Yellow mug", "name": "Ada", "town": "London", "payer": "Byron", "code": "MUG10"});
+    let mut r = a.ok(
+        "workflow.run",
+        json!({"name": "order-mugs", "params": params, "allow_side_effects": true}),
+    );
+    for answer in ["Two ", "ribbons"] {
+        assert_eq!(r["status"], "needs_input", "{r}\n{learned}");
+        r = a.ok("workflow.run", json!({"name": "order-mugs", "resume": r["state"], "answer": answer, "allow_side_effects": true}));
+    }
+    assert_eq!(r["status"], "done", "{r}\n{learned}");
+    assert_eq!(
+        orders().get(5),
+        Some(&first.replace("Blue", "Green")),
+        "{learned}"
+    );
+    app.quit();
+}
+
+/// IT-557: a draft starts at the address where the agent began: in a tab that a page opened, and in a tab of the user's
+/// the agent was let into, whose number an agent's own page had before the browser was started again. What was filled in
+/// before a form's field failed is in it, it says where the user had the tab, and a secret the user typed is a place to
+/// fill in, never its text.
+#[test]
+#[ignore]
+fn it557_a_draft_starts_where_the_agent_did() {
+    use serde_json::json;
+    let fx = Fixtures::start();
+    let mut app = App::launch(&["--control", &fx.url("/page?title=Human")]);
+    app.wait(None, "finished", 0);
+    let hello = |app: &App| {
+        let mut a = Agent::connect(app.profile());
+        a.ok("hello", json!({"protocol": "0.1", "token": "clerk"}));
+        a
+    };
+    let press = |a: &mut Agent, page: &Value, role: &str, name: &str| {
+        let tree = a.ok("tree.view", json!({"page": page}));
+        let target = json!({"ref": node(&tree, role, name)["ref"]});
+        a.ok("act.click", json!({"page": page, "target": target}));
+    };
+    // The steps of a program, without its last lines (the heading, the page closed).
+    let steps = |a: &mut Agent, page: &Value| -> Vec<String> {
+        let made = a.ok(
+            "journal.export",
+            json!({"page": page, "format": "python", "name": "again"}),
+        );
+        let code = made["code"].as_str().unwrap();
+        let (_, body) = code
+            .split_once("with Browser() as browser:\n")
+            .unwrap_or_else(|| panic!("{code}"));
+        let lines = body.lines().map(|l| l.trim().to_string());
+        lines
+            .take_while(|l| !l.starts_with("page.wait_for_text") && l != "page.close()")
+            .collect()
+    };
+    let mut a = hello(&app);
+    // A tab that a page opened.
+    let desk = a.ok("page.open", json!({"url": fx.url("/desk")}))["page"].clone();
+    press(&mut a, &desk, "button", "One");
+    // The user has it for a while.
+    let human = tab_id(&app.active_tab());
+    app.call(Command::SelectTab {
+        tab: page_tab(&desk),
+    });
+    for bar in ["You have control", "clerk is working"] {
+        app.call(Command::Click {
+            control: "agent_bar".into(),
+        });
+        app.until(bar, |s| {
+            let said = s["windows"][0]["agent_bar"].as_str().unwrap_or_default();
+            said.contains(bar)
+        });
+    }
+    app.call(Command::SelectTab { tab: human });
+    press(&mut a, &desk, "link", "Sign up");
+    let opened = {
+        let started = Instant::now();
+        loop {
+            let pages = a.ok("page.list", json!({}));
+            let list = pages["pages"].as_array().unwrap();
+            let new = list.iter().find(|p| {
+                p["page"] != desk && p["url"].as_str().is_some_and(|u| u.ends_with("/wf/signup"))
+            });
+            if let Some(new) = new {
+                break new["page"].clone();
+            }
+            assert!(started.elapsed() < Duration::from_secs(10), "{pages}");
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    };
+    // Its form, in one call that fails at the last field: the two before it were filled.
+    let field = |name: &str, more: Value| {
+        let mut field = json!({"target": {"selector": name}});
+        for (k, v) in more.as_object().unwrap() {
+            field[k] = v.clone();
+        }
+        field
+    };
+    let fields = json!([
+        field("#u", json!({"text": "ada"})),
+        field("#t", json!({"checked": true})),
+        field("#nothing", json!({"text": "x"}))
+    ]);
+    let r = a.call("act.fill_form", json!({"page": opened, "fields": fields}));
+    assert!(r.is_err(), "{r:?}");
+    press(&mut a, &opened, "button", "Next");
+    assert_eq!(
+        steps(&mut a, &opened),
+        [
+            format!("page = browser.open(\"{}\")", fx.url("/wf/signup")),
+            r#"page.type(find(page, "textbox", "Username"), USERNAME_TEXT, clear=True)"#.into(),
+            r#"page.check(find(page, "checkbox", "I accept the terms"))"#.into(),
+            r#"page.click(find(page, "button", "Next"))"#.into(),
+        ]
+    );
+    // The page it came from ends where the agent left it.
+    assert_eq!(
+        steps(&mut a, &desk)[1..],
+        [
+            r#"page.click(find(page, "button", "One"))"#,
+            "# Left out: what the user did by hand while they had the tab",
+            r#"page.click(find(page, "link", "Sign up"))"#
+        ]
+    );
+
+    // A secret the user gives a page, by the agent's asking.
+    let login = a.ok("page.open", json!({"url": fx.url("/login")}))["page"].clone();
+    let filling = {
+        let (profile, login) = (app.profile().to_path_buf(), login.clone());
+        std::thread::spawn(move || {
+            let mut a = Agent::connect(&profile);
+            a.ok("hello", json!({"protocol": "0.1", "token": "clerk"}));
+            a.call(
+                "act.fill_secret",
+                json!({"page": login, "target": {"selector": "#pw"}, "timeout_ms": 30_000}),
+            )
+            .map_err(|_| a.last_error.clone())
+        })
+    };
+    app.until("asked for the secret", |s| {
+        let bar = s["windows"][0]["agent_bar"].as_str().unwrap_or_default();
+        bar.contains("needs “Password”")
+    });
+    app.call(Command::SetAgentSecret {
+        text: "PW_CANARY_signin_31".into(),
+    });
+    app.call(Command::Click {
+        control: "agent_bar".into(),
+    });
+    filling.join().unwrap().expect("filled in");
+    assert_eq!(
+        steps(&mut a, &login)[1..],
+        [r#"page.fill_secret(find(page, "textbox", "Password"))"#]
+    );
+    let learned = a.ok("workflow.learn", json!({"name": "sign-in", "page": login}));
+    let told = learned.to_string();
+    assert!(
+        told.contains("“Password”") || told.contains("\\\"Password\\\" is a secret"),
+        "{told}"
+    );
+    assert!(!told.contains("PW_CANARY"), "{told}");
+
+    // Started again: the page numbers start over, and the journal still has the first launch's.
+    drop(a);
+    let mut app = App::launch_in(
+        app.quit_keep_profile(),
+        &["--control", &fx.url("/page?title=Human")],
+    );
+    app.wait(None, "finished", 0);
+    app.call(Command::OpenTab {
+        url: Some(fx.url("/desk")),
+        owner: None,
+        background: Some(false),
+    });
+    app.wait(None, "finished", 0);
+    let asking = {
+        let profile = app.profile().to_path_buf();
+        std::thread::spawn(move || {
+            let mut a = Agent::connect(&profile);
+            a.ok("hello", json!({"protocol": "0.1", "token": "clerk"}));
+            a.call(
+                "page.access_request",
+                json!({"minutes": 5, "timeout_ms": 30_000}),
+            )
+            .map_err(|_| a.last_error.clone())
+        })
+    };
+    app.until("asked for the tab", |s| {
+        s["windows"][0]["agent_bar"].is_string()
+    });
+    app.call(Command::Click {
+        control: "agent_bar".into(),
+    });
+    let given = asking.join().unwrap().expect("let in")["page"].clone();
+    assert_eq!(given, desk, "the number that page had");
+    app.call(Command::OpenTab {
+        url: Some(fx.url("/page?title=Elsewhere")),
+        owner: None,
+        background: Some(false),
+    });
+    app.wait(None, "finished", 0);
+    let mut a = hello(&app);
+    press(&mut a, &given, "button", "Two");
+    // It went on from there.
+    let next = fx.url("/page?title=Next");
+    a.ok("page.navigate", json!({"page": given, "url": next}));
+    assert_eq!(
+        steps(&mut a, &given),
+        [
+            format!("page = browser.open(\"{}\")", fx.url("/desk")),
+            r#"page.click(find(page, "button", "Two"))"#.into(),
+            format!("page.navigate(\"{next}\")")
+        ]
+    );
+    app.quit();
+}
+
+/// IT-559: a tab that came back with a session gets a number that another page of the agent's had before. What is drafted
+/// from it is what was done there since, at its own address: nothing of that other page.
+#[test]
+#[ignore]
+fn it559_a_tab_that_came_back_is_drafted_as_itself() {
+    use serde_json::json;
+    let fx = Fixtures::start();
+    let mut app = App::launch(&["--headless", &fx.url("/page?title=Host")]);
+    app.wait(None, "finished", 0);
+    let hello = |app: &App| {
+        let mut a = Agent::connect(app.profile());
+        a.ok("hello", json!({"protocol": "0.1", "token": "clerk"}));
+        a
+    };
+    let press = |a: &mut Agent, page: &Value, name: &str| {
+        let tree = a.ok("tree.view", json!({"page": page}));
+        let target = json!({"ref": node(&tree, "button", name)["ref"]});
+        a.ok("act.click", json!({"page": page, "target": target}));
+    };
+    let mut a = hello(&app);
+    let other = a.ok("page.open", json!({"url": fx.url("/page?title=Other")}))["page"].clone();
+    let desk = a.ok("page.open", json!({"url": fx.url("/desk")}))["page"].clone();
+    press(&mut a, &desk, "One");
+    a.ok("page.close", json!({"page": other}));
+    // The session is written on its next tick.
+    std::thread::sleep(Duration::from_millis(2500));
+    drop(a);
+    let mut app = App::launch_in(app.quit_keep_profile(), &["--headless"]);
+    app.wait(None, "finished", 0);
+    let mut a = hello(&app);
+    let pages = a.ok("page.list", json!({}));
+    let back = pages["pages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["url"].as_str().is_some_and(|u| u.ends_with("/desk")))
+        .unwrap_or_else(|| panic!("the agent's tab didn't come back: {pages}"))["page"]
+        .clone();
+    assert_eq!(back, other, "the number the other page had");
+    press(&mut a, &back, "Two");
+    let made = a.ok(
+        "journal.export",
+        json!({"page": back, "format": "python", "name": "again"}),
+    );
+    let code = made["code"].as_str().unwrap();
+    let opened = format!("page = browser.open(\"{}\")", fx.url("/desk"));
+    assert!(code.contains(&opened), "{code}");
+    assert!(code.contains(r#"find(page, "button", "Two")"#), "{code}");
+    assert!(!code.contains(r#""One""#), "{code}");
+    app.quit();
+}
+
+/// IT-558: how the journal names an element, so that it is found again: by its role and its name without what counts,
+/// and where others are like it, by the words of its item, the heading over it and which one it is. In a list also by
+/// what the others of its kind are found by. A script made of it presses the same ones.
+#[test]
+#[ignore]
+fn it558_elements_told_apart() {
+    use serde_json::json;
+    let fx = Fixtures::start();
+    let mut app = App::launch(&["--control", &fx.url("/page?title=Human")]);
+    app.wait(None, "finished", 0);
+    let mut a = Agent::connect(app.profile());
+    a.ok(
+        "hello",
+        json!({"protocol": "0.1", "token": "finder", "pace": "instant"}),
+    );
+    let p = a.ok("page.open", json!({"url": fx.url("/alike")}))["page"].clone();
+    // Each by its id, and what tells it apart.
+    let known = [
+        ("cart", json!({"of": 1, "by": "Cart"})),
+        // Next to "Page (1)" its number is no count.
+        ("page2", json!({"of": 1})),
+        ("ship", json!({"of": 2, "under": "Shipping"})),
+        ("bill", json!({"of": 2, "under": "Billing"})),
+        ("more2", json!({"of": 3, "under": "Extras", "nth": 2})),
+        ("more3", json!({"of": 3, "under": "Sizes"})),
+        // An entry that is nothing but the link isn't an item.
+        ("inbox", json!({"of": 1})),
+        (
+            "when",
+            json!({"of": 1, "among": {"url": "/status/"}, "in": {"by": "Green mug"}}),
+        ),
+        (
+            "said",
+            json!({"of": 1, "among": {"url": "/comments"}, "in": {"by": "Green mug"}}),
+        ),
+        (
+            "buy",
+            json!({"of": 2, "among": {"by": "Buy"}, "in": {"by": "Green mug"}}),
+        ),
+        // No other is called that: in another item it is the second button.
+        (
+            "liked",
+            json!({"of": 1, "among": {"nth": 2}, "in": {"by": "Green mug"}}),
+        ),
+        // A field is called the same wherever it is.
+        ("text", json!({"of": 1, "in": {"by": "Green mug"}})),
+        ("street", json!({"of": 1, "in": {"by": "Street as"}})),
+        (
+            "dan",
+            json!({"of": 2, "among": {"by": "Reply"}, "in": {"by": "Dan"}}),
+        ),
+        (
+            "eggs",
+            json!({"of": 2, "among": {"by": "Done"}, "in": {"by": "Buy milk and eggs"}}),
+        ),
+        (
+            "draft2",
+            json!({"of": 2, "among": {"by": "Edit"}, "in": {"by": "Draft Edit", "nth": 2}}),
+        ),
+        ("tell", json!({"of": 1})),
+    ];
+    for (id, _) in &known {
+        let target = json!({"selector": format!("#{id}")});
+        a.ok("act.click", json!({"page": p, "target": target}));
+    }
+    let done = a.ok(
+        "journal.query",
+        json!({"page": p, "kind": "action.done", "limit": 100}),
+    );
+    let done = done["entries"].as_array().unwrap().iter();
+    let named: Vec<Value> = done
+        .filter(|e| e["data"]["method"] == "act.click")
+        .map(|e| {
+            let el = &e["data"]["target_desc"];
+            let mut apart = json!({});
+            for key in ["of", "by", "under", "nth", "among"] {
+                if !el[key].is_null() {
+                    apart[key] = el[key].clone();
+                }
+            }
+            if let Some(item) = el["within"].as_object() {
+                let words = item.iter().filter(|(k, _)| *k == "by" || *k == "nth");
+                apart["in"] = words
+                    .map(|(k, v)| (k.clone(), v.clone()))
+                    .collect::<serde_json::Map<_, _>>()
+                    .into();
+            }
+            apart
+        })
+        .collect();
+    assert_eq!(named.len(), known.len());
+    let wrong: Vec<String> = known
+        .iter()
+        .zip(&named)
+        .filter(|((_, want), got)| *want != **got)
+        .map(|((id, want), got)| format!("{id}: {got}, not {want}"))
+        .collect();
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+
+    let pressed = || -> Vec<String> {
+        let all = fx.net_requests().into_iter();
+        all.filter_map(|r| r.split_once(" body=").map(|(_, body)| body.to_string()))
+            .collect()
+    };
+    let ids: Vec<&str> = known.iter().map(|(id, _)| *id).collect();
+    assert_eq!(pressed(), [ids.join(" ")]);
+    let made = a.ok(
+        "journal.export",
+        json!({"page": p, "format": "js", "name": "again"}),
+    );
+    let code = made["code"].as_str().unwrap();
+    let ran = a.call(
+        "script.run",
+        json!({"source": code, "args": {"confirm_sends": true}}),
+    );
+    assert!(ran.is_ok(), "{}\n{code}", a.last_error);
+    let again = pressed();
+    assert_eq!(again.get(1), Some(&ids.join(" ")), "{code}");
+    app.quit();
+}
+
 /// IT-244: recording mode. The user records what they do in their own tab (File → Record Actions in This
 /// Tab), and the recording is exported as a test: it re-runs green as an agent's script. What they typed becomes
 /// parameters with those values; a password's value is never recorded.
@@ -21477,8 +22206,11 @@ fn it244_recording() {
         code.contains(r#"find(page, "textbox", "Username""#),
         "{code}"
     );
-    assert!(code.contains(r#""username_text": "human""#), "{code}");
-    assert!(code.contains(r#"page.select(plan_combobox"#), "{code}");
+    assert!(code.contains(r#"username_text: "human""#), "{code}");
+    assert!(
+        code.contains(r#"page.select(await find(page, "combobox", "Plan"), "Premium")"#),
+        "{code}"
+    );
     assert_eq!(exported["heading"], "Sign up", "{exported}");
 
     // Re-run as an agent's script, with another username.
@@ -21512,7 +22244,7 @@ fn it244_recording() {
         "the password was recorded: {all}"
     );
     assert!(
-        all.contains(r#"\"password_text\": os.environ.get(\"PW_PARAM_PASSWORD_TEXT\", \"\")"#),
+        all.contains(r#"PASSWORD_TEXT = os.environ.get(\"PW_PARAM_PASSWORD_TEXT\", \"\")"#),
         "{all}"
     );
     app.quit();

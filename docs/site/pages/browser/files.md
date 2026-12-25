@@ -24,4 +24,4 @@ Files land in your Downloads folder. Files an agent downloads go to that agent's
 
 ## Record what you do
 
-**File → Record Actions in This Tab** keeps your clicks and typing, and **Export Recording as Test…** saves them as a program that does it again. See [Tests from sessions](../agents/tests.md#from-what-you-did).
+**File → Record Actions in This Tab** keeps your clicks and typing, and **Export Recording as Test…** saves them as a program that does it again. See [Tests and programs](../agents/tests.md#from-what-you-did).

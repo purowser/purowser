@@ -47,6 +47,7 @@ pw --profile ~/purowser-work pages
 | Variable | What it does |
 |---|---|
 | `PUROWSER_CONTROL=1` | the same as `--control` |
+| `PUROWSER_APPROVAL` | the same as `--approval`, several with commas between them, and only without a window (`--headless`) |
 | `PUROWSER_PACE` | how long agents' typing and clicking take, when they don't say: `instant`, `quick` or `person` |
 | `PUROWSER_JOURNAL_SYNC` | `full` or `normal`: see [What survives a crash](durability.md#how-hard-the-journal-is-written) |
 | `PUROWSER_SESSIONS` | where `purowserd` keeps its sessions |

@@ -36,7 +36,9 @@ function stepLine(step, found) {
     case 'open': text = fill(S.step.open, { url: step.url }); break;
     case 'navigate': text = fill(S.step.navigate, { url: step.url }); break;
     case 'wait': text = fill(S.step.wait, { text: step.text }); break;
-    case 'find': text = fill(S.step.find, { role: step.role, name: step.name || step.url_contains || '' }); break;
+    case 'find':
+      text = fill(step.under ? S.step.find_under : S.step.find, { role: step.role, name: step.name || step.url_contains || '', under: step.under });
+      break;
     case 'act':
       text = fill(S.step[step.action] || S.step.act, {
         action: step.action, target: found.get(step.target) || step.target, text: step.text || '', key: step.key || '',

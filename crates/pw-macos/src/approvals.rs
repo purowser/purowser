@@ -3,6 +3,8 @@
 //! - The profile's `agent-approvals.json`, written by the browser's settings page and `pw approval`, read
 //!   again whenever it changed.
 //! - The host's `--approval <name>=<answer>` flags (a daemon's session), which win over the file.
+//! - In a browser without windows, where nobody can be asked: `PUROWSER_APPROVAL` (`sends=allow`, several with commas),
+//!   for a test that a program starts and can give no flag to. A flag wins over it.
 //!
 //! No protocol method writes them: agents never change them.
 
@@ -28,11 +30,21 @@ pub fn open(profile: &Path) {
     });
 }
 
-/// The host's `--approval` flags (checked when the arguments were parsed).
+/// What the host fixed: `PUROWSER_APPROVAL`, then the `--approval` flags (checked when the arguments were parsed).
 fn flags() -> &'static HashMap<Approval, Answer> {
     static FLAGS: OnceLock<HashMap<Approval, Answer>> = OnceLock::new();
     FLAGS.get_or_init(|| {
         let mut out = HashMap::new();
+        if crate::app::headless()
+            && let Ok(set) = std::env::var("PUROWSER_APPROVAL")
+        {
+            for one in set.split(',').filter(|one| !one.trim().is_empty()) {
+                match parse_flag(one) {
+                    Ok((approval, answer)) => _ = out.insert(approval, answer),
+                    Err(e) => eprintln!("purowser: PUROWSER_APPROVAL: {e}"),
+                }
+            }
+        }
         let mut args = std::env::args();
         while let Some(a) = args.next() {
             if a == FLAG

@@ -2641,6 +2641,105 @@ fn serve(
                    </script>"#,
             ),
         ),
+        // A small shop whose controls are told apart only by what is around them, and which tells its server all that was
+        // done on it as it is ordered: for what was done there, done again (IT-556).
+        "/mugs" => (
+            200,
+            page(
+                "Mugs",
+                r##"<h1>Mugs</h1>
+                   <button id=basket>Basket (0)</button>
+                   <button id=account>Account</button><p id=menu hidden><a href="#past">Past orders</a></p>
+                   <div id=list></div><div style="height:1500px"></div>
+                   <h2>Shipping</h2><label>Name <input></label> <label>City <input></label>
+                   <h2>Billing</h2><label>Name <input></label> <label>City <input value="as above"></label>
+                   <h2>Wishes</h2><label>Note <textarea></textarea></label> <label>Coupon <input></label>
+                   <label>Greeting <input value="Happy birthday"></label> <label>Delivery <select><option>Slow</option><option>Fast</option></select></label>
+                   <label><input type=checkbox checked> Newsletter</label>
+                   <table><tr><th>What</th><th>Price</th></tr><tr id=gift><td>Gift box</td><td>2 €</td><td><button>Edit</button></td></tr></table>
+                   <button id=next>Continue</button><div id=last></div>
+                   <script>
+                     const $ = (id) => document.getElementById(id);
+                     const done = [];
+                     const card = (name, reviews, i) => {
+                       const a = document.createElement('article');
+                       a.innerHTML = `<h2>${name} mug</h2><p>${9 + i} €</p><h3>Small</h3><button>Add</button><h3>Large</h3><button>Add</button>
+                         <a href="/mugs/${i}">Details</a> <a href="/mugs/${i}/reviews">${reviews} reviews</a>`;
+                       [...a.querySelectorAll('button')].forEach((b, k) => {
+                         b.onclick = () => { done.push(`add ${name} ${['small', 'large'][k]}`); $('basket').textContent = `Basket (${done.filter((d) => d.startsWith('add')).length})`; };
+                       });
+                       a.querySelectorAll('a').forEach((l) => { l.onclick = (e) => { e.preventDefault(); done.push(`${l.textContent.replace(/\d+ /, '')} of ${name}`); }; });
+                       $('list').append(a);
+                     };
+                     card('Red', 3, 1); card('Blue', 12, 2); card('Green', 7, 3);
+                     // More of the list comes as the page is scrolled.
+                     addEventListener('scroll', () => { if (scrollY > 500 && $('list').children.length === 3) card('Yellow', 1, 4); });
+                     $('basket').onclick = () => done.push(`look at ${$('basket').textContent}`);
+                     $('account').onmouseenter = () => { $('menu').hidden = false; };
+                     $('menu').onclick = () => done.push('past orders');
+                     $('gift').ondblclick = () => done.push('gift opened');
+                     addEventListener('keydown', (e) => {
+                       if (e.key === 'Escape') done.push('escape');
+                       if (e.key === 'Enter' && e.target.closest('label')) done.push(`enter in ${e.target.closest('label').textContent.trim()}`);
+                     });
+                     $('next').onclick = () => setTimeout(() => {
+                       $('last').innerHTML = '<button>Place order</button>';
+                       $('last').firstChild.onclick = async () => {
+                         const fields = [...document.querySelectorAll('label > *')].map((f) => (f.type === 'checkbox' ? f.checked : f.value));
+                         await fetch('/net/mugs', { method: 'POST', body: JSON.stringify({ done, fields }) });
+                         document.querySelector('h1').textContent = `Thank you, ${fields[0]}`;
+                       };
+                     }, 1500);
+                   </script>"##,
+            ),
+        ),
+        // Controls that others are like, in every way one is told from them; the last one tells the server which were
+        // pressed (IT-558).
+        "/alike" => (
+            200,
+            page(
+                "Alike",
+                r##"<h1>Alike</h1>
+                   <button id=cart>Cart (3)</button>
+                   <button>Page (1)</button> <button id=page2>Page (2)</button> <button>Page (3)</button>
+                   <h2>Shipping</h2><label>Name <input id=ship></label>
+                   <h2>Billing</h2><label>Name <input id=bill></label>
+                   <h2>Extras (2)</h2><button>More</button> <button id=more2>More</button>
+                   <h2>Sizes</h2><button id=more3>More</button>
+                   <ul><li><a id=inbox href="#inbox">Inbox 4</a></li><li><a href="#sent">Sent</a></li></ul>
+                   <ul><li><label>Street <input id=street></label> as on the door</li><li><label>Town <input></label> or village</li></ul>
+                   <article><a href="/anna">Anna</a> <h3>Blue mug</h3><a href="/anna/status/12">2 h</a> <a href="/anna/status/12/comments">12 comments</a> <button>Buy</button> <button>Like</button></article>
+                   <article><a href="/ben">Ben</a> <h3>Green mug</h3><a id=when href="/ben/status/345">5 d</a> <a id=said href="/ben/status/345/comments">3 comments</a> <button id=buy>Buy</button> <button id=liked>Liked</button> <label>Text on it <input id=text></label></article>
+                   <ul>
+                     <li><a href="/u/carla">Carla</a> wrote 12 things <button>Reply</button></li>
+                     <li><a href="/u/dan">Dan</a> wrote 7 things <button id=dan>Reply</button></li>
+                     <li>Buy milk and bread <button>Done</button></li>
+                     <li>Buy milk and eggs <button id=eggs>Done</button></li>
+                     <li>Draft <button>Edit</button></li>
+                     <li>Draft <button id=draft2>Edit</button></li>
+                   </ul>
+                   <button id=tell>Tell</button>
+                   <script>
+                     const pressed = [];
+                     addEventListener('click', (e) => {
+                       const el = e.target.closest('a, button, input');
+                       if (!el) return;
+                       e.preventDefault();
+                       pressed.push(el.id || `not ${el.textContent || el.tagName}`);
+                       if (el.id === 'tell') fetch('/net/alike', { method: 'POST', body: pressed.join(' ') });
+                     }, true);
+                   </script>"##,
+            ),
+        ),
+        // A link that opens a tab of its own, and buttons that say in the title they were pressed (IT-557).
+        "/desk" => (
+            200,
+            page(
+                "Desk",
+                r#"<h1>Desk</h1><a href="/wf/signup" target=_blank>Sign up</a>
+                   <button onclick="document.title += ' one'">One</button> <button onclick="document.title += ' two'">Two</button>"#,
+            ),
+        ),
         // A board: draggable cards in named columns, one of them empty (IT-280).
         // A second after loading, the page's scripts are busy for 4 s: a helper call then waits that long (IT-289).
         "/stall" => (

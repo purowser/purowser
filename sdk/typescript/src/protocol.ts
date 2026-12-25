@@ -147,7 +147,7 @@ export interface ActFillSecretParams {
   timeout_ms?: number | null;
 }
 
-export type ActKind = "click" | "type" | "press" | "check" | "select";
+export type ActKind = "click" | "dblclick" | "hover" | "focus" | "type" | "press" | "check" | "uncheck" | "select";
 
 export interface ActPasteParams {
   /**
@@ -825,7 +825,7 @@ export interface ExchangeSummary {
   url: string;
 }
 
-export type ExportFormat = "js" | "pytest";
+export type ExportFormat = "js" | "pytest" | "python" | "typescript";
 
 export type ExtractKind = "tables" | "lists" | "forms" | "jsonld" | "meta" | "images";
 
@@ -1022,7 +1022,7 @@ export interface JournalExportParams {
    */
   inputs?: Record<string, string>;
   /**
-   * The test's name.
+   * The test's or the program's name.
    */
   name: string;
   page: string;
@@ -2107,7 +2107,7 @@ export interface SpawnParams {
  */
 export type StateToken = string;
 
-export type Step = { kind: "open"; url: string } | { kind: "navigate"; url: string } | { kind: "wait"; text: string; timeout_ms?: number | null } | { exact?: boolean; into: string; kind: "find"; name?: string | null; role: string; scroll?: number; url_contains?: string | null; within?: string | null } | { action: ActKind; clear?: boolean; key?: string | null; kind: "act"; side_effect?: boolean; target: string; text?: string | null } | { into: string; kind: "read"; markdown?: boolean; url?: string | null } | { body?: string | null; cursor?: Cursor | null; deep?: boolean; fields?: Record<string, string>; headers?: Header[]; into: string; kind: "data"; list?: string; max_pages?: number | null; method?: string | null; read?: boolean; until?: Until | null; url: string } | { contains: string; field: string; from: string; into: string; kind: "pick" } | { choices?: string | null; into: string; kind: "input"; question: string; show?: string | null } | { from: string; into: string; kind: "match"; pattern: string } | { into: string; kind: "extract"; kinds?: ExtractKind[]; max_items?: number | null } | { code: string; inputs?: unknown; into: string; kind: "transform" } | { into: string; kind: "run"; params?: Record<string, string>; workflow: string } | { kind: "result"; value: unknown };
+export type Step = { kind: "open"; url: string } | { kind: "navigate"; url: string } | { kind: "wait"; text: string; timeout_ms?: number | null } | { exact?: boolean; into: string; kind: "find"; name?: string | null; nth?: number | null; role: string; scroll?: number; under?: string | null; url_contains?: string | null; within?: string | null } | { action: ActKind; clear?: boolean; key?: string | null; kind: "act"; side_effect?: boolean; target?: string; text?: string | null } | { into: string; kind: "read"; markdown?: boolean; url?: string | null } | { body?: string | null; cursor?: Cursor | null; deep?: boolean; fields?: Record<string, string>; headers?: Header[]; into: string; kind: "data"; list?: string; max_pages?: number | null; method?: string | null; read?: boolean; until?: Until | null; url: string } | { contains: string; field: string; from: string; into: string; kind: "pick" } | { choices?: string | null; into: string; kind: "input"; question: string; show?: string | null } | { from: string; into: string; kind: "match"; pattern: string } | { into: string; kind: "extract"; kinds?: ExtractKind[]; max_items?: number | null } | { code: string; inputs?: unknown; into: string; kind: "transform" } | { into: string; kind: "run"; params?: Record<string, string>; workflow: string } | { kind: "result"; value: unknown };
 
 export interface SubscriptionRef {
   subscription: number;

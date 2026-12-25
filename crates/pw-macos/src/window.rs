@@ -5098,7 +5098,7 @@ impl BrowserWindow {
             }
             // The heading to check at the end, read once the page answers.
             page.call_isolated(
-                "const h = document.querySelector('h1'); return h ? h.innerText.trim() : '';",
+                "return globalThis.__pw ? __pw.mainHeading().text : '';",
                 move |r| {
                     let heading = r.ok().filter(|h| !h.is_empty());
                     defer(move || {

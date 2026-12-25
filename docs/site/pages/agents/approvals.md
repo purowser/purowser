@@ -66,6 +66,8 @@ Two of them have a detail of their own:
 
     Every session the daemon starts gets them. They win over the session's own file, and a window shows them as fixed.
 
+    A program that starts its own browser without a window, as the pytest fixture does, can set the variable `PUROWSER_APPROVAL` instead: `PUROWSER_APPROVAL=sends=allow,tab-copy=refuse`.
+
 ## When no one can answer
 
 A [headless session](sessions.md), or a browser started without dialogs, has no one to ask. There `ask` means:

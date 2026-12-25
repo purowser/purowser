@@ -1268,7 +1268,7 @@ class WsStats(TypedDict, total=False):
 
 
 # Aliases (after the classes they name).
-ActKind = Literal["click", "type", "press", "check", "select"]
+ActKind = Literal["click", "dblclick", "hover", "focus", "type", "press", "check", "uncheck", "select"]
 ActionId = str
 BatchState = Union[Literal["queued", "running", "done", "failed", "cancelled"], Literal["paused"], Literal["needs_input"], Literal["diverged"], Literal["skipped"], Literal["interrupted"]]
 ClipboardKind = Literal["agent", "system"]
@@ -1278,7 +1278,7 @@ Decision = Union["Modification", Dict[str, Any], "Mock"]
 Empty = Dict[str, Any]
 ErrorKind = Union[Literal["ref_not_found", "timeout", "engine_crashed", "limit_exceeded", "session_locked", "invalid_request"], Literal["unsupported"], Literal["forbidden"], Literal["paused_by_user"], Literal["stale_state"], Literal["ref_stale"], Literal["not_actionable"], Literal["nav_failed"], Literal["script_failed"], Literal["challenge_pending"], Literal["needs_confirmation"], Literal["unresponsive"]]
 ExchangeState = Union[Literal["done", "failed"], Literal["pending"], Literal["held"]]
-ExportFormat = Union[Literal["js"], Literal["pytest"]]
+ExportFormat = Union[Literal["js"], Literal["pytest"], Literal["python"], Literal["typescript"]]
 ExtractKind = Union[Literal["tables", "lists", "forms", "jsonld", "meta"], Literal["images"]]
 Id = Union[int, str]
 ImageFormat = Union[Literal["png"], Literal["jpeg"]]

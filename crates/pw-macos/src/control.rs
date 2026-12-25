@@ -1213,6 +1213,10 @@ pub mod look;
 #[path = "steps.rs"]
 pub mod steps;
 
+#[path = "draft.rs"]
+mod draft;
+pub use draft::recording_to_test;
+
 /// Running scripts: id → (agent, worker pid), for `script.cancel`.
 static RUNNING_SCRIPTS: std::sync::LazyLock<Mutex<HashMap<String, (String, u32)>>> =
     std::sync::LazyLock::new(Default::default);
@@ -1691,8 +1695,8 @@ fn redact(method: &str, params: &Value) -> Value {
     fn typed(o: &mut serde_json::Map<String, Value>) {
         for key in ["text", "value"] {
             if let Some(s) = o.get(key).and_then(Value::as_str) {
-                let n = s.chars().count();
-                o.insert(key.into(), json!(format!("[redacted {n} chars]")));
+                let kept = redacted(s);
+                o.insert(key.into(), json!(kept));
             }
         }
     }
@@ -1719,6 +1723,11 @@ fn redact(method: &str, params: &Value) -> Value {
         }
     }
     v
+}
+
+/// What stands in the journal for a text that isn't kept.
+fn redacted(text: &str) -> String {
+    format!("[redacted {} chars]", text.chars().count())
 }
 
 /// What an action made the page show, as the journal keeps it: where and how much, not the words. A chat's new
@@ -1752,6 +1761,11 @@ thread_local! {
     /// When the action now running on this connection started (ms since the epoch): its journal entry keeps it,
     /// so `workflow.learn` knows how long the task took by hand.
     static ACTION_STARTED: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
+}
+
+thread_local! {
+    /// The address of the page the action now running on this connection is made on, as it began.
+    static ACTION_ON: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
 }
 
 fn mark_action_start() {
@@ -2009,6 +2023,9 @@ fn journal_action_in(
     if let Some(started) = ACTION_STARTED.with(|c| c.take()) {
         data["started"] = json!(started);
     }
+    if let Some(on) = ACTION_ON.with(|o| o.take()) {
+        data["on"] = json!(on);
+    }
     if let Some(s) = script {
         data["script"] = json!(s);
     }
@@ -2019,6 +2036,18 @@ fn journal_action_in(
         let node = params.pointer("/target/ref").and_then(Value::as_u64);
         let framed = node.is_some_and(|n| frame_of_ref(page, n as u32).is_some());
         steps::aimed(&d.role, &d.name, d.at.filter(|_| !framed));
+        data["target_desc"] = d.kept();
+    }
+    // A form's fields, and a digest of what was typed into each: those before one that couldn't be filled too.
+    let form = ACT_FIELDS.with(|f| f.take());
+    if let Some((id, filled)) = &form {
+        let fields = params["fields"].as_array().into_iter().flatten();
+        for (i, field) in fields.take(filled.len()).enumerate() {
+            if let Some(text) = field["text"].as_str() {
+                remember_typed(agent, &ActionId(draft::field_of(&id.0, i)), text);
+            }
+        }
+        data["fields_desc"] = json!(filled);
     }
     let (kind, action) = match result {
         Ok(v) => {
@@ -2041,27 +2070,6 @@ fn journal_action_in(
                 .get("action")
                 .and_then(Value::as_str)
                 .map(|a| ActionId(a.to_owned()));
-            // The element as the agent's last view named it (its role, label and link, never its value), so the
-            // action can be found again on another visit (`workflow.learn`).
-            // Else as the page named it right before the action.
-            if let Some(d) = desc {
-                data["target_desc"] = json!({"role": d.role, "name": d.name, "url": null});
-            }
-            if let (Some(page), Some(r)) = (&page, v.get("resolved").and_then(Value::as_u64)) {
-                let last = LAST_VIEW.lock().unwrap_or_else(|e| e.into_inner());
-                if let Some(nodes) = last.get(&(agent.0.clone(), page.clone())).map(|(_, n)| n)
-                    && let Some(n) = nodes.iter().find(|n| u64::from(n.node.0) == r)
-                {
-                    let name: String = n.name.chars().take(200).collect();
-                    data["target_desc"] = json!({"role": n.role, "name": name, "url": n.url});
-                    // The item it is in (a post in a feed): found again by its text on another visit.
-                    if let Some(item) = n.within.and_then(|w| nodes.iter().find(|i| i.node.0 == w))
-                    {
-                        let text: String = item.name.chars().take(200).collect();
-                        data["target_desc"]["within"] = json!({"role": item.role, "name": text});
-                    }
-                }
-            }
             if let (Some(a), true) = (&action, matches!(method, "act.type" | "act.fill")) {
                 let typed = params.get("text").or_else(|| params.get("value"));
                 if let Some(t) = typed.and_then(Value::as_str) {
@@ -2073,7 +2081,8 @@ fn journal_action_in(
         Err(e) => {
             data["error"] = serde_json::to_value(e.kind()).unwrap_or_default();
             data["message"] = json!(e.message);
-            ("action.failed", None)
+            // A form that was filled in part: what was typed goes by its id.
+            ("action.failed", form.map(|(id, _)| id))
         }
     };
     crate::journal::record(&agent.0, page.as_ref(), kind, action.as_ref(), &data);
@@ -2935,7 +2944,7 @@ impl Exec {
                 }
                 out(m::Empty {})
             }
-            n if n == m::JournalExport::NAME => out(journal_export(&agent, params(p)?)?),
+            n if n == m::JournalExport::NAME => out(draft::journal_export(&agent, params(p)?)?),
             n if n == m::PageObserve::NAME => out(page_observe(&agent, params(p)?)?),
             n if n == m::ResourcesBlock::NAME => out(resources_block(params(p)?)?),
             n if n == m::ChallengeHandle::NAME => out(challenge_handle(&agent, params(p)?)),
@@ -3579,7 +3588,7 @@ impl Exec {
                 // journal keeps their length. The host's own (a limit, a timeout, a held send) are kept.
                 failed["message"] =
                     if e.kind() == ErrorKind::ScriptFailed && e.data.detail.contains_key("line") {
-                        json!(format!("[redacted {} chars]", e.message.chars().count()))
+                        json!(redacted(&e.message))
                     } else {
                         json!(e.message.chars().take(300).collect::<String>())
                     };
@@ -4332,20 +4341,22 @@ fn before_call(agent: &AgentId, name: &str, page: &PageId) -> Rpc<bool> {
     let (a, pg) = (agent.clone(), page.clone());
     let since = Instant::now();
     let (keeps, acts) = (steps::keeps(), is_action(name));
-    let (theirs, woke) = on_main(move |_| {
+    let (theirs, woke, on) = on_main(move |_| {
         let Ok(found) = owned(&a, &pg) else {
-            return Ok((false, false));
+            return Ok((false, false, None));
         };
         found.touch().map_err(|_| busy())?;
         if keeps {
             steps::page_is(&pg, &found, acts);
         }
+        let on = found.url().ok().filter(|_| acts);
         if !wake {
-            return Ok((true, false));
+            return Ok((true, false, on));
         }
-        Ok((true, found.wake("call").map_err(|_| busy())?))
+        Ok((true, found.wake("call").map_err(|_| busy())?, on))
     })
-    .unwrap_or((false, false));
+    .unwrap_or((false, false, None));
+    ACTION_ON.with(|o| *o.borrow_mut() = on);
     if theirs {
         steps::begins(page);
     }
@@ -7930,9 +7941,8 @@ fn wheel_arrives(agent: &AgentId, page: &PageId) -> Rpc<bool> {
     }
 }
 
-/// The element an action acted on, as the page named it right before (`descOf` in control.js): the journal's
-/// `target_desc` when the agent's last view doesn't have it (the ref came in an action's answer, or the element is
-/// gone after the action).
+/// The element an action acts on, as the page named it right before (`descOf` in control.js; it may be gone after the
+/// action): the journal's `target_desc`.
 #[derive(serde::Deserialize, Clone)]
 struct Desc {
     role: String,
@@ -7940,6 +7950,19 @@ struct Desc {
     /// Where it was in its document's viewport, and that document's scroll then.
     #[serde(default)]
     at: Option<([f64; 4], [f64; 2])>,
+    /// Its number, its link, and what tells it from others like it.
+    #[serde(flatten)]
+    rest: serde_json::Map<String, Value>,
+}
+
+impl Desc {
+    /// As the journal keeps it, to find the element again on another visit (`draft`).
+    fn kept(&self) -> Value {
+        let mut kept = self.rest.clone();
+        kept.insert("role".into(), json!(self.role));
+        kept.insert("name".into(), json!(self.name));
+        Value::Object(kept)
+    }
 }
 
 /// The running action's element, as the page just named it.
@@ -7951,6 +7974,9 @@ fn acts_on(desc: Option<Desc>) {
 
 thread_local! {
     static ACT_DESC: std::cell::RefCell<Option<Desc>> = const { std::cell::RefCell::new(None) };
+    /// The form an action is filling: its id, and what each field filled so far was, as the page named it.
+    static ACT_FIELDS: std::cell::RefCell<Option<(ActionId, Vec<Value>)>> =
+        const { std::cell::RefCell::new(None) };
     /// Set by a mouse action for its `action` frame: its `locate` call takes the settle baseline too (one page
     /// round trip fewer, T2-ACT).
     static MARK_IN_ACT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
@@ -10334,471 +10360,6 @@ fn templated(url: &str, inputs: &std::collections::BTreeMap<String, String>) -> 
     }
 }
 
-/// What the agent did on its page, from the journal, as steps: each action becomes a `find` of its element (by the
-/// role, name and link the agent's view gave it) and an `act`. Typed text is matched against the caller's inputs
-/// (keyed digests, never the text); text that matches none becomes a new parameter.
-struct Acted {
-    /// The URL the page was opened at.
-    opened: Option<String>,
-    /// The steps open the page themselves (its URL came from another workflow's result).
-    own_open: bool,
-    /// The first entry's journal sequence number, and when it was.
-    first_seq: Option<u64>,
-    first_ts: Option<u64>,
-    steps: Vec<pw_protocol::workflow::Step>,
-    /// Parameters for typed text that matched no input, with the value typed when it is known (a recording).
-    params: Vec<(String, Option<String>)>,
-    notes: Vec<String>,
-}
-
-/// `since_ts`: only actions from then on (a repair: what was done by hand after a run diverged).
-fn steps_from_journal(
-    agent: &AgentId,
-    page: &PageId,
-    inputs: &std::collections::BTreeMap<String, String>,
-    since_ts: Option<u64>,
-    ask: bool,
-) -> Acted {
-    // Page ids start over with each launch: only what happened since this page was last opened is about it.
-    let mut entries = vec![];
-    let mut since = 0;
-    // Entries were lost (size or age limits, a full disk): the draft may miss steps, and says so.
-    let mut gap = false;
-    loop {
-        let q = match crate::journal::query(
-            &agent.0,
-            since,
-            Some(page),
-            Some("action.done"),
-            since_ts,
-            1000,
-        ) {
-            Ok(q) => q,
-            Err(e) => {
-                let mut out =
-                    steps_from_entries(Some(agent), vec![], inputs, &|_| TypedText::Unknown, ask);
-                out.notes.push(format!(
-                    "the journal couldn't be read ({e}): nothing you did on the page is in this draft"
-                ));
-                return out;
-            }
-        };
-        gap |= !q.complete;
-        // A short page is the last one (`complete` says nothing was lost, not that nothing is left).
-        let done = q.entries.len() < 1000;
-        since = q.next;
-        entries.extend(q.entries);
-        if done {
-            break;
-        }
-    }
-    if let Some(at) = entries
-        .iter()
-        .rposition(|e| e.data["method"] == "page.open")
-    {
-        entries.drain(..at);
-    }
-    // Typed text is matched to the inputs through the keyed digests; the journal doesn't keep it.
-    let typed = |e: &pw_protocol::types::Event| {
-        e.action
-            .as_ref()
-            .and_then(|a| {
-                inputs
-                    .iter()
-                    .find(|(_, v)| typed_was(agent, a, v))
-                    .map(|(k, _)| TypedText::Input(k.clone()))
-            })
-            .unwrap_or(TypedText::Unknown)
-    };
-    let mut out = steps_from_entries(Some(agent), entries, inputs, &typed, ask);
-    if gap {
-        out.notes.insert(
-            0,
-            "the journal lost entries of this page (its size or age limit, or a full disk): the draft may miss \
-             steps you did; check them against what you did before saving"
-                .into(),
-        );
-    }
-    // Other tabs used meanwhile (a mailbox): their steps aren't in the draft.
-    if let Some(first) = out.first_seq {
-        let others: std::collections::BTreeSet<String> =
-            crate::journal::query(&agent.0, first, None, Some("action.done"), None, 1000)
-                .map(|o| o.entries)
-                .unwrap_or_default()
-                .into_iter()
-                .filter(|e| e.page.as_ref() != Some(page) && e.data["method"] == "page.open")
-                .filter_map(|e| e.data["url"].as_str().map(str::to_owned))
-                .collect();
-        for u in others {
-            out.notes.push(format!(
-                "you also used another tab ({u}): its steps aren't in the draft. To take something from it (a \
-                 code in an email), add a `read` with `url` (it reads that page in a tab of its own; a second \
-                 `open` would move the workflow there) and a `match`"
-            ));
-        }
-    }
-    out
-}
-
-/// What typed text was, for a draft.
-enum TypedText {
-    /// One of the caller's inputs: `{name}`.
-    Input(String),
-    /// Known text, no input (a recording): a parameter with this default.
-    Value(String),
-    /// Unknown (the journal doesn't keep it; a password): a parameter to give at run time.
-    Unknown,
-}
-
-/// The core of `steps_from_journal`, for journal entries or a recording's (as `action.done`-shaped entries):
-/// each action becomes a `find` of its element and an `act`. `agent` (none for a recording) lets a page opened at a
-/// workflow's result start with that workflow.
-fn steps_from_entries(
-    agent: Option<&AgentId>,
-    entries: Vec<pw_protocol::types::Event>,
-    inputs: &std::collections::BTreeMap<String, String>,
-    typed: &dyn Fn(&pw_protocol::types::Event) -> TypedText,
-    // A workflow asks for what the agent decided (D-36); an exported test takes it as a parameter.
-    ask: bool,
-) -> Acted {
-    use pw_protocol::workflow::{ActKind, Step};
-    let mut out = Acted {
-        opened: None,
-        own_open: false,
-        steps: vec![],
-        params: vec![],
-        notes: vec![],
-        first_seq: entries.first().map(|e| e.seq),
-        // When the first action started (its entry is written when it ends: a page load is part of the task).
-        first_ts: entries
-            .first()
-            .map(|e| e.data["started"].as_u64().unwrap_or(e.ts)),
-    };
-    let q = crate::journal::Queried {
-        entries,
-        next: 0,
-        complete: true,
-    };
-    let mut names: Vec<String> = inputs.keys().cloned().collect();
-    // A variable name from an element's label: `email_field`, never a parameter's name.
-    let mut var = |label: &str, role: &str| {
-        let base: String = label
-            .chars()
-            .map(|c| {
-                if c.is_ascii_alphanumeric() {
-                    c.to_ascii_lowercase()
-                } else {
-                    '_'
-                }
-            })
-            .collect::<String>()
-            .split('_')
-            .filter(|w| !w.is_empty())
-            .take(4)
-            .collect::<Vec<_>>()
-            .join("_");
-        let base = if base.is_empty() {
-            role.to_string()
-        } else {
-            format!("{base}_{role}")
-        };
-        let mut name = base.clone();
-        let mut n = 2;
-        while names.contains(&name) {
-            name = format!("{base}_{n}");
-            n += 1;
-        }
-        names.push(name.clone());
-        name
-    };
-    let mut skipped = 0;
-    let mut last_var: Option<String> = None;
-    let typing = |e: &pw_protocol::types::Event| {
-        matches!(e.data["method"].as_str(), Some("act.type" | "act.fill"))
-    };
-    for (i, e) in q.entries.iter().enumerate() {
-        // Typing into the same field again (a retry) keeps the last.
-        if typing(e)
-            && q.entries[i + 1..]
-                .iter()
-                .find(|n| {
-                    n.data["method"]
-                        .as_str()
-                        .is_some_and(|m| m.starts_with("act."))
-                })
-                .is_some_and(|n| typing(n) && n.data["target_desc"] == e.data["target_desc"])
-        {
-            continue;
-        }
-        let method = e.data["method"].as_str().unwrap_or_default();
-        let params = &e.data["params"];
-        match method {
-            "page.open" => {
-                out.opened = e.data["url"]
-                    .as_str()
-                    .or(params["url"].as_str())
-                    .map(str::to_owned);
-                // A URL another workflow gave (the post `x-find-post` found): that workflow runs first.
-                let asked = params["url"]
-                    .as_str()
-                    .or(e.data["url"].as_str())
-                    .unwrap_or_default();
-                if let Some((name, run_params, at)) = agent.and_then(|a| result_holding(a, asked)) {
-                    let params = run_params
-                        .into_iter()
-                        .map(|(k, v)| {
-                            let v = v.as_str().map_or_else(|| v.to_string(), str::to_owned);
-                            let as_input = inputs
-                                .iter()
-                                .find(|(_, x)| **x == v)
-                                .map(|(n, _)| format!("{{{n}}}"));
-                            (k, as_input.unwrap_or(v))
-                        })
-                        .collect();
-                    let into = var(&name, "result");
-                    out.steps.push(Step::Run {
-                        workflow: name.clone(),
-                        params,
-                        into: into.clone(),
-                    });
-                    out.steps.push(Step::Open {
-                        url: format!("{{{into}{at}}}"),
-                    });
-                    out.own_open = true;
-                    out.notes.push(format!(
-                        "the page was opened at what your workflow `{name}` gave: the draft runs it first"
-                    ));
-                }
-                continue;
-            }
-            "page.navigate" => {
-                if let Some(u) = e.data["url"].as_str().or(params["url"].as_str()) {
-                    out.steps.push(Step::Navigate {
-                        url: templated(u, inputs),
-                    });
-                }
-                continue;
-            }
-            "act.type" | "act.fill" | "act.select" | "act.check" | "act.click" | "act.press" => {}
-            _ => continue,
-        }
-        if method == "act.press" {
-            let key = params["key"].as_str().unwrap_or_default().to_string();
-            match &last_var {
-                Some(t) if !key.is_empty() => out.steps.push(Step::Act {
-                    action: ActKind::Press,
-                    target: t.clone(),
-                    text: None,
-                    key: Some(key),
-                    clear: false,
-                    side_effect: false,
-                }),
-                _ => skipped += 1,
-            }
-            continue;
-        }
-        let desc = &e.data["target_desc"];
-        let (Some(role), Some(name)) = (desc["role"].as_str(), desc["name"].as_str()) else {
-            skipped += 1;
-            continue;
-        };
-        let stable = stable_name(name);
-        let name = stable.as_str();
-        if method == "act.check" && params["checked"] == json!(false) {
-            out.notes.push(format!(
-                "unchecking \"{name}\" isn't a step yet: the draft leaves it out"
-            ));
-            continue;
-        }
-        let text = match method {
-            "act.type" | "act.fill" => Some(match typed(e) {
-                TypedText::Input(k) => format!("{{{k}}}"),
-                TypedText::Value(v) => {
-                    let k = var(name, "text");
-                    out.params.push((k.clone(), Some(v)));
-                    format!("{{{k}}}")
-                }
-                TypedText::Unknown if !ask => {
-                    let k = var(name, "text");
-                    out.notes.push(format!(
-                        "the text typed into \"{name}\" is none of your inputs: it is the parameter `{k}`"
-                    ));
-                    out.params.push((k.clone(), None));
-                    format!("{{{k}}}")
-                }
-                TypedText::Unknown => {
-                    // Text the agent wrote or found elsewhere: each run asks for it, never replays this one (D-36).
-                    let k = var(name, "text");
-                    out.steps.push(Step::Input {
-                        into: k.clone(),
-                        question: format!("What to type into \"{name}\"?"),
-                        choices: None,
-                        show: None,
-                    });
-                    out.notes.push(format!(
-                        "the text typed into \"{name}\" is none of your inputs: the run asks for it (the `input` \
-                         step `{k}`). If it came from another page (a code in an email), replace that step with \
-                         steps that `read` it there and `match` it"
-                    ));
-                    format!("{{{k}}}")
-                }
-            }),
-            "act.select" => params["label"].as_str().map(|l| {
-                inputs
-                    .iter()
-                    .find(|(_, v)| v.as_str() == l)
-                    .map_or(l.to_string(), |(k, _)| format!("{{{k}}}"))
-            }),
-            _ => None,
-        };
-        let url = desc["url"].as_str().filter(|_| role == "link");
-        // Inside an item (a post in a feed): the item is found first, by the input its text holds (the post looked
-        // for), then the element within it. Its link then keeps only what all such links share: the path without
-        // the item's own id.
-        let item = desc["within"]["role"]
-            .as_str()
-            .zip(desc["within"]["name"].as_str());
-        let mut within = None;
-        let mut url_contains = url
-            .filter(|_| name.is_empty())
-            .map(|u| templated(u, inputs));
-        let mut name = (!name.is_empty()).then(|| name.to_string());
-        if let Some((item_role, item_text)) = item {
-            let low = item_text.to_lowercase();
-            // Not an input the page's URL holds (the profile's handle is in every post on it).
-            let opened = out
-                .opened
-                .as_deref()
-                .map(|u| templated(u, inputs))
-                .unwrap_or_default();
-            let by = inputs
-                .iter()
-                .filter(|(k, _)| !opened.contains(&format!("{{{k}}}")))
-                .filter(|(_, v)| v.chars().count() >= 4 && low.contains(&v.to_lowercase()))
-                .max_by_key(|(_, v)| v.len())
-                .map(|(k, _)| format!("{{{k}}}"))
-                .or_else(|| {
-                    if !ask {
-                        return None;
-                    }
-                    // The agent chose this item itself: each run asks which one, never the first (D-36).
-                    let choice = var(item_role, "choice");
-                    out.steps.push(Step::Input {
-                        into: choice.clone(),
-                        question: format!("Which {item_role}? (some of its text)"),
-                        choices: None,
-                        show: None,
-                    });
-                    out.notes.push(format!(
-                        "you chose a {item_role} that none of your inputs names: the run asks which (the `input` \
-                         step `{choice}`); if a `data` step lists them, give it `choices` and `show`"
-                    ));
-                    Some(format!("{{{choice}}}"))
-                });
-            if let Some(by) = by {
-                let item_var = var(item_role, "item");
-                out.steps.push(Step::Find {
-                    into: item_var.clone(),
-                    role: item_role.to_string(),
-                    name: Some(by),
-                    exact: false,
-                    url_contains: None,
-                    within: None,
-                    scroll: 5,
-                });
-                within = Some(item_var);
-                if let Some(u) = url {
-                    // Its path, whether the link is absolute or relative (as written in the page).
-                    let path = u
-                        .split_once("://")
-                        .map_or(u, |(_, r)| r.split_once('/').map_or("", |(_, p)| p));
-                    let path = format!("/{}", path.trim_start_matches('/'));
-                    let shared = match path.rsplit_once('/') {
-                        Some((head, last))
-                            if !last.is_empty() && last.chars().all(|c| c.is_ascii_digit()) =>
-                        {
-                            format!("{head}/")
-                        }
-                        _ => path.clone(),
-                    };
-                    url_contains = Some(templated(&shared, inputs));
-                    name = None;
-                }
-            }
-        }
-        let into = var(desc["name"].as_str().unwrap_or_default(), role);
-        out.steps.push(Step::Find {
-            into: into.clone(),
-            role: role.to_string(),
-            name,
-            exact: false,
-            url_contains,
-            within,
-            scroll: 0,
-        });
-        out.steps.push(Step::Act {
-            action: match method {
-                "act.type" | "act.fill" => ActKind::Type,
-                "act.select" => ActKind::Select,
-                "act.check" => ActKind::Check,
-                _ => ActKind::Click,
-            },
-            target: into.clone(),
-            text,
-            key: None,
-            clear: matches!(method, "act.type" | "act.fill"),
-            side_effect: false,
-        });
-        last_var = Some(into);
-    }
-    if skipped > 0 {
-        out.notes.push(format!(
-            "{skipped} action(s) left out: their element wasn't in your last view of the page (act on refs from \
-             `view`)"
-        ));
-    }
-    // The last click is taken for the one that does what the task is for (submits, posts, buys): marked as a side
-    // effect, so a run asks before it. The draft can't tell the others.
-    if let Some(Step::Act { side_effect, .. }) = out.steps.iter_mut().rev().find(|s| {
-        matches!(
-            s,
-            Step::Act {
-                action: ActKind::Click,
-                ..
-            }
-        )
-    }) {
-        *side_effect = true;
-        out.notes.push(
-            "the last click is marked `side_effect` (a run asks before it); mark any other click that posts, buys, \
-             sends or creates something, and unmark it if it doesn't"
-                .into(),
-        );
-    }
-    if !out.steps.is_empty() {
-        out.notes.push(
-            "after each click or key press that submits, add a `wait` for text the next page shows, so a refused \
-             form stops the run there"
-                .into(),
-        );
-    }
-    out
-}
-
-/// An element's name without the parts that count things ("0 reposts. Repost" → "Repost"): they change between
-/// visits.
-fn stable_name(name: &str) -> String {
-    let kept: Vec<&str> = name
-        .split(". ")
-        .filter(|p| !p.chars().any(|c| c.is_ascii_digit()))
-        .collect();
-    if kept.is_empty() || kept.len() == name.split(". ").count() {
-        name.to_string()
-    } else {
-        kept.join(". ")
-    }
-}
-
 const OBSERVER: &str = include_str!("observe.js");
 
 /// `resources.block`: compiles the session's resource policy and applies it to every agent tab.
@@ -10900,156 +10461,6 @@ pub fn recorder_source() -> String {
     format!("{HELPERS}\n__pw.record();")
 }
 
-/// A recording (the user's actions, `window::Recording`) as a test: the recorder's messages become journal-shaped
-/// entries for the same drafting as agents' actions. Typed text is a parameter whose default is what was typed;
-/// a password's isn't known (it is never recorded), so it is given when the test runs.
-pub fn recording_to_test(
-    entries: &[Value],
-    heading: Option<&str>,
-    format: m::ExportFormat,
-    name: &str,
-) -> String {
-    let mut start = None;
-    let events: Vec<pw_protocol::types::Event> = entries
-        .iter()
-        .enumerate()
-        .filter_map(|(i, r)| {
-            let (method, params) = match r["kind"].as_str()? {
-                "start" => {
-                    start = r["url"].as_str().map(str::to_owned);
-                    ("page.open", json!({ "url": r["url"] }))
-                }
-                "click" => ("act.click", json!({})),
-                "type" => ("act.type", json!({})),
-                "select" => ("act.select", json!({ "label": r["label"] })),
-                "check" => ("act.check", json!({ "checked": r["checked"] })),
-                "press" => ("act.press", json!({ "key": r["key"] })),
-                _ => return None,
-            };
-            let mut data = json!({ "method": method, "params": params, "url": r["url"], "target_desc": r["target"] });
-            if r["kind"] == "type" {
-                data["typed"] = if r["secret"] == true { Value::Null } else { r["text"].clone() };
-            }
-            Some(pw_protocol::types::Event {
-                seq: i as u64,
-                ts: 0,
-                page: None,
-                kind: "action.done".into(),
-                action: None,
-                data,
-            })
-        })
-        .collect();
-    let typed = |e: &pw_protocol::types::Event| match e.data["typed"].as_str() {
-        Some(t) => TypedText::Value(t.to_string()),
-        None => TypedText::Unknown,
-    };
-    let no_inputs = std::collections::BTreeMap::new();
-    let acted = steps_from_entries(None, events, &no_inputs, &typed, false);
-    let mut steps = vec![pw_protocol::workflow::Step::Open {
-        url: start.unwrap_or_default(),
-    }];
-    steps.extend(acted.steps);
-    let params: std::collections::BTreeMap<String, Option<String>> =
-        acted.params.into_iter().collect();
-    let test = crate::export::Test {
-        name,
-        steps: &steps,
-        params: &params,
-        expect: heading,
-        source: "a recording",
-    };
-    match format {
-        m::ExportFormat::Js => crate::export::javascript(&test),
-        m::ExportFormat::Pytest => crate::export::pytest(&test),
-    }
-}
-
-/// `journal.export`: the page's actions from the journal, as a test that does them again and checks the
-/// page's main heading at the end.
-fn journal_export(agent: &AgentId, p: m::JournalExportParams) -> Rpc<m::JournalExportResult> {
-    use pw_protocol::workflow::Step;
-    let info = page_info(agent, &p.page)?;
-    let acted = steps_from_journal(agent, &p.page, &p.inputs, None, false);
-    let mut notes: Vec<String> = acted
-        .notes
-        .into_iter()
-        .filter(|n| !n.contains("side_effect"))
-        .collect();
-    let mut steps: Vec<Step> = acted.steps;
-    // Another workflow gave the page's URL: the test opens the page itself (a fresh profile has no workflows).
-    if acted.own_open {
-        steps.retain(|s| !matches!(s, Step::Run { .. }));
-        if let Some(Step::Open { .. }) = steps.first() {
-            steps.remove(0);
-        }
-        notes.push(
-            "the page was opened at a URL another workflow gave: the test opens that URL directly"
-                .into(),
-        );
-    }
-    steps.insert(
-        0,
-        Step::Open {
-            url: templated(acted.opened.as_deref().unwrap_or(&info.url), &p.inputs),
-        },
-    );
-    let mut params: std::collections::BTreeMap<String, Option<String>> = p
-        .inputs
-        .iter()
-        .map(|(k, v)| (k.clone(), Some(v.clone())))
-        .collect();
-    for (k, v) in acted.params {
-        if v.is_none() {
-            notes.push(format!("`{k}` has no value: give it when the test runs"));
-        }
-        params.insert(k, v);
-    }
-    // The end state: the page's main heading as it shows now, with inputs as parameters.
-    let markdown = tree_read(
-        agent,
-        m::TreeReadParams {
-            peek: false,
-            now: false,
-            page: p.page.clone(),
-            format: m::ReadFormat::Markdown,
-            max_bytes: Some(100_000),
-            find: None,
-        },
-    )
-    .map(|r| r.text)
-    .unwrap_or_default();
-    let expect = markdown
-        .lines()
-        .find_map(|l| l.strip_prefix("# "))
-        .map(|h| {
-            p.inputs
-                .iter()
-                .filter(|(_, v)| v.chars().count() >= 3)
-                .fold(h.trim().to_string(), |h, (k, v)| {
-                    h.replace(v.as_str(), &format!("{{{k}}}"))
-                })
-        });
-    if expect.is_none() {
-        notes.push(
-            "the page has no main heading: add a check of what it should show at the end".into(),
-        );
-    }
-    let source = format!("page {} ({})", p.page.0, info.url);
-    let test = crate::export::Test {
-        name: &p.name,
-        steps: &steps,
-        params: &params,
-        expect: expect.as_deref(),
-        source: &source,
-    };
-    let code = match p.format {
-        m::ExportFormat::Js => crate::export::javascript(&test),
-        m::ExportFormat::Pytest => crate::export::pytest(&test),
-    };
-    Ok(m::JournalExportResult { code, notes })
-}
-
 /// `workflow.learn` with `base`: the diverged workflow's steps before the one that diverged, then what the agent did
 /// by hand on the run's page since, then its result. Saved, it is the next version.
 fn workflow_repair(
@@ -11079,11 +10490,12 @@ fn workflow_repair(
     }
     let w =
         crate::workflows::get_version(&agent.0, base, version).ok_or_else(|| no_workflow(base))?;
-    let hand = steps_from_journal(agent, &p.page, &p.inputs, Some(ts), true);
-    let mut notes = hand.notes;
+    let mut hand = draft::from_journal(agent, &p.page, &p.inputs, Some(ts), true);
+    let hand_params = std::mem::take(&mut hand.params);
+    let (hand, mut notes) = hand.into_steps();
     let kept = step.min(w.spec.steps.len());
     let mut steps: Vec<Step> = w.spec.steps[..kept].to_vec();
-    if hand.steps.is_empty() {
+    if hand.is_empty() {
         notes.push(format!(
             "nothing was done by hand on this page since `{base}` diverged at step {}: do that part (act on refs \
              from `view`), then learn again",
@@ -11106,7 +10518,6 @@ fn workflow_repair(
         .filter(|s| !matches!(s, Step::Result { .. }))
         .collect();
     let resumed = hand
-        .steps
         .last()
         .and_then(|last| rest.iter().rposition(|s| shape(s) == shape(last)))
         .map(|j| {
@@ -11117,7 +10528,7 @@ fn workflow_repair(
         })
         .unwrap_or_default();
     let resumed_count = resumed.len();
-    steps.extend(hand.steps);
+    steps.extend(hand);
     steps.extend(resumed);
     if resumed_count > 0 {
         notes.push(format!(
@@ -11138,7 +10549,7 @@ fn workflow_repair(
     ));
     let mut params = w.spec.params.clone();
     params.extend(
-        hand.params
+        hand_params
             .into_iter()
             .map(|(k, _)| k)
             .filter(|k| !w.spec.params.contains(k)),
@@ -11307,8 +10718,8 @@ fn workflow_learn(agent: &AgentId, p: m::WorkflowLearnParams) -> Rpc<m::Workflow
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .insert((agent.0.clone(), p.name.clone()), p.inputs.clone());
-    let acted = steps_from_journal(agent, &p.page, &p.inputs, None, true);
-    if let Some(first) = acted.first_ts {
+    let mut acted = draft::from_journal(agent, &p.page, &p.inputs, None, true);
+    if let Some(first) = acted.since {
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_millis() as u64)
@@ -11318,7 +10729,6 @@ fn workflow_learn(agent: &AgentId, p: m::WorkflowLearnParams) -> Rpc<m::Workflow
             .unwrap_or_else(|e| e.into_inner())
             .insert((agent.0.clone(), p.name.clone()), now.saturating_sub(first));
     }
-    notes.extend(acted.notes);
     let mut steps = if acted.own_open {
         vec![]
     } else {
@@ -11326,8 +10736,11 @@ fn workflow_learn(agent: &AgentId, p: m::WorkflowLearnParams) -> Rpc<m::Workflow
             url: templated(acted.opened.as_deref().unwrap_or(&info.url), &p.inputs),
         }]
     };
-    let acted_any = !acted.steps.is_empty();
-    steps.extend(acted.steps);
+    let acted_params = std::mem::take(&mut acted.params);
+    let (done, said) = acted.into_steps();
+    notes.extend(said);
+    let acted_any = !done.is_empty();
+    steps.extend(done);
     let source = pw_net::learn::find_data_source(&exchanges, &shown, &p.inputs, &p.examples);
     // A task done with actions is drafted as those actions: the page's own data request is only pointed out.
     if let (true, Some(s)) = (acted_any, &source) {
@@ -11478,7 +10891,7 @@ fn workflow_learn(agent: &AgentId, p: m::WorkflowLearnParams) -> Rpc<m::Workflow
             .inputs
             .keys()
             .cloned()
-            .chain(acted.params.into_iter().map(|(k, _)| k))
+            .chain(acted_params.into_iter().map(|(k, _)| k))
             .collect(),
         steps,
         expect: None,
@@ -14214,6 +13627,7 @@ fn act_fill_form(agent: &AgentId, p: m::ActFillFormParams) -> Rpc<m::ActionResul
     let id = action_id();
     crate::net::action_started(&p.page, &id);
     watch_action_started(&p.page, &id);
+    ACT_FIELDS.with(|f| *f.borrow_mut() = Some((id.clone(), Vec::new())));
     // A list set by script (none of a hand's ways could pick it); a pick that took the page to another document.
     let by_script = std::cell::Cell::new(false);
     let left = std::cell::Cell::new(false);
@@ -14258,6 +13672,14 @@ fn act_fill_form(agent: &AgentId, p: m::ActFillFormParams) -> Rpc<m::ActionResul
             {
                 std::thread::sleep(Duration::from_millis(100));
                 r = fill_one(i, field, fill, more);
+            }
+            if r.is_ok() {
+                let named = ACT_DESC.with(|d| d.borrow().as_ref().map(Desc::kept));
+                ACT_FIELDS.with(|f| {
+                    if let Some((_, filled)) = f.borrow_mut().as_mut() {
+                        filled.push(named.unwrap_or_default());
+                    }
+                });
             }
             match r {
                 // A key opened a dialog: the rest waits for its answer.
@@ -14746,8 +14168,18 @@ fn type_strokes(
         #[serde(default)]
         keydown: u64,
     }
+    #[derive(serde::Deserialize)]
+    struct Begun {
+        #[serde(flatten)]
+        counts: Counts,
+        /// What has the keys, where the action didn't name it.
+        #[serde(default)]
+        desc: Option<Desc>,
+    }
     let counts = |agent: &AgentId| helper::<Counts>(agent, page, "keyCounts", Value::Null);
-    let mut seen = counts(agent)?;
+    let begun: Begun = helper(agent, page, "keyCounts", json!({ "who": target.is_none() }))?;
+    acts_on(begun.desc);
+    let mut seen = begun.counts;
     // A modifier key goes down or comes up, waited for so the page hears the keys in their order.
     let modifier =
         |agent: &AgentId, code: u16, flags: objc2_app_kit::NSEventModifierFlags| -> Rpc<()> {
@@ -15515,21 +14947,6 @@ mod tests {
         ] {
             assert!(!loopback(host), "{host}");
         }
-    }
-
-    #[test]
-    fn element_names_lose_their_counts() {
-        assert_eq!(stable_name("0 reposts. Repost"), "Repost");
-        assert_eq!(
-            stable_name("25 views. View post analytics"),
-            "View post analytics"
-        );
-        assert_eq!(stable_name("Repost"), "Repost");
-        assert_eq!(
-            stable_name("Oct 23"),
-            "Oct 23",
-            "nothing left without the digits: kept"
-        );
     }
 
     #[test]

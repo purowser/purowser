@@ -37,12 +37,12 @@ If a run diverges after a step with a side effect, `side_effects_done` lists tho
 
 ### The actions
 
-Each click, typed text, chosen option and checked box becomes two steps: a `find` of its element, by the role, name and link the `view` gave it, and an `act` on it.
+Each thing done to an element becomes two steps: a `find` of it, by its role and name, and an `act` on it. Where others on the page have the same name, the heading over it and its number tell them apart.
 
-- **Typed text.** Pass what you typed as `inputs`. Text that equals one of them becomes its parameter.
+- **Typed text.** Pass what you typed as `inputs`. Text that equals one of them becomes its parameter, also where it is in a name: the product you searched for, in the link you clicked.
 - **Text that matches none** was yours to decide: a reply, a code. It becomes an `input` step, so each run asks for it and never replays yours.
-- **A field you typed into twice** keeps the last text.
-- **The last click** is marked as a side effect.
+- **A field you filled anew** keeps the last text. Text you typed on after it is a step of its own.
+- **What the browser held** [as sending something](sends.md) is marked as a side effect. Where nothing was, the last click is.
 - **Counts are dropped from names.** "0 reposts. Repost" becomes "Repost".
 
 The journal never holds typed text. The browser keeps a keyed digest of it, in memory only, and so can tell which input went where.
@@ -51,7 +51,9 @@ The journal never holds typed text. The browser keeps a keyed digest of it, in m
 
 An element inside a post becomes two finds: the post, by the input its text holds, and then the element within it. An input that is part of the page's address, such as a profile's name, doesn't single out a post, so it isn't used for this.
 
-If none of your inputs names the post, choosing it was your decision. The draft then asks for it ("Which article?") and finds the post by the answer.
+If none of your inputs names the post, choosing it was your decision. The draft then asks for it ("Which article?"), once for all you did in that post, and finds it by the answer.
+
+An element that no other post has is found by itself, and so is a field in a list.
 
 ### The data
 
@@ -62,6 +64,7 @@ On a busy page, pass `examples`: values you read and used, such as the post's te
 ### What isn't in it
 
 - Steps on other tabs. The notes name those tabs.
+- What no step does: a drag, a file chosen or pasted, a secret. The notes name each.
 - What only you know: the choice you made, when to stop paging, the clicks after it. Add it before you save.
 
 A page opened at an address that another of your workflows returned starts with a `run` of that workflow.

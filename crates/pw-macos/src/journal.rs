@@ -7,7 +7,7 @@
 //! journaling instead of failing; it resumes when writing works again.
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Mutex, mpsc};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -53,6 +53,8 @@ static QUEUED: AtomicUsize = AtomicUsize::new(0);
 /// Entries were dropped because the queue was full: the writer records the gap and the next commit hears false.
 static OVERFLOW: AtomicBool = AtomicBool::new(false);
 static PATH: Mutex<Option<PathBuf>> = Mutex::new(None);
+/// The last entry there was when the journal was opened.
+static BEFORE: AtomicU64 = AtomicU64::new(0);
 /// Disk full: entries are being dropped until writing works again.
 static PAUSED: AtomicBool = AtomicBool::new(false);
 
@@ -61,6 +63,12 @@ fn now_ms() -> u64 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
         .unwrap_or(0)
+}
+
+/// The last entry of the launches before this one. Page numbers start over with each launch, so entries up to it are about
+/// other pages than the ones there are now.
+pub fn before_launch() -> u64 {
+    BEFORE.load(Ordering::Relaxed)
 }
 
 fn max_bytes() -> u64 {
@@ -112,6 +120,10 @@ pub fn open(profile: &Path) {
             return;
         }
     };
+    let last = conn.query_row("SELECT max(seq) FROM entries", [], |r| {
+        r.get::<_, Option<i64>>(0)
+    });
+    BEFORE.store(last.ok().flatten().unwrap_or(0) as u64, Ordering::Relaxed);
     let (tx, rx) = mpsc::channel();
     let spawned = std::thread::Builder::new()
         .name("pw-journal".into())

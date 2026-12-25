@@ -69,6 +69,7 @@ To let it send, say so where agents can't:
 | every session a daemon starts | `purowserd --approval sends=allow` |
 | your own browser's profile | `pw approval sends allow` |
 | another profile | `pw --profile <dir> approval sends allow` |
+| a [test](tests.md#when-it-sends-something) that starts its own browser | the variable `PUROWSER_APPROVAL=sends=allow` |
 | your own browser, by hand | **Settings → When an agent asks → Sending, posting, buying or deleting → Allow** |
 
 The `pw` commands write the profile's file, so they work before a browser is started.

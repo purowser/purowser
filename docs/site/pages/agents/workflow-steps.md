@@ -37,7 +37,7 @@ Saving checks every one. JSON in a request's body isn't taken for a template. A 
 
 ### `find`
 
-Finds an element by its role, and stores it: `{into.ref}`, `{into.name}` and `{into.url}`. If it isn't there, the run diverges.
+Finds an element by its role, and stores it: `{into.ref}`, `{into.name}` and `{into.url}`. If it isn't there within 3 seconds, the run diverges.
 
 | Field | What it does |
 |---|---|
@@ -47,6 +47,8 @@ Finds an element by its role, and stores it: `{into.ref}`, `{into.name}` and `{i
 | `exact` | allows only the exact name |
 | `url_contains` | a part of the link's address |
 | `within` | looks only inside an `article` or `listitem` that an earlier `find` stored: a post found by its text, then its own Repost button |
+| `under` | the heading over it, or a part of that: the "Name" under "Billing" |
+| `nth` | which one of those that are left, counted from 1. The first unless you say |
 | `scroll` | how many times it may scroll to look further. None unless you say |
 
 ### `act`
@@ -55,8 +57,8 @@ Acts on an element that `find` stored.
 
 | Field | What it does |
 |---|---|
-| `action` | `click`, `type`, `press`, `check` or `select` |
-| `target` | the name `find` stored it under |
+| `action` | `click`, `dblclick`, `hover`, `focus`, `type`, `press`, `check`, `uncheck` or `select` |
+| `target` | the name `find` stored it under. A `press` can do without: its key goes where the page's keys go |
 | `text` | for `type` the text, for `select` the option's label |
 | `key` | for `press` the key |
 | `clear` | for `type`: replaces what is in the field |

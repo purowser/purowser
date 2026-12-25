@@ -456,7 +456,7 @@ Parameters:
 |---|---|---|---|
 | `format` | `ExportFormat` | yes |  |
 | `inputs` | object |  | The values typed on the page (`user` → `alice`): they become parameters with these defaults. Typed text that is none of them becomes a parameter to give when the test runs (the journal doesn't keep it). |
-| `name` | string | yes | The test's name. |
+| `name` | string | yes | The test's or the program's name. |
 | `page` | string | yes |  |
 
 Result: `JournalExportResult`

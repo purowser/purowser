@@ -47,6 +47,8 @@ async function arrived(p) {
   if (status >= 400) throw new Diverged(`the page answered ${status}`);
   if (ERROR_TITLE.test(info.title || '')) throw new Diverged(`the page is an error page ("${info.title}")`);
 }
+// How long a `find` waits for its element, in ms.
+const FIND_WAIT = 3000;
 // Errors that come before an action is sent: the step didn't act.
 const NOT_ACTED = new Set(['ref_not_found', 'ref_stale', 'not_actionable', 'invalid_request', 'forbidden',
   'paused_by_user', 'needs_confirmation', 'challenge_pending', 'stale_state']);
@@ -313,28 +315,40 @@ async function find(s) {
     if (!item || item.ref === undefined) throw new Diverged(`{${s.within}} isn't an element found by a find step`);
     inside = item.ref;
   }
-  const named = (n) => {
-    const have = (n.name || '').toLowerCase();
-    return name === null || (s.exact ? have === name : have.includes(name));
+  const under = s.under === undefined || s.under === null ? null : text(s.under).toLowerCase();
+  const low = (t) => (t || '').toLowerCase();
+  // Words that are exactly the ones asked for come before those that only contain them ("Post" before "Schedule
+  // post").
+  const fitting = (nodes, words, want, only) => {
+    const same = nodes.filter((n) => low(words(n)) === want);
+    return same.length || only ? same : nodes.filter((n) => low(words(n)).includes(want));
   };
-  for (let attempt = 0; attempt <= (s.scroll || 0); attempt++) {
-    const v = await p.view({ budget_bytes: 0 });
-    const fits = v.nodes.filter(
+  // What an earlier step asked for may take a moment to come.
+  const until = Date.now() + FIND_WAIT;
+  for (let attempt = 0; ; attempt++) {
+    // Text that is no control is listed only for its words.
+    const v = await p.view({ budget_bytes: 0, ...(role === 'text' && name ? { find: name } : {}) });
+    const near = v.nodes.filter(
       (n) =>
         n.role.toLowerCase() === role &&
-        named(n) &&
         (url === null || (n.url || '').includes(url)) &&
         (inside === null || n.within === inside),
     );
-    // A name that is exactly the one asked for comes before names that only contain it ("Post" before
-    // "Schedule post").
-    const n = fits.find((n) => name !== null && (n.name || '').toLowerCase() === name) || fits[0];
+    let fits = name === null ? near : fitting(near, (n) => n.name, name, s.exact);
+    if (under !== null) fits = fitting(fits, (n) => (v.headings || [])[n.heading], under);
+    const n = fits[(s.nth || 1) - 1];
     if (n) return { ref: n.ref, name: n.name, url: n.url || null };
     if (attempt < (s.scroll || 0)) await p.scroll();
+    else if (Date.now() > until) break;
+    else await sleep(200);
   }
-  const what = [s.role, name !== null ? `named "${name}"` : '', url !== null ? `linking to …${url}…` : '', inside !== null ? `in {${s.within}}` : ''].filter(Boolean).join(' ');
+  const what = [s.role, name !== null ? `named "${name}"` : '', url !== null ? `linking to …${url}…` : '', inside !== null ? `in {${s.within}}` : '', under !== null ? `under "${under}"` : '', s.nth > 1 ? `(number ${s.nth} of them)` : ''].filter(Boolean).join(' ');
   throw new Diverged(`no ${what} on the page`);
 }
+
+// An `act` step in words: `click "Send"`, `press Enter "Search"`.
+const acting = (s) =>
+  [s.action, s.key, s.target && JSON.stringify((vars[s.target] || {}).name || s.target)].filter(Boolean).join(' ');
 
 async function step(s) {
   switch (s.kind) {
@@ -428,13 +442,20 @@ async function step(s) {
       return;
     }
     case 'act': {
+      const p = needPage();
+      if (s.action === 'press') {
+        await p.press(text(s.key));
+        return;
+      }
       const el = vars[s.target];
       if (!el || el.ref === undefined) throw new Diverged(`{${s.target}} isn't an element found by a find step`);
-      const p = needPage();
       if (s.action === 'click') await p.click(el.ref);
+      else if (s.action === 'dblclick') await p.dblclick(el.ref);
+      else if (s.action === 'hover') await p.hover(el.ref);
+      else if (s.action === 'focus') await p.focus(el.ref);
       else if (s.action === 'type') await p.type(el.ref, text(s.text), { clear: !!s.clear });
-      else if (s.action === 'press') await p.press(text(s.key));
       else if (s.action === 'check') await p.check(el.ref);
+      else if (s.action === 'uncheck') await p.check(el.ref, false);
       else if (s.action === 'select') await p.select(el.ref, text(s.text));
       return;
     }
@@ -508,11 +529,10 @@ async function run() {
       continue;
     }
     if (s.kind === 'act' && s.side_effect && !allow_side_effects) {
-      const el = vars[s.target] || {};
       return {
         status: 'needs_input',
         step: i,
-        question: `Step ${i + 1} (${s.action} "${el.name || s.target}") changes something outside the page. Run it with allow_side_effects to go on.`,
+        question: `Step ${i + 1} (${acting(s)}) changes something outside the page. Run it with allow_side_effects to go on.`,
         state: snapshot(),
       };
     }
@@ -573,11 +593,10 @@ async function run() {
 
 function unknownOutcome(i, err) {
   const s = workflow.steps[i];
-  const el = vars[s.target] || {};
   return {
     status: 'unknown_outcome',
     step: i,
-    what: `step ${i + 1}: ${s.action} "${el.name || s.target}" (${err.message || String(err)})`,
+    what: `step ${i + 1}: ${acting(s)} (${err.message || String(err)})`,
     how_to_check: 'look on the site for what this step makes (the order, the post, the message) before anything else',
     state: Object.assign(snapshot(), { step: i }),
   };

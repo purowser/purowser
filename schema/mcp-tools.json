@@ -913,12 +913,20 @@
                         "name": {
                           "type": "string"
                         },
+                        "nth": {
+                          "description": "Which of those that fit: 2 is the second (default: the first).",
+                          "type": "integer"
+                        },
                         "role": {
                           "type": "string"
                         },
                         "scroll": {
                           "default": 0,
                           "type": "integer"
+                        },
+                        "under": {
+                          "description": "Only under the heading with these words.",
+                          "type": "string"
                         },
                         "url_contains": {
                           "type": "string"
@@ -942,9 +950,13 @@
                         "action": {
                           "enum": [
                             "click",
+                            "dblclick",
+                            "hover",
+                            "focus",
                             "type",
                             "press",
                             "check",
+                            "uncheck",
                             "select"
                           ],
                           "type": "string"
@@ -965,7 +977,7 @@
                           "type": "boolean"
                         },
                         "target": {
-                          "description": "The variable `find` stored the element in.",
+                          "description": "The variable `find` stored the element in. Only a `press` can do without: its key goes where the keys go.",
                           "type": "string"
                         },
                         "text": {
@@ -975,8 +987,7 @@
                       },
                       "required": [
                         "kind",
-                        "action",
-                        "target"
+                        "action"
                       ],
                       "type": "object"
                     },

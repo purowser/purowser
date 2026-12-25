@@ -75,6 +75,12 @@ pub enum Step {
         /// Only inside the item (an `article` or `listitem` a `find` stored): a post's link, not another's.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         within: Option<String>,
+        /// Only under the heading with these words.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        under: Option<String>,
+        /// Which of those that fit: 2 is the second (default: the first).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        nth: Option<u32>,
         #[serde(default)]
         scroll: u32,
     },
@@ -82,7 +88,8 @@ pub enum Step {
     /// sends); a run stops before it unless the caller allowed side effects.
     Act {
         action: ActKind,
-        /// The variable `find` stored the element in.
+        /// The variable `find` stored the element in. Only a `press` can do without: its key goes where the keys go.
+        #[serde(default, skip_serializing_if = "String::is_empty")]
         target: String,
         /// `type`: the text; `select`: the option's label.
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -171,9 +178,13 @@ pub enum Step {
 #[serde(rename_all = "snake_case")]
 pub enum ActKind {
     Click,
+    Dblclick,
+    Hover,
+    Focus,
     Type,
     Press,
     Check,
+    Uncheck,
     Select,
 }
 
@@ -342,7 +353,7 @@ pub fn advice(spec: &WorkflowSpec) -> Vec<String> {
         let submits = matches!(
             pair[0],
             Step::Act {
-                action: ActKind::Click | ActKind::Press,
+                action: ActKind::Click | ActKind::Dblclick | ActKind::Press,
                 ..
             }
         );
@@ -366,7 +377,7 @@ pub fn advice(spec: &WorkflowSpec) -> Vec<String> {
         }
     }
     if let Some(Step::Act {
-        action: ActKind::Click | ActKind::Press,
+        action: ActKind::Click | ActKind::Dblclick | ActKind::Press,
         ..
     }) = spec.steps.last()
     {
@@ -480,6 +491,10 @@ pub fn validate(spec: &WorkflowSpec) -> Option<String> {
             Step::Extract {
                 max_items: Some(n), ..
             } if *n == 0 || *n > 500 => Some("`extract` `max_items`: 1–500"),
+            Step::Find { nth: Some(0), .. } => Some("`find` `nth` counts from 1"),
+            Step::Act { action, target, .. } if target.is_empty() && *action != ActKind::Press => {
+                Some("an `act` needs a `target`: the variable of a `find` before it")
+            }
             Step::Act {
                 action: ActKind::Type,
                 text: None,
@@ -540,7 +555,7 @@ pub fn validate(spec: &WorkflowSpec) -> Option<String> {
 /// `known`.
 fn unknown_reference(step: &Step, known: &[&str]) -> Option<String> {
     let names: Vec<&str> = match step {
-        Step::Act { target, .. } => vec![target],
+        Step::Act { target, .. } if !target.is_empty() => vec![target],
         Step::Find {
             within: Some(w), ..
         } => vec![w],
@@ -781,6 +796,8 @@ pub fn describe_step(step: &Step) -> String {
             exact,
             url_contains,
             within,
+            under,
+            nth,
             scroll,
         } => {
             let mut s = format!("find {role}");
@@ -792,6 +809,12 @@ pub fn describe_step(step: &Step) -> String {
             }
             if let Some(w) = within {
                 s += &format!(" inside {w}");
+            }
+            if let Some(h) = under {
+                s += &format!(" under {}", q(h));
+            }
+            if let Some(n) = nth {
+                s += &format!(" (number {n} of them)");
             }
             if *scroll > 0 {
                 s += &format!(" (scrolling up to {scroll} times)");
@@ -808,9 +831,16 @@ pub fn describe_step(step: &Step) -> String {
         } => {
             let what = match action {
                 ActKind::Click => format!("click {target}"),
+                ActKind::Dblclick => format!("double-click {target}"),
+                ActKind::Hover => format!("point at {target}"),
+                ActKind::Focus => format!("focus {target}"),
                 ActKind::Type => format!("type {} into {target}", q(text.as_deref().unwrap_or(""))),
+                ActKind::Press if target.is_empty() => {
+                    format!("press {}", key.as_deref().unwrap_or(""))
+                }
                 ActKind::Press => format!("press {} on {target}", key.as_deref().unwrap_or("")),
                 ActKind::Check => format!("check {target}"),
+                ActKind::Uncheck => format!("uncheck {target}"),
                 ActKind::Select => {
                     format!("select {} in {target}", q(text.as_deref().unwrap_or("")))
                 }
@@ -1334,5 +1364,51 @@ mod tests {
             url: "https://feed.test/{user}/{handle}".into(),
         }]);
         assert!(validate(&unknown).unwrap().contains("{handle}"));
+    }
+
+    #[test]
+    fn an_element_is_found_under_a_heading_and_by_its_number() {
+        let read = |steps: Value| {
+            serde_json::from_value::<Vec<Step>>(steps).map(|mut steps| {
+                steps.insert(
+                    0,
+                    Step::Open {
+                        url: "https://shop.test/{user}".into(),
+                    },
+                );
+                spec(steps)
+            })
+        };
+        let find = serde_json::json!({"kind": "find", "into": "edit", "role": "button", "name": "Edit",
+                                      "under": "Billing", "nth": 2});
+        let ok = read(serde_json::json!([
+            find,
+            {"kind": "act", "action": "hover", "target": "edit"},
+            {"kind": "act", "action": "press", "key": "Escape"},
+        ]))
+        .unwrap();
+        assert_eq!(validate(&ok), None);
+        assert_eq!(
+            describe(&ok)[1..],
+            [
+                r#"2. find button "Edit" under "Billing" (number 2 of them) → edit"#,
+                "3. point at edit",
+                "4. press Escape",
+            ]
+        );
+        let mut none = find.clone();
+        none["nth"] = 0.into();
+        assert!(
+            validate(&read(serde_json::json!([none])).unwrap())
+                .unwrap()
+                .contains("counts from 1")
+        );
+        // Only a key can go without naming an element.
+        let click = read(serde_json::json!([{"kind": "act", "action": "click"}])).unwrap();
+        assert!(
+            validate(&click).unwrap().contains("needs a `target`"),
+            "{:?}",
+            validate(&click)
+        );
     }
 }

@@ -892,10 +892,14 @@ pub struct Challenge {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ExportFormat {
-    /// A program for `script.run`.
+    /// A script for `script.run`.
     Js,
     /// A pytest test using the Python SDK's `purowser_session` fixture.
     Pytest,
+    /// A program with the Python SDK, in the user's browser.
+    Python,
+    /// A program with the TypeScript SDK, in the user's browser.
+    Typescript,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -910,7 +914,7 @@ pub struct JournalNoteParams {
 pub struct JournalExportParams {
     pub page: PageId,
     pub format: ExportFormat,
-    /// The test's name.
+    /// The test's or the program's name.
     pub name: String,
     /// The values typed on the page (`user` → `alice`): they become parameters with these defaults. Typed text
     /// that is none of them becomes a parameter to give when the test runs (the journal doesn't keep it).

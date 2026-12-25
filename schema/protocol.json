@@ -349,9 +349,13 @@
     "ActKind": {
       "enum": [
         "click",
+        "dblclick",
+        "hover",
+        "focus",
         "type",
         "press",
         "check",
+        "uncheck",
         "select"
       ],
       "type": "string"
@@ -1936,12 +1940,22 @@
       "oneOf": [
         {
           "const": "js",
-          "description": "A program for `script.run`.",
+          "description": "A script for `script.run`.",
           "type": "string"
         },
         {
           "const": "pytest",
           "description": "A pytest test using the Python SDK's `purowser_session` fixture.",
+          "type": "string"
+        },
+        {
+          "const": "python",
+          "description": "A program with the Python SDK, in the user's browser.",
+          "type": "string"
+        },
+        {
+          "const": "typescript",
+          "description": "A program with the TypeScript SDK, in the user's browser.",
           "type": "string"
         }
       ]
@@ -2430,7 +2444,7 @@
           "type": "object"
         },
         "name": {
-          "description": "The test's name.",
+          "description": "The test's or the program's name.",
           "type": "string"
         },
         "page": {
@@ -5133,6 +5147,15 @@
                 "null"
               ]
             },
+            "nth": {
+              "description": "Which of those that fit: 2 is the second (default: the first).",
+              "format": "uint32",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
             "role": {
               "type": "string"
             },
@@ -5141,6 +5164,13 @@
               "format": "uint32",
               "minimum": 0,
               "type": "integer"
+            },
+            "under": {
+              "description": "Only under the heading with these words.",
+              "type": [
+                "string",
+                "null"
+              ]
             },
             "url_contains": {
               "type": [
@@ -5191,7 +5221,7 @@
               "type": "boolean"
             },
             "target": {
-              "description": "The variable `find` stored the element in.",
+              "description": "The variable `find` stored the element in. Only a `press` can do without: its key goes where the keys go.",
               "type": "string"
             },
             "text": {
@@ -5204,8 +5234,7 @@
           },
           "required": [
             "kind",
-            "action",
-            "target"
+            "action"
           ],
           "type": "object"
         },
