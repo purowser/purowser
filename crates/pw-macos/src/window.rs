@@ -3207,6 +3207,10 @@ impl BrowserWindow {
         ) {
             self.inspected_changed(tab, matches!(event, PageEvent::Committed));
         }
+        if matches!(event, PageEvent::StateChanged) {
+            // (Its address may be another one now.)
+            self.tag_past();
+        }
         if let Some(Owner::Agent(agent)) = self.model.get(tab).map(|t| t.owner.clone()) {
             if let Some((kind, data)) = agent_event(&event) {
                 crate::events::publish(&agent, crate::control::page_id(self.id, tab), kind, data);

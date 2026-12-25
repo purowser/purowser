@@ -31,6 +31,12 @@ the frames, the list and the text of then. In *After* the text is the answer the
 stands what is worth knowing about the step: what lay over a button, what was new afterwards, what the user was asked and
 said, and the call. This takes the place of *Last answer*. *Back to Live* leads out again.
 
+**The past says that it is the past.** The address field and the agent's bar show how things are now, also while a moment
+gone by is shown: they are what the user acts with, and the bar's button may be the one that answers an agent. So the
+picture itself has a tag: which step of how many, before it or after it, and the address of then where it isn't the
+one in the field. Without it, an address beside a page that wasn't its own was taken for a fault. The tag takes no room,
+and stands at the foot of the page where the element looked at would be under it.
+
 **A picture of the wrong moment is worse than none.** A moment belongs to a step only if nothing was done on the page
 between the two. The page does what it is asked in turn, so once it was asked to paint, the picture is of before whatever
 comes next. When an action begins, or the user takes the tab, before that point, what was read of the page is dropped. The

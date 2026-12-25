@@ -42338,6 +42338,96 @@ fn it551_the_journal_under_the_page() {
     app.quit();
 }
 
+/// IT-566: a page shown as it was says so, on its own place: which step, before it or after it, and the address it had
+/// where the address field has another one by now. It counts the agent's steps, also the ones that come meanwhile, and not
+/// the user's own. It stands at the foot of the page where the step's element would be under it.
+#[test]
+#[ignore]
+fn it566_a_moment_gone_by_says_so() {
+    use serde_json::json;
+    let fx = Fixtures::start();
+    let mut app = App::launch(&["--control", &fx.url("/page?title=Human")]);
+    app.wait(None, "finished", 0);
+    let mut agent = Agent::connect(app.profile());
+    agent.ok(
+        "hello",
+        json!({"protocol": pw_protocol::PROTOCOL_VERSION, "token": "keeper"}),
+    );
+    let p = agent.ok("page.open", json!({"url": fx.url("/steps")}))["page"].clone();
+    let tab = page_tab(&p);
+    let rest = || std::thread::sleep(Duration::from_millis(700));
+    rest();
+    let to_top = "document.getElementById('fine').click(), document.getElementById('add').style.cssText = 'position: fixed; top: 4px; left: 45%', 0";
+    eval_text(&mut app, Some(tab), to_top);
+    let view = agent.ok("tree.view", json!({"page": p}));
+    rest();
+    let add = node(&view, "button", "Add to cart")["ref"].clone();
+    agent.ok("act.click", json!({"page": p, "target": {"ref": add}}));
+    rest();
+    let there = format!("{}#cart", fx.url("/steps"));
+    agent.ok("page.navigate", json!({"page": p, "url": there}));
+    rest();
+    app.call(Command::SelectTab { tab });
+    inspector(&mut app, "toggle");
+    inspector_settled(&mut app, |s| s["tab"] == tab && s["steps"] == 4);
+
+    let tag = |app: &mut App, n: usize, after: bool| {
+        inspector_at_step(app, Some(n), after);
+        let s = inspector_settled(app, |s| s["past"]["tag_drawn"].is_string());
+        (s["past"]["tag"].clone(), s["past"]["tag_drawn"].clone())
+    };
+    let was = fx.url("/steps");
+    let was = was.trim_start_matches("http://");
+    // The address field has the last one, the page then had another.
+    assert_eq!(
+        tag(&mut app, 1, false),
+        (json!(["Step 2 of 4: before", was]), json!("above"))
+    );
+    let (said, drawn) = tag(&mut app, 2, false);
+    assert_eq!(said, json!(["Step 3 of 4: before", was]));
+    assert_eq!(drawn, "below", "the pressed button is at the top");
+    assert_eq!(tag(&mut app, 2, true).0, json!(["Step 3 of 4: after", was]));
+    assert_eq!(
+        tag(&mut app, 3, true).0,
+        json!(["Step 4 of 4: after", null])
+    );
+
+    // The agent goes on, and somewhere else.
+    let past = |app: &mut App, what: &str, tag: Value| {
+        let start = Instant::now();
+        while inspector(app, "state")["past"]["tag"] != tag {
+            assert!(start.elapsed() < Duration::from_secs(10), "{what}: {tag}");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    };
+    let next = format!("{}#pay", fx.url("/steps"));
+    agent.ok("page.navigate", json!({"page": p, "url": next}));
+    let cart = there.trim_start_matches("http://");
+    past(
+        &mut app,
+        "one more, elsewhere",
+        json!(["Step 4 of 5: after", cart]),
+    );
+    // The page went on by itself: no step, and another address.
+    eval_text(
+        &mut app,
+        Some(tab),
+        "history.replaceState(0, '', '#cart'), 0",
+    );
+    past(&mut app, "back there", json!(["Step 4 of 5: after", null]));
+
+    // The user's turn isn't one of the agent's steps.
+    for _ in 0..2 {
+        app.call(Command::Click {
+            control: "agent_bar".into(),
+        });
+        std::thread::sleep(Duration::from_millis(300));
+    }
+    rest();
+    assert_eq!(tag(&mut app, 5, false).0[0], "Before");
+    app.quit();
+}
+
 /// IT-565: the inspector goes with the tab it shows, and is only beside pages an agent could be given. An agent's tab
 /// stopped while it is inspected: the tab that comes to the front has its whole area, and nothing beside it. On one of the
 /// browser's own pages it can't be opened, and it steps aside for them in a tab it was open on. An agent's tab opens on

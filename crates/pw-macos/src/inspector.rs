@@ -603,6 +603,19 @@ pub struct Scene {
     pub seen: Seen,
     /// The page isn't shown as it is now, but as it was then.
     pub then: Option<Then>,
+    /// Which moment that is.
+    pub tag: Tag,
+    /// The edge it was drawn at last (test hooks).
+    #[cfg(feature = "test-hooks")]
+    pub tag_drawn: Cell<Option<Place>>,
+}
+
+/// What stands on the page's place while a moment gone by is shown there: which one it is and, where it isn't the one in
+/// the address field, the address the page had.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Tag {
+    pub text: String,
+    pub address: Option<String>,
 }
 
 /// The box around what an agent touched last stays this long, then fades. The list goes on saying which it was.
@@ -1047,18 +1060,20 @@ impl Scene {
         };
         let point = pen.point;
         let (w, h) = (size.width, size.height);
-        match &then.past {
-            None => {
-                let soft = color(if self.dark { 0x9da1a8 } else { 0x62666d }, 1.0);
-                let how = Words::new(13.0 * point, regular(), &soft).centered();
-                let at = crate::ui::rect(0.0, h / 2.0 - 9.0 * point, w, 18.0 * point);
-                how.draw_in(pw_i18n::STEP_NO_PICTURE(), at);
-            }
-            Some(past) => {
-                if let Some((place, name)) = &past.away {
-                    self.draw_away(*place, name, &pen, size);
-                }
-            }
+        if then.past.is_none() {
+            let soft = color(if self.dark { 0x9da1a8 } else { 0x62666d }, 1.0);
+            let how = Words::new(13.0 * point, regular(), &soft).centered();
+            let at = crate::ui::rect(0.0, h / 2.0 - 9.0 * point, w, 18.0 * point);
+            how.draw_in(pw_i18n::STEP_NO_PICTURE(), at);
+        }
+        let tag = self.draw_tag(then, &pen, size);
+        if let Some((place, name)) = then.past.as_ref().and_then(|p| p.away.as_ref()) {
+            // (Clear of the tag, where both stand at one edge.)
+            let clear = match tag {
+                Some((at, height)) if at == *place => height,
+                _ => 0.0,
+            };
+            self.draw_away(*place, name, &pen, size, clear);
         }
         let line = NSBezierPath::bezierPathWithRect(crate::ui::rect(
             point,
@@ -1069,8 +1084,90 @@ impl Scene {
         pen.line(&line, &NSColor::controlAccentColor(), 2.0, &[]);
     }
 
-    /// The step's element is further up or down the page: said at that edge.
-    fn draw_away(&self, place: Place, name: &str, pen: &Pen, size: NSSize) {
+    /// Which moment the page is shown at, on the line around it: at its top, or at its foot where something the user looks
+    /// at would be under it. Returns that edge, and how much of it the tag takes.
+    fn draw_tag(&self, then: &Then, pen: &Pen, size: NSSize) -> Option<(Place, f64)> {
+        if self.tag.text.is_empty() {
+            return None;
+        }
+        let point = pen.point;
+        let white = NSColor::alternateSelectedControlTextColor();
+        let words = Words::new(12.0 * point, semibold(), &white);
+        let address = Words::new(12.0 * point, regular(), &white);
+        let text = words.size(&self.tag.text);
+        let gap = 8.0 * point;
+        let more = self.tag.address.as_deref().map(|a| (a, address.size(a)));
+        let (icon, inside) = (13.0 * point, 11.0 * point);
+        let begins = inside + icon + 6.0 * point;
+        let all = begins + text.width + more.map_or(0.0, |(_, a)| gap + a.width) + inside;
+        // (A little more than the words measure: else their end is cut off.)
+        let w = (all + 2.0 * point).min(size.width - 40.0 * point);
+        let h = text.height + 8.0 * point;
+        let x = (size.width - w) / 2.0;
+        let hides = |[l, t, bw, bh]: [f64; 4]| {
+            let whole = self.zoom * self.seen.k;
+            let (l, t) = ((l - self.seen.x) * whole, (t - self.seen.y) * whole);
+            // (Over an element may stand whose it is.)
+            let over = 20.0 * point;
+            l < x + w && l + bw * whole > x && t - over < h && t + bh * whole > 0.0
+        };
+        let looked_at = self
+            .framed
+            .iter()
+            .filter(|f| Some(f.node) == self.hot || Some(f.node) == self.pinned)
+            .filter_map(|f| f.at.first().copied());
+        let mine = then.past.as_ref().and_then(|p| p.mine).map(|(at, _)| at);
+        let place = match mine.into_iter().chain(looked_at).any(hides) {
+            true => Place::Below,
+            false => Place::Above,
+        };
+        #[cfg(feature = "test-hooks")]
+        self.tag_drawn.set(Some(place));
+        let up = place == Place::Above;
+        let top = if up { 0.0 } else { size.height - h };
+        let round = 8.0 * point;
+        NSGraphicsContext::saveGraphicsState_class();
+        NSBezierPath::bezierPathWithRect(crate::ui::rect(0.0, 0.0, size.width, size.height))
+            .addClip();
+        // Out of the edge it hangs from: only the corners on the page are round.
+        let from = if up { top - round } else { top };
+        crate::ui::fill_rounded(
+            crate::ui::rect(x, from, w, h + round),
+            round,
+            &NSColor::controlAccentColor(),
+        );
+        NSGraphicsContext::restoreGraphicsState_class();
+        thread_local! {
+            static CLOCK: Option<Retained<NSImage>> = crate::ui::colored_symbol(
+                "clock.arrow.circlepath",
+                "",
+                &[&NSColor::alternateSelectedControlTextColor()],
+            );
+        }
+        let middle = |height: f64| top + (h - height) / 2.0;
+        CLOCK.with(|clock| {
+            if let Some(clock) = clock {
+                let size = clock.size();
+                let high = icon * size.height / size.width.max(1.0);
+                let at = crate::ui::rect(x + inside, middle(high), icon, high);
+                draw_image(clock, at);
+            }
+        });
+        let ends = x + w - inside;
+        let left = x + begins;
+        let room = (ends - left).max(0.0).min(text.width + point);
+        let at = crate::ui::rect(left, middle(text.height), room, text.height);
+        words.cut_off().draw_in(&self.tag.text, at);
+        if let Some((said, a)) = more {
+            let left = left + text.width + gap;
+            let at = crate::ui::rect(left, middle(a.height), (ends - left).max(0.0), a.height);
+            address.cut_inside().draw_in(said, at);
+        }
+        Some((place, h))
+    }
+
+    /// The step's element is further up or down the page: said at that edge, `clear` of what stands there.
+    fn draw_away(&self, place: Place, name: &str, pen: &Pen, size: NSSize, clear: f64) {
         let up = place == Place::Above;
         let text = match up {
             true => pw_i18n::STEP_EDGE_ABOVE(),
@@ -1087,7 +1184,10 @@ impl Scene {
         let edge = 9.0 * point;
         let chip = Frame {
             x: ((size.width - w) / 2.0).max(edge),
-            y: if up { edge } else { size.height - h - edge },
+            y: match up {
+                true => clear + edge,
+                false => size.height - h - edge - clear,
+            },
             w: w.min(size.width - 2.0 * edge),
             h,
             radius: 8.0 * point,
@@ -1333,6 +1433,15 @@ impl Words {
         lines.setLineBreakMode(objc2_app_kit::NSLineBreakMode::ByTruncatingTail);
         self.lines = Some(lines);
         self
+    }
+
+    /// One line; where its room ends, its middle is left out: what is different about an address is often its end.
+    fn cut_inside(self) -> Self {
+        let words = self.cut_off();
+        if let Some(lines) = &words.lines {
+            lines.setLineBreakMode(objc2_app_kit::NSLineBreakMode::ByTruncatingMiddle);
+        }
+        words
     }
 
     fn centered(self) -> Self {

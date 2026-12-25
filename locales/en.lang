@@ -1211,6 +1211,8 @@ step.this_answer = The answer to this step
 step.no_answer = {agent} got no answer to this step of its own
 step.other_moment = There is no picture of that moment. This is the page at {time}.
 step.no_picture = There is no picture of the page from then.
+step.tag_before = Step {n} of {all}: before
+step.tag_after = Step {n} of {all}: after
 step.edge_above = {name} is further up
 step.edge_below = {name} is further down
 

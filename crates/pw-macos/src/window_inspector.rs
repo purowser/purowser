@@ -24,7 +24,7 @@ use super::*;
 use crate::control::look::{self, Look, SendRule};
 use crate::control::steps::{self, Row, Shown, Touched, Work};
 use crate::control::{For, Made};
-use crate::inspector::{self, Event, Make, Panel, Scene, Seen, Then};
+use crate::inspector::{self, Event, Make, Panel, Scene, Seen, Tag, Then};
 
 /// A page that keeps changing by itself is looked at again after this many times as long as the last look took, so that
 /// looking costs it a tenth of its time. Scrolled, it is looked at after the least: the frames are gone until then.
@@ -846,6 +846,48 @@ impl BrowserWindow {
             }),
         );
         i.steps = Some((rows, work));
+        self.tag_past();
+    }
+
+    /// Says which moment the page is shown at, on the page's own place: beside it the address field and the agent's bar
+    /// go on saying how things are now.
+    pub(super) fn tag_past(&self) {
+        let Some(i) = &self.inspector else { return };
+        let Some(back) = i.back.as_ref().filter(|b| !b.told.is_null()) else {
+            return;
+        };
+        let after = back.told["after"] == true;
+        let (rows, all) = i.steps.as_ref().map_or((&[][..], 0), |(r, w)| (r, w.steps));
+        let nth = rows.iter().find(|r| r.id == back.id).and_then(|r| r.nth);
+        let text = match (nth, after) {
+            (Some(n), _) => pw_i18n::fill(
+                match after {
+                    true => pw_i18n::STEP_TAG_AFTER(),
+                    false => pw_i18n::STEP_TAG_BEFORE(),
+                },
+                &[("n", &n.to_string()), ("all", &all.to_string())],
+            ),
+            // (What the user did there themselves isn't one of the agent's steps.)
+            (None, true) => pw_i18n::INSPECTOR_AFTER().to_string(),
+            (None, false) => pw_i18n::INSPECTOR_BEFORE().to_string(),
+        };
+        let now = self.active_page().and_then(|p| p.url());
+        let address = back.told["url"]
+            .as_str()
+            .filter(|then| !then.is_empty() && now.as_deref() != Some(then))
+            .map(|then| {
+                let rest = then.split_once("://").map_or(then, |(_, rest)| rest);
+                let rest = rest.strip_prefix("www.").unwrap_or(rest);
+                rest.trim_end_matches('/').to_string()
+            });
+        let tag = Tag { text, address };
+        let mut scene = i.scene.borrow_mut();
+        if scene.tag != tag {
+            scene.tag = tag;
+            #[cfg(feature = "test-hooks")]
+            scene.tag_drawn.set(None);
+            i.marks.setNeedsDisplay(true);
+        }
     }
 
     /// To the page as it was before a step, or after it.
@@ -949,6 +991,7 @@ impl BrowserWindow {
             *i.image.borrow_mut() = photo.map(|image| (image, NSRect::ZERO));
             i.panel.tell("past", &told);
             back.told = told;
+            self.tag_past();
             self.place_inspector();
         }
         if again {
@@ -1606,6 +1649,8 @@ impl BrowserWindow {
                 "mine_at": past.and_then(|p| p.mine).map(|(at, _)| at),
                 "away": past.and_then(|p| p.away.as_ref()).map(|(_, name)| name),
                 "fresh": then.map(|t| &t.fresh),
+                "tag": [Some(&scene.tag.text), scene.tag.address.as_ref()],
+                "tag_drawn": scene.tag_drawn.get(),
             })
         });
         serde_json::json!({

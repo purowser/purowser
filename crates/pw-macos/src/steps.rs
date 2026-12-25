@@ -1550,6 +1550,9 @@ pub struct Row {
     pub asked: bool,
     /// Worth a look: that, or it didn't work.
     pub flag: bool,
+    /// Which of the agents' steps it is, among those counted (`Work::steps`).
+    #[serde(skip)]
+    pub nth: Option<usize>,
 }
 
 /// What agents did on a page, in short.
@@ -1581,6 +1584,7 @@ fn row(step: &Step) -> Row {
         state: step.state,
         asked: step.asked.is_some(),
         flag: step.asked.is_some() || !matches!(step.state, State::Done | State::Going),
+        nth: None,
     }
 }
 
@@ -1633,7 +1637,15 @@ pub fn rows(page: &PageId) -> (Vec<Row>, Work) {
             .count(),
         took: took.as_millis() as u64,
     };
-    (tab.steps.iter().map(row).collect(), work)
+    let mut counted = 0;
+    let rows = tab.steps.iter().map(|step| {
+        let nth = own(&step).then(|| {
+            counted += 1;
+            counted
+        });
+        Row { nth, ..row(step) }
+    });
+    (rows.collect(), work)
 }
 
 /// A step the user chose, at the moment before it or after it.
