@@ -1618,7 +1618,8 @@ if (!Object.hasOwn(globalThis, '__pw')) {
   // caller to turn the wheel and ask again.
   // The element last located, and where it was then (`under` tells whether it has moved since). It is held, where `els`
   // holds none: one that the page draws anew while the pointer is on its way is garbage from then on, and with it would go
-  // what the new one is known by (`drawnAnew`).
+  // what the new one is known by (`drawnAnew`). Until the action's first look at what came of it (`activitySince`): what
+  // the page took out by then is the page's to forget.
   let placed = null;
   // A check box or radio button the page hides and draws in its own way inside its label (see-through, no pointer
   // events): a person presses the label. The label that shows, or null.
@@ -3196,7 +3197,10 @@ if (!Object.hasOwn(globalThis, '__pw')) {
     activity.lookAt = now;
     const since = { dom: Math.round(now - activity.dom), net: Math.round(now - activity.net), count: activity.count,
       raw: activity.raw, doc: DOC };
-    if (opts && opts.state) since.state = token();
+    if (opts && opts.state) {
+      placed = null;
+      since.state = token();
+    }
     if (opts && opts.asked) since.ended = endedOf(opts.asked);
     return since;
   };
