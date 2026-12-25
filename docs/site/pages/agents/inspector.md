@@ -60,7 +60,7 @@ A long page has more elements than one answer holds. The agent gets what is on t
 
 The inspector opens on the page as it is now, and shows what an agent's first look at it would bring. On **one of your tabs** no agent gets that: opening the inspector shares nothing.
 
-Where an agent did something, there are **Steps** as well. If you leave them for the elements or the text, the next agent's tab opens on those too.
+**Steps** stays empty there until an agent works in that tab. An agent's tab opens on its steps. If you leave them for the elements or the text, the next agent's tab opens on those too.
 
 ## Go back to a step
 

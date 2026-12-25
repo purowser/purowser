@@ -901,6 +901,7 @@ inspector.live = Live
 inspector.to_live = Back to Live
 inspector.n_new = {n} new
 inspector.no_steps = {agent} hasn’t done anything here yet.
+inspector.no_agent = No agent has worked in this tab. When one does, its steps are listed here.
 inspector.did = {agent} took {n} steps here
 inspector.did_one = {agent} took 1 step here
 inspector.did_asked = Asked you {n} times

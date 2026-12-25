@@ -89,7 +89,7 @@ svg { display: block; flex: none; width: 16px; height: 16px; fill: none; stroke:
 .item.hot { background: color-mix(in srgb, var(--k) 16%, transparent) }
 .item.pin, .item.own, .item[aria-current] { background: color-mix(in srgb, var(--k) 24%, transparent); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--k) 55%, transparent) }
 .more { margin: 6px 8px; color: AccentColor; font-size: 12px }
-.empty { padding: 14px 8px; color: var(--soft) }
+.empty { padding: 14px 8px; color: var(--soft) } #side > .empty { padding: 4px 14px }
 .raw { flex: 1; min-height: 0; overflow: auto; margin: 0 10px 10px; padding: 9px 10px; border-radius: 9px; background: var(--sheet); box-shadow: 0 0 0 .5px var(--rule); font: 11px/1.55 ui-monospace, Menlo, monospace; -webkit-user-select: text; cursor: text }
 .raw div { margin: 0 -4px; padding: 0 4px; border-radius: 4px; overflow-wrap: anywhere; white-space: pre-wrap; min-height: 1.55em }
 .raw .hot { background: color-mix(in srgb, var(--k) 18%, transparent) }

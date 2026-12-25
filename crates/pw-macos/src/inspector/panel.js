@@ -147,10 +147,10 @@
     return s;
   };
 
-  // Whether there are steps to show, or may be: an agent works here, or one did something here.
+  // Whether an agent works here, or one did something here.
   const stepped = () => rows.length > 0 || !!agent();
   const head = () => {
-    const ways = segment(w('ways'), [stepped() && ['steps', w('steps_view')], ['elements', w('elements')], ['text', w('text')]].filter(Boolean), view, show);
+    const ways = segment(w('ways'), [['steps', w('steps_view')], ['elements', w('elements')], ['text', w('text')]], view, show);
     // On while a click on the page keeps what it lands on. So it does on the page as it was, and on one an agent works on
     // until the user takes it over: pressed there, the browser says who has the page.
     const locked = !!state && !state.usable;
@@ -168,7 +168,8 @@
     view = what;
     if (what !== 'steps') list = what;
     forget();
-    if (stepped() && chosen === null) say('steps', { on: what === 'steps' });
+    // (Where there are none, the elements are what one looks at: that says nothing about an agent's tab.)
+    if (chosen === null && (what === 'steps' || stepped())) say('steps', { on: what === 'steps' });
     draw();
     drawFilm(true);
   };
@@ -341,7 +342,7 @@
     const now = tally();
     if ((old && old.innerHTML) !== (now && now.innerHTML)) { if (old) old.remove(); if (now) root.side.querySelector('.head').after(now); }
     const none = root.side.querySelector('.empty');
-    if (rows.length) { if (none) none.remove(); } else if (!none) root.side.append(el('p', 'empty', w('no_steps', { agent: agent() })));
+    if (rows.length) { if (none) none.remove(); } else if (!none) lines.before(el('p', 'empty', agent() ? w('no_steps', { agent: agent() }) : w('no_agent')));
   };
 
   const listBox = () => root.side.querySelector('.list, .raw');
@@ -364,13 +365,12 @@
   const why = () => [el('b', '', w('why_' + state.why)), el('p', '', state.note || '')];
   const draw = () => {
     drawMissed();
-    if (view === 'steps' && !stepped()) view = list;
     const typing = document.activeElement && document.activeElement.closest('.find') ? document.activeElement : null;
     const caret = typing ? [typing.selectionStart, typing.selectionEnd] : null;
     const listed = !!(document.activeElement && document.activeElement.matches('.list, .raw'));
     const old = listBox();
     const at = old ? old.scrollTop : 0;
-    if (view === 'steps') {
+    if (view === 'steps' && (stepped() || (state && !state.why))) {
       const here = lines.parentNode === root.side;
       for (const c of Array.from(root.side.children)) if (c !== lines) c.remove();
       root.side.prepend(head());
@@ -498,6 +498,11 @@
   let pressing = false;
   root.under.addEventListener('pointerdown', () => { pressing = true; });
   for (const ends of ['pointerup', 'pointercancel']) window.addEventListener(ends, () => { if (pressing) setTimeout(() => { pressing = false; drawUnder(); }); });
+  // Under the page while nothing is pointed at.
+  const standing = () => {
+    const steps = view === 'steps' && stepped() ? [...(state && state.why ? why() : []), ...did()] : [];
+    return steps.length ? steps : !state || state.why || !look ? [] : hint();
+  };
   const drawUnder = () => {
     if (pressing) return;
     if (naming) { if (root.under.firstChild !== naming) root.under.replaceChildren(naming); return; }
@@ -512,7 +517,7 @@
         : e ? card(e)
           : at ? chosenCard(at)
             : place && pinned === null ? nothing(place)
-              : el('div', 'hint', ...(view === 'steps' ? [...(state && state.why ? why() : []), ...did()] : !state || state.why || !look ? [] : hint())));
+              : el('div', 'hint', ...standing()));
     // The button that had the keyboard keeps it.
     if (had) (inAge ? root.under.querySelector('.age button') : Array.from(root.under.querySelectorAll('button')).find((b) => b.textContent === active))?.focus();
   };
@@ -738,13 +743,12 @@
     // What agents did here: the steps from the one at `from` on. Come to a page (`fresh`), they show where there are any,
     // or an agent is at work, unless the user looked at something else last. On a page looked at nothing is swapped.
     steps: (v) => {
-      const had = stepped();
       const shows = root.film.hidden;
       const low = atEnd();
       work = v.work;
       const toEnd = setRows(v.from, v.rows);
       if (v.fresh) view = v.open && stepped() ? 'steps' : list;
-      if (v.fresh || had !== stepped()) draw(); else { if (view === 'steps') drawSteps(); drawUnder(); }
+      if (v.fresh) draw(); else { if (view === 'steps') drawSteps(); drawUnder(); }
       drawFilm(toEnd || shows);
       // (Where the user is in the list, they stay.)
       markLines(low, true);

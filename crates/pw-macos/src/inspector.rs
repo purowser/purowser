@@ -395,6 +395,7 @@ pub fn words() -> serde_json::Value {
         ("to_live", l::INSPECTOR_TO_LIVE()),
         ("n_new", l::INSPECTOR_N_NEW()),
         ("no_steps", l::INSPECTOR_NO_STEPS()),
+        ("no_agent", l::INSPECTOR_NO_AGENT()),
         ("did", l::INSPECTOR_DID()),
         ("did_one", l::INSPECTOR_DID_ONE()),
         ("did_asked", l::INSPECTOR_DID_ASKED()),

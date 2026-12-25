@@ -21,7 +21,8 @@ followed. What an agent's tools look at by themselves, to say what an action cha
 **They have a name in the panel.** *Steps* stands before *Elements* and *Text*. It is the strip under the page and, beside
 the page, the same steps in words. The other two are the inspector without the strip while the page is as it is now. At a
 step they are that moment's elements and text, and the strip stays: it says which moment that is, and leads out. An
-agent's tab opens on its steps, unless the user looked at something else last. While a tab is looked at, nothing swaps
+agent's tab opens on its steps, unless the user looked at something else last. A tab no agent worked in has the name
+too, and says there that none did: a name that comes and goes reads as a fault. While a tab is looked at, nothing swaps
 its view but the user.
 
 **Choosing one takes the page back to that moment.** *Before* is the page the agent had when it decided, with a frame

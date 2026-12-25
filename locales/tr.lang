@@ -896,6 +896,7 @@ inspector.live = Canlı
 inspector.to_live = Canlıya Dön
 inspector.n_new = {n} yeni
 inspector.no_steps = {agent} burada henüz bir şey yapmadı.
+inspector.no_agent = Bu sekmede hiçbir ajan çalışmadı. Çalışan olursa attığı adımlar burada sıralanır.
 inspector.did = {agent} burada {n} adım attı
 inspector.did_one = {agent} burada 1 adım attı
 inspector.did_asked = Sana {n} kez sordu

@@ -41545,6 +41545,12 @@ fn it525_inspector_where_agents_see_nothing() {
         !t.to_string().contains("Blocked"),
         "nothing of the page: {t:#}"
     );
+    assert_eq!(inspector(&mut app, "press:Steps"), "1");
+    let t = inspector_told(&mut app, "blocked, said here too", |t| t["view"] == "steps");
+    let side = t["side"].as_str().unwrap();
+    assert!(side.contains("Your settings block this site"), "{t:#}");
+    assert!(!side.contains("No agent has worked"), "{t:#}");
+    assert_eq!(inspector(&mut app, "press:Elements"), "1");
     // One of the browser's own pages has its whole area.
     app.call(Command::Navigate {
         text: "purowser://settings".into(),
@@ -42289,7 +42295,16 @@ fn it551_the_journal_under_the_page() {
     assert_eq!((&s["past"], &s["steps"]), (&Value::Null, &json!(0)));
     let t = inspector_told(&mut app, "the user's own tab", |t| !strip(t));
     assert_eq!(t["view"], "elements");
-    assert_eq!(inspector(&mut app, "press:Steps"), "0", "nothing to show");
+    assert_eq!(inspector(&mut app, "press:Steps"), "1");
+    inspector_told(&mut app, "no steps, and why", |t| {
+        let has = |place: &str, words: &str| t[place].as_str().unwrap().contains(words);
+        has("side", "No agent has worked in this tab.") && has("under", "Links") && !strip(t)
+    });
+    let high = "eval:String(document.querySelector('.empty').getBoundingClientRect().bottom < 120)";
+    assert_eq!(inspector(&mut app, high), "true", "right under the head");
+    if let Ok(path) = std::env::var("PW_SHOT") {
+        app.call(Command::Screenshot { path });
+    }
     app.call(Command::SelectTab { tab });
     inspector_settled(&mut app, |s| s["tab"] == tab && s["past"].is_null());
     inspector_told(&mut app, "the agent's", |t| live(t));
