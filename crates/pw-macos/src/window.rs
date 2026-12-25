@@ -4084,14 +4084,16 @@ impl BrowserWindow {
             .and_then(|t| t.page.clone())
         {
             let prev_id = self.shown_page.expect("checked above");
-            // If it had the keyboard nothing has it then: once it is hidden AppKit would give it to the next view that
-            // takes keys, the tab strip, and that keeps it from the page shown next.
-            if self.first_responder_in(prev.webview()) {
-                self.window.makeFirstResponder(None);
-            }
             if self.staged(prev_id) {
+                // It keeps the keyboard, in a window of its own: its agent goes on, and a page that heard of being left
+                // might close what is open on it.
                 self.park(prev.webview(), prev_id);
             } else {
+                // If it had the keyboard nothing has it then: once it is hidden AppKit would give it to the next view
+                // that takes keys, the tab strip, and that keeps it from the page shown next.
+                if self.first_responder_in(prev.webview()) {
+                    self.window.makeFirstResponder(None);
+                }
                 prev.webview().setHidden(true);
             }
         }

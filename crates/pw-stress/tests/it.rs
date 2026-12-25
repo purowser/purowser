@@ -11439,8 +11439,8 @@ fn it_tab_strip_keyboard() {
 
 /// IT-555: the page shown has the keyboard, however it came to be shown: a press on its tab, its number with ⌘, the tab
 /// in front closed, an agent's tab left, the assistant or the inspector closed after a press in it. (A page that is left
-/// would leave it to the tab strip otherwise, which keeps it.) While an agent's tab is shown nothing has it. In the tab
-/// strip it stays.
+/// would leave it to the tab strip otherwise, which keeps it.) While an agent's tab is shown nothing has it. A tab of the
+/// user's that an agent works in keeps its own when it is left. In the tab strip it stays.
 #[test]
 #[ignore]
 fn it555_the_page_shown_has_the_keyboard() {
@@ -11555,6 +11555,38 @@ fn it555_the_page_shown_has_the_keyboard() {
     key(&mut app, "\u{1b}", "", 53);
     inspector_closed(&mut app);
     typed(&mut app, one, "after the inspector");
+
+    // A tab the user lets an agent work in, typed in and left: its page doesn't hear that it was left.
+    eval_text(
+        &mut app,
+        Some(one),
+        "window.blurs = 0; addEventListener('blur', () => window.blurs++), ''",
+    );
+    let path = app.profile().to_path_buf();
+    let asks = std::thread::spawn(move || {
+        let mut helper = Agent::connect(&path);
+        helper.ok(
+            "hello",
+            serde_json::json!({"protocol": "0.1", "token": "helper"}),
+        );
+        helper.ok(
+            "page.access_request",
+            serde_json::json!({"minutes": 5, "timeout_ms": 30_000}),
+        );
+    });
+    app.until("request bar", |s| {
+        s["windows"][0]["agent_bar"]
+            .as_str()
+            .is_some_and(|bar| bar.starts_with("helper asks to work in this tab"))
+    });
+    app.call(Command::Click {
+        control: "agent_bar".into(),
+    });
+    asks.join().unwrap();
+    app.call(Command::SelectTab { tab: two });
+    typed(&mut app, two, "after a tab lent to an agent");
+    assert_eq!(eval_text(&mut app, Some(one), "String(window.blurs)"), "0");
+    app.call(Command::SelectTab { tab: one });
 
     // Going along the tabs with the keys, they stay in the strip.
     app.call(Command::Focus {
