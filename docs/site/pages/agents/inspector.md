@@ -72,6 +72,8 @@ A blue tag at the top of the page says which moment you see, such as **Step 3 of
 
 ![A step an agent couldn't take, on the page as it was before it: a cookie notice lies over the button Add to cart. The strip under the page marks the step, and below it stands that the button was covered.](../img/inspector-step-light.webp){ data-look="1 58 68 38" }
 
+You see what came of the step. At a step that didn't work, or that waits for you, you see the page before it, because that is where the reason is. Once you press **Before** or **After** yourself, the other steps open on that side too, until you go back to **Live**.
+
 | What you press | What you see |
 |---|---|
 | **Before** | the page the agent had when it decided, with a frame around what it went for |

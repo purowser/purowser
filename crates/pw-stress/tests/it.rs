@@ -42206,7 +42206,10 @@ fn it551_the_journal_under_the_page() {
         "its presses",
     );
     // What came of the last step at which something new was there: that element, marked in the list.
+    // (The side the user chose holds at the next one.)
     choose(&mut app, 4);
+    back_at(&mut app, id(4), true);
+    inspector(&mut app, "press:Before");
     let s = back_at(&mut app, id(4), false);
     assert_eq!(s["past"]["after"], false);
     inspector(&mut app, "press:After");
@@ -42245,6 +42248,7 @@ fn it551_the_journal_under_the_page() {
     assert_eq!(t["strip"]["steps"].as_array().unwrap().len(), 7);
     assert_eq!(t["steps"].as_array().unwrap().len(), 7);
 
+    // What came of a step stands there first; of one that didn't work, the page it stood before.
     // By the keys: the last step, the one before it, and out again.
     let key = |app: &mut App, key: &str, code: u16| {
         app.call(Command::Key {
@@ -42257,24 +42261,24 @@ fn it551_the_journal_under_the_page() {
     let id = |n: usize| steps["rows"][n]["id"].clone();
     let (left, right) = (("\u{f702}", 123), ("\u{f703}", 124));
     key(&mut app, left.0, left.1);
-    back_at(&mut app, id(6), false);
+    back_at(&mut app, id(6), true);
     key(&mut app, left.0, left.1);
-    back_at(&mut app, id(5), false);
+    back_at(&mut app, id(5), true);
     key(&mut app, right.0, right.1);
-    back_at(&mut app, id(6), false);
+    back_at(&mut app, id(6), true);
     key(&mut app, right.0, right.1);
     inspector_settled(&mut app, |s| s["past"].is_null());
     key(&mut app, left.0, left.1);
-    back_at(&mut app, id(6), false);
+    back_at(&mut app, id(6), true);
     key(&mut app, "\u{1b}", 53);
     inspector_settled(&mut app, |s| s["past"].is_null());
     let (up, down) = (("\u{f700}", 126), ("\u{f701}", 125));
     key(&mut app, up.0, up.1);
-    back_at(&mut app, id(6), false);
+    back_at(&mut app, id(6), true);
     key(&mut app, up.0, up.1);
-    back_at(&mut app, id(5), false);
+    back_at(&mut app, id(5), true);
     key(&mut app, down.0, down.1);
-    back_at(&mut app, id(6), false);
+    back_at(&mut app, id(6), true);
     key(&mut app, down.0, down.1);
     inspector_settled(&mut app, |s| s["past"].is_null());
 
@@ -42283,9 +42287,15 @@ fn it551_the_journal_under_the_page() {
         &mut app,
         "eval:document.querySelectorAll('.lines .item')[3].click(), 0",
     );
-    back_at(&mut app, id(3), false);
+    back_at(&mut app, id(3), true);
     let marked = "eval:[...document.querySelectorAll('[aria-current=true][data-step]')].map((b) => b.dataset.step).join()";
     assert_eq!(inspector(&mut app, marked), format!("{0},{0}", id(3)));
+    key(&mut app, left.0, left.1);
+    back_at(&mut app, id(2), false);
+    key(&mut app, left.0, left.1);
+    back_at(&mut app, id(1), true);
+    key(&mut app, right.0, right.1);
+    back_at(&mut app, id(2), false);
     // A long list stays where the user scrolled it when a step comes.
     inspector(
         &mut app,

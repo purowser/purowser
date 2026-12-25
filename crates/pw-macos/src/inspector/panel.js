@@ -16,6 +16,8 @@
   // the newest step there was as they went. `past`: that moment, once the browser told it.
   let chosen = null;
   let wanted = false;
+  // The side they chose themselves.
+  let choice = null;
   let seen = 0;
   let past = null;
   // The step the pointer is on.
@@ -540,7 +542,7 @@
     film.reel = el('div', 'reel');
     film.reel.setAttribute('role', 'group');
     film.reel.setAttribute('aria-label', w('steps'));
-    film.sides = segment(w('moment'), [[false, w('before')], [true, w('after')]], null, (v) => choose(chosen, v));
+    film.sides = segment(w('moment'), [[false, w('before')], [true, w('after')]], null, (v) => { choice = v; choose(chosen); });
     film.count = el('em');
     film.back = button('go blue', w('to_live'), null, toLive);
     film.back.append(film.count);
@@ -630,9 +632,13 @@
   };
   const newest = () => (rows.length ? rows[rows.length - 1].id : 0);
   const letGo = () => { hot = null; place = null; if (pinned !== null) { pinned = null; say('pin', { ref: null }); } };
-  // To a step, `after` it or before it.
-  const choose = (id, after = false) => {
+  // To a step.
+  const choose = (id) => {
     if (chosen === null) seen = newest();
+    const r = row(id);
+    // What came of it; of one that didn't work, or wasn't let, the page it stood before: there is to be seen why. Once
+    // the user chose a side it is that one, until they are back at the page as it is.
+    const after = choice !== null ? choice : !!r && r.state === 'done';
     [chosen, wanted] = [id, after];
     forget();
     letGo();
@@ -644,12 +650,12 @@
   };
   const toLive = () => { if (chosen !== null) { leave(); say('live'); } };
   // Back to where it was chosen: among the steps.
-  const leave = () => { chosen = null; past = null; view = 'steps'; letGo(); draw(); drawFilm(true); };
+  const leave = () => { chosen = null; past = null; choice = null; view = 'steps'; letGo(); draw(); drawFilm(true); };
   const walk = (by) => {
     if (root.film.hidden) return;
     if (chosen === null) { if (by < 0) choose(newest()); return; }
     const at = rows.findIndex((r) => r.id === chosen) + by;
-    if (at >= rows.length) toLive(); else if (at >= 0) choose(rows[at].id, wanted);
+    if (at >= rows.length) toLive(); else if (at >= 0) choose(rows[at].id);
   };
 
   // Over that, for a while after a press the page didn't get: why, and the button that gives it the next ones. It goes

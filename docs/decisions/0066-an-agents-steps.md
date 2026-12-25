@@ -36,6 +36,10 @@ the frames, the list and the text of then. In *After* the text is the answer the
 stands what is worth knowing about the step: what lay over a button, what was new afterwards, what the user was asked and
 said, and the call. This takes the place of *Last answer*. *Back to Live* leads out again.
 
+**What came of it is shown first.** That is what one looks for in a step that worked. One that failed, was held or refused,
+or waits for the user opens on the page before it: what lay in the way is to be seen there, and often nothing came of it.
+A side the user chooses holds for the next steps, until they are back at the page as it is.
+
 **The past says that it is the past.** The address field and the agent's bar show how things are now, also while a moment
 gone by is shown: they are what the user acts with, and the bar's button may be the one that answers an agent. So the
 picture itself has a tag: which step of how many, before it or after it, and the address of then where it isn't the
