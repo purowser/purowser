@@ -2064,7 +2064,8 @@ fn journal_action_in(
         // In a frame of another site it is told where it is in that frame.
         let node = params.pointer("/target/ref").and_then(Value::as_u64);
         let framed = node.is_some_and(|n| frame_of_ref(page, n as u32).is_some());
-        steps::aimed(&d.role, &d.name, d.at.filter(|_| !framed));
+        let at = d.at.filter(|_| !framed);
+        steps::aimed(&d.role, &d.name, d.shown.as_deref(), at);
         data["target_desc"] = d.kept();
     } else if let (None, Some(page), Err(_)) = (&desc, &page, result) {
         seen_as(agent, page, params, &mut data);
@@ -8068,6 +8069,9 @@ struct Desc {
     /// Where it was in its document's viewport, and that document's scroll then.
     #[serde(default)]
     at: Option<([f64; 4], [f64; 2])>,
+    /// What it shows of a long name, for the list of steps (`shownOf`): the journal has the name alone.
+    #[serde(default)]
+    shown: Option<String>,
     /// Its number, its link, and what tells it from others like it.
     #[serde(flatten)]
     rest: serde_json::Map<String, Value>,
@@ -8079,6 +8083,7 @@ impl Desc {
             role,
             name: name.to_string(),
             at: None,
+            shown: None,
             rest: serde_json::Map::from_iter([("ref".to_string(), json!(node))]),
         }
     }

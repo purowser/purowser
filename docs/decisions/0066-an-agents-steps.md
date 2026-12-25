@@ -25,6 +25,14 @@ agent's tab opens on its steps, unless the user looked at something else last. A
 too, and says there that none did: a name that comes and goes reads as a fault. While a tab is looked at, nothing swaps
 its view but the user.
 
+**A long name is cut where it says least.** Sites give links and buttons names that say more than stands on them. In one
+line of the list such a name is cut at its end. Where the words on the element are the name's last ones ("Toggle the menu
+for the keyword …"), the cut took just them, and a row of steps read the same; where they are its first sentence, what
+follows only tells what the press does to the page. There the line has the words on the element. Everywhere else the name
+is cut as before: "Continue" for "I accept the new terms and continue to the site" would hide what was agreed to. The whole
+name is a pointer's move away, and it alone is what the journal, questions to the user, exports and workflows have. Of a
+field it is never done: its words may be typed ones.
+
 **Beside the steps the page is left as it is.** Frames around everything say what an agent has to choose from, which is
 what *Elements* and *Text* are for. Beside the steps they only stood between the user and the one element a step is about.
 So there only that one has a frame, with what came with the step, what is pointed at, and what an agent touched last.

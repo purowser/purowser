@@ -1781,6 +1781,16 @@ if (!Object.hasOwn(globalThis, '__pw')) {
     }
     return { own, item: itemWords(item, me.under) };
   };
+  // What stands on an element with a long name, where that name cut off at a line's end would lose it (it is the name's
+  // last words) or says no more than it (it is the name's first sentence). Any other part would hide what the press means.
+  const shownOf = (name, words) => {
+    const [all, some] = [name.toLowerCase(), words.toLowerCase()];
+    // (A letter that is two in small ones would shift the rest.)
+    if (all.length !== name.length || some.length >= all.length || !/\p{L}{2}/u.test(words)) return '';
+    const at = all.length - some.length;
+    if (all.endsWith(some) && !/[\p{L}\p{N}]/u.test(name[at - 1])) return name.slice(at);
+    return all.startsWith(some) && /^[.!?]\s/.test(name.slice(some.length)) ? name.slice(0, some.length) : '';
+  };
   // The element an action is about to act on, as the journal names it (it may be gone after the action): by its role
   // and name as an agent's view lists it, and with what tells it from others (`tellApart`).
   const descOf = (el) => {
@@ -1801,6 +1811,10 @@ if (!Object.hasOwn(globalThis, '__pw')) {
       at: [[r.left + ox, r.top + oy, r.width, r.height], [scrollX, scrollY]],
     };
     if (f.url) desc.url = f.url;
+    // For a line of the browser's list of steps (`NAME_IN_LINE` letters of a name). Not of a field: that may be typed.
+    if (desc.name.length > 46 && !editable(el) && !/^(INPUT|SELECT|TEXTAREA)$/.test(tagOf(el))) {
+      desc.shown = shownOf(desc.name, clean(wordsOf(el))) || undefined;
+    }
     const around = f.within === undefined ? undefined : weakOf(f.within).deref();
     const listed = around && walked.at.get(around);
     const words = around && (listed ? listed.name : itemName(around));
@@ -4154,7 +4168,7 @@ if (!Object.hasOwn(globalThis, '__pw')) {
     let looks = 0;
     const describeEl = (el) => trial('recording ' + ++looks, 0, () => {
       all();
-      const { ref, at, ...desc } = descOf(el);
+      const { ref, at, shown, ...desc } = descOf(el);
       return desc;
     })[0];
     const field = (el) => tagOf(el) === 'TEXTAREA' || tagOf(el) === 'SELECT' ||

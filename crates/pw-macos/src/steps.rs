@@ -816,6 +816,7 @@ pub(super) fn aim_of(agent: &str, page: &PageId, params: &Value) -> Option<Aim> 
         node,
         role,
         name: words::cut(&name, 200),
+        shown: None,
     })
 }
 
@@ -835,11 +836,18 @@ fn change(f: impl FnOnce(&mut Step)) {
 }
 
 /// The element this thread's action was made on, as the page named it right before.
-pub(super) fn aimed(role: &str, name: &str, place: Option<([f64; 4], [f64; 2])>) {
+/// `shown`: the part of a long name it shows.
+pub(super) fn aimed(
+    role: &str,
+    name: &str,
+    shown: Option<&str>,
+    place: Option<([f64; 4], [f64; 2])>,
+) {
     change(|step| {
         let aim = step.aim.get_or_insert_default();
         if !name.trim().is_empty() || aim.role.is_empty() {
             (aim.role, aim.name) = (role.to_string(), name.to_string());
+            aim.shown = shown.map(str::to_string);
         }
         step.place = place.or(step.place);
     });
@@ -1543,6 +1551,9 @@ pub struct Row {
     /// Who did what, and the same without who: for the list, which is one agent's.
     pub title: String,
     pub line: String,
+    /// The title with the element's whole name, where that is longer.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub whole: Option<String>,
     /// The page it was on.
     pub on: String,
     pub state: State,
@@ -1569,6 +1580,8 @@ pub struct Work {
 }
 
 fn row(step: &Step) -> Row {
+    let (said, agent) = (step.sentence(), step.agent.as_deref().map(agent_name));
+    let title = words::line(&said, agent);
     Row {
         id: step.id,
         at: millis(step.at),
@@ -1578,8 +1591,9 @@ fn row(step: &Step) -> Row {
             .filter(|_| step.agent.is_some()),
         sign: words::sign(&step.method, &step.params, step.aim.as_ref()),
         kind: words::kind(&step.method, step.aim.as_ref()),
-        title: words::line(&step.sentence(), step.agent.as_deref().map(agent_name)),
-        line: words::line(&step.sentence(), None),
+        line: words::line(&said, None),
+        whole: Some(words::whole(&said, agent)).filter(|whole| *whole != title),
+        title,
         on: step.on.clone(),
         state: step.state,
         asked: step.asked.is_some(),
@@ -2656,6 +2670,7 @@ mod tests {
             node,
             role: role.into(),
             name: name.into(),
+            shown: None,
         };
         let all = [
             element(4, "button", "Add"),

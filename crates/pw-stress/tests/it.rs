@@ -42816,6 +42816,135 @@ fn it552_what_is_said_of_a_step() {
     app.quit();
 }
 
+/// IT-567: how the list tells of an element with a long name. By the words on it where they are the name's last ones or
+/// its first sentence, else by the name's beginning; never by what stands in a field. The journal has the whole name, and
+/// nothing else of it.
+#[test]
+#[ignore]
+fn it567_a_long_name_in_the_list_of_steps() {
+    use serde_json::json;
+    let fx = Fixtures::start();
+    let mut app = App::launch(&["--control", &fx.url("/page?title=Human")]);
+    app.wait(None, "finished", 0);
+    let mut agent = Agent::connect(app.profile());
+    agent.ok("hello", json!({"protocol": "0.1", "token": "keeper"}));
+    let p = agent.ok("page.open", json!({"url": fx.url("/page?title=Names")}))["page"].clone();
+    let tab = page_tab(&p);
+    // What stands on it, its name, and what the list has of that.
+    let known = [
+        (
+            "Release history",
+            "Release history. Focus will be moved to the history panel",
+            "Release history",
+        ),
+        (
+            "KEYWORD: LIMESTONE",
+            "Toggle the menu of everything found for the keyword: Limestone",
+            "keyword: Limestone",
+        ),
+        (
+            "LIMESTONE",
+            "Toggle the menu of everything found for the keyword: Limestone",
+            "Limestone",
+        ),
+        (
+            "Continue",
+            "I accept the new terms and wish to continue to the site",
+            "I accept the new terms and wish to continue t",
+        ),
+        (
+            "Copy link",
+            "Copy link: how to tell one stone from another by its weight",
+            "Copy link: how to tell one stone from another",
+        ),
+        (
+            "one",
+            "Everything there is to be known about it, stone by stone",
+            "Everything there is to be known about it, sto",
+        ),
+        (
+            "Short",
+            "Short. It fits in a line",
+            "Short. It fits in a line",
+        ),
+    ];
+    let make = "for (const [shows, name] of KNOWN) {
+          const b = document.createElement('button');
+          b.textContent = shows;
+          b.ariaLabel = name;
+          document.body.append(b);
+        }
+        const note = document.createElement('div');
+        note.contentEditable = 'true';
+        note.setAttribute('role', 'textbox');
+        note.ariaLabel = 'A note for everybody who comes here after you, about limestone';
+        note.textContent = 'limestone';
+        document.body.append(note);
+        String(document.querySelectorAll('[aria-label]').length)";
+    let pairs: Vec<_> = known.iter().map(|k| (k.0, k.1)).collect();
+    let make = make.replace("KNOWN", &json!(pairs).to_string());
+    assert_eq!(eval_text(&mut app, Some(tab), &make), "8");
+    for n in 0..known.len() {
+        let one = format!("button:nth-of-type({})", n + 1);
+        agent.ok("act.click", json!({"page": p, "target": {"selector": one}}));
+    }
+    let note = json!({"selector": "[contenteditable]"});
+    agent.ok("act.click", json!({"page": p, "target": note}));
+
+    let steps = steps_of(&mut app, tab);
+    let rows = steps["rows"].as_array().unwrap();
+    assert_eq!(rows.len(), known.len() + 2, "{steps:#}");
+    for (row, (shows, name, short)) in rows[1..].iter().zip(known) {
+        let title = row["title"].as_str().unwrap();
+        let start = format!("keeper clicked “{short}");
+        assert!(title.starts_with(&start), "{shows}: {row:#}");
+        let whole = format!("keeper clicked “{name}”");
+        if title == whole {
+            assert_eq!(row["whole"], Value::Null, "{shows}");
+        } else {
+            assert_eq!(row["whole"], whole, "{shows}");
+        }
+        // Either all of the words on it, or cut.
+        let words = title.ends_with(&format!("“{short}”"));
+        assert!(words || title.ends_with("…”"), "{shows}: {title}");
+    }
+    let note = rows.last().unwrap()["title"].as_str().unwrap();
+    assert!(note.starts_with("keeper clicked “A note for"), "{note}");
+
+    let done = agent.ok(
+        "journal.query",
+        json!({"page": p, "kind": "action.done", "limit": 100}),
+    );
+    let done = done["entries"].as_array().unwrap().iter();
+    let mut named: Vec<Value> = done
+        .filter(|e| e["data"]["method"] == "act.click")
+        .map(|e| e["data"]["target_desc"].clone())
+        .collect();
+    assert!(named.iter().all(|d| d["shown"].is_null()), "{named:#?}");
+    let mut names: Vec<_> = named.iter_mut().map(|d| d["name"].take()).collect();
+    names.sort_by_key(|n| n.to_string());
+    let mut asked: Vec<_> = known.iter().map(|k| json!(k.1)).collect();
+    asked.push(json!(
+        "A note for everybody who comes here after you, about limestone"
+    ));
+    asked.sort_by_key(|n| n.to_string());
+    assert_eq!(names, asked);
+
+    // In the inspector: the short one in the list, the whole one under the page and where the pointer rests.
+    app.call(Command::SelectTab { tab });
+    inspector(&mut app, "toggle");
+    inspector_settled(&mut app, |s| s["tab"] == tab);
+    let t = inspector_at_step(&mut app, Some(1), true);
+    assert_eq!(t["steps"][1], "Clicked “Release history”", "{t:#}");
+    let whole = format!("keeper clicked “{}”", known[0].1);
+    let under = t["under"].as_str().unwrap();
+    assert!(under.contains(&whole), "{under}");
+    let tips = "eval:JSON.stringify([...document.querySelectorAll('.lines .item, #film button')].map((b) => b.title))";
+    let tips = inspector(&mut app, tips).to_string();
+    assert_eq!(tips.matches(&whole).count(), 2, "{tips}");
+    app.quit();
+}
+
 /// IT-554: where the pictures of an agent's work are. In memory: no file under the profile holds one. They stay while the
 /// tab sleeps and are gone with the tab. And what comes to the page a while after a step, as its agent does nothing, is
 /// in that step's page after it.

@@ -298,7 +298,7 @@
     const b = el('button', `item k-${r.kind}${r.state === 'waits' || r.state === 'going' ? ' wait' : ''}`, sign(r.sign), el('span', '', r.line),
       r.flag && (!r.asked || r.state === 'failed') && sign('no', 'flag'), r.asked && sign('hand', 'flag'), r.took !== undefined && el('u', '', lasts(r.took)));
     b.type = 'button';
-    b.title = r.title;
+    b.title = r.whole || r.title;
     b.dataset.step = r.id;
     b.addEventListener('click', () => choose(r.id));
     return b;
@@ -493,7 +493,7 @@
   // Another page's steps, or none shown: what was made of these is over.
   const forget = () => { made = null; making = false; naming = null; };
   const row = (r) => rows.find((x) => x.id === r);
-  const stepCard = (r, kids) => el('div', `card k-${r.kind}`, el('h2', '', r.title), r.took !== undefined && el('span', 'num ms', lasts(r.took)), ...kids);
+  const stepCard = (r, kids) => el('div', `card k-${r.kind}`, el('h2', '', r.whole || r.title), r.took !== undefined && el('span', 'num ms', lasts(r.took)), ...kids);
   const fact = (s, says, how) => el('div', `row ${how}`, sign(s), el('span', '', says));
   // The step gone back to: what is worth knowing of it at that moment, the call, and what its answer begins with.
   // Before it, what kind of element it was about stands after what was wrong there.
@@ -570,6 +570,7 @@
   };
   const cel = (r) => {
     const c = button(`cel k-${r.kind}${r.state === 'waits' || r.state === 'going' ? ' wait' : ''}`, r.title, r.sign, () => choose(r.id));
+    if (r.whole) c.title = r.whole;
     if (r.flag) c.append(el('u'));
     c.dataset.step = r.id;
     return c;

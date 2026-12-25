@@ -251,6 +251,7 @@ impl<'a> Step<'a> {
             node: None,
             role: said("role"),
             name: said("name"),
+            shown: None,
         })
     }
 

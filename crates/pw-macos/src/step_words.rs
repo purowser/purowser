@@ -28,6 +28,8 @@ pub struct Aim {
     pub node: Option<u32>,
     pub role: String,
     pub name: String,
+    /// The part of a long name that it shows.
+    pub shown: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -36,6 +38,9 @@ pub struct Sentence {
     pub text: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
+    /// What of the name stands on the page, for a line it is too long for.
+    #[serde(skip)]
+    pub shown: Option<String>,
     /// The name is a site's address: no quotes around it.
     #[serde(skip)]
     pub site: bool,
@@ -164,6 +169,7 @@ pub fn sentence(
     let plain = |words: Words| Sentence {
         text: words().to_string(),
         name: None,
+        shown: None,
         site: false,
         alone: true,
     };
@@ -186,6 +192,8 @@ pub fn sentence(
         _ => aim.map(|a| a.name.trim().to_string()),
     }
     .filter(|n| !n.is_empty());
+    let shown = aim.filter(|a| name.as_deref() == Some(a.name.trim()));
+    let shown = shown.and_then(|a| a.shown.clone());
     let forms = forms(method, params, aim.is_some());
     let form = match state {
         State::Done => forms.done,
@@ -222,6 +230,7 @@ pub fn sentence(
     Sentence {
         text,
         name,
+        shown,
         site: matches!(
             method,
             "page.open" | "page.navigate" | "net.fetch" | "net.send" | "net.replay" | "net.resolve"
@@ -230,14 +239,25 @@ pub fn sentence(
     }
 }
 
-/// A sentence in one piece, beginning with who did it: "claude clicked “Add to Cart”".
+/// A sentence in one piece, beginning with who did it: "claude clicked “Add to Cart”". A name too long for a line is the
+/// words the element shows, if they are a part of it, or else it is cut.
 pub fn line(said: &Sentence, agent: Option<&str>) -> String {
-    let name = said.name.as_deref().map(|name| {
-        let name = cut(name, NAME_IN_LINE);
-        match said.site {
-            true => name,
-            false => format!("“{name}”"),
-        }
+    let long = |name: &str| name.chars().count() > NAME_IN_LINE;
+    let short = said.shown.as_deref().filter(|shown| !long(shown));
+    let short = short.filter(|_| said.name.as_deref().is_some_and(long));
+    let name = short.or(said.name.as_deref());
+    told(said, name.map(|name| cut(name, NAME_IN_LINE)), agent)
+}
+
+/// The same with the whole name.
+pub fn whole(said: &Sentence, agent: Option<&str>) -> String {
+    told(said, said.name.clone(), agent)
+}
+
+fn told(said: &Sentence, name: Option<String>, agent: Option<&str>) -> String {
+    let name = name.map(|name| match said.site {
+        true => name,
+        false => format!("“{name}”"),
     });
     let whole = |text: &str| pw_i18n::fill(text, &[("name", name.as_deref().unwrap_or_default())]);
     let Some(agent) = agent.filter(|_| !said.alone) else {
@@ -489,6 +509,7 @@ mod tests {
             node: Some(60),
             role: "button".into(),
             name: name.into(),
+            shown: None,
         };
         let params = json!({ "target": { "ref": 60 } });
         sentence("act.click", &params, Some(&aim), None, state)
@@ -591,6 +612,22 @@ mod tests {
         assert_eq!(odd, "claude clicked “{name} of {n}”");
         let long = line(&click(&"x".repeat(400), State::Done), Some("claude"));
         assert!(long.ends_with("x…”") && long.chars().count() < 70, "{long}");
+        // One that says more than the element shows: what it shows. It is never a line's when the name fits.
+        let shows = |name: &str| {
+            let mut said = click(name, State::Done);
+            said.shown = Some("Release history".into());
+            (line(&said, None), whole(&said, Some("claude")))
+        };
+        let name = "Release history. Focus will be moved to the history panel.";
+        assert_eq!(
+            shows(name),
+            (
+                "Clicked “Release history”".into(),
+                format!("claude clicked “{name}”")
+            )
+        );
+        let name = "Release history, all of it";
+        assert_eq!(shows(name).0, format!("Clicked “{name}”"));
     }
 
     #[test]

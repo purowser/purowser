@@ -68,6 +68,8 @@ The inspector opens on the page as it is now, and shows what an agent's first lo
 
 **Steps** lists each thing an agent did there, and the strip under the page has a sign for each. Click one of either, and the page goes back to that moment: its picture, the frames, the list and the text are the ones from then. The agent goes on with its work meanwhile.
 
+A name too long for the list is shortened there. Point at the line for the whole name.
+
 A blue tag at the top of the page says which moment you see, such as **Step 3 of 8: before**. The address field and the agent's bar go on showing how things are now. If the page had another address then, the tag names it.
 
 ![A step an agent couldn't take, on the page as it was before it: a cookie notice lies over the button Add to cart. The strip under the page marks the step, and below it stands that the button was covered.](../img/inspector-step-light.webp){ data-look="1 58 68 38" }
