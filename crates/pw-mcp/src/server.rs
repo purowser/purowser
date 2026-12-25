@@ -1073,6 +1073,22 @@ fn draft_labels(spec: &mut serde_json::Map<String, Value>, url: Option<&str>) {
     }
 }
 
+/// What a script's run came to: what it passed to `result()`, and its log.
+fn script_words(r: &m::ScriptRunResult) -> String {
+    let result = script_result_text(&r.result);
+    let mut out = format!(
+        "result:{}{result}\n({} actions, {} navigations, {} ms)",
+        if result.contains('\n') { "\n" } else { " " },
+        r.actions,
+        r.navigations,
+        r.duration_ms
+    );
+    if !r.logs.is_empty() {
+        out.push_str(&format!("\nlog:\n{}", r.logs.join("\n")));
+    }
+    out
+}
+
 /// What a script passed to `result()`, as the model reads it: a page's view or read written as the `view` and `read`
 /// tools write them (their JSON says the same at several times the size: every node's fields, its state, escaped
 /// line breaks), a text as itself, anything else as JSON with any view or read inside it written out the same way.
@@ -1858,12 +1874,7 @@ const TOOLS: &[Tool] = &[
                 url,
                 meta: CallMeta::default(),
             })?;
-            let head = format!(
-                "at {} (state {}){}",
-                r.url,
-                r.state,
-                readiness_note(r.readiness.as_ref())
-            );
+            let head = nav_line(&r);
             hint(Hint::Opened(r.url.clone()));
             Out::ok(with_page(c, head, &page_id, a.then.as_deref(), None)?)
         },
@@ -2151,18 +2162,7 @@ const TOOLS: &[Tool] = &[
                 max_navigations: a.max_navigations,
                 ..Default::default()
             })?;
-            let result = script_result_text(&r.result);
-            let mut out = format!(
-                "result:{}{result}\n({} actions, {} navigations, {} ms)",
-                if result.contains('\n') { "\n" } else { " " },
-                r.actions,
-                r.navigations,
-                r.duration_ms
-            );
-            if !r.logs.is_empty() {
-                out.push_str(&format!("\nlog:\n{}", r.logs.join("\n")));
-            }
-            Out::ok(out)
+            Out::ok(script_words(&r))
         },
     },
     Tool {
@@ -2809,12 +2809,7 @@ const TOOLS: &[Tool] = &[
                 "reload" => c.call::<m::PageReload>(&p)?,
                 other => return Err(invalid(&format!("unknown action `{other}`"))),
             };
-            Out::ok(format!(
-                "at {} (state {}){}",
-                r.url,
-                r.state,
-                readiness_note(r.readiness.as_ref())
-            ))
+            Out::ok(nav_line(&r))
         },
     },
     Tool {
@@ -3210,10 +3205,7 @@ const TOOLS: &[Tool] = &[
                 fields,
                 meta: CallMeta::default(),
             })?;
-            let line = action_line(
-                &format!("filled {n} field{}", if n == 1 { "" } else { "s" }),
-                &r,
-            );
+            let line = action_line(&filled(n), &r);
             let navigated = new_document(c, &a.page, &r);
             let preview = match a.fields.first().map(|f| f.target.target()) {
                 // Best effort: the form is filled, and an error here would read as a failed fill.
@@ -3618,17 +3610,7 @@ pub fn call_tool(client: &mut Client, params: &Value) -> Value {
             {
                 hint(Hint::Forbidden);
             }
-            let kind = serde_json::to_value(e.kind()).unwrap_or_default();
-            let kind = kind.as_str().unwrap_or("error");
-            let mut text = format!("{kind}: {}", e.message);
-            if let Some(reason) = e.data.detail.get("reason").and_then(Value::as_str)
-                && !e.message.contains(reason)
-            {
-                text.push_str(&format!(" ({reason})"));
-            }
-            if let Some(over) = e.data.detail.get("over").and_then(Value::as_str) {
-                text.push_str(&format!(" (over it: {over})"));
-            }
+            let mut text = error_words(&e);
             if e.kind() == pw_protocol::ErrorKind::RefNotFound
                 && arguments.get("selector").is_some()
                 && let Some(page_id) = arguments.get("page").and_then(Value::as_str)
@@ -3638,6 +3620,71 @@ pub fn call_tool(client: &mut Client, params: &Value) -> Value {
             json!({ "content": [{ "type": "text", "text": text }], "isError": true })
         }
     }
+}
+
+/// The words a tool answers with when a call of the protocol failed.
+pub fn error_words(e: &RpcError) -> String {
+    let kind = serde_json::to_value(e.kind()).unwrap_or_default();
+    let kind = kind.as_str().unwrap_or("error");
+    let mut text = format!("{kind}: {}", e.message);
+    if let Some(reason) = e.data.detail.get("reason").and_then(Value::as_str)
+        && !e.message.contains(reason)
+    {
+        text.push_str(&format!(" ({reason})"));
+    }
+    if let Some(over) = e.data.detail.get("over").and_then(Value::as_str) {
+        text.push_str(&format!(" (over it: {over})"));
+    }
+    text
+}
+
+/// The words a tool answers with for a call of the protocol that went well, for the browser's own windows (they show the
+/// user what an agent got): a look's, an action's line, where a page is. What a tool adds from a look of its own is that
+/// look's words. `None` for a call no such words are of.
+pub fn answer_words(method: &str, params: &Value, result: &Value) -> Option<String> {
+    fn of<T: serde::de::DeserializeOwned>(v: &Value) -> Option<T> {
+        serde_json::from_value(v.clone()).ok()
+    }
+    let find = params.get("find").and_then(Value::as_str);
+    let verb = match method {
+        "tree.view" => return Some(view_words(&of(result)?, find)),
+        "tree.read" => return Some(read_words(&of(result)?, find)),
+        "page.open" | "page.fork_request" | "page.access_request" => {
+            return Some(page_line(&of(result)?));
+        }
+        "page.navigate" | "page.back" | "page.forward" | "page.reload" => {
+            let r: m::NavResult = of(result)?;
+            return Some(nav_line(&r));
+        }
+        "script.run" => return Some(script_words(&of(result)?)),
+        "act.click" => "clicked",
+        "act.dblclick" => "double-clicked",
+        "act.type" | "act.fill" => "typed",
+        "act.fill_form" => {
+            let n = params.get("fields")?.as_array()?.len();
+            return Some(action_line(&filled(n), &of(result)?));
+        }
+        "act.fill_secret" => "the user filled",
+        "act.fill_credential" => "filled the saved sign-in into",
+        "act.select" => "selected",
+        "act.check" if params.get("checked") == Some(&Value::Bool(false)) => "unchecked",
+        "act.check" => "checked",
+        "act.press" => "pressed",
+        "act.hover" => "hovered",
+        "act.scroll" => "scrolled",
+        "act.drag" => "dragged",
+        "act.paste" => "pasted",
+        "act.upload" => "uploaded",
+        _ => return None,
+    };
+    Some(action_line(verb, &of(result)?))
+}
+
+fn filled(fields: usize) -> String {
+    format!(
+        "filled {fields} field{}",
+        if fields == 1 { "" } else { "s" }
+    )
 }
 
 // ── Rendering: compact text for model context ───────────────────────────────────────────────────────────────────
@@ -4231,12 +4278,12 @@ fn after_action(
         && s.len() < SHORT_PAGE_VIEW
         && let Some(text) = short_text(c, page_id)
     {
-        s.push_str(&format!("\n\nits text:\n{text}"));
+        s.push_str(&format!("\n\n{text}"));
     }
     Ok(s)
 }
 
-/// A page's whole main text when it is short (`SHORT_TEXT`), `None` otherwise.
+/// A page's whole main text when it is short (`SHORT_TEXT`), as `text_words` has it, `None` otherwise.
 fn short_text(c: &mut Client, page_id: &str) -> Option<String> {
     let r = c
         .call::<m::TreeRead>(&m::TreeReadParams {
@@ -4249,8 +4296,14 @@ fn short_text(c: &mut Client, page_id: &str) -> Option<String> {
             peek: true,
         })
         .ok()?;
+    text_words(&r)
+}
+
+/// The words of the page an action led to, when all of them came: they stand under its elements.
+pub fn text_words(r: &m::TreeReadResult) -> Option<String> {
     let text = r.text.trim();
-    (r.blob.is_none() && r.outline.is_empty() && !text.is_empty()).then(|| text.to_string())
+    (r.blob.is_none() && r.outline.is_empty() && !text.is_empty())
+        .then(|| format!("its text:\n{text}"))
 }
 
 /// A page's text up to this much comes with an action that led to it.
@@ -4494,6 +4547,15 @@ fn page_line(p: &m::PageInfo) -> String {
             ""
         },
         readiness_note(p.readiness.as_ref()) + &refused_note(p)
+    )
+}
+
+fn nav_line(r: &m::NavResult) -> String {
+    format!(
+        "at {} (state {}){}",
+        r.url,
+        r.state,
+        readiness_note(r.readiness.as_ref())
     )
 }
 

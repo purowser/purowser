@@ -228,6 +228,9 @@ pub fn in_use_secs() -> u64 {
 /// Applies the sleep policy to the tabs of every window at once (agents' tabs before the user's in any window), and
 /// shows or takes back the memory saver's offer. Returns the number of tabs put to sleep.
 pub fn apply(pressure: Pressure) -> usize {
+    if pressure >= Pressure::Warn {
+        crate::control::steps::ease(pressure == Pressure::Critical);
+    }
     let (windows, owners, facts) = gather();
     let used: u64 = facts.iter().filter(|f| f.live).map(|f| f.footprint).sum();
     let pressure = if pressure < Pressure::High && used > budget() {

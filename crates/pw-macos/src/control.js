@@ -186,21 +186,24 @@ if (!Object.hasOwn(globalThis, '__pw')) {
   };
   const isSecret = (el) => el.type === 'password' || secretFields.has(el) || fieldKind(el).secret;
   // What the user typed into a card's or a code's field is not in an agent's picture of the page either: drawn as
-  // dots, as a password is, while the picture is taken (`page.screenshot`), and put back after.
+  // dots, as a password is, while the picture is taken (`page.screenshot`), and put back after. `quiet`: a picture for
+  // the user, which no agent is given: no part of the page is newly watched for the state token.
   let coveredFields = [];
-  const secretsCover = ({ on }) => {
+  const secretsCover = ({ on, quiet }) => {
     // What the page changed itself is counted; what this changes for the picture isn't a change of the page.
     seen(observer.takeRecords());
-    for (const [el, was] of coveredFields) {
+    for (const [el, was, styled] of coveredFields) {
       if (was === null) el.style.removeProperty('-webkit-text-security');
       else el.style.setProperty('-webkit-text-security', was[0], was[1]);
+      if (!styled && attrOf(el, 'style') === '') el.removeAttribute('style');
     }
     coveredFields = [];
     if (on) {
-      for (const el of deepQuery('input, textarea')) {
+      const fields = 'input, textarea';
+      for (const el of quiet ? deepIn(document, fields) : deepQuery(fields)) {
         if (el.type === 'password' || !el.value || !isSecret(el)) continue;
         const was = el.style.getPropertyValue('-webkit-text-security');
-        coveredFields.push([el, was ? [was, el.style.getPropertyPriority('-webkit-text-security')] : null]);
+        coveredFields.push([el, was ? [was, el.style.getPropertyPriority('-webkit-text-security')] : null, attrOf(el, 'style') !== null]);
         el.style.setProperty('-webkit-text-security', 'disc', 'important');
       }
     }
@@ -1602,7 +1605,7 @@ if (!Object.hasOwn(globalThis, '__pw')) {
     if (f.point) {
       // Whatever is there is what was asked for.
       placed = null;
-      return { ref: refOf(f.el), x: f.point[0], y: f.point[1], pressable: !!keysOf(f.el) };
+      return { ref: refOf(f.el), x: f.point[0], y: f.point[1], pressable: !!keysOf(f.el), desc: descOf(f.el) };
     }
     // Where to act: the element, or the label in its place; what was asked for keeps its ref and its own state.
     const asked = f.el;
@@ -1644,14 +1647,15 @@ if (!Object.hasOwn(globalThis, '__pw')) {
     }
     const [ox, oy] = frameOffset(el);
     placed = { ref: refOf(asked), el, left: r.left + ox, top: r.top + oy };
-    return { ref: placed.ref, x: x + ox, y: y + oy, pressable: !!keysOf(asked) };
+    return { ref: placed.ref, x: x + ox, y: y + oy, pressable: !!keysOf(asked), desc: descOf(asked) };
   };
 
-  // `locate` for a mouse action, with the settle baseline (`activityMark`) taken in the same call.
   // The element an action is about to act on, as the journal names it (it may be gone after the action).
   const descOf = (el) => {
     const f = factsOf(el);
-    return { role: f.role, name: cutAt(f.name || '', 200) };
+    const r = rectOf(el);
+    const [ox, oy] = frameOffset(el);
+    return { role: f.role, name: cutAt(f.name || '', 200), at: [[r.left + ox, r.top + oy, r.width, r.height], [scrollX, scrollY]] };
   };
 
   // A trusted click on these opens a menu or panel of the browser itself, drawn on the user's screen over whatever
@@ -1675,6 +1679,7 @@ if (!Object.hasOwn(globalThis, '__pw')) {
     return { why: el && el !== pageDoc.body ? popsUp(el) : null };
   };
 
+  // `locate` for a mouse action, with the settle baseline (`activityMark`) taken in the same call.
   const locateMarked = (target) => {
     const at = locate(target);
     if (at.bring) return at;
@@ -1682,7 +1687,6 @@ if (!Object.hasOwn(globalThis, '__pw')) {
       const el = els.get(at.ref) && els.get(at.ref).deref();
       const why = el && popsUp(el);
       if (why) return { error: 'not_actionable', reason: why };
-      if (el) at.desc = descOf(el);
       const m = activityMark();
       at.mark = m.count;
       at.markRaw = m.raw;
@@ -1798,7 +1802,7 @@ if (!Object.hasOwn(globalThis, '__pw')) {
       addEventListener('dragstart', (e) => { seen.started = true; setTimeout(() => { seen.refused = e.defaultPrevented; }, 0); },
         { once: true });
     }
-    return { ref: from.ref, x: from.x, y: from.y, tx, ty, pointer: !system, system };
+    return { ref: from.ref, x: from.x, y: from.y, tx, ty, pointer: !system, system, desc: from.desc };
   };
   // The pointer's way from one element to another inside the same box (a message and its own buttons, shown only
   // while the message is under the pointer): the points of it that fall outside that box are left out, so the
@@ -1877,6 +1881,7 @@ if (!Object.hasOwn(globalThis, '__pw')) {
       secretFields.add(el);
     }
     el.scrollIntoView({ block: 'center', behavior: 'instant' });
+    const desc = descOf(el);
     el.focus();
     if (el.isContentEditable) {
       el.textContent = value;
@@ -1888,7 +1893,7 @@ if (!Object.hasOwn(globalThis, '__pw')) {
     }
     dispatchOf(el, new Event('input', { bubbles: true }));
     dispatchOf(el, new Event('change', { bubbles: true }));
-    return { ref: refOf(el) };
+    return { ref: refOf(el), desc };
   };
 
   // The focused element, inside same-document shadow roots and frames too.
@@ -2630,7 +2635,7 @@ if (!Object.hasOwn(globalThis, '__pw')) {
     const f = find(target);
     if (f.error) return f;
     f.el.focus();
-    return focused().ref === refOf(f.el) ? { ref: refOf(f.el) } : { error: 'not_actionable', reason: 'not focusable' };
+    return focused().ref === refOf(f.el) ? { ref: refOf(f.el), desc: descOf(f.el) } : { error: 'not_actionable', reason: 'not focusable' };
   };
 
   const checkedOf = (target) => {
@@ -2639,7 +2644,7 @@ if (!Object.hasOwn(globalThis, '__pw')) {
     const el = f.el;
     const aria = attrOf(el, 'aria-checked');
     if (!('checked' in el) && aria === null) return { error: 'not_actionable', reason: 'not checkable' };
-    return { ref: refOf(el), checked: 'checked' in el ? !!el.checked : aria === 'true' };
+    return { ref: refOf(el), checked: 'checked' in el ? !!el.checked : aria === 'true', desc: descOf(el) };
   };
 
   // The image an element shows (`act.copy_image`): itself, or the first image inside it.
@@ -2844,10 +2849,10 @@ if (!Object.hasOwn(globalThis, '__pw')) {
     const f = find(target);
     if (f.error) return f;
     const el = f.el;
-    if (tagOf(el) !== 'SELECT') return { ref: refOf(el), already: false };
+    if (tagOf(el) !== 'SELECT') return { ref: refOf(el), already: false, desc: descOf(el) };
     const opt = [...el.options].find((o) =>
       value !== undefined && value !== null ? o.value === value : clean(textOf(o)) === clean(label));
-    return { ref: refOf(el), already: !!opt && shownAlready(el, opt) };
+    return { ref: refOf(el), already: !!opt && shownAlready(el, opt), desc: descOf(el) };
   };
 
   const select = ({ target, value, label }) => {

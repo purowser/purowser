@@ -636,9 +636,14 @@ fn assistant_call(call: AssistantCall, method: &str, mut params: Value) -> Rpc<V
     } else {
         None
     };
+    let says_yes = |ask: Ask, params: &Value| {
+        steps::asked_before(&agent, method, params, || {
+            crate::assistant::ask_user(call.window, ask) != Choice::Refuse
+        })
+    };
     if let Some(ask) = ask
         && !call.yolo
-        && crate::assistant::ask_user(call.window, ask) == Choice::Refuse
+        && !says_yes(ask, &params)
     {
         return refused(
             "the user said no: it would have sent something that can't be taken back. Don't try it again another way; say so",
@@ -675,7 +680,7 @@ fn assistant_call(call: AssistantCall, method: &str, mut params: Value) -> Rpc<V
                     what: step_words(method, &params, &facts),
                     fields: shown,
                 };
-                if crate::assistant::ask_user(call.window, ask) == Choice::Refuse {
+                if !says_yes(ask, &params) {
                     return refused(
                         "the user said no: it would have sent, posted, bought or deleted something. Don't try it again another way; say so",
                     );
@@ -1204,6 +1209,9 @@ mod script_calls;
 
 #[path = "look.rs"]
 pub mod look;
+
+#[path = "steps.rs"]
+pub mod steps;
 
 /// Running scripts: id → (agent, worker pid), for `script.cancel`.
 static RUNNING_SCRIPTS: std::sync::LazyLock<Mutex<HashMap<String, (String, u32)>>> =
@@ -2004,6 +2012,14 @@ fn journal_action_in(
     if let Some(s) = script {
         data["script"] = json!(s);
     }
+    // As the page named the element right before the action, whatever came of it.
+    let desc = ACT_DESC.with(|d| d.borrow_mut().take());
+    if let (Some(d), Some(page)) = (&desc, &page) {
+        // In a frame of another site it is told where it is in that frame.
+        let node = params.pointer("/target/ref").and_then(Value::as_u64);
+        let framed = node.is_some_and(|n| frame_of_ref(page, n as u32).is_some());
+        steps::aimed(&d.role, &d.name, d.at.filter(|_| !framed));
+    }
     let (kind, action) = match result {
         Ok(v) => {
             for key in [
@@ -2028,7 +2044,7 @@ fn journal_action_in(
             // The element as the agent's last view named it (its role, label and link, never its value), so the
             // action can be found again on another visit (`workflow.learn`).
             // Else as the page named it right before the action.
-            if let Some(d) = ACT_DESC.with(|d| d.borrow_mut().take()) {
+            if let Some(d) = desc {
                 data["target_desc"] = json!({"role": d.role, "name": d.name, "url": null});
             }
             if let (Some(page), Some(r)) = (&page, v.get("resolved").and_then(Value::as_u64)) {
@@ -2379,21 +2395,22 @@ impl Exec {
             // A script's and a workflow's own calls take their turns as they come.
             drop(TICKET.with(|t| t.borrow_mut().take()));
         }
-        if name == m::ScriptRun::NAME {
-            let mut r = self.script_run(agent, params(p)?).and_then(out);
+        if name == m::ScriptRun::NAME || name == m::WorkflowRun::NAME {
+            let run = steps::Running::of(agent, name, &p);
+            let mut r = match name == m::ScriptRun::NAME {
+                true => params(p)
+                    .and_then(|p| self.script_run(agent, p))
+                    .and_then(out),
+                false => params(p)
+                    .and_then(|p| self.workflow_run(agent, p))
+                    .and_then(out),
+            };
             // What the script returned and logged: a page's words it passed on, a secret among them.
             if let Ok(v) = &mut r {
                 crate::net::mask_json(v);
             }
             report_commit(&mut r);
-            return r;
-        }
-        if name == m::WorkflowRun::NAME {
-            let mut r = self.workflow_run(agent, params(p)?).and_then(out);
-            if let Ok(v) = &mut r {
-                crate::net::mask_json(v);
-            }
-            report_commit(&mut r);
+            run.ended(&r);
             return r;
         }
         self.execute(agent, name, p, None)
@@ -2401,8 +2418,15 @@ impl Exec {
 
     /// Runs one call of an agent, from a connection or a script (`script`), the one way both take: a repeated
     /// `request_id` prevents a second action even after a restart (D-28), and an action is
-    /// journaled before its response.
+    /// journaled before its response. What it did is one of its page's steps, for the user (`steps`).
     fn execute(&self, agent: &AgentId, name: &str, p: Value, script: Option<&str>) -> Rpc<Value> {
+        let step = steps::Call::of(agent, name, &p, script);
+        let result = self.make(agent, name, p, script);
+        step.ended(&result);
+        result
+    }
+
+    fn make(&self, agent: &AgentId, name: &str, p: Value, script: Option<&str>) -> Rpc<Value> {
         // D-49: the user's policy for the site, before anything else (approvals, holds and YOLO come after it).
         site_check(agent, name, &p)?;
         // An element of a frame of another site: only by the calls that are asked of frames.
@@ -2529,8 +2553,6 @@ impl Exec {
         let _calling = page.clone().map(InCall::start);
         let woke = page.map(|page| before_call(agent, name, &page)).transpose();
         let logged = is_action(name).then(|| p.clone());
-        // A look's own question, for the inspector (`look::note`): what an agent was told of a page.
-        let looked = (name == m::TreeView::NAME || name == m::TreeRead::NAME).then(|| p.clone());
         mark_action_start();
         // A page that didn't come back from its sleep: the call isn't made on what is left of it.
         let (woke, mut result) = match woke {
@@ -2580,9 +2602,6 @@ impl Exec {
         // What goes back (and is kept for a repeat) has the secrets masked.
         if let Ok(v) = &mut result {
             crate::net::mask_json(v);
-        }
-        if let (Ok(v), Some(asked)) = (&result, looked.as_ref().or(logged.as_ref())) {
-            look::note(agent, name, asked, v, script.is_some());
         }
         // Committed with the action's journal entry, before the response.
         let mut kept = true;
@@ -3334,6 +3353,7 @@ impl Exec {
             r.insert(id.clone(), (agent.0.clone(), child.id()));
         }
         batches::script_started(&id);
+        steps::run_is(&id);
         let started = Instant::now();
         // Written to by the calls' threads too: one line at a time.
         let stdin = Arc::new(Mutex::new(child.stdin.take().expect("piped")));
@@ -3995,6 +4015,7 @@ fn page_open(agent: &AgentId, p: m::PageOpenParams) -> Rpc<m::PageInfo> {
         let opening = InCall::start(info.page.clone());
         Ok((info, opening))
     })?;
+    steps::opened(&info.page, requested.as_deref().unwrap_or_default());
     if let Some(u) = &requested {
         sent_to(agent, &info.page, u);
     }
@@ -4310,17 +4331,24 @@ fn before_call(agent: &AgentId, name: &str, page: &PageId) -> Rpc<bool> {
     let wake = wakes(name);
     let (a, pg) = (agent.clone(), page.clone());
     let since = Instant::now();
-    let woke = on_main(move |_| {
+    let (keeps, acts) = (steps::keeps(), is_action(name));
+    let (theirs, woke) = on_main(move |_| {
         let Ok(found) = owned(&a, &pg) else {
-            return Ok(false);
+            return Ok((false, false));
         };
         found.touch().map_err(|_| busy())?;
-        if !wake {
-            return Ok(false);
+        if keeps {
+            steps::page_is(&pg, &found, acts);
         }
-        found.wake("call").map_err(|_| busy())
+        if !wake {
+            return Ok((true, false));
+        }
+        Ok((true, found.wake("call").map_err(|_| busy())?))
     })
-    .unwrap_or(false);
+    .unwrap_or((false, false));
+    if theirs {
+        steps::begins(page);
+    }
     if woke {
         // The call itself reports a page that doesn't come back in time.
         let loaded = wait_loaded(agent, page, NAV_TIMEOUT);
@@ -4785,6 +4813,9 @@ fn ask_user(
             .map(|q| q.parts())
             .ok_or_else(|| RpcError::new(ErrorKind::EngineCrashed, "no browser window"))
     })?;
+    if !allowed {
+        steps::asks();
+    }
     // Waited out in short slices, so turning agent control off withdraws the request too.
     let deadline = Instant::now() + timeout;
     let answer = loop {
@@ -4795,6 +4826,13 @@ fn ask_user(
             other => break other.map_err(|_| ()),
         }
     };
+    if !allowed {
+        steps::answered(match answer {
+            Ok(Some(_)) => steps::Said::Yes,
+            Ok(None) => steps::Said::No,
+            Err(()) => steps::Said::Nothing,
+        });
+    }
     match answer {
         Ok(Some(tab)) => Ok(crate::pages::forked_page(
             &crate::pages::Question::from_parts(question),
@@ -7241,7 +7279,6 @@ fn tree_view(agent: &AgentId, p: m::TreeViewParams) -> Rpc<m::TreeViewResult> {
 
 /// Drops what the server keeps per page (last view, note counters) when the page closes, however it closes.
 pub fn forget_page(agent: &str, page: &PageId) {
-    look::forget(page);
     // Its inspector goes with it.
     with_watches(|w| w.remove(page));
     // A shorter "nothing changed" answer there that can no longer be checked: its site waits in full again.
@@ -7795,6 +7832,17 @@ fn frame_not_found() -> RpcError {
 /// each turn. Where the wheel isn't the way (a frame of another site, a fixed box, a scroll that didn't follow), the
 /// target is scrolled to from script, as before.
 fn located(agent: &AgentId, page: &PageId, how: &'static str, target: &Target) -> Rpc<Located> {
+    let at = located_there(agent, page, how, target)?;
+    acts_on(at.desc.clone());
+    Ok(at)
+}
+
+fn located_there(
+    agent: &AgentId,
+    page: &PageId,
+    how: &'static str,
+    target: &Target,
+) -> Rpc<Located> {
     let mut plain = target_json(target);
     if let Some(frame) = ACT_FRAME.with(|f| f.get()) {
         return located_in_frame(agent, page, how, plain, frame);
@@ -7889,6 +7937,16 @@ fn wheel_arrives(agent: &AgentId, page: &PageId) -> Rpc<bool> {
 struct Desc {
     role: String,
     name: String,
+    /// Where it was in its document's viewport, and that document's scroll then.
+    #[serde(default)]
+    at: Option<([f64; 4], [f64; 2])>,
+}
+
+/// The running action's element, as the page just named it.
+fn acts_on(desc: Option<Desc>) {
+    if desc.is_some() {
+        ACT_DESC.with(|d| *d.borrow_mut() = desc);
+    }
 }
 
 thread_local! {
@@ -7907,6 +7965,8 @@ struct Filled {
     /// The list showed the option already: nothing was set, and the page heard nothing.
     #[serde(default)]
     already: bool,
+    #[serde(default)]
+    desc: Option<Desc>,
 }
 
 /// What we compare before and after an action to report its effects.
@@ -11733,7 +11793,6 @@ fn mouse(
 ) -> Rpc<Option<u32>> {
     // The settle baseline comes along (used when the action frame asked for it: `MARK_IN_ACT`).
     let at = located(agent, page, "locateMarked", target)?;
-    ACT_DESC.with(|d| *d.borrow_mut() = at.desc.clone());
     if let Some(count) = at.mark {
         ACT_MARK.with(|m| {
             m.set(Some(Mark {
@@ -11903,7 +11962,7 @@ struct ViaForm {
 }
 
 /// What about a press makes it one that sends, posts, buys or deletes (`Via::why_sends`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Sends {
     /// What it is called says so.
@@ -12850,6 +12909,8 @@ fn act_drag(agent: &AgentId, p: m::ActDragParams) -> Rpc<m::ActionResult> {
                 pointer: bool,
                 #[serde(default)]
                 system: bool,
+                #[serde(default)]
+                desc: Option<Desc>,
             }
             let arg = json!({ "target": target_json(&p.target), "to": target_json(&p.to) });
             let leave = no_send(
@@ -12861,6 +12922,7 @@ fn act_drag(agent: &AgentId, p: m::ActDragParams) -> Rpc<m::ActionResult> {
             )?;
             let (ox, oy) = frame_origin_for(agent, &p.page, Some(&p.target))?;
             let mut plan: Plan = helper(agent, &p.page, "dragPlan", arg.clone())?;
+            acts_on(plan.desc.take());
             (plan.x, plan.y, plan.tx, plan.ty) =
                 (plan.x + ox, plan.y + oy, plan.tx + ox, plan.ty + oy);
             if plan.system
@@ -13054,6 +13116,13 @@ fn pointer_over(agent: &AgentId, page: &PageId, node: u32) -> bool {
     }
 }
 
+/// Sets a field's value from script.
+fn filled(agent: &AgentId, page: &PageId, arg: Value) -> Rpc<Option<u32>> {
+    let set: Filled = helper(agent, page, "fill", arg)?;
+    acts_on(set.desc);
+    Ok(Some(set.node))
+}
+
 fn act_fill(agent: &AgentId, p: m::ActFillParams) -> Rpc<m::ActionResult> {
     mask_password(field_guard(agent, &p.page, Some(&p.target))?, &p.value);
     // The value is set from script; `act.type` is the trusted path.
@@ -13065,7 +13134,7 @@ fn act_fill(agent: &AgentId, p: m::ActFillParams) -> Rpc<m::ActionResult> {
         Some((NoteAction::Fill, Some(&p.target))),
         || {
             let arg = json!({ "target": target_json(&p.target), "value": p.value });
-            Ok(Some(helper::<Filled>(agent, &p.page, "fill", arg)?.node))
+            filled(agent, &p.page, arg)
         },
     )
 }
@@ -13222,7 +13291,7 @@ fn act_fill_credential(agent: &AgentId, p: m::ActFillCredentialParams) -> Rpc<m:
         Some((NoteAction::Fill, Some(&p.target))),
         || {
             let arg = json!({ "target": target_json(&p.target), "value": value, "secret": secret });
-            Ok(Some(helper::<Filled>(agent, &p.page, "fill", arg)?.node))
+            filled(agent, &p.page, arg)
         },
     )
 }
@@ -13255,6 +13324,7 @@ fn page_ask_help(agent: &AgentId, p: m::AskHelpParams) -> Rpc<m::Empty> {
             .map(|q| q.parts())
             .map_err(|_| busy())
     })?;
+    steps::asks();
     let deadline =
         Instant::now() + Duration::from_millis(p.timeout_ms.unwrap_or(300_000).min(300_000));
     let answer = loop {
@@ -13265,6 +13335,11 @@ fn page_ask_help(agent: &AgentId, p: m::AskHelpParams) -> Rpc<m::Empty> {
             other => break other,
         }
     };
+    steps::answered(match answer {
+        Ok(crate::window::HelpAnswer::Done) => steps::Said::Yes,
+        Ok(crate::window::HelpAnswer::Declined) => steps::Said::No,
+        Err(_) => steps::Said::Nothing,
+    });
     match answer {
         Ok(crate::window::HelpAnswer::Done) => {
             // A check (CAPTCHA, 2FA) the user may have solved: gone now, it ends as the user's doing.
@@ -13329,6 +13404,7 @@ fn act_fill_secret(agent: &AgentId, p: m::ActFillSecretParams) -> Rpc<m::ActionR
             .map(|q| q.parts())
             .map_err(|_| busy())
     })?;
+    steps::asks();
     let deadline =
         Instant::now() + Duration::from_millis(p.timeout_ms.unwrap_or(300_000).min(300_000));
     let answer = loop {
@@ -13339,6 +13415,11 @@ fn act_fill_secret(agent: &AgentId, p: m::ActFillSecretParams) -> Rpc<m::ActionR
             other => break other.ok(),
         }
     };
+    steps::answered(match answer {
+        Some(Some(_)) => steps::Said::Yes,
+        Some(None) => steps::Said::No,
+        None => steps::Said::Nothing,
+    });
     let value = match answer {
         Some(Some(v)) => {
             crate::net::add_secret(&v);
@@ -13369,7 +13450,7 @@ fn act_fill_secret(agent: &AgentId, p: m::ActFillSecretParams) -> Rpc<m::ActionR
         Some((NoteAction::Fill, Some(&p.target))),
         || {
             let arg = json!({ "target": target_json(&p.target), "value": value });
-            Ok(Some(helper::<Filled>(agent, &p.page, "fill", arg)?.node))
+            filled(agent, &p.page, arg)
         },
     )
 }
@@ -13383,9 +13464,9 @@ fn act_focus(agent: &AgentId, p: m::ActTargetParams) -> Rpc<m::ActionResult> {
         false,
         None,
         || {
-            Ok(Some(
-                helper::<Filled>(agent, &p.page, "focus", target_json(&p.target))?.node,
-            ))
+            let has: Filled = helper(agent, &p.page, "focus", target_json(&p.target))?;
+            acts_on(has.desc);
+            Ok(Some(has.node))
         },
     )
 }
@@ -13575,8 +13656,10 @@ fn check_field(agent: &AgentId, page: &PageId, target: &Target, checked: bool) -
         #[serde(rename = "ref")]
         node: u32,
         checked: bool,
+        desc: Option<Desc>,
     }
     let now: Checked = helper(agent, page, "checkedOf", target_json(target))?;
+    acts_on(now.desc);
     if now.checked == checked {
         return Ok(Some(now.node));
     }
@@ -13679,6 +13762,7 @@ fn pick_option(
     // The option the list shows already: a person choosing it again changes nothing and the page hears
     // nothing. So nothing is sent, by any way (set by script it would hear a `change` no hand can make).
     let shown: Filled = helper(agent, page, "selectShown", arg.clone())?;
+    acts_on(shown.desc);
     if shown.already {
         return Ok(picked(Some(shown.node), true, true, false));
     }

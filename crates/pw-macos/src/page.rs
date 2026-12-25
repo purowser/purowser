@@ -1471,6 +1471,30 @@ struct Scripts {
     hold_media: bool,
 }
 
+/// A picture of a page and what the page said of it (`Page::picture`): the two come in either order.
+struct Pictured<F> {
+    picture: Option<crate::picture::Picture>,
+    said: Option<String>,
+    /// How many are still to come.
+    left: u8,
+    done: Option<F>,
+}
+
+impl<F: FnOnce(Option<(crate::picture::Picture, String)>)> Pictured<F> {
+    fn came(of: &RefCell<Self>, change: impl FnOnce(&mut Self)) {
+        let mut of = of.borrow_mut();
+        change(&mut of);
+        of.left -= 1;
+        if of.left == 0
+            && let Some(done) = of.done.take()
+        {
+            let both = of.picture.take().zip(of.said.take());
+            drop(of);
+            done(both);
+        }
+    }
+}
+
 impl Page {
     /// A new page with the profile's configuration.
     pub fn new(mtm: MainThreadMarker, config: &PageConfig, sink: Sink) -> Self {
@@ -2500,13 +2524,12 @@ impl Page {
         };
     }
 
-    /// Renders the visible viewport to an image: JPEG (quality 0.8) or PNG, at most `max_width` pixels wide.
-    /// `done` gets the image, or `None` if WebKit couldn't render.
-    pub fn snapshot(
+    /// Has WebKit paint the visible viewport, at most `max_width` pixels wide. `done` gets the image, or `None` if it
+    /// couldn't. The page paints it itself, in turn with the scripts it is sent.
+    fn paint(
         &self,
-        jpeg: bool,
         max_width: Option<f64>,
-        done: impl FnOnce(Option<Shot>) + 'static,
+        done: impl FnOnce(Option<&objc2_app_kit::NSImage>) + 'static,
     ) {
         let mtm = self.webview.mtm();
         let config = unsafe { objc2_web_kit::WKSnapshotConfiguration::new(mtm) };
@@ -2524,40 +2547,94 @@ impl Page {
         let done = std::cell::Cell::new(Some(done));
         let block = block2::RcBlock::new(
             move |image: *mut objc2_app_kit::NSImage, _err: *mut NSError| {
-                let Some(done) = done.take() else { return };
-                let encoded = unsafe { image.as_ref() }.and_then(|image| {
-                    let tiff = image.TIFFRepresentation()?;
-                    let rep = objc2_app_kit::NSBitmapImageRep::imageRepWithData(&tiff)?;
-                    let (kind, props) = if jpeg {
-                        let key: &objc2_foundation::NSString =
-                            unsafe { objc2_app_kit::NSImageCompressionFactor };
-                        let value = objc2_foundation::NSNumber::new_f64(0.8);
-                        let props = objc2_foundation::NSDictionary::from_slices(
-                            &[key],
-                            &[&*value as &AnyObject],
-                        );
-                        (objc2_app_kit::NSBitmapImageFileType::JPEG, props)
-                    } else {
-                        (
-                            objc2_app_kit::NSBitmapImageFileType::PNG,
-                            objc2_foundation::NSDictionary::new(),
-                        )
-                    };
-                    let data = unsafe { rep.representationUsingType_properties(kind, &props) }?;
-                    Some(Shot {
-                        bytes: data.to_vec(),
-                        width: rep.pixelsWide() as usize,
-                        height: rep.pixelsHigh() as usize,
-                        uniform: is_uniform(&rep),
-                    })
-                });
-                done(encoded);
+                if let Some(done) = done.take() {
+                    done(unsafe { image.as_ref() });
+                }
             },
         );
         unsafe {
             self.webview
                 .takeSnapshotWithConfiguration_completionHandler(Some(&config), &block)
         };
+    }
+
+    /// Renders the visible viewport to an image: JPEG (quality 0.8) or PNG, at most `max_width` pixels wide.
+    /// `done` gets the image, or `None` if WebKit couldn't render.
+    pub fn snapshot(
+        &self,
+        jpeg: bool,
+        max_width: Option<f64>,
+        done: impl FnOnce(Option<Shot>) + 'static,
+    ) {
+        self.paint(max_width, move |image| {
+            let encoded = image.and_then(|image| {
+                let tiff = image.TIFFRepresentation()?;
+                let rep = objc2_app_kit::NSBitmapImageRep::imageRepWithData(&tiff)?;
+                let (kind, props) = if jpeg {
+                    let key: &objc2_foundation::NSString =
+                        unsafe { objc2_app_kit::NSImageCompressionFactor };
+                    let value = objc2_foundation::NSNumber::new_f64(0.8);
+                    let props = objc2_foundation::NSDictionary::from_slices(
+                        &[key],
+                        &[&*value as &AnyObject],
+                    );
+                    (objc2_app_kit::NSBitmapImageFileType::JPEG, props)
+                } else {
+                    (
+                        objc2_app_kit::NSBitmapImageFileType::PNG,
+                        objc2_foundation::NSDictionary::new(),
+                    )
+                };
+                let data = unsafe { rep.representationUsingType_properties(kind, &props) }?;
+                Some(Shot {
+                    bytes: data.to_vec(),
+                    width: rep.pixelsWide() as usize,
+                    height: rep.pixelsHigh() as usize,
+                    uniform: is_uniform(&rep),
+                })
+            });
+            done(encoded);
+        });
+    }
+
+    /// The visible viewport for the browser's own memory of the page (`control::steps`), to be made into JPEG on
+    /// another thread: a pixel for each of the page's own, on every screen, and at most `max_width` of them across. With
+    /// `covers`, scripts of the browser's own (each for a frame, `None` for the page's document):
+    /// the first of each pair is run right before the page paints and the second right after, by the page itself, so
+    /// that nothing comes between them. `asks` is run right before it paints too: `done` gets its answer with the
+    /// picture.
+    pub fn picture(
+        &self,
+        max_width: f64,
+        covers: &[(Option<u64>, String, String)],
+        asks: &str,
+        done: impl FnOnce(Option<(crate::picture::Picture, String)>) + 'static,
+    ) {
+        let run = |frame: Option<u64>, body: &str| match frame {
+            None => self.call_isolated(body, |_| {}),
+            Some(frame) => self.call_isolated_in(frame, body, |_| {}),
+        };
+        for (frame, before, _) in covers {
+            run(*frame, before);
+        }
+        let both = Rc::new(RefCell::new(Pictured {
+            picture: None,
+            said: None,
+            left: 2,
+            done: Some(done),
+        }));
+        let said = both.clone();
+        self.call_isolated(asks, move |r| {
+            Pictured::came(&said, |both| both.said = r.ok())
+        });
+        let width = self.webview.bounds().size.width.min(max_width);
+        self.paint(Some(width), move |image| {
+            let picture = image.and_then(crate::picture::Picture::of);
+            Pictured::came(&both, |both| both.picture = picture);
+        });
+        for (frame, _, after) in covers {
+            run(*frame, after);
+        }
     }
 
     /// The WebContent process id (SPI `_webProcessIdentifier`). Used only by the memory guard and

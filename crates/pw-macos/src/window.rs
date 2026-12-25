@@ -1255,6 +1255,7 @@ impl BrowserWindow {
         for id in ids {
             let page_id = crate::control::page_id(self.id, id);
             crate::control::page_left(&page_id);
+            crate::control::steps::forget(&page_id);
             if let Some(page) = self.tabs.get(&id).and_then(|e| e.page.as_ref()) {
                 crate::net::page_gone(page.webview() as *const _ as usize);
             }
@@ -1270,6 +1271,7 @@ impl BrowserWindow {
 
     pub fn close_tab(&mut self, id: TabId) {
         crate::control::page_left(&crate::control::page_id(self.id, id));
+        crate::control::steps::forget(&crate::control::page_id(self.id, id));
         // A user's tab lent to an agent: what the agent's calls kept about it goes too.
         if let Some(agent) = self.access_holder(id) {
             crate::control::forget_page(&agent, &crate::control::page_id(self.id, id));
@@ -6194,6 +6196,7 @@ impl BrowserWindow {
             self.window.makeFirstResponder(Some(page.webview()));
         }
         self.inspected_lock_changed(tab);
+        crate::control::steps::taken_over(&crate::control::page_id(self.id, tab), taken);
         let kind = if taken { "tab.takeover" } else { "tab.return" };
         crate::events::publish(
             &agent,
@@ -7682,7 +7685,7 @@ impl BrowserWindow {
         };
         // The inspector's panel lies under the page and beside it; its frames over it.
         let page = wv.retain();
-        let over = beside.marks.into_iter().chain(over).collect();
+        let over = beside.over.into_iter().chain(over).collect();
         snapshot_into(
             rep,
             &beside.panel,

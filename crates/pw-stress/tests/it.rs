@@ -39709,7 +39709,8 @@ fn inspector_look(app: &mut App, tab: u64) -> Value {
 /// IT-521: a look of the Agent Inspector leaves nothing behind. An agent's calls on a page answer the same, byte for
 /// byte (numbers of elements, state tokens, what changed since a look, elements in a shadow root and in a frame of
 /// another site), whether the inspector looked before each of them or never did; the page notices nothing of a look;
-/// and a look says what the agent's next look then answers, word for word.
+/// and a look says what the agent's next look then answers, word for word. (The page of each of its steps is kept in
+/// all of them. A card's number is dots in its picture: the field is afterwards as it was.)
 #[test]
 #[ignore]
 fn it521_inspector_leaves_no_trace() {
@@ -39721,7 +39722,9 @@ fn it521_inspector_leaves_no_trace() {
     assert_eq!(alone, again, "the session itself repeats");
     let notices = "JSON.stringify([saw.length, size()])";
     let mut looks = Vec::new();
+    let mut on = 0;
     let (looked, answers) = beans_session(&mut app, &fx, "beans-3", |app, tab| {
+        on = tab;
         let before = app.call(Command::Eval {
             tab: Some(tab),
             js: notices.into(),
@@ -39751,6 +39754,16 @@ fn it521_inspector_leaves_no_trace() {
             Value::String(pw_mcp::server::view_words(&view, None)),
         );
     }
+    let last = steps_of(&mut app, on)["rows"]
+        .as_array()
+        .unwrap()
+        .last()
+        .unwrap()["id"]
+        .clone();
+    step_pictured(&mut app, on, &last, true);
+    let card = "document.querySelector('[name=card]').outerHTML";
+    let is = "<input name=\"card\" autocomplete=\"cc-number\" value=\"4111 1111 1111 1111\">";
+    assert_eq!(eval_text(&mut app, Some(on), card), is);
     app.quit();
 }
 
@@ -39763,11 +39776,14 @@ fn inspector(app: &mut App, action: &str) -> Value {
 }
 
 /// The inspector's state once it has looked at what it shows, or says why it doesn't.
+#[track_caller]
 fn inspector_settled(app: &mut App, check: impl Fn(&Value) -> bool) -> Value {
     let start = Instant::now();
     loop {
         let s = inspector(app, "state");
-        let there = s["ready"] == true && (s["looks"] == true || !s["why"].is_null());
+        // (While a step is shown the page itself isn't looked at.)
+        let there = s["ready"] == true
+            && (s["looks"] == true || !s["why"].is_null() || !s["past"].is_null());
         if there && s["resting"] == true && check(&s) {
             return s;
         }
@@ -39799,6 +39815,35 @@ fn inspector_told(app: &mut App, what: &str, check: impl Fn(&Value) -> bool) -> 
         assert!(start.elapsed() < Duration::from_secs(10), "{what}: {t:#}");
         std::thread::sleep(Duration::from_millis(30));
     }
+}
+
+/// Goes to one of the steps in the journal under the page (`None`: the last), to the page after it or before it: what the
+/// panel shows then.
+#[track_caller]
+fn inspector_at_step(app: &mut App, n: Option<usize>, after: bool) -> Value {
+    let tab = tab_id(&app.active_tab());
+    let rows = steps_of(app, tab)["rows"].as_array().unwrap().clone();
+    let n = n.unwrap_or(rows.len() - 1);
+    let id = &rows[n]["id"];
+    inspector_told(app, "all the steps", |t| {
+        t["strip"]["steps"]
+            .as_array()
+            .is_some_and(|s| s.len() == rows.len())
+    });
+    let cel = format!("eval:document.querySelectorAll('#film .cel')[{n}].click(), 0");
+    inspector(app, &cel);
+    // (The page after a step just made is known a moment later.)
+    let t = inspector_told(app, "the step", |t| {
+        &t["strip"]["chosen"] == id && t["strip"]["sides"][usize::from(after)] == true
+    });
+    if t["strip"]["after"] != after {
+        let side = if after { "After" } else { "Before" };
+        assert_eq!(inspector(app, &format!("press:{side}")), "1", "{t:#}");
+    }
+    inspector_settled(app, |s| {
+        s["past"]["shown"] == serde_json::json!([id, after])
+    });
+    inspector_told(app, "its side", |t| t["strip"]["after"] == after)
 }
 
 /// Text a page's script answers with.
@@ -39892,7 +39937,11 @@ fn it522_inspector_over_the_users_page() {
     inspector(&mut app, "toggle");
     let s = inspector_settled(&mut app, |_| true);
     assert_eq!(s["in_hole"], true, "{s}");
-    assert_eq!(s["live"], true, "no agent was given this page: {s}");
+    assert_eq!(
+        (&s["past"], &s["steps"]),
+        (&Value::Null, &json!(0)),
+        "no agent did anything on this page: {s}"
+    );
     assert_eq!(s["page_keys"], true, "the page keeps the keyboard: {s}");
     let k = s["scale"].as_f64().unwrap();
     assert!(k < 0.75, "drawn smaller: {s}");
@@ -40107,11 +40156,11 @@ fn it522_inspector_over_the_users_page() {
     app.quit();
 }
 
-/// IT-523: the inspector on an agent's tab, watched through its stage. Last answer is what the agent got, and the next
-/// ones are followed; an earlier one stays while it is looked at; the element the agent touched last is told. The
-/// agent's presses land where they are aimed on the page drawn smaller, and its session answers the same, byte for
-/// byte, as with no inspector: opened, pointed at, kept, turned to its answers and closed between every two calls. The
-/// user's press on the page never gets there: the agent's bar says how to use the page.
+/// IT-523: the inspector on an agent's tab, watched through its stage. After a step stands what the agent got, word for
+/// word: a view, what changed, a search, a reading; the element it touched last is told. The agent's presses land where
+/// they are aimed on the page drawn smaller, and its session answers the same, byte for byte, as with no inspector:
+/// opened, pointed at, kept, gone back in and closed between every two calls. The user's press on the page never gets
+/// there: the agent's bar says how to use the page.
 #[test]
 #[ignore]
 fn it523_inspector_on_an_agents_tab() {
@@ -40140,11 +40189,14 @@ fn it523_inspector_on_an_agents_tab() {
     let s = inspector_settled(&mut app, |_| true);
     assert_eq!(s["glass"], tab, "{s}");
     assert_eq!(s["catching"], true);
-    inspector_told(&mut app, "the switch", |t| t["answers"] == 1);
-    assert_eq!(inspector(&mut app, "press:Last answer"), "1");
-    let t = inspector_told(&mut app, "the answer it got", |t| t["live"] == false);
+    let t = inspector_at_step(&mut app, None, true);
     assert_eq!(t["text"], pw_mcp_words(&first));
-    assert!(t["side"].as_str().unwrap().contains("watched got this at"));
+    let live = |app: &mut App| {
+        assert_eq!(inspector(app, "press:Back to Live"), "1");
+        inspector_settled(app, |s| s["past"].is_null());
+        inspector_told(app, "the page now", |t| t["strip"]["chosen"].is_null())
+    };
+    live(&mut app);
 
     // Presses, near and far, on a page drawn at two thirds of its size.
     let mut pressed = Vec::new();
@@ -40198,58 +40250,45 @@ fn it523_inspector_on_an_agents_tab() {
         "[]"
     );
 
-    // The next answers are followed; an earlier one stays while it is looked at. The words of what changed never say
-    // that there is more.
+    // What the agent touched last is marked.
     let look = inspector(&mut app, "look");
     let (_, x, y) = inspected(&look, "Search");
-    agent.ok("tree.view", json!({"page": p, "since": first["state"]}));
-    let t = inspector_told(&mut app, "what changed", |t| {
-        t["side"]
-            .as_str()
-            .unwrap()
-            .contains("What had changed, with")
-    });
-    assert!(!t["side"].as_str().unwrap().contains("there was more"));
-    let found = agent.ok("tree.view", json!({"page": p, "find": "Bean number 13"}));
-    let t = inspector_told(&mut app, "a search", |t| {
-        t["side"]
-            .as_str()
-            .unwrap()
-            .contains("for the search “Bean number 13”")
-    });
-    let had = t["answers"].as_u64().unwrap();
-    assert_eq!(
-        t["text"],
-        pw_mcp::server::view_words(
-            &serde_json::from_value(found).unwrap(),
-            Some("Bean number 13")
-        )
-    );
-    // What the agent touched last is marked, though this answer hasn't got it.
     let s = inspector_settled(&mut app, |s| s["touched_at"].is_array());
     let at: [f64; 4] = serde_json::from_value(s["touched_at"].clone()).unwrap();
     assert!(
         (at[0] + at[2] / 2.0 - x).abs() < 1.5 && (at[1] + at[3] / 2.0 - y).abs() < 1.5,
         "Search is at {x},{y}: {s}"
     );
-    assert_eq!(inspector(&mut app, "press:Earlier answer"), "1");
-    let t = inspector_told(&mut app, "the one before", |t| {
-        !t["side"].as_str().unwrap().contains("for the search")
-    });
-    let at = t["at"].clone();
-    agent.ok("tree.read", json!({"page": p}));
-    let t = inspector_told(&mut app, "one more", |t| t["answers"] == had + 1);
-    assert_eq!(t["at"], at, "an earlier answer stays");
-    for _ in 0..had {
-        inspector(&mut app, "press:Later answer");
-        std::thread::sleep(Duration::from_millis(60));
-    }
-    let t = inspector_told(&mut app, "the reading", |t| {
-        t["side"].as_str().unwrap().contains("The text of the page")
-    });
-    assert_eq!(t["tab"], "text", "a reading has no elements to list");
-    inspector(&mut app, "press:Live");
-    let t = inspector_told(&mut app, "the page now", |t| t["live"] == true);
+
+    // What it gets next. The words of what changed never say that there is more.
+    let changed = agent.ok("tree.view", json!({"page": p, "since": first["state"]}));
+    let t = inspector_at_step(&mut app, None, true);
+    let words = t["text"].as_str().unwrap();
+    let state = changed["state"].as_str().unwrap();
+    assert!(
+        words.contains(state) && words.contains("Late offer"),
+        "{words}"
+    );
+    inspector(&mut app, "press:Text");
+    let t = inspector_told(&mut app, "its text", |t| t["tab"] == "text");
+    assert!(
+        !t["side"].as_str().unwrap().contains("there was more"),
+        "{t:#}"
+    );
+    inspector(&mut app, "press:Elements");
+    let found = agent.ok("tree.view", json!({"page": p, "find": "Bean number 13"}));
+    let t = inspector_at_step(&mut app, None, true);
+    let found = serde_json::from_value(found).unwrap();
+    let words = pw_mcp::server::view_words(&found, Some("Bean number 13"));
+    assert_eq!(t["text"], words);
+    let read = agent.ok("tree.read", json!({"page": p}));
+    let t = inspector_at_step(&mut app, None, true);
+    let words = t["text"].as_str().unwrap();
+    assert!(
+        words.contains(read["text"].as_str().unwrap().trim()),
+        "{words}"
+    );
+    let t = live(&mut app);
     assert!(t["side"].as_str().unwrap().contains("Late offer"));
     inspector(&mut app, "toggle");
     app.call(Command::SelectTab { tab: 1 });
@@ -40267,16 +40306,17 @@ fn it523_inspector_on_an_agents_tab() {
         }
         if n % 3 != 0 {
             inspector_settled(app, |_| true);
-            for at in [
-                "over:60,20",
-                "keep:60,20",
-                "over:400,300",
-                "press:Last answer",
-                "over:off",
-            ] {
+            for at in ["over:60,20", "keep:60,20", "over:400,300", "over:off"] {
                 inspector(app, at);
             }
             inspector_settled(app, |_| true);
+            for after in [n % 2 == 0, true] {
+                inspector_at_step(app, None, after || n == 1);
+            }
+            if n % 2 == 0 {
+                inspector(app, "press:Back to Live");
+                inspector_settled(app, |s| s["past"].is_null());
+            }
         } else {
             inspector(app, "toggle");
         }
@@ -40288,9 +40328,9 @@ fn it523_inspector_on_an_agents_tab() {
     app.quit();
 }
 
-/// IT-524: the inspector's text is the agent's: what an MCP client's `view`, `read` and search answered is what the
-/// panel shows, byte for byte. A card number the page holds and a secret the user typed for the agent are in neither,
-/// also where the page writes the secret elsewhere.
+/// IT-524: the inspector's text is the agent's: what an MCP client's tools answered is what the panel shows after each of
+/// its steps, byte for byte. A card number the page holds and a secret the user typed for the agent are in neither, nor in
+/// any other step or the page now, also where the page writes the secret elsewhere.
 #[test]
 #[ignore]
 fn it524_the_inspectors_text_is_the_agents() {
@@ -40347,36 +40387,6 @@ fn it524_the_inspectors_text_is_the_agents() {
     std::thread::sleep(Duration::from_millis(300));
     inspector(&mut app, "toggle");
     inspector_settled(&mut app, |_| true);
-    inspector_told(&mut app, "the switch", |t| t["answers"] == 1);
-    assert_eq!(inspector(&mut app, "press:Last answer"), "1");
-    // What the tab was opened with: the page's part of that answer.
-    let given = |t: &Value| {
-        t["text"]
-            .as_str()
-            .unwrap_or_default()
-            .trim_end()
-            .to_string()
-    };
-    let t = inspector_told(&mut app, &opened, |t| {
-        given(t).contains("Show more") && opened.contains(&given(t))
-    });
-    assert_eq!((&t["live"], &t["answers"]), (&json!(false), &json!(1)));
-    for (tool, arguments) in [
-        ("view", json!({"page": page})),
-        ("view", json!({"page": page, "find": "Add bean 7"})),
-        ("read", json!({"page": page})),
-        ("read", json!({"page": page, "find": "Fresh"})),
-    ] {
-        let answer = call(tool, arguments.clone());
-        let t = inspector_told(&mut app, &format!("{tool} {arguments}: {answer}"), |t| {
-            t["text"]
-                .as_str()
-                .is_some_and(|t| answer.trim_end() == t.trim_end())
-        });
-        assert_eq!(t["live"], false);
-        assert!(!answer.contains("4111 1111"), "{answer}");
-    }
-    // What an action's answer says came up on the page; its own first line is about the press.
     let number = |of: &str| {
         let line = opened.lines().find(|l| l.contains(of)).expect(of);
         line.trim_start()
@@ -40387,27 +40397,38 @@ fn it524_the_inspectors_text_is_the_agents() {
             .parse::<u32>()
             .unwrap()
     };
-    let answer = call(
-        "click",
-        json!({"page": page, "ref": number("\"Show more\"")}),
-    );
-    let t = inspector_told(&mut app, &answer, |t| {
-        given(t).contains("Late offer") && answer.contains(&given(t))
-    });
-    assert!(given(&t).starts_with("new or changed on the page:"), "{t}");
-    let side = t["side"].as_str().unwrap();
-    assert!(
-        side.contains("What changed after its action, with 1 element"),
-        "{side}"
-    );
-    assert_eq!(t["answers"], 6);
-    // Another page, whose few words come along: they are read for that, and the elements stay the last answer.
-    let answer = call("click", json!({"page": page, "ref": number("\"Home\"")}));
-    assert!(answer.contains("\nits text:\n"), "{answer}");
-    // (A look under way when the answer came is told first, with the answer before.)
-    inspector_told(&mut app, &answer, |t| {
-        t["answers"] == 7 && given(t).starts_with("state ") && answer.contains(&given(t))
-    });
+    let same = |app: &mut App, steps: usize, what: &str, answer: &str| {
+        let t = inspector_at_step(app, None, true);
+        assert_eq!(
+            t["strip"]["steps"].as_array().unwrap().len(),
+            steps,
+            "{what}"
+        );
+        let shown = t["text"].as_str().unwrap();
+        // (Which tools came on with the page is between the client and its model.)
+        let of_page = answer.split("\n(turned on for you").next().unwrap();
+        assert_eq!(of_page.trim_end(), shown.trim_end(), "{what}");
+        assert!(!answer.contains("4111 1111"), "{answer}");
+    };
+    same(&mut app, 1, "open_page", &opened);
+    let calls = [
+        ("view", json!({"page": page})),
+        ("view", json!({"page": page, "find": "Add bean 7"})),
+        ("read", json!({"page": page})),
+        ("read", json!({"page": page, "find": "Fresh"})),
+        // What came up on the page after it is in its answer.
+        (
+            "click",
+            json!({"page": page, "ref": number("\"Show more\"")}),
+        ),
+        // Another page, whose few words come along.
+        ("click", json!({"page": page, "ref": number("\"Home\"")})),
+    ];
+    for (n, (tool, arguments)) in calls.into_iter().enumerate() {
+        let what = format!("{tool} {arguments}");
+        let answer = call(tool, arguments);
+        same(&mut app, n + 2, &what, &answer);
+    }
 
     // A secret the user types for the agent, which the page then writes into its own words.
     let mut a = Agent::connect(app.profile());
@@ -40444,6 +40465,8 @@ fn it524_the_inspectors_text_is_the_agents() {
         "const s = document.querySelector('[name=pw]').value; document.querySelector('h1').textContent = 'Coffee ' + s; \
          document.getElementById('more').textContent = 'More for ' + s; s.length + ''",
     );
+    // (A look right after an action is taken for the one its tools add to its answer.)
+    std::thread::sleep(Duration::from_millis(300));
     a.ok("tree.view", json!({"page": p}));
     a.ok("tree.read", json!({"page": p}));
     let secret_free = |app: &mut App, what: &str| {
@@ -40457,15 +40480,33 @@ fn it524_the_inspectors_text_is_the_agents() {
             "{what}: the panel's page"
         );
     };
-    // (Last answer was picked on the other agent's tab: it is what shows here too, once there is one.)
-    inspector_told(&mut app, "its answers", |t| {
-        t["answers"] == 2 && t["live"] == false
-    });
+    // Everything of every step, on both sides of it: the elements, the words, the call.
+    let steps = steps_of(&mut app, tab)["rows"].as_array().unwrap().len();
+    assert_eq!(steps, 4, "opened, asked, viewed, read");
+    for n in 0..steps {
+        for after in [true, false] {
+            if (n, after) == (0, false) {
+                continue;
+            }
+            for part in ["press:Text", "press:Elements"] {
+                let t = inspector_at_step(&mut app, Some(n), after);
+                inspector(&mut app, part);
+                let html = inspector(&mut app, "eval:document.documentElement.outerHTML");
+                for shown in [t.to_string(), html.to_string()] {
+                    assert!(
+                        !shown.contains(canary),
+                        "step {n}, after: {after}, {part}: {shown}"
+                    );
+                }
+            }
+        }
+    }
+    inspector_at_step(&mut app, Some(3), true);
     secret_free(&mut app, "the reading it got");
-    assert_eq!(inspector(&mut app, "press:Earlier answer"), "1");
+    inspector_at_step(&mut app, Some(2), true);
     secret_free(&mut app, "the elements it got");
-    assert_eq!(inspector(&mut app, "press:Live"), "1");
-    inspector_told(&mut app, "live", |t| t["live"] == true);
+    assert_eq!(inspector(&mut app, "press:Back to Live"), "1");
+    inspector_settled(&mut app, |s| s["past"].is_null());
     secret_free(&mut app, "the page now");
     let look = inspector(&mut app, "look").to_string();
     assert!(
@@ -40518,7 +40559,7 @@ fn it525_inspector_where_agents_see_nothing() {
             .unwrap()
             .contains("agents ask before they change")
     });
-    assert_eq!(t["live"], true);
+    assert!(t["strip"].is_null(), "no agent did anything here: {t:#}");
 
     // The page goes on to another document.
     app.call(Command::Navigate {
@@ -40755,11 +40796,10 @@ fn it526_inspector_on_a_magnified_page_and_beside_the_web_inspector() {
     app.quit();
 }
 
-/// IT-537: what the inspector shows on an agent's tab, and who has the page. It opens on the page as it is now and stays
-/// there, whatever the agent is given; once the user picks Last answer, that stays, over the agent's next pages and
-/// other tabs, until the inspector is closed. A press on the page keeps the element and the bar says how to use the page.
-/// Taken over with the inspector open, the page has the user's presses and keys at once; given back, it is the agent's
-/// again.
+/// IT-537: what the inspector shows on an agent's tab, and who has the page. It opens on the page as it is now, also when it
+/// was closed at one of the agent's steps, and stays there whatever the agent does. A press on the page keeps the element
+/// and the bar says how to use the page. Taken over with the inspector open, the page has the user's presses and keys at
+/// once; given back, it is the agent's again.
 #[test]
 #[ignore]
 fn it537_the_inspector_shows_the_page_now_and_lets_it_be_used() {
@@ -40767,7 +40807,6 @@ fn it537_the_inspector_shows_the_page_now_and_lets_it_be_used() {
     let fx = Fixtures::start();
     let mut app = App::launch(&["--control", &fx.url("/page?title=Human")]);
     app.wait(None, "finished", 0);
-    let mine = tab_id(&app.active_tab());
     let mut agent = Agent::connect(app.profile());
     agent.ok(
         "hello",
@@ -40781,52 +40820,43 @@ fn it537_the_inspector_shows_the_page_now_and_lets_it_be_used() {
     app.call(Command::SelectTab { tab });
     std::thread::sleep(Duration::from_millis(400));
 
-    // The page now: before the agent was given anything, with its first answer and its later ones, on its next page.
+    // The page now: with the agent's first step and its later ones, on its next page and the one after.
     inspector(&mut app, "toggle");
-    assert_eq!(inspector_settled(&mut app, |_| true)["live"], true);
-    for (n, call) in ["tree.view", "tree.read"].into_iter().enumerate() {
-        agent.ok(call, json!({"page": p}));
-        inspector_told(&mut app, "one more answer", |t| t["answers"] == n + 1);
-        let s = inspector_settled(&mut app, |_| true);
-        assert_eq!(s["live"], true, "after {call}: {s}");
+    let s = inspector_settled(&mut app, |s| s["steps"] == 1);
+    assert_eq!(s["past"], Value::Null);
+    let mut steps = 1;
+    let calls = [
+        ("tree.view", json!({"page": p}), "Show more"),
+        ("tree.read", json!({"page": p}), "Show more"),
+        (
+            "page.navigate",
+            json!({"page": p, "url": fx.url("/cards")}),
+            "All phones",
+        ),
+        (
+            "page.navigate",
+            json!({"page": p, "url": fx.url("/inspect")}),
+            "Show more",
+        ),
+    ];
+    for (call, params, has) in calls {
+        agent.ok(call, params);
+        steps += 1;
+        let s = inspector_settled(&mut app, |s| s["steps"] == steps);
+        assert_eq!(s["past"], Value::Null, "after {call}: {s}");
+        inspector_told(&mut app, has, |t| {
+            t["text"].as_str().is_some_and(|t| t.contains(has))
+        });
     }
-    agent.ok("page.navigate", json!({"page": p, "url": fx.url("/cards")}));
-    let now = |t: &Value| t["text"].as_str().is_some_and(|t| t.contains("All phones"));
-    let t = inspector_told(&mut app, "the next page", now);
-    assert_eq!(t["live"], true, "{t:#}");
-
-    // Last answer, picked: it stays on the agent's next page and follows what it is given there.
-    assert_eq!(inspector(&mut app, "press:Last answer"), "1");
-    inspector_told(&mut app, "what it got", |t| t["live"] == false);
-    agent.ok(
-        "page.navigate",
-        json!({"page": p, "url": fx.url("/inspect")}),
-    );
     app.until_eval(Some(tab), there, "the first page again");
-    let words = pw_mcp_words(&agent.ok("tree.view", json!({"page": p})));
-    inspector_told(&mut app, "the newest", |t| {
-        t["live"] == false && t["text"] == words
-    });
-    // The user's own tab has only the page now; back on the agent's, it is Last answer still. So does Live stay.
-    for (pick, live) in [(None, false), (Some("press:Live"), true)] {
-        if let Some(pick) = pick {
-            assert_eq!(inspector(&mut app, pick), "1");
-            inspector_settled(&mut app, |s| s["live"] == live);
-        }
-        app.call(Command::SelectTab { tab: mine });
-        let s = inspector_settled(&mut app, |s| s["tab"] == mine);
-        assert_eq!(s["live"], true, "{s}");
-        app.call(Command::SelectTab { tab });
-        let s = inspector_settled(&mut app, |s| s["tab"] == tab);
-        assert_eq!(s["live"], live, "{s}");
-    }
-    inspector(&mut app, "press:Last answer");
-    inspector_settled(&mut app, |s| s["live"] == false);
+    // Closed at one of its steps, and opened again.
+    inspector_at_step(&mut app, Some(1), true);
     inspector(&mut app, "toggle");
     inspector_closed(&mut app);
     inspector(&mut app, "toggle");
-    let s = inspector_settled(&mut app, |_| true);
-    assert_eq!(s["live"], true, "opened again: {s}");
+    let s = inspector_settled(&mut app, |s| s["steps"] == steps);
+    assert_eq!(s["past"], Value::Null, "opened again: {s}");
+    inspector_told(&mut app, "the page now", |t| t["strip"]["chosen"].is_null());
 
     // The agent's page: a press keeps the element there, and the bar says how to use the page.
     let pressed = |app: &mut App| eval_text(app, Some(tab), "JSON.stringify(pressed)");
@@ -40849,7 +40879,7 @@ fn it537_the_inspector_shows_the_page_now_and_lets_it_be_used() {
     };
     kept(&mut app, more);
     assert_eq!(pressed(&mut app), "[]");
-    let button = "eval:String(document.querySelector('.head .icon').hidden)";
+    let button = "eval:String(document.querySelector('.head .icon[title^=Pick]').hidden)";
     assert_eq!(inspector(&mut app, button), "true", "nothing to turn off");
 
     // Taken over with the inspector open: the user's at once, and the button with the pointer is there.
@@ -40996,6 +41026,780 @@ fn it539_the_inspector_says_when_a_press_is_kept_from_the_page() {
     app.call(Command::SelectTab { tab: theirs });
     inspector_settled(&mut app, |s| s["tab"] == theirs);
     silent(&mut app, "another tab");
+    app.quit();
+}
+
+/// What agents did in a tab, as the browser keeps it for the inspector.
+fn steps_of(app: &mut App, tab: u64) -> Value {
+    app.call(Command::Inspector {
+        tab: Some(tab),
+        action: "steps".into(),
+    })
+}
+
+/// One of them at the moment before it or after it, as it is known now.
+fn step_shown(app: &mut App, tab: u64, id: &Value, after: bool) -> Value {
+    let side = if after { "after" } else { "before" };
+    app.call(Command::Inspector {
+        tab: Some(tab),
+        action: format!("show:{id},{side}"),
+    })
+}
+
+/// The same once the page of that very moment is known: its picture and its elements.
+fn step_pictured(app: &mut App, tab: u64, id: &Value, after: bool) -> Value {
+    let start = Instant::now();
+    loop {
+        let s = step_shown(app, tab, id, after);
+        let there = s["after"] == after && !s["picture"].is_null() && s["elements"].is_array();
+        if there && s["note"].is_null() {
+            return s;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "step {id}: {s:#}"
+        );
+        std::thread::sleep(Duration::from_millis(40));
+    }
+}
+
+/// IT-551: the journal under the page in the Agent Inspector. What an agent did there stands in it step by step, in words.
+/// A step chosen shows the page as it was before it and after it: its picture, its elements with the one the step was
+/// about where it was then, why it didn't work, and what the agent had been answered. The page hears nothing of that and
+/// the agent goes on; how much came meanwhile stands on the button back. Back at the page one button closes the journal,
+/// and one opens it again; it stays as it was left. ← and → go along the steps; Esc goes back to the page, and closes the
+/// inspector from there. Another tab has steps of its own, and the user's own turn stands among them.
+#[test]
+#[ignore]
+fn it551_the_journal_under_the_page() {
+    use serde_json::json;
+    let fx = Fixtures::start();
+    let mut app = App::launch(&["--control", &fx.url("/page?title=Human")]);
+    app.wait(None, "finished", 0);
+    let mine = tab_id(&app.active_tab());
+    let mut agent = Agent::connect(app.profile());
+    agent.ok(
+        "hello",
+        json!({"protocol": pw_protocol::PROTOCOL_VERSION, "token": "keeper"}),
+    );
+    let p = agent.ok("page.open", json!({"url": fx.url("/steps")}))["page"].clone();
+    let tab = page_tab(&p);
+    std::thread::sleep(Duration::from_millis(700));
+    let view = agent.ok("tree.view", json!({"page": p}));
+    let at = |name: &str| node(&view, "button", name)["ref"].clone();
+    let (add, fine, more) = (
+        at("Add to cart"),
+        at("That’s fine"),
+        at("One more, 0 so far"),
+    );
+    let was = eval_text(
+        &mut app,
+        Some(tab),
+        "(() => { const r = document.getElementById('add').getBoundingClientRect(); return JSON.stringify([r.x, r.y, r.width, r.height]); })()",
+    );
+    let was: [f64; 4] = serde_json::from_str(&was).unwrap();
+    let click = |agent: &mut Agent, node: &Value| {
+        let r = agent.call("act.click", json!({"page": p, "target": {"ref": node}}));
+        // As somebody who thinks about it: the page is remembered meanwhile.
+        std::thread::sleep(Duration::from_millis(700));
+        r.map(|_| ())
+    };
+    assert_eq!(click(&mut agent, &add), Err("not_actionable".into()));
+    click(&mut agent, &fine).unwrap();
+    click(&mut agent, &add).unwrap();
+
+    app.call(Command::SelectTab { tab });
+    inspector(&mut app, "toggle");
+    inspector_settled(&mut app, |s| s["tab"] == tab);
+    let host = fx.url("/");
+    let host = host.trim_start_matches("http://").trim_end_matches('/');
+    let words = [
+        format!("keeper opened {host}"),
+        "keeper read the page".into(),
+        "keeper couldn’t click “Add to cart”".into(),
+        "keeper clicked “That’s fine”".into(),
+        "keeper clicked “Add to cart”".into(),
+    ];
+    let t = inspector_told(&mut app, "the steps", |t| {
+        t["strip"]["steps"].as_array().is_some_and(|s| s.len() == 5)
+    });
+    assert_eq!(t["strip"]["steps"], json!(words));
+    let live = |t: &Value| {
+        let tail = t["strip"]["tail"].as_str().unwrap_or_default();
+        t["strip"]["chosen"].is_null()
+            && tail.starts_with("Live")
+            && tail.contains("Close the Journal")
+    };
+    assert!(live(&t), "{t:#}");
+    assert!(t["under"].as_str().unwrap().contains("1 step failed"));
+    let heard = "JSON.stringify([saw, innerWidth, innerHeight, scrollY])";
+    let quiet = eval_text(&mut app, Some(tab), heard);
+
+    // To the press that didn't get there: before it, then after it.
+    let steps = steps_of(&mut app, tab);
+    let id = |n: usize| steps["rows"][n]["id"].clone();
+    let choose = |app: &mut App, n: usize| {
+        let js = format!("eval:document.querySelectorAll('#film .cel')[{n}].click(), 0");
+        inspector(app, &js);
+    };
+    let back_at = |app: &mut App, id: Value, after: bool| {
+        inspector_settled(app, |s| {
+            s["past"]["shown"] == json!([id, after]) && s["past"]["picture"].is_array()
+        })
+    };
+    choose(&mut app, 2);
+    let s = back_at(&mut app, id(2), false);
+    let mine_at: [f64; 4] = serde_json::from_value(s["past"]["mine_at"].clone()).unwrap();
+    let near = mine_at.iter().zip(was).all(|(a, b)| (a - b).abs() < 1.5);
+    assert!(near, "Add to cart was at {was:?}: {s:#}");
+    assert_eq!(s["past"]["mine"], add);
+    let t = inspector_told(&mut app, "before it", |t| {
+        t["under"].as_str().unwrap().contains("It was covered")
+    });
+    let under = t["under"].as_str().unwrap();
+    assert!(under.starts_with(words[2].as_str()), "{under}");
+    assert!(
+        under.contains(&format!("click {{\"ref\": {add}}}")),
+        "{under}"
+    );
+    // The elements of then: the notice and its button are gone from the page now.
+    let elements = |t: &Value| t["side"].as_str().unwrap().to_string();
+    assert!(elements(&t).contains("That’s fine"), "{t:#}");
+    assert_eq!(inspector(&mut app, "press:Text"), "1");
+    let t = inspector_told(&mut app, "what it had been answered", |t| {
+        t["side"]
+            .as_str()
+            .unwrap()
+            .contains("The last answer keeper had when it decided")
+    });
+    assert_eq!(t["text"], pw_mcp_words(&view));
+    assert_eq!(inspector(&mut app, "press:After"), "1");
+    back_at(&mut app, id(2), true);
+    let t = inspector_told(&mut app, "after it", |t| {
+        t["under"]
+            .as_str()
+            .unwrap()
+            .contains("Something lay over it")
+    });
+    let under = t["under"].as_str().unwrap();
+    assert!(
+        under.contains("The press never reached the page"),
+        "{under}"
+    );
+    assert!(under.contains("Nothing new on the page"), "{under}");
+    inspector(&mut app, "press:Elements");
+    assert_eq!(eval_text(&mut app, Some(tab), heard), quiet, "going back");
+
+    // The agent goes on. The step stays, and what came is counted.
+    click(&mut agent, &more).unwrap();
+    click(&mut agent, &more).unwrap();
+    let t = inspector_told(&mut app, "what came meanwhile", |t| {
+        t["strip"]["tail"].as_str().unwrap().contains("2 new")
+    });
+    assert_eq!(
+        (&t["strip"]["chosen"], &t["strip"]["after"]),
+        (&id(2), &json!(true))
+    );
+    assert!(
+        t["strip"]["tail"]
+            .as_str()
+            .unwrap()
+            .contains("Back to Live")
+    );
+    app.until_eval(
+        Some(tab),
+        "document.getElementById('count').textContent === '2'",
+        "its presses",
+    );
+    // What came of the last step at which something new was there: that element, marked in the list.
+    choose(&mut app, 4);
+    let s = back_at(&mut app, id(4), false);
+    assert_eq!(s["past"]["after"], false);
+    inspector(&mut app, "press:After");
+    let s = back_at(&mut app, id(4), true);
+    let look = step_shown(&mut app, tab, &id(4), true);
+    let (cart, ..) = inspected(&look, "View cart");
+    assert_eq!(s["past"]["fresh"], json!([cart]), "{s:#}");
+
+    // Back at the page as it is, and out of the journal and into it again.
+    assert_eq!(inspector(&mut app, "press:Back to Live"), "1");
+    let s = inspector_settled(&mut app, |s| s["past"].is_null());
+    assert_eq!(s["moving"], false);
+    let t = inspector_told(&mut app, "the page now", |t| live(t));
+    assert!(elements(&t).contains("One more, 2 so far"), "{t:#}");
+    let strip = |t: &Value| !t["strip"].is_null();
+    assert_eq!(inspector(&mut app, "press:Close the Journal"), "1");
+    inspector_told(&mut app, "closed", |t| !strip(t));
+    inspector(&mut app, "toggle");
+    inspector_closed(&mut app);
+    inspector(&mut app, "toggle");
+    inspector_settled(&mut app, |s| s["steps"] == 7);
+    inspector_told(&mut app, "still closed", |t| {
+        !strip(t) && !t["side"].is_null()
+    });
+    assert_eq!(inspector(&mut app, "press:Agent Journal"), "1");
+    let t = inspector_told(&mut app, "open again", |t| strip(t));
+    assert_eq!(t["strip"]["steps"].as_array().unwrap().len(), 7);
+
+    // By the keys: the last step, the one before it, and out again.
+    let key = |app: &mut App, key: &str, code: u16| {
+        app.call(Command::Key {
+            key: key.into(),
+            modifiers: String::new(),
+            key_code: Some(code),
+        });
+    };
+    let steps = steps_of(&mut app, tab);
+    let id = |n: usize| steps["rows"][n]["id"].clone();
+    let (left, right) = (("\u{f702}", 123), ("\u{f703}", 124));
+    key(&mut app, left.0, left.1);
+    back_at(&mut app, id(6), false);
+    key(&mut app, left.0, left.1);
+    back_at(&mut app, id(5), false);
+    key(&mut app, right.0, right.1);
+    back_at(&mut app, id(6), false);
+    key(&mut app, right.0, right.1);
+    inspector_settled(&mut app, |s| s["past"].is_null());
+    key(&mut app, left.0, left.1);
+    back_at(&mut app, id(6), false);
+    key(&mut app, "\u{1b}", 53);
+    inspector_settled(&mut app, |s| s["past"].is_null());
+
+    // Another tab: nothing was done in it. Back on the agent's, the page as it is.
+    choose(&mut app, 2);
+    back_at(&mut app, id(2), false);
+    app.call(Command::SelectTab { tab: mine });
+    let s = inspector_settled(&mut app, |s| s["tab"] == mine);
+    assert_eq!((&s["past"], &s["steps"]), (&Value::Null, &json!(0)));
+    inspector_told(&mut app, "the user's own tab", |t| !strip(t));
+    app.call(Command::SelectTab { tab });
+    inspector_settled(&mut app, |s| s["tab"] == tab && s["past"].is_null());
+    inspector_told(&mut app, "the agent's", |t| live(t));
+
+    // The user's turn is a step of theirs.
+    assert_eq!(
+        eval_text(&mut app, Some(tab), "String(saw.length > 0)"),
+        "true"
+    );
+    for _ in 0..2 {
+        app.call(Command::Click {
+            control: "agent_bar".into(),
+        });
+        std::thread::sleep(Duration::from_millis(300));
+    }
+    let t = inspector_told(&mut app, "their turn", |t| {
+        t["strip"]["steps"].as_array().is_some_and(|s| s.len() == 9)
+    });
+    assert_eq!(t["strip"]["steps"][7], "You took the tab over");
+    assert_eq!(t["strip"]["steps"][8], "You gave the tab back");
+
+    // Esc at the page as it is closes the inspector.
+    choose(&mut app, 0);
+    back_at(&mut app, id(0), true);
+    key(&mut app, "\u{1b}", 53);
+    inspector_settled(&mut app, |s| s["past"].is_null());
+    key(&mut app, "\u{1b}", 53);
+    inspector_closed(&mut app);
+    app.quit();
+}
+
+/// IT-552: what a step's words say. A send the user is asked about is one step from being held back to their answer, with
+/// why it was asked; a no is told as one. A script stands before what it did. What went into a field is told by its
+/// length, and a code the user typed for the agent is in no picture either: two pages that differ in it alone look the
+/// same, two that differ in a name don't.
+#[test]
+#[ignore]
+fn it552_what_is_said_of_a_step() {
+    use serde_json::json;
+    let fx = Fixtures::start();
+    let mut app = App::launch(&[
+        "--control",
+        "--approval",
+        "sends=ask",
+        &fx.url("/page?title=Human"),
+    ]);
+    app.wait(None, "finished", 0);
+    let mut agent = Agent::connect(app.profile());
+    agent.ok("hello", json!({"protocol": "0.1", "token": "keeper"}));
+    let open = |agent: &mut Agent| {
+        let p = agent.ok("page.open", json!({"url": fx.url("/steps?form=1")}))["page"].clone();
+        let tab = page_tab(&p);
+        (p, tab)
+    };
+    let (p, tab) = open(&mut agent);
+    let view = agent.ok("tree.view", json!({"page": p}));
+    let (order, name) = (
+        node(&view, "button", "Place order")["ref"].clone(),
+        node(&view, "textbox", "Name")["ref"].clone(),
+    );
+    let last = |app: &mut App, n: usize| {
+        let steps = steps_of(app, tab);
+        let rows = steps["rows"].as_array().unwrap();
+        assert_eq!(rows.len(), n, "{steps:#}");
+        rows[n - 1].clone()
+    };
+    let facts = |s: &Value| -> Vec<String> {
+        let all = s["facts"].as_array().unwrap();
+        all.iter()
+            .map(|f| f["text"].as_str().unwrap().to_string())
+            .collect()
+    };
+    agent.ok(
+        "act.fill",
+        json!({"page": p, "target": {"ref": name}, "value": "Sam Rivera"}),
+    );
+    // (The view right after the open was its tools', to say what is there.)
+    let step = last(&mut app, 2);
+    assert_eq!(step["title"], "keeper typed into “Name”");
+    let s = step_pictured(&mut app, tab, &step["id"], true);
+    assert_eq!(
+        s["call"],
+        format!("fill {{\"ref\": {name}, \"value\": [10 characters]}}")
+    );
+    // Which field it was is told of one named by a selector too, whichever way something went into it.
+    let (told, on) = {
+        let p = agent.ok("page.open", json!({"url": fx.url("/wf/signup")}))["page"].clone();
+        let to = |id: &str| json!({"page": p, "target": {"selector": id}});
+        let mut call = |method: &str, id: &str, more: Value| {
+            let mut params = to(id);
+            params
+                .as_object_mut()
+                .unwrap()
+                .extend(more.as_object().unwrap().clone());
+            agent.ok(method, params);
+        };
+        call("act.fill", "#u", json!({"value": "sam"}));
+        call("act.type", "#u", json!({"text": "ada", "clear": true}));
+        call("act.select", "#plan", json!({"label": "Pro"}));
+        call("act.check", "#t", json!({}));
+        let form = json!([
+            {"target": {"selector": "#u"}, "text": "eve"},
+            {"target": {"selector": "#t"}, "checked": false},
+        ]);
+        agent.ok("act.fill_form", json!({"page": p, "fields": form}));
+        (page_tab(&p), p)
+    };
+    let steps = steps_of(&mut app, told);
+    let said: Vec<_> = steps["rows"].as_array().unwrap()[1..]
+        .iter()
+        .map(|r| (r["title"].as_str().unwrap(), r["sign"].as_str().unwrap()))
+        .collect();
+    assert_eq!(
+        said,
+        [
+            ("keeper typed into “Username”", "field"),
+            ("keeper typed into “Username”", "field"),
+            ("keeper chose Pro in “Plan”", "menu"),
+            ("keeper checked “I accept the terms”", "choice"),
+            ("keeper filled in the form", "field"),
+        ]
+    );
+    agent.ok("page.close", json!({"page": on}));
+
+    // Held back, then the user is asked, then they say no; and once more with a yes.
+    let ask = |agent: &mut Agent, app: &mut App, n: usize| {
+        let held = agent.call_raw("act.click", json!({"page": p, "target": {"ref": order}}));
+        assert_eq!(held.unwrap_err(), "needs_confirmation");
+        let step = last(app, n);
+        assert_eq!(
+            (&step["title"], &step["state"]),
+            (
+                &json!("keeper wanted to click “Place order”"),
+                &json!("held")
+            )
+        );
+        let (profile, page, order) = (app.profile().to_path_buf(), p.clone(), order.clone());
+        let confirm = agent.last_error["data"]["confirm"].clone();
+        let asked = std::thread::spawn(move || {
+            let mut x = Agent::connect(&profile);
+            x.ok("hello", json!({"protocol": "0.1", "token": "keeper"}));
+            let call = json!({"page": page, "target": {"ref": order}, "confirm": confirm, "timeout_ms": 15000});
+            x.call_raw("act.click", call).map(|_| ())
+        });
+        app.until("the question", |s| {
+            let bar = &s["windows"][0]["agent_bar"];
+            bar.as_str().is_some_and(|b| b.contains("wants to press"))
+        });
+        let waits = last(app, n);
+        assert_eq!(waits["id"], step["id"], "the same step goes on");
+        assert_eq!(
+            (&waits["title"], &waits["state"]),
+            (
+                &json!("keeper wants to click “Place order”"),
+                &json!("waits")
+            )
+        );
+        assert_eq!(waits["asked"], true);
+        (step["id"].clone(), asked)
+    };
+    let (no, asked) = ask(&mut agent, &mut app, 3);
+    app.call(Command::Click {
+        control: "agent_bar_secondary".into(),
+    });
+    assert_eq!(asked.join().unwrap(), Err("forbidden".into()));
+    let step = last(&mut app, 3);
+    assert_eq!(
+        (&step["state"], &step["flag"]),
+        (&json!("refused"), &json!(true))
+    );
+    let s = step_pictured(&mut app, tab, &no, true);
+    assert_eq!(facts(&s), ["You said no, so it wasn’t done"], "{s:#}");
+    let s = step_pictured(&mut app, tab, &no, false);
+    assert!(facts(&s)[0].starts_with("You were asked first. "), "{s:#}");
+    let (yes, asked) = ask(&mut agent, &mut app, 4);
+    app.call(Command::Click {
+        control: "agent_bar".into(),
+    });
+    asked.join().unwrap().unwrap();
+    let step = last(&mut app, 4);
+    assert_eq!(
+        (&step["title"], &step["state"]),
+        (&json!("keeper clicked “Place order”"), &json!("done"))
+    );
+    let s = step_pictured(&mut app, tab, &yes, true);
+    assert_eq!(facts(&s), ["You said yes", "Went to “Ordered”"], "{s:#}");
+    let work = steps_of(&mut app, tab)["work"].clone();
+    assert_eq!(
+        (&work["steps"], &work["asked"]),
+        (&json!(4), &json!(2)),
+        "{work}"
+    );
+
+    // A script, and what it did on a tab of its own.
+    let script = format!(
+        "const p = await browser.open({}); await p.view(); await p.click('#more'); await p.click('#more');",
+        json!(fx.url("/steps"))
+    );
+    agent.ok("script.run", json!({"source": script}));
+    let own = app
+        .tabs()
+        .iter()
+        .map(tab_id)
+        .max()
+        .expect("the script's tab");
+    let steps = steps_of(&mut app, own);
+    let titles: Vec<&str> = steps["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["title"].as_str().unwrap())
+        .collect();
+    assert_eq!(titles.len(), 4, "{titles:?}");
+    assert_eq!(titles[0], "keeper ran a script");
+    assert!(titles[1].starts_with("keeper opened "), "{titles:?}");
+    assert!(
+        titles[2].starts_with("keeper clicked “One more, "),
+        "{titles:?}"
+    );
+
+    // What the user types for the agent, and what anybody types: two pages that differ in it alone.
+    let filled = |agent: &mut Agent, app: &mut App, field: &str, value: &str| {
+        let (p, tab) = open(agent);
+        let target = json!({"selector": format!("[name={field}]")});
+        if field == "code" {
+            let (profile, page) = (app.profile().to_path_buf(), p.clone());
+            let asked = std::thread::spawn(move || {
+                let mut x = Agent::connect(&profile);
+                x.ok("hello", json!({"protocol": "0.1", "token": "keeper"}));
+                x.call(
+                    "act.fill_secret",
+                    json!({"page": page, "target": target, "timeout_ms": 30_000}),
+                )
+            });
+            app.call(Command::SelectTab { tab });
+            app.until("the field in the bar", |s| {
+                let bar = &s["windows"][0]["agent_bar"];
+                bar.as_str().is_some_and(|b| b.contains("needs “Code”"))
+            });
+            app.call(Command::SetAgentSecret { text: value.into() });
+            app.call(Command::Click {
+                control: "agent_bar".into(),
+            });
+            asked.join().unwrap().expect("filled");
+        } else {
+            agent.ok(
+                "act.fill",
+                json!({"page": p, "target": target, "value": value}),
+            );
+        }
+        // (The caret blinks: the field is left first.)
+        eval_text(app, Some(tab), "document.activeElement.blur(); ''");
+        agent.ok("wait.selector", json!({"page": p, "selector": "h1"}));
+        let steps = steps_of(app, tab);
+        let id = steps["rows"].as_array().unwrap().last().unwrap()["id"].clone();
+        let s = step_pictured(app, tab, &id, true);
+        assert!(field != "code" || !s.to_string().contains(value), "{s:#}");
+        let shows = "getComputedStyle(document.querySelector('[name=code]')).webkitTextSecurity";
+        assert_eq!(eval_text(app, Some(tab), shows), "none", "as it was");
+        agent.ok("page.close", json!({"page": p}));
+        s["picture"]["hash"].clone()
+    };
+    let code = filled(&mut agent, &mut app, "code", "271828");
+    assert_eq!(filled(&mut agent, &mut app, "code", "314159"), code);
+    let name = filled(&mut agent, &mut app, "name", "271828");
+    assert_ne!(filled(&mut agent, &mut app, "name", "314159"), name);
+    app.quit();
+}
+
+/// IT-554: where the pictures of an agent's work are. In memory: no file under the profile holds one. They stay while the
+/// tab sleeps and are gone with the tab. And what comes to the page a while after a step, as its agent does nothing, is
+/// in that step's page after it.
+#[test]
+#[ignore]
+fn it554_the_pages_of_the_steps_stay_in_memory() {
+    use serde_json::json;
+    let fx = Fixtures::start();
+    let mut app = App::launch_env(
+        &["--control", &fx.url("/page?title=Human")],
+        &[("PUROWSER_SLEEP_CHECK_MS", "200")],
+    );
+    app.wait(None, "finished", 0);
+    let mut agent = Agent::connect(app.profile());
+    agent.ok("hello", json!({"protocol": "0.1", "token": "keeper"}));
+    let p = agent.ok("page.open", json!({"url": fx.url("/steps")}))["page"].clone();
+    let tab = page_tab(&p);
+    let last = |app: &mut App| {
+        let steps = steps_of(app, tab);
+        steps["rows"]
+            .as_array()
+            .unwrap()
+            .last()
+            .cloned()
+            .unwrap_or_default()["id"]
+            .clone()
+    };
+    let id = last(&mut app);
+    step_pictured(&mut app, tab, &id, true);
+    agent.ok(
+        "act.click",
+        json!({"page": p, "target": {"selector": "#find"}}),
+    );
+    let id = last(&mut app);
+    let first = step_pictured(&mut app, tab, &id, true);
+    let has = |s: &Value, name: &str| {
+        let all = s["elements"].as_array().unwrap();
+        all.iter().any(|e| e["name"] == name)
+    };
+    assert!(!has(&first, "The first one"), "it comes later: {first:#}");
+    let start = Instant::now();
+    let later = loop {
+        let s = step_shown(&mut app, tab, &id, true);
+        if has(&s, "The first one") {
+            break s;
+        }
+        assert!(start.elapsed() < Duration::from_secs(8), "{s:#}");
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    assert_ne!(later["picture"]["hash"], first["picture"]["hash"]);
+    let said = later["facts"].to_string();
+    assert!(said.contains("New element: The first one"), "{said}");
+
+    // Asleep, the steps and their pages are there; the tab wakes for the next one.
+    agent.ok("page.sleep_after", json!({"page": p, "secs": 1}));
+    until_asleep(&mut agent, &p, Duration::from_secs(10));
+    assert_eq!(
+        step_shown(&mut app, tab, &id, true)["picture"],
+        later["picture"]
+    );
+    agent.ok("page.sleep_after", json!({"page": p, "secs": null}));
+    agent.ok("act.press", json!({"page": p, "key": "n"}));
+    let steps = steps_of(&mut app, tab);
+    assert_eq!(steps["rows"].as_array().unwrap().len(), 3, "{steps:#}");
+    let next = last(&mut app);
+    step_pictured(&mut app, tab, &next, true);
+
+    // Nothing of them on the disk. (The practice pages have no picture that is a JPEG.)
+    assert_eq!(later["picture"]["begins"], "ffd8ffe0");
+    fn jpegs(dir: &std::path::Path, found: &mut Vec<std::path::PathBuf>, read: &mut usize) {
+        for entry in std::fs::read_dir(dir).unwrap().flatten() {
+            let path = entry.path();
+            if entry.file_type().is_ok_and(|t| t.is_dir()) {
+                jpegs(&path, found, read);
+            } else if let Ok(bytes) = std::fs::read(&path) {
+                *read += 1;
+                if bytes.windows(4).any(|w| w == [0xff, 0xd8, 0xff, 0xe0]) {
+                    found.push(path);
+                }
+            }
+        }
+    }
+    let (mut found, mut read) = (Vec::new(), 0);
+    jpegs(app.profile(), &mut found, &mut read);
+    assert!(found.is_empty() && read > 3, "{read} files: {found:?}");
+
+    // Gone with the tab.
+    agent.ok("page.close", json!({"page": p}));
+    app.until("the tab gone", |s| {
+        let tabs = s["windows"][0]["tabs"].as_array().unwrap();
+        tabs.iter().all(|t| tab_id(t) != tab)
+    });
+    assert_eq!(steps_of(&mut app, tab)["rows"], json!([]));
+    assert!(step_shown(&mut app, tab, &id, true)["id"].is_null());
+
+    // The user's own tab, which they let the agent into. What they do there when they are back came of no step.
+    let own = tab_id(&app.active_tab());
+    let s = app.seq();
+    app.call(Command::Navigate {
+        text: fx.url("/steps"),
+    });
+    app.wait(None, "finished", s);
+    let profile = app.profile().to_path_buf();
+    let asked = std::thread::spawn(move || {
+        let mut x = Agent::connect(&profile);
+        x.ok("hello", json!({"protocol": "0.1", "token": "keeper"}));
+        let ask = json!({"minutes": 5, "timeout_ms": 30_000});
+        x.ok("page.access_request", ask)["page"].clone()
+    });
+    app.until("the question", |s| {
+        let bar = &s["windows"][0]["agent_bar"];
+        bar.as_str().is_some_and(|b| b.starts_with("keeper asks"))
+    });
+    app.call(Command::Click {
+        control: "agent_bar".into(),
+    });
+    let p = asked.join().unwrap();
+    app.call(Command::OpenTab {
+        url: Some(fx.url("/page?title=Elsewhere")),
+        owner: None,
+        background: Some(false),
+    });
+    agent.ok("act.press", json!({"page": p, "key": "n"}));
+    let steps = steps_of(&mut app, own);
+    let id = steps["rows"].as_array().unwrap().last().unwrap()["id"].clone();
+    let agents = step_pictured(&mut app, own, &id, true);
+    assert!(has(&agents, "One more, 1 so far"), "{agents:#}");
+    app.call(Command::SelectTab { tab: own });
+    app.call(Command::ClickPage {
+        selector: "#more".into(),
+        modifiers: None,
+    });
+    app.until_eval(
+        Some(own),
+        "document.getElementById('count').textContent === '2'",
+        "their press",
+    );
+    std::thread::sleep(Duration::from_millis(5500));
+    let still = step_shown(&mut app, own, &id, true);
+    assert!(has(&still, "One more, 1 so far"), "{still:#}");
+    assert_eq!(still["picture"], agents["picture"]);
+    app.quit();
+}
+
+/// IT-553: what a step shows is the page of that moment, however soon its agent goes on: its picture is the one the
+/// same moment has in a tab where nobody was in a hurry, and its elements are that moment's. Where nothing is known of
+/// that very moment, it is said.
+#[test]
+#[ignore]
+fn it553_a_step_shows_its_own_moment() {
+    use serde_json::json;
+    const N: usize = 5;
+    let fx = Fixtures::start();
+    let mut app = App::launch(&["--control"]);
+    let mut agent = Agent::connect(app.profile());
+    agent.ok(
+        "hello",
+        json!({"protocol": pw_protocol::PROTOCOL_VERSION, "token": "keeper"}),
+    );
+    // The page counts a key in large letters, on another ground each time. (So many links: a look takes its time.)
+    let url = fx.url("/steps?rows=600");
+    let key = |agent: &mut Agent, p: &Value| {
+        agent.ok("act.press", json!({"page": p, "key": "n"}));
+    };
+    let presses = |app: &mut App, tab: u64| -> Vec<Value> {
+        let steps = steps_of(app, tab);
+        let rows = steps["rows"].as_array().unwrap();
+        rows.iter()
+            .filter(|r| r["sign"] == "key")
+            .map(|r| r["id"].clone())
+            .collect()
+    };
+    let counts = |s: &Value, n: usize| {
+        let name = format!("One more, {n} so far");
+        s["elements"]
+            .as_array()
+            .is_none_or(|all| all.iter().any(|e| e["name"] == name.as_str()))
+    };
+    let first = |app: &mut App, tab: u64| {
+        let id = steps_of(app, tab)["rows"][0]["id"].clone();
+        step_pictured(app, tab, &id, true)["picture"]["hash"].clone()
+    };
+    let p = agent.ok("page.open", json!({"url": url}))["page"].clone();
+    let tab = page_tab(&p);
+    std::thread::sleep(Duration::from_millis(900));
+    let opened = first(&mut app, tab);
+    let mut calm = Vec::new();
+    let mut waited = Duration::ZERO;
+    for n in 1..=N {
+        key(&mut agent, &p);
+        let ended = Instant::now();
+        let id = presses(&mut app, tab).pop().unwrap();
+        let s = step_pictured(&mut app, tab, &id, true);
+        waited += ended.elapsed();
+        assert!(counts(&s, n), "{n}: {s:#}");
+        calm.push(s["picture"]["hash"].clone());
+    }
+    let each = waited / N as u32;
+    assert!(
+        each < Duration::from_secs(1),
+        "a moment was there after {each:?}"
+    );
+    let mut unlike = calm.clone();
+    unlike.sort_by_key(|h| h.to_string());
+    unlike.dedup();
+    assert_eq!(unlike.len(), N, "each count is another picture: {calm:?}");
+    // After a pause, when the page is only to be looked at once more some seconds later, a step's moment is as soon.
+    std::thread::sleep(Duration::from_millis(1700));
+    key(&mut agent, &p);
+    let ended = Instant::now();
+    let id = presses(&mut app, tab).pop().unwrap();
+    step_pictured(&mut app, tab, &id, true);
+    let waited = ended.elapsed();
+    assert!(
+        waited < Duration::from_millis(1500),
+        "after a pause it was there after {waited:?}"
+    );
+
+    for gap in [0, 60, 100, 160] {
+        let p = agent.ok("page.open", json!({"url": url}))["page"].clone();
+        let tab = page_tab(&p);
+        std::thread::sleep(Duration::from_millis(900));
+        for _ in 0..N {
+            key(&mut agent, &p);
+            std::thread::sleep(Duration::from_millis(gap));
+        }
+        let last = presses(&mut app, tab).pop().unwrap();
+        step_pictured(&mut app, tab, &last, true);
+        let mut own = 0;
+        let mut wrong = Vec::new();
+        for (n, id) in presses(&mut app, tab).iter().enumerate() {
+            let s = step_shown(&mut app, tab, id, true);
+            if !s["note"].is_null() {
+                continue;
+            }
+            own += 1;
+            let picture = s["picture"].is_null() || s["picture"]["hash"] == calm[n];
+            if !picture || !counts(&s, n + 1) {
+                wrong.push((n + 1, picture, counts(&s, n + 1)));
+            }
+        }
+        assert!(wrong.is_empty() && own > 0, "gap {gap}: {wrong:?}");
+        agent.ok("page.close", json!({"page": p}));
+    }
+
+    // A page that shows nothing at first, and an agent that has gone on before it would be looked at again.
+    let p = agent.ok("page.open", json!({"url": format!("{url}&veil=450")}))["page"].clone();
+    let tab = page_tab(&p);
+    std::thread::sleep(Duration::from_millis(100));
+    let id = steps_of(&mut app, tab)["rows"][0]["id"].clone();
+    let blank = step_shown(&mut app, tab, &id, true)["picture"]["hash"].clone();
+    assert_ne!(blank, opened, "it was looked at too late to tell");
+    std::thread::sleep(Duration::from_millis(800));
+    key(&mut agent, &p);
+    assert_eq!(
+        first(&mut app, tab),
+        opened,
+        "not of a page that hasn't shown yet"
+    );
     app.quit();
 }
 

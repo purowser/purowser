@@ -3,13 +3,24 @@
 // nothing a site wrote is ever markup here.
 'use strict';
 (() => {
-  const root = { side: document.getElementById('side'), under: document.getElementById('under'), missed: document.getElementById('missed') };
+  const root = Object.fromEntries(['side', 'foot', 'film', 'under', 'missed'].map((id) => [id, document.getElementById(id)]));
   let words = {};
-  // What is shown: `state` (whose tab it is, or why there is nothing), `look` (the elements and the text), `given`
-  // (the answers an agent got, and which one is shown).
+  // What is shown: `state` (whose tab it is, or why there is nothing), `look` (the elements and the text of the page as
+  // it is now).
   let state = null;
   let look = null;
-  let given = { list: [], at: null, live: true };
+  // What agents did on the page, step by step, and what that comes to; whether the strip with it is open.
+  let rows = [];
+  let work = null;
+  let open = true;
+  // The step the user went back to (`null`: the page is shown as it is now), whether they want it after the step, and
+  // the newest step there was as they went. `past`: that moment, once the browser told it.
+  let chosen = null;
+  let wanted = false;
+  let seen = 0;
+  let past = null;
+  // The step the pointer is on.
+  let pointed = null;
   let touched = null;
   let hot = null;
   let pinned = null;
@@ -50,7 +61,14 @@
     off: 'M8 2.25a5.75 5.75 0 110 11.5 5.75 5.75 0 010-11.5zM4 12l8-8',
     hand: 'M5 8V4.1a1 1 0 012 0V7m0-3.9V3a1 1 0 012 0v4m0-3.2a1 1 0 012 0V8m0-2.2a1 1 0 012 0v3.7a4.25 4.25 0 01-4.25 4.25h-.5a4.5 4.5 0 01-3.6-1.8L3 9.9a1.05 1.05 0 011.6-1.35L5 9',
     more: 'M7 2.75a4.25 4.25 0 110 8.5 4.25 4.25 0 010-8.5zM10.25 10.25l3.25 3.25',
-    checked: 'M3.5 8.5l3 3 6-7',
+    check: 'M3.5 8.5l3 3 6-7',
+    no: 'M8 2.25a5.75 5.75 0 110 11.5 5.75 5.75 0 010-11.5zM8 5v3.75M8 11v.01',
+    down: 'M8 3v9.5M4 8.75l4 4 4-4',
+    person: 'M8 2.5a2.6 2.6 0 110 5.2 2.6 2.6 0 010-5.2zM3 13.5a5 5 0 0110 0',
+    key: 'M13 4v3.25a1.75 1.75 0 01-1.75 1.75H3.25M5.75 6.25L3 9l2.75 2.75',
+    play: 'M5 3.25l7.5 4.75L5 12.75z',
+    code: 'M6 4.5L2.5 8 6 11.5M10 4.5L13.5 8 10 11.5',
+    film: 'M1.75 5h12.5v6H1.75zM5.9 5v6M10.1 5v6',
     spark: 'M8 2.5l1.35 4.15L13.5 8l-4.15 1.35L8 13.5l-1.35-4.15L2.5 8l4.15-1.35z',
     frame: 'M2.25 3.25h11.5v9.5H2.25zM2.25 6h11.5',
     where: 'M8 14s4.5-4.1 4.5-7.25a4.5 4.5 0 10-9 0C3.5 9.9 8 14 8 14zM8 8.25a1.5 1.5 0 100-3 1.5 1.5 0 000 3z',
@@ -65,34 +83,40 @@
     s.setAttribute('aria-hidden', 'true');
     if (cls) s.setAttribute('class', cls);
     const p = document.createElementNS('http://www.w3.org/2000/svg', 'path');
-    p.setAttribute('d', SIGNS[name]);
+    p.setAttribute('d', SIGNS[name] || SIGNS.button);
     s.append(p);
     return s;
   };
   const signOf = (e) => (e.role === 'combobox' || e.role === 'listbox' ? 'menu' : e.kind);
 
   // ── What it says about an element ──
-  const listed = () => (look ? look.elements.filter((e) => e.kind !== 'group') : []);
-  const byRef = (ref) => (look && ref !== null ? look.elements.find((e) => e.ref === ref) : undefined);
+  // What the list and the text are of: the moment gone back to, or the page as it is now. (Of a moment the elements
+  // aren't always known.)
+  const shown = () => past || look;
+  const all = () => (shown() && shown().elements) || [];
+  const listed = () => all().filter((e) => e.kind !== 'group');
+  const byRef = (ref) => (ref === null ? undefined : all().find((e) => e.ref === ref));
   const agent = () => (state && state.agent) || '';
   // Whether a click on the page keeps an element here. Else the page is the user's to use, and has their clicks.
-  const keeps = () => picking || !(state && state.usable);
-  const live = () => given.live;
+  const keeps = () => !!past || picking || !(state && state.usable);
   const kindName = (e) => {
     const name = { combobox: w('popup'), listbox: w('popup'), searchbox: w('search_field'), textbox: w('text_field'), radio: w('radio'), checkbox: w('checkbox'), tab: w('tab'), frame: w('frame'), alert: w('message'), status: w('message'), log: w('message') }[e.role] || w(e.kind);
     return e.checked ? fill(w('with_state'), { kind: name, state: w('checked') }) : name;
   };
-  const isTouched = (e) => !!touched && touched.ref === e.ref;
+  const isTouched = (e) => !past && !!touched && touched.ref === e.ref;
+  // The step gone back to is about it; it came with that step.
+  const isOwn = (e) => !!past && past.mine === e.ref;
+  const isFresh = (e) => !!past && past.fresh.includes(e.ref);
   // [sign, words, how it looks]
   const states = (e) => {
     const out = [];
     if (e.covered) out.push(['covered', w('covered'), 'warn']);
     if (e.off) out.push(['off', w('off'), 'warn']);
-    if (e.sends && !e.off) out.push(['hand', fill(w({ asks: 'asks', goes: 'goes', refused: 'refused' }[look.sends] || 'asks'), { why: w('why_' + e.sends) }), look.sends === 'goes' ? 'plain' : 'warn']);
+    if (e.sends && !e.off) out.push(['hand', fill(w({ asks: 'asks', goes: 'goes', refused: 'refused' }[shown().sends] || 'asks'), { why: w('why_' + e.sends) }), shown().sends === 'goes' ? 'plain' : 'warn']);
     if (!e.told) out.push(['more', w('late'), 'plain']);
     if (isTouched(e)) out.push(['spark', w('touched', { agent: touched.agent }), 'mine']);
     if (e.frame) out.push(['frame', w('in_frame', { site: e.frame }), 'plain']);
-    if (live() ? e.place !== 'on' : !(e.at && e.at.length)) out.push(['where', live() ? w(e.place === 'above' ? 'above' : 'below') : w('gone'), 'plain']);
+    if (e.place !== 'on') out.push(['where', w(e.place === 'above' ? 'above' : 'below'), 'plain']);
     return out;
   };
 
@@ -115,35 +139,29 @@
     return s;
   };
 
-  // The page's words, as an answer to a reading, name no elements: there is only the text to show.
-  const answer = () => (live() ? null : given.list.find((g) => g.id === given.at));
-  const isReading = () => { const a = answer(); return !!a && a.kind === 'reading'; };
-  const way = () => (isReading() ? 'text' : tab);
-
   const head = () => {
-    const ways = segment(w('ways'), [['elements', w('elements')], ['text', w('text')]], way(), (v) => { tab = v; draw(); });
-    ways.firstChild.disabled = isReading();
+    const ways = segment(w('ways'), [['elements', w('elements')], ['text', w('text')]], tab, (v) => { tab = v; draw(); });
+    const journal = button('icon', w('journal'), 'film', () => setOpen(!open));
+    journal.setAttribute('aria-pressed', String(open));
+    journal.hidden = !rows.length;
     const pick = button('icon', w('pick'), 'pick', () => setPicking(!picking));
     pick.setAttribute('aria-pressed', String(picking));
-    // A page an agent works on isn't the user's to press until they take it over: a click there always keeps.
-    pick.hidden = !state || !state.usable;
-    return el('div', 'head', el('h1', '', w('title')), ways, pick, button('icon', w('close'), 'close', () => say('close')));
+    // A page an agent works on isn't the user's to press until they take it over: a click there always keeps. So does one
+    // on the page as it was.
+    pick.hidden = !state || !state.usable || chosen !== null;
+    return el('div', 'head', el('h1', '', w('title')), ways, journal, pick, button('icon', w('close'), 'close', () => say('close')));
   };
 
   const setPicking = (on) => { picking = on; say('pick', { on }); draw(); };
 
   const clock = (at) => new Date(at).toLocaleTimeString(lang(), { hour: 'numeric', minute: '2-digit', second: '2-digit' });
-  const source = () => {
-    if (!given.list.length) return null;
-    const at = given.list.findIndex((g) => g.id === given.at);
-    const go = (by) => () => say('answer', { id: given.list[at + by].id });
-    const back = button('icon', w('answer_before'), 'back', go(-1));
-    const next = button('icon', w('answer_after'), 'next', go(1));
-    back.disabled = at <= 0;
-    next.disabled = at < 0 || at >= given.list.length - 1;
-    return el('div', 'source',
-      segment(w('source'), [['live', w('live')], ['last', w('last_answer')]], live() ? 'live' : 'last', (v) => say('mode', { live: v === 'live' })),
-      !live() && el('div', 'steps', back, el('span', '', w('answer_of', { n: number(at + 1), all: number(given.list.length) })), next));
+  // How long something took.
+  const lasts = (ms) => {
+    const n = (v, digits = 0) => v.toLocaleString(lang(), { maximumFractionDigits: digits, minimumFractionDigits: digits });
+    if (ms < 95) return w('milliseconds', { n: n(ms) });
+    if (ms < 59500) return w('seconds', { n: n(ms / 1000, ms < 9950 ? 1 : 0) });
+    const s = Math.round(ms / 1000);
+    return w('minutes', { m: n(Math.floor(s / 60)), s: n(s % 60) });
   };
 
   // How many tokens a text is, near enough to compare pages: by the shapes of its words. Measured against a real
@@ -166,25 +184,23 @@
   const sizeOf = (text) => w('size', { bytes: number(new TextEncoder().encode(text).length), tokens: number(rounded(tokens(text))) });
 
   const summary = () => {
-    const all = listed();
-    const told = all.filter((e) => e.told).length;
-    const covered = all.filter((e) => e.covered && e.told).length;
-    const row = answer();
-    let first;
-    let when = null;
-    if (live()) {
-      const some = told < all.length;
-      first = agent() ? counted(some ? 'agent_some' : 'agent_sees', told, { agent: agent(), all: number(all.length) })
-        : counted(some ? 'would_see_some' : 'would_see', told, { all: number(all.length) });
-    } else {
-      const kind = row ? row.kind : 'view';
-      first = kind === 'reading' ? w('given_reading') : typeof kind === 'object' ? counted('given_found', told, { words: kind.found })
-        : counted({ changes: 'given_changes', appeared: 'given_appeared' }[kind] || 'given_view', told);
-      when = el('div', 'when', w('given_when', { agent: row ? row.agent : agent(), time: row ? clock(row.at) : '' }));
+    const box = (first, ...more) => el('div', 'sum', el('b', '', first), ...more.filter(Boolean).map((text) => el('div', '', text)));
+    // Of a step the text is an answer: its own, or the last one its agent had before it.
+    if (past && tab === 'text') {
+      const t = past.text;
+      return box(t.of, t.words && t.at && w('given_when', { agent: past.agent, time: clock(t.at) }), t.words && sizeOf(t.words), t.cut && w('given_cut'));
     }
+    if (past && !past.elements) return box(w('had_none'), past.at && clock(past.at));
+    const found = listed();
+    const told = found.filter((e) => e.told).length;
+    const covered = found.filter((e) => e.covered && (past || e.told)).length;
+    const some = told < found.length;
+    let first = past ? counted('had', found.length)
+      : agent() ? counted(some ? 'agent_some' : 'agent_sees', told, { agent: agent(), all: number(found.length) })
+        : counted(some ? 'would_see_some' : 'would_see', told, { all: number(found.length) });
     if (covered) first = w('with_covered', { first, n: number(covered) });
-    const rule = look.policy && w({ ask: 'policy_ask', 'read-only': 'policy_read_only' }[look.policy]);
-    return el('div', 'sum', when, el('b', '', first), el('div', '', sizeOf(look.text)), look.cut && el('div', '', w('given_cut')), rule && el('div', '', rule));
+    const rule = shown().policy;
+    return box(first, past ? clock(past.at) : sizeOf(look.text), !past && look.cut && w('given_cut'), rule && w({ ask: 'policy_ask', 'read-only': 'policy_read_only' }[rule]));
   };
 
   const matches = (e) => {
@@ -193,8 +209,9 @@
   };
   const item = (e) => {
     const name = el('span', e.name ? '' : 'no', e.name || w('no_name'));
-    const row = el('div', `item k-${e.kind}${e.told ? '' : ' late'}`, sign(signOf(e)), name,
-      ...states(e).filter((s) => s[2] === 'warn' || s[0] === 'spark').map((s) => sign(s[0], s[0] === 'spark' ? 'flag mine' : 'flag')),
+    const row = el('div', `item k-${e.kind}${e.told ? '' : ' late'}${isOwn(e) ? ' own' : ''}`, sign(signOf(e)), name,
+      ...states(e).filter((s) => s[2] === 'warn').map((s) => sign(s[0], 'flag')),
+      (isTouched(e) || isOwn(e) || isFresh(e)) && sign('spark', 'flag mine'),
       el('u', '', String(e.ref)));
     row.dataset.ref = e.ref;
     row.id = 'e' + e.ref;
@@ -224,10 +241,13 @@
     return box;
   };
   const text = () => {
-    const kinds = new Map(look.elements.map((e) => [e.ref, e.kind]));
-    const box = el('div', 'raw', ...look.text.split('\n').map((line) => {
+    const known = new Map(all().map((e) => [e.ref, e]));
+    // Many at once are the page itself: nothing stands out among them.
+    const few = !!past && past.fresh.length < 5;
+    const box = el('div', 'raw', ...(past ? past.text.words : look.text).split('\n').map((line) => {
       const m = /^\s*\[(\d+)\]/.exec(line);
-      const row = el('div', m ? `k-${kinds.get(+m[1]) || 'group'}` : '', line);
+      const e = m && known.get(+m[1]);
+      const row = el('div', m ? `k-${e ? e.kind : 'group'}${e && (isOwn(e) || (few && isFresh(e))) ? ' own' : ''}` : '', line);
       if (m) row.dataset.ref = m[1];
       return row;
     }));
@@ -252,10 +272,17 @@
   const drawList = () => {
     const old = listBox();
     const at = old ? old.scrollTop : 0;
-    const now = way() === 'text' ? text() : elements();
+    const now = tab === 'text' ? text() : elements();
     if (old) old.replaceWith(now); else root.side.append(now);
     now.scrollTop = at;
     paint();
+  };
+  // The row a step is about, or after it the first one that is new, stands in the middle of the list.
+  const bring = () => {
+    const box = listBox();
+    const first = past && ((past.after && past.fresh.find((ref) => byRef(ref))) || past.mine);
+    const row = box && first !== undefined && first !== null && box.querySelector(`[data-ref="${first}"]`);
+    if (row) box.scrollTop = row.offsetTop - box.offsetTop - box.clientHeight / 2;
   };
   const draw = () => {
     drawMissed();
@@ -265,16 +292,16 @@
     const old = listBox();
     const at = old ? old.scrollTop : 0;
     root.side.replaceChildren(head());
-    if (!state || state.why) {
+    if (!past && (!state || state.why)) {
       root.side.append(el('div', 'none', el('b', '', state ? w('why_' + state.why) : ''), el('p', '', state ? state.note || w(`why_${state.why}_more`) : '')));
       return drawUnder();
     }
-    const from = source();
-    if (from) root.side.append(from);
-    if (!look) return drawUnder();
+    if (!shown()) return drawUnder();
     root.side.append(summary());
-    if (way() === 'elements') root.side.append(find());
-    const now = way() === 'text' ? text() : elements();
+    // Nothing is known of them: said above.
+    if (past && !(tab === 'text' ? past.text.words : past.elements)) return drawUnder();
+    if (tab === 'elements') root.side.append(find());
+    const now = tab === 'text' ? text() : elements();
     root.side.append(now);
     now.scrollTop = at;
     if (typing) { const f = root.side.querySelector('.find input'); if (f) { f.focus(); f.setSelectionRange(...caret); } }
@@ -284,12 +311,13 @@
   };
 
   // ── Under the page: the element pointed at, or how to read the frames ──
+  const begins = (text) => { const [first = ''] = text; return first.toLocaleUpperCase(lang()) + text.slice(first.length); };
+  const what = (e) => el('div', 'row', sign(signOf(e)), el('span', '', begins(e.heading ? w('kind_under', { kind: kindName(e), heading: e.heading }) : kindName(e))));
   const card = (e) => {
-    const c = el('div', `card k-${e.kind}`, el('h2', '', e.name || w('no_name')), el('span', 'num', String(e.ref)),
-      el('div', 'row', sign(signOf(e)), el('span', '', e.heading ? w('kind_under', { kind: kindName(e), heading: e.heading }) : kindName(e))),
+    const c = el('div', `card k-${e.kind}`, el('h2', '', e.name || w('no_name')), el('span', 'num', String(e.ref)), what(e),
       ...states(e).map(([s, says, how]) => el('div', `row ${how}`, sign(s), el('span', '', says))));
     if (e.line) c.append(el('code', '', e.line));
-    if (state && state.usable && live() && !(e.at && e.at.length) && e.place !== 'on' && !e.frame) c.append(button('go', w('bring'), null, () => say('bring', { ref: e.ref })));
+    if (state && state.usable && !past && !(e.at && e.at.length) && e.place !== 'on' && !e.frame) c.append(button('go', w('bring'), null, () => say('bring', { ref: e.ref })));
     return c;
   };
   // A place on the page with nothing of the agent's list in it.
@@ -297,22 +325,170 @@
     el('div', 'row plain', sign('more'), el('span', '', w(p.picture ? 'nothing_picture' : p.text ? (p.heading ? 'nothing_heading' : 'nothing_text') : p.presses ? 'nothing_press' : 'nothing_at_all'))),
     p.text ? el('code', '', p.text) : null, p.tag ? el('div', 'row plain', sign('group'), el('span', '', w('nothing_tag', { tag: p.tag }))) : null);
   const hint = () => {
-    if (!look) return '';
-    const all = listed();
-    const key = el('div', 'key', ...['link', 'button', 'field', 'choice'].map((k) => [k, all.filter((e) => e.kind === k).length]).filter(([, n]) => n)
+    const found = listed();
+    const key = el('div', 'key', ...['link', 'button', 'field', 'choice'].map((k) => [k, found.filter((e) => e.kind === k).length]).filter(([, n]) => n)
       .map(([k, n]) => el('span', 'k-' + k, el('i'), w('n_' + k, { n: number(n) }))),
-    all.some((e) => !e.told && e.at && e.at.length) && el('span', 'later', el('i'), w('key_late')),
-    all.some((e) => e.covered) && el('span', 'cov', el('i'), w('key_covered')),
-    all.some((e) => e.sends) && el('span', 'asks', sign('hand'), w('key_asks')));
+    found.some((e) => !e.told && e.at && e.at.length) && el('span', 'later', el('i'), w('key_late')),
+    found.some((e) => e.covered) && el('span', 'cov', el('i'), w('key_covered')),
+    found.some((e) => e.sends) && el('span', 'asks', sign('hand'), w('key_asks')));
     const alt = el('p', '');
     // The key stands where the pack put it.
     const [before, after] = w('hint_xray').split('{key}');
     alt.append(before, el('kbd', '', '⌥'), after || '');
-    return el('div', 'hint', key, el('p', '', w(keeps() ? 'hint_point' : 'hint_use')), alt);
+    return [key, el('p', '', w(keeps() ? 'hint_point' : 'hint_use')), alt];
+  };
+  // Of steps that are hours apart it says nothing how long they took together.
+  const LONG = 3600000;
+  // What the steps come to, over what one can do with them.
+  const did = () => {
+    const went = (text, which) => button('jump', text, null, () => { const r = rows.find(which); if (r) choose(r.id); });
+    return [el('div', 'did', el('b', '', counted('did', work.steps, { agent: work.agent })),
+      work.asked > 0 && went(counted('did_asked', work.asked), (r) => r.asked),
+      work.failed > 0 && went(counted('did_failed', work.failed), (r) => r.state === 'failed'),
+      work.took > 0 && work.took < LONG && el('span', '', w('did_took', { time: lasts(work.took) }))),
+    el('p', '', w('hint_steps', { agent: work.agent }))];
+  };
+  const row = (r) => rows.find((x) => x.id === r);
+  const stepCard = (r, kids) => el('div', `card k-${r.kind}`, el('h2', '', r.title), r.took !== undefined && el('span', 'num ms', lasts(r.took)), ...kids);
+  const fact = (s, says, how) => el('div', `row ${how}`, sign(s), el('span', '', says));
+  // The step gone back to: what is worth knowing of it at that moment, the call, and what its answer begins with.
+  // Before it, what kind of element it was about stands after what was wrong there.
+  const chosenCard = (r) => {
+    const facts = past.facts.map((f) => fact(f.sign, f.text, f.how));
+    const mine = !past.after && byRef(past.mine);
+    if (mine) facts.splice(past.facts.filter((f) => f.how === 'warn').length, 0, what(mine));
+    return stepCard(r, [...facts,
+      past.note && fact('frame', fill(past.note, { time: past.at ? clock(past.at) : '' }), 'plain'),
+      el('code', 'call', el('div', '', past.call), past.head && el('div', '', past.head))]);
   };
   const drawUnder = () => {
     const e = byRef(pinned) || byRef(hot);
-    root.under.replaceChildren(!state || state.why || !look ? '' : e ? card(e) : place && pinned === null ? nothing(place) : hint());
+    const on = pointed !== null && pointed !== chosen && row(pointed);
+    const at = past && row(past.id);
+    const steps = open && work && work.steps > 0 ? did() : [];
+    root.under.replaceChildren(
+      on ? stepCard(on, [fact(on.sign, clock(on.at), '')])
+        : e ? card(e)
+          : at ? chosenCard(at)
+            : !state || state.why || !look ? el('div', 'hint', ...steps)
+              : place && pinned === null ? nothing(place) : el('div', 'hint', ...steps, ...hint()));
+  };
+
+  // ── The strip under the page: what agents did there, step by step ──
+  // Its parts stay for good, so that one that is being pressed isn't replaced as an agent goes on.
+  const film = {};
+  const makeFilm = () => {
+    film.earlier = button('icon', w('step_earlier'), 'back', () => walk(-1));
+    film.later = button('icon', w('step_later'), 'next', () => walk(1));
+    film.reel = el('div', 'reel');
+    film.reel.setAttribute('role', 'group');
+    film.reel.setAttribute('aria-label', w('steps'));
+    film.sides = segment(w('moment'), [[false, w('before')], [true, w('after')]], null, (v) => choose(chosen, v));
+    film.count = el('em');
+    film.back = button('go blue', w('to_live'), null, toLive);
+    film.back.append(film.count);
+    film.dot = el('i', 'dot');
+    film.now = el('div', 'now', film.dot, el('b', '', w('live')));
+    film.close = button('go', w('journal_close'), null, () => setOpen(false));
+    root.film.replaceChildren(el('div', 'two', film.earlier, film.later), film.reel, el('div', 'tail', film.sides, film.back, film.now, film.close));
+    // A wheel that only turns up and down goes along it too.
+    film.reel.addEventListener('wheel', (e) => { if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) { e.preventDefault(); film.reel.scrollLeft += e.deltaY; } }, { passive: false });
+    film.reel.addEventListener('pointerover', (e) => { const c = e.target.closest('.cel'); pointStep(c ? +c.dataset.step : null); });
+    film.reel.addEventListener('pointerleave', () => pointStep(null));
+    film.reel.addEventListener('scroll', fades, { passive: true });
+    new ResizeObserver(fades).observe(film.reel);
+  };
+  // Where there is more of it, it fades out.
+  const fades = () => {
+    const { scrollLeft: at, clientWidth: shows, scrollWidth: all } = film.reel;
+    film.reel.classList.toggle('left', at > 2);
+    film.reel.classList.toggle('right', at + shows < all - 2);
+  };
+  const pointStep = (id) => { if (id !== pointed) { pointed = id; drawUnder(); } };
+  const cel = (r) => {
+    const c = button(`cel k-${r.kind}${r.state === 'waits' || r.state === 'going' ? ' wait' : ''}`, r.title, r.sign, () => choose(r.id));
+    if (r.flag) c.append(el('u'));
+    c.dataset.step = r.id;
+    return c;
+  };
+  // The steps from the one at `from` on are these now. Those before it are left as they are.
+  const setRows = (from, more) => {
+    const atEnd = film.reel.scrollLeft + film.reel.clientWidth > film.reel.scrollWidth - 30;
+    rows = rows.slice(0, from).concat(more);
+    for (const c of Array.from(film.reel.querySelectorAll('.cel')).slice(from)) {
+      const page = c.closest('.on');
+      c.remove();
+      if (!page.querySelector('.cel')) page.remove();
+    }
+    for (const r of more) {
+      let page = film.reel.lastElementChild;
+      if (!page || page.dataset.on !== r.on) {
+        page = el('div', 'on', el('p', '', r.on), el('span'));
+        page.dataset.on = r.on;
+        film.reel.append(page);
+      }
+      page.lastChild.append(cel(r));
+    }
+    fades();
+    return atEnd;
+  };
+  const drawFilm = (toEnd) => {
+    const on = open && rows.length > 0;
+    root.film.hidden = !on;
+    root.foot.classList.toggle('steps', on);
+    if (!on) return;
+    const back = chosen !== null;
+    const at = rows.findIndex((r) => r.id === chosen);
+    root.film.classList.toggle('past', back);
+    film.earlier.disabled = back && at <= 0;
+    film.later.disabled = !back;
+    film.sides.hidden = film.back.hidden = !back;
+    film.now.hidden = film.close.hidden = back;
+    film.dot.classList.toggle('on', rows.some((r) => r.state === 'going' || r.state === 'waits'));
+    // Until the browser told of it: as it was asked for.
+    const is = past && past.id === chosen ? past : { after: wanted, sides: [true, true] };
+    Array.from(film.sides.children).forEach((b, i) => { b.setAttribute('aria-pressed', String(i === Number(is.after))); b.disabled = !is.sides[i]; });
+    const came = rows.filter((r) => r.id > seen).length;
+    film.count.hidden = !came;
+    film.count.textContent = came ? w('n_new', { n: number(came) }) : '';
+    const typed = document.activeElement && document.activeElement.matches('.cel');
+    const reel = film.reel;
+    const cells = Array.from(reel.querySelectorAll('.cel'));
+    let now = null;
+    for (const c of cells) {
+      if (+c.dataset.step === chosen) { now = c; c.setAttribute('aria-current', 'true'); } else c.removeAttribute('aria-current');
+      c.tabIndex = -1;
+    }
+    (now || cells[cells.length - 1]).tabIndex = 0;
+    if (typed && now) now.focus({ preventScroll: true });
+    if (!now) { if (toEnd) reel.scrollLeft = reel.scrollWidth; return; }
+    const left = now.offsetLeft - reel.offsetLeft;
+    if (left < reel.scrollLeft + 20 || left > reel.scrollLeft + reel.clientWidth - 50) reel.scrollLeft = left - reel.clientWidth / 2;
+  };
+  const newest = () => (rows.length ? rows[rows.length - 1].id : 0);
+  const letGo = () => { hot = null; place = null; if (pinned !== null) { pinned = null; say('pin', { ref: null }); } };
+  // To a step, `after` it or before it.
+  const choose = (id, after = false) => {
+    if (chosen === null) seen = newest();
+    [chosen, wanted] = [id, after];
+    letGo();
+    say('step', { id, after });
+    drawFilm();
+    paint();
+    drawUnder();
+  };
+  const toLive = () => { if (chosen !== null) { leave(); say('live'); } };
+  const leave = () => { chosen = null; past = null; letGo(); draw(); drawFilm(true); };
+  const walk = (by) => {
+    if (!open || !rows.length) return;
+    if (chosen === null) { if (by < 0) choose(newest()); return; }
+    const at = rows.findIndex((r) => r.id === chosen) + by;
+    if (at >= rows.length) toLive(); else if (at >= 0) choose(rows[at].id, wanted);
+  };
+  const setOpen = (on) => {
+    open = on;
+    say('journal', { on });
+    if (!on && chosen !== null) leave(); else { draw(); drawFilm(true); }
   };
 
   // Over that, for a while after a press the page didn't get: why, and the button that gives it the next ones. It goes
@@ -378,8 +554,10 @@
     point(+row.dataset.ref, 'keys');
   };
   document.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape') { say('close'); return; }
+    // From a step back to the page as it is, and from there out.
+    if (e.key === 'Escape') { if (chosen !== null) toLive(); else say('close'); return; }
     if (e.target.closest('input')) return;
+    if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') { e.preventDefault(); walk(e.key === 'ArrowRight' ? 1 : -1); }
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); step(e.key === 'ArrowDown' ? 1 : -1); }
     if (e.key === 'Enter' && e.target.matches('.list') && hot !== null) { e.preventDefault(); keep(pinned === hot ? null : hot); }
   });
@@ -387,7 +565,7 @@
   // ── What the browser tells ──
   window.pwInspector = {
     // The pack's words, once.
-    words: (v) => { words = v.words; document.documentElement.lang = v.lang; draw(); },
+    words: (v) => { words = v.words; document.documentElement.lang = v.lang; makeFilm(); draw(); },
     // Where the page is laid (`hole`: width and height) and how wide the list is.
     layout: ({ hole, side }) => {
       const s = document.documentElement.style;
@@ -395,28 +573,66 @@
       s.setProperty('--hole', hole[1] + 'px');
       s.setProperty('--side', side + 'px');
     },
-    // Another tab, or another reason there is nothing: what was shown goes.
+    // Another tab, or another reason there is nothing: what was shown goes. (The steps are told on their own.)
     state: (v) => {
       state = v;
-      if (!v.same) { look = null; given = { list: [], at: null, live: true }; touched = null; hot = null; pinned = null; place = null; parts = 1; }
+      if (!v.same) { look = null; touched = null; parts = 1; if (!past) { hot = null; pinned = null; place = null; } }
       if (v.picking !== undefined) picking = v.picking;
       draw();
     },
-    // What an agent is given now, or was: `given` says which.
+    // What an agent is given now.
     show: (v) => {
       look = v.look;
-      given = v.given;
       touched = v.touched || null;
+      if (past) return;
       if (pinned !== null && !byRef(pinned)) { pinned = null; say('pin', { ref: null }); }
       draw();
+    },
+    // What agents did here: the steps from the one at `from` on.
+    steps: (v) => {
+      const had = rows.length;
+      const shows = root.film.hidden;
+      open = v.open;
+      work = v.work;
+      const atEnd = setRows(v.from, v.rows);
+      // (The button for them comes with the first one.)
+      if (!had !== !rows.length) draw(); else drawUnder();
+      drawFilm(atEnd || shows);
+    },
+    // The step gone back to, as it is known now; nothing: the page as it is.
+    past: (v) => {
+      if (!v) { if (chosen !== null || past) leave(); return; }
+      if (chosen !== null && v.id !== chosen) return;
+      const other = !past || past.id !== v.id || past.after !== v.after;
+      if (chosen === null) [chosen, wanted, seen] = [v.id, v.after, newest()];
+      past = v;
+      if (pinned !== null && !byRef(pinned)) { pinned = null; say('pin', { ref: null }); }
+      draw();
+      if (other) bring();
+      drawFilm();
     },
     point: (ref) => { place = null; point(ref); },
     pin: (ref) => { pinned = ref; place = null; paint(); drawUnder(); },
     nothing: (p) => { pinned = null; place = p; paint('panel'); drawUnder(); },
     missed: (v) => { missed = v; missedWaits(); drawMissed(); },
-    // For the browser's tests: what is on it.
-    told: () => JSON.stringify({ tab: way(), state, hot, pinned, place, live: given.live, at: given.at, answers: given.list.length, rows: Array.from(root.side.querySelectorAll('.list [data-ref]'), (r) => +r.dataset.ref), text: look && look.text, side: root.side.innerText, under: root.under.innerText, missed: missed && root.missed.textContent }),
-    press: (what) => { const b = Array.from(document.querySelectorAll('#side button, #under button, #missed.on button')).find((x) => x.textContent === what || x.title === what); if (b) b.click(); return !!b; },
+    // For the browser's tests: what is on it. (Of the step chosen it knows nothing until the browser told of it.)
+    told: () => {
+      const is = past && past.id === chosen ? past : { after: null, sides: null };
+      return JSON.stringify({
+        tab, state, hot, pinned, place,
+        rows: Array.from(root.side.querySelectorAll('.list [data-ref]'), (r) => +r.dataset.ref),
+        text: past ? past.text.words : look && look.text,
+        side: root.side.innerText, under: root.under.innerText, missed: missed && root.missed.textContent,
+        strip: root.film.hidden ? null : { steps: rows.map((r) => r.title), chosen, after: is.after, sides: is.sides, tail: root.film.lastChild.innerText },
+      });
+    },
+    press: (what) => {
+      const all = document.querySelectorAll('#side button, #film button, #under button, #missed.on button');
+      // (By its own words where it counts something after them.)
+      const b = Array.from(all).find((x) => [x.textContent, x.title, x.firstChild && x.firstChild.textContent].includes(what) && x.offsetParent && !x.disabled);
+      if (b) b.click();
+      return !!b;
+    },
     search: (v) => { query = v; drawList(); },
   };
   say('ready');

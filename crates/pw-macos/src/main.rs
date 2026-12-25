@@ -93,6 +93,8 @@ mod passwords;
 mod permissions;
 #[cfg(target_os = "macos")]
 mod persist;
+#[cfg(target_os = "macos")]
+mod picture;
 mod pinch;
 mod pointer;
 #[cfg(target_os = "macos")]
@@ -115,6 +117,8 @@ mod site_panel;
 mod site_policy;
 #[cfg(target_os = "macos")]
 mod stall;
+#[cfg(target_os = "macos")]
+mod step_words;
 #[cfg(target_os = "macos")]
 mod suggest;
 #[cfg(target_os = "macos")]

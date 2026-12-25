@@ -4,14 +4,24 @@
 //! The page keeps its size. Its view sits in `hole`, a view whose frame is the smaller place and whose own measure is
 //! the page's, so what is drawn, pressed and scrolled there is scaled on the way and the page hears of nothing. A
 //! locked agent's page is shown through its stage (`show_glass`), whose window then does the same.
+//!
+//! A step the user goes back to is a picture over the page (`photo`), which stays where it is: hidden, it would be
+//! slowed down, and its agent is still at work in it. Nothing the user does reaches it meanwhile.
 
-use objc2_app_kit::{NSCursor, NSEvent, NSEventModifierFlags, NSEventType, NSWindowOrderingMode};
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use objc2_app_kit::{
+    NSBezierPath, NSCursor, NSEvent, NSEventModifierFlags, NSEventType, NSGraphicsContext, NSImage,
+    NSWindowOrderingMode,
+};
+use objc2_foundation::NSRect;
 use pw_protocol::error::RpcError;
 use pw_protocol::types::PageId;
 
 use super::*;
-use crate::control::look::{self, GivenRow, Look, SendRule};
-use crate::inspector::{self, Event, Panel, Scene, Seen};
+use crate::control::look::{self, Look, SendRule};
+use crate::control::steps::{self, Row, Shown, Touched, Work};
+use crate::inspector::{self, Event, Panel, Scene, Seen, Then};
 
 /// A page that keeps changing by itself is looked at again after this many times as long as the last look took, so that
 /// looking costs it a tenth of its time. Scrolled, it is looked at after the least: the frames are gone until then.
@@ -23,20 +33,26 @@ const REST_WAITING: Duration = Duration::from_millis(500);
 const REST_BLOCKED: Duration = Duration::from_secs(2);
 /// ⌥ darkens the page after this long while keys are typed somewhere: held to type a sign, it doesn't.
 const OPTION_WAITS: Duration = Duration::from_millis(300);
-/// Escape's key code.
+/// Escape's key code, and the arrows'.
 const ESCAPE: u16 = 53;
+const ARROWS: std::ops::RangeInclusive<u16> = 123..=126;
+/// What agents do comes in bursts (a call begins, names its element, ends): told together.
+const TOGETHER: Duration = Duration::from_millis(30);
+
+/// Whether the strip with an agent's steps is open where there are some: what the user chose last, in any window.
+static STRIP: AtomicBool = AtomicBool::new(true);
 
 thread_local! {
     /// The windows with an inspector open: what other threads have to say reaches them by their number.
     static OPEN: RefCell<HashMap<usize, Weak<RefCell<BrowserWindow>>>> = RefCell::default();
 }
 
-/// An agent was given something about `page`, or acted on it. Main thread.
-pub fn agent_was_there(page: &PageId) {
+/// An agent did something on `page`, or more is known of what it did. Main thread.
+pub fn stepped(page: &PageId) {
     let open: Vec<_> = OPEN.with(|o| o.borrow().values().cloned().collect());
     for window in open {
         let page = page.clone();
-        with(&window, move |w| w.agent_was_on(&page));
+        with(&window, move |w| w.steps_changed(&page));
     }
 }
 
@@ -59,18 +75,18 @@ struct On {
     why: Option<&'static str>,
     /// More about it.
     note: Option<String>,
-    /// The page as it is now; else the answer `at`.
-    live: bool,
-    at: Option<u64>,
-    given: Vec<GivenRow>,
 }
 
-/// What the last look found, and which of the answers it is of (`On`'s `live` and `at` when it was asked for).
-struct Found {
-    look: Look,
-    live: bool,
-    at: Option<u64>,
+/// The step the user went back to, and which side of it.
+struct Back {
+    id: u64,
+    after: bool,
+    /// What the panel was told of it: nothing until it came.
+    told: serde_json::Value,
 }
+
+/// A page's picture, and where it is drawn in the page's place.
+type Photo = Rc<RefCell<Option<(Retained<NSImage>, NSRect)>>>;
 
 pub struct Inspector {
     panel: Panel,
@@ -83,10 +99,19 @@ pub struct Inspector {
     /// The frames over the page, in the page's measure.
     marks: Retained<PwView>,
     scene: Rc<RefCell<Scene>>,
+    /// Between the page and the frames: the page as it was at the step the user went back to.
+    photo: Retained<PwView>,
+    image: Photo,
     on: Option<On>,
-    /// What agents were given is shown on a page that has any, not the page as it is now: what the user picked last,
-    /// for as long as the inspector is open.
-    answers: bool,
+    /// `None`: the page is shown as it is now.
+    back: Option<Back>,
+    /// A thread reads a step; another was asked for meanwhile, or it changed.
+    reading: bool,
+    read_again: bool,
+    /// The steps the panel was told, and what they come to; `None`: nothing yet.
+    steps: Option<(Vec<Row>, Work)>,
+    /// They changed, and a timer will tell.
+    steps_due: bool,
     /// A click on the page keeps the element there and doesn't press it. Off, the page is the user's to use, but for an
     /// agent's they haven't taken over. Pointing lights an element either way.
     picking: bool,
@@ -96,7 +121,8 @@ pub struct Inspector {
     option_ready: bool,
     /// Bumped with every change of the modifier keys: a wait for ⌥ that isn't over by then is void.
     option_turn: u64,
-    found: Option<Found>,
+    /// What the last look found.
+    found: Option<Look>,
     /// Bumped with what is to be shown: a look that comes back for something else is dropped.
     turn: u64,
     looking: bool,
@@ -146,6 +172,11 @@ impl BrowserWindow {
         marks.set_passthrough(true);
         let drawn = scene.clone();
         marks.on_paint(move |v, _| drawn.borrow().draw(v));
+        let photo = PwView::new(mtm);
+        photo.set_passthrough(true);
+        let image = Photo::default();
+        let shown = image.clone();
+        photo.on_paint(move |v, _| paint_photo(v, &shown));
         let catcher = PwView::new(mtm);
         catcher.follow_pointer(NSCursor::crosshairCursor());
         let (seat, hole) = (PwView::new(mtm), PwView::new(mtm));
@@ -168,8 +199,14 @@ impl BrowserWindow {
             catcher,
             marks,
             scene,
+            photo,
+            image,
             on: None,
-            answers: false,
+            back: None,
+            reading: false,
+            read_again: false,
+            steps: None,
+            steps_due: false,
             picking: false,
             over: false,
             option_ready: false,
@@ -200,7 +237,7 @@ impl BrowserWindow {
         }
         let typed_in_it = self.first_responder_in(&i.seat);
         self.empty_hole(&i.hole, None);
-        for view in [&i.marks, &i.catcher, &i.hole, &i.seat] {
+        for view in [&i.marks, &i.photo, &i.catcher, &i.hole, &i.seat] {
             view.removeFromSuperview();
         }
         self.place_shown_page();
@@ -347,9 +384,10 @@ impl BrowserWindow {
         self.shape_hole(at, area.size);
         i.hole.setHidden(self.glass_tab.is_some());
         i.catcher.setFrame(at);
-        let why = i.on.as_ref().is_some_and(|on| on.why.is_some());
+        let past = i.back.as_ref().is_some_and(|b| !b.told.is_null());
+        let why = !past && i.on.as_ref().is_some_and(|on| on.why.is_some());
         i.catcher
-            .setHidden(why || !(i.picking || self.is_locked(tab)));
+            .setHidden(why || !(past || i.picking || self.is_locked(tab)));
         // Over the page: in the hole, or in the stage the page is shown through.
         let stage = self
             .glass_tab
@@ -360,17 +398,30 @@ impl BrowserWindow {
         };
         if !unsafe { i.marks.superview() }.is_some_and(|s| std::ptr::eq(&*s, over)) {
             over.addSubview(&i.marks);
+            over.addSubview_positioned_relativeTo(
+                &i.photo,
+                NSWindowOrderingMode::Below,
+                Some(&i.marks),
+            );
         }
-        i.marks
-            .setFrame(ui::rect(0.0, 0.0, area.size.width, area.size.height));
+        for view in [&i.photo, &i.marks] {
+            view.setFrame(ui::rect(0.0, 0.0, area.size.width, area.size.height));
+        }
+        i.photo.setHidden(!past);
         i.marks.setHidden(why);
         {
             let mut scene = i.scene.borrow_mut();
             scene.shown_at = k;
-            if let Some(page) = self.tabs.get(&tab).and_then(|e| e.page.as_ref()) {
+            if past {
+                let place = scene.fit(area.size);
+                if let (Some((_, at)), Some(place)) = (&mut *i.image.borrow_mut(), place) {
+                    *at = place;
+                }
+            } else if let Some(page) = self.tabs.get(&tab).and_then(|e| e.page.as_ref()) {
                 scene.zoom = unsafe { page.webview().pageZoom() };
             }
         }
+        i.photo.setNeedsDisplay(true);
         i.marks.setNeedsDisplay(true);
         i.panel.tell(
             "layout",
@@ -385,6 +436,7 @@ impl BrowserWindow {
     /// measures as before.
     pub(super) fn leave_stage(&self, stage: &NSWindow) {
         if let Some(i) = &self.inspector {
+            i.photo.removeFromSuperview();
             i.marks.removeFromSuperview();
         }
         if let Some(content) = stage.contentView()
@@ -422,13 +474,23 @@ impl BrowserWindow {
         }
     }
 
-    /// The inspector shows another tab, or another page in it (`None`: nothing).
+    /// The inspector shows another tab, or another page in it (`None`: nothing). A step of the same tab stays shown.
     fn inspect(&mut self, now: Option<(TabId, usize)>) {
+        let id = now.map(|(tab, _)| crate::control::page_id(self.id, tab));
         let before = self.inspector.as_mut().and_then(|i| {
-            i.scene.borrow_mut().clear();
+            if i.on.as_ref().map(|on| &on.page) != id.as_ref() {
+                i.back = None;
+                i.steps = None;
+                i.scene.borrow_mut().then = None;
+                *i.image.borrow_mut() = None;
+                i.panel.tell("past", &serde_json::Value::Null);
+            }
+            if i.back.is_none() {
+                i.scene.borrow_mut().clear();
+                i.over = false;
+            }
             i.found = None;
             i.turn += 1;
-            i.over = false;
             i.on.take()
         });
         if let Some(on) = before
@@ -448,21 +510,17 @@ impl BrowserWindow {
         } else {
             None
         };
-        let id = crate::control::page_id(self.id, tab);
-        let given = look::given(&id);
         let i = self.inspector.as_mut().expect("open");
         i.on = Some(On {
             tab,
             view,
-            page: id,
+            page: crate::control::page_id(self.id, tab),
             why,
             note: None,
-            live: !i.answers || given.is_empty(),
-            at: given.last().map(|g| g.id),
-            given,
         });
         i.rest_until = Instant::now();
         self.tell_state(false);
+        self.tell_steps();
         if why.is_none() {
             look::watch(&page, true);
             self.look_again();
@@ -500,27 +558,13 @@ impl BrowserWindow {
         let Some(i) = self.inspector.as_mut() else {
             return;
         };
-        let (Some(on), Some(found)) = (&i.on, &i.found) else {
+        let (Some(on), Some(look)) = (&i.on, &i.found) else {
             return;
         };
-        let given: Vec<serde_json::Value> = on
-            .given
-            .iter()
-            .map(|g| {
-                let mut row = serde_json::json!(g);
-                row["agent"] = serde_json::json!(crate::control::agent_name(&g.agent));
-                row
-            })
-            .collect();
-        let touched = look::touched(&on.page).map(
+        let touched = steps::touched(&on.page).map(
             |t| serde_json::json!({ "ref": t.node, "agent": crate::control::agent_name(&t.agent) }),
         );
-        let v = serde_json::json!({
-            "look": found.look,
-            // As the look has it: what is asked for meanwhile is told with its own look.
-            "given": { "list": given, "at": found.at, "live": found.live },
-            "touched": touched,
-        });
+        let v = serde_json::json!({ "look": look, "touched": touched });
         let text = v.to_string();
         if i.told != text && i.panel.ready() {
             i.told = text;
@@ -546,7 +590,8 @@ impl BrowserWindow {
         if matches!(on.why, Some("private" | "internal_page")) {
             return;
         }
-        if i.looking || locked_out {
+        // While a step is shown nobody sees the page.
+        if i.looking || locked_out || i.back.is_some() {
             i.again = true;
             return;
         }
@@ -576,25 +621,45 @@ impl BrowserWindow {
         i.scrolled = false;
         i.looking = true;
         let (window, turn, page) = (self.id, i.turn, on.page.clone());
-        let answer = (!on.live).then_some(on.at).flatten();
         let agent = self
             .inspector
             .as_ref()
             .and_then(|i| self.agent_of(i.on.as_ref()?.tab));
         std::thread::spawn(move || {
-            let found = match answer {
-                Some(id) => look::show_given(&page, id).ok_or(None),
-                None => look::look(&page, agent.as_deref()).map_err(Some),
-            };
+            let found = look::look(&page, agent.as_deref());
             in_window(window, move |w| w.looked(turn, found));
         });
     }
 
-    /// A look came back. `Err(None)`: the answer it was of is gone.
-    fn looked(&mut self, turn: u64, found: Result<Look, Option<RpcError>>) {
+    /// Draws what the last look found, and tells the panel.
+    fn show_found(&mut self) {
         let ground = self
             .active_page()
             .map(|p| unsafe { p.webview().underPageBackgroundColor() });
+        let Some(i) = self.inspector.as_mut().filter(|i| i.back.is_none()) else {
+            return;
+        };
+        let (Some(on), Some(look)) = (&i.on, &i.found) else {
+            i.scene.borrow_mut().clear();
+            return;
+        };
+        let mut scene = i.scene.borrow_mut();
+        scene.set_elements(&look.elements, look.sends != SendRule::Goes);
+        scene.moving = false;
+        let [x, y, k] = look.seen;
+        scene.seen = Seen { x, y, k };
+        scene.touched = steps::touched(&on.page).map(|t| Touched {
+            agent: crate::control::agent_name(&t.agent).to_string(),
+            ..t
+        });
+        scene.touched_at = look.touched_at;
+        scene.dark = ground.is_some_and(|c| inspector::is_dark_ground(&c));
+        drop(scene);
+        self.tell_look();
+    }
+
+    /// A look came back.
+    fn looked(&mut self, turn: u64, found: Result<Look, RpcError>) {
         let Some(i) = self.inspector.as_mut() else {
             return;
         };
@@ -609,36 +674,18 @@ impl BrowserWindow {
         match found {
             Ok(look) => {
                 i.rest_until = now + REST_LEAST.max(look.took * REST);
-                let mut scene = i.scene.borrow_mut();
-                scene.set_elements(&look.elements, look.sends != SendRule::Goes);
-                scene.moving = false;
-                let [x, y, k] = look.seen;
-                scene.seen = Seen { x, y, k };
-                scene.touched = look::touched(&on.page).map(|t| look::Touched {
-                    agent: crate::control::agent_name(&t.agent).to_string(),
-                    ..t
-                });
-                scene.touched_at = look.touched_at;
-                scene.dark = ground.is_some_and(|c| inspector::is_dark_ground(&c));
-                drop(scene);
-                i.found = Some(Found {
-                    look,
-                    live: on.live,
-                    at: on.at,
-                });
-                if on.why.take().is_some() {
+                i.found = Some(look);
+                let shows_again = on.why.take().is_some();
+                if shows_again {
                     on.note = None;
+                }
+                self.show_found();
+                if shows_again {
                     self.tell_state(true);
                     self.place_inspector();
                 }
-                self.tell_look();
             }
-            Err(None) => {
-                on.live = true;
-                i.answers = false;
-                i.again = true;
-            }
-            Err(Some(e)) => {
+            Err(e) => {
                 let why = reason(&e);
                 i.rest_until = now
                     + match why {
@@ -704,6 +751,10 @@ impl BrowserWindow {
         }
         if scrolling {
             i.scrolled = true;
+            if i.back.is_some() {
+                i.again = true;
+                return;
+            }
             i.scene.borrow_mut().moving = true;
             self.redraw_marks();
         } else {
@@ -726,26 +777,209 @@ impl BrowserWindow {
         }
     }
 
-    /// An agent was given something about `page`, or acted on it.
-    fn agent_was_on(&mut self, page: &PageId) {
+    // ── The steps ──
+
+    /// Something was done on `page` by an agent, or more is known of it.
+    fn steps_changed(&mut self, page: &PageId) {
+        let me = self.me.clone();
         let Some(i) = self.inspector.as_mut() else {
             return;
         };
-        let Some(on) = i.on.as_mut().filter(|on| on.page == *page) else {
+        if i.on.as_ref().is_none_or(|on| on.page != *page)
+            || std::mem::replace(&mut i.steps_due, true)
+        {
+            return;
+        }
+        after(TOGETHER.as_secs_f64(), move || {
+            with(&me, |w| {
+                if let Some(i) = w.inspector.as_mut() {
+                    i.steps_due = false;
+                    w.tell_steps();
+                    w.read_step();
+                    w.look_again();
+                }
+            });
+        });
+    }
+
+    /// Tells the panel the steps on this page that it doesn't have yet, or not as they are now.
+    fn tell_steps(&mut self) {
+        let Some(i) = self.inspector.as_mut().filter(|i| i.panel.ready()) else {
             return;
         };
-        let last = on.given.last().map(|g| g.id);
-        on.given = look::given(page);
-        let newest = on.given.last().map(|g| g.id);
-        // On the last answer, or waiting for the first: on to the new one. On an earlier one, or on the page itself: it
-        // stays.
-        if i.answers && on.at == last && on.at != newest {
-            (on.live, on.at) = (newest.is_none(), newest);
-            i.turn += 1;
-            i.rest_until = Instant::now();
+        let Some(on) = &i.on else { return };
+        let (rows, work) = steps::rows(&on.page);
+        let same = match &i.steps {
+            None => 0,
+            Some((had, was)) => {
+                let same = rows.iter().zip(had).take_while(|(a, b)| a == b).count();
+                if same == rows.len() && same == had.len() && work == *was {
+                    return;
+                }
+                same
+            }
+        };
+        i.panel.tell(
+            "steps",
+            &serde_json::json!({
+                "from": same,
+                "rows": &rows[same..],
+                "work": work,
+                "open": STRIP.load(Ordering::Relaxed),
+            }),
+        );
+        i.steps = Some((rows, work));
+    }
+
+    /// To the page as it was before a step, or after it.
+    fn go_back_to(&mut self, id: u64, after: bool) {
+        let Some(i) = self.inspector.as_mut().filter(|i| i.on.is_some()) else {
+            return;
+        };
+        match &mut i.back {
+            Some(back) => (back.id, back.after) = (id, after),
+            None => {
+                i.back = Some(Back {
+                    id,
+                    after,
+                    told: serde_json::Value::Null,
+                });
+                self.keys_to_panel();
+            }
         }
-        self.tell_look();
+        self.read_step();
+    }
+
+    /// Reads the step shown, on a thread: it was chosen, or something of it changed.
+    fn read_step(&mut self) {
+        let Some(i) = self.inspector.as_mut() else {
+            return;
+        };
+        let (Some(on), Some(back)) = (&i.on, &i.back) else {
+            return;
+        };
+        if std::mem::replace(&mut i.reading, true) {
+            i.read_again = true;
+            return;
+        }
+        let (window, page) = (self.id, on.page.clone());
+        let (id, after) = (back.id, back.after);
+        std::thread::spawn(move || {
+            let shown = steps::show(&page, id, after);
+            let told = serde_json::json!(shown);
+            in_window(window, move |w| {
+                w.step_read(&page, (id, after), shown, told)
+            });
+        });
+    }
+
+    /// A step was read. `None`: it is no longer kept.
+    fn step_read(
+        &mut self,
+        page: &PageId,
+        of: (u64, bool),
+        shown: Option<Shown>,
+        told: serde_json::Value,
+    ) {
+        let dark = ui::is_dark(&self.content);
+        let Some(i) = self.inspector.as_mut() else {
+            return;
+        };
+        i.reading = false;
+        let again = std::mem::take(&mut i.read_again);
+        let here = i.on.as_ref().is_some_and(|on| on.page == *page);
+        let Some(back) = i.back.as_mut() else { return };
+        if !here || of != (back.id, back.after) {
+            return self.read_step();
+        }
+        let Some(shown) = shown else {
+            return self.go_live();
+        };
+        if back.told != told {
+            let same = |key: &str| back.told[key] == told[key];
+            let moved = !same("id") || !same("after");
+            let Shown {
+                elements,
+                sends,
+                mine,
+                fresh,
+                scene: mut past,
+                ..
+            } = shown;
+            let photo = past.as_ref().and_then(|p| {
+                let data = objc2_foundation::NSData::with_bytes(p.picture.as_deref()?);
+                NSImage::initWithData(<NSImage as objc2::AnyThread>::alloc(), &data)
+            });
+            if let (Some(past), None) = (&mut past, &photo) {
+                past.picture = None;
+            }
+            let mut scene = i.scene.borrow_mut();
+            scene.moving = false;
+            scene.dark = match &past {
+                Some(past) if photo.is_some() => past.dark,
+                _ => dark,
+            };
+            let asks = sends.is_some_and(|s| s != SendRule::Goes);
+            scene.set_elements(elements.as_deref().unwrap_or_default(), asks);
+            scene.then = Some(Then { past, mine, fresh });
+            if moved {
+                // The pointer is where something else was.
+                scene.hot = None;
+                i.over = false;
+            }
+            drop(scene);
+            // (Its place comes with the layout, right below.)
+            *i.image.borrow_mut() = photo.map(|image| (image, NSRect::ZERO));
+            i.panel.tell("past", &told);
+            back.told = told;
+            self.place_inspector();
+        }
+        if again {
+            self.read_step();
+        }
+    }
+
+    /// From a step to the page as it is now.
+    fn go_live(&mut self) {
+        let Some(i) = self.inspector.as_mut() else {
+            return;
+        };
+        if i.back.take().is_none() {
+            return;
+        }
+        *i.image.borrow_mut() = None;
+        i.scene.borrow_mut().then = None;
+        i.over = false;
+        i.rest_until = Instant::now();
+        i.panel.tell("past", &serde_json::Value::Null);
+        self.show_found();
+        if let Some(i) = &self.inspector {
+            let mut scene = i.scene.borrow_mut();
+            scene.hot = None;
+            // It changed meanwhile: its frames come with the next look.
+            scene.moving = i.again;
+        }
+        self.place_inspector();
         self.look_again();
+    }
+
+    /// What is typed goes to the panel from here on, not to the page or nowhere. (A field of the browser's keeps it.)
+    fn keys_to_panel(&self) {
+        let page = self.active_page();
+        if let Some(i) = &self.inspector
+            && (self.has_no_keys() || page.is_some_and(|p| self.first_responder_in(p.webview())))
+        {
+            self.window.makeFirstResponder(Some(i.panel.view()));
+        }
+    }
+
+    /// Nothing in the window has the keyboard.
+    fn has_no_keys(&self) -> bool {
+        self.window.firstResponder().is_some_and(|r| {
+            let window: &AnyObject = &self.window;
+            let first: &AnyObject = &r;
+            std::ptr::eq(first, window)
+        })
     }
 
     fn on_inspector(&mut self, event: Event) {
@@ -755,16 +989,28 @@ impl BrowserWindow {
         match event {
             Event::Ready => {
                 i.told.clear();
+                i.steps = None;
+                if let Some(back) = &mut i.back {
+                    back.told = serde_json::Value::Null;
+                }
                 i.panel.tell("words", &inspector::words());
                 self.tell_state(false);
                 self.place_inspector();
                 self.tell_look();
+                self.tell_steps();
+                self.read_step();
             }
             Event::Close => {
                 self.close_inspector();
             }
-            Event::Live(live) => self.show_answer(live, None),
-            Event::Answer(id) => self.show_answer(false, Some(id)),
+            Event::Journal(open) => {
+                STRIP.store(open, Ordering::Relaxed);
+                if !open {
+                    self.go_live();
+                }
+            }
+            Event::Step { id, after } => self.go_back_to(id, after),
+            Event::ToLive => self.go_live(),
             Event::Hover(node) => {
                 i.over = false;
                 i.scene.borrow_mut().hot = node;
@@ -801,26 +1047,6 @@ impl BrowserWindow {
                 }
             }
         }
-    }
-
-    /// Shows the page as it is now, or an answer an agent was given (`None`: the last one).
-    fn show_answer(&mut self, live: bool, id: Option<u64>) {
-        let Some(i) = self.inspector.as_mut() else {
-            return;
-        };
-        let Some(on) = i.on.as_mut() else { return };
-        let at = id.or_else(|| on.given.last().map(|g| g.id));
-        if !live && at.is_none() {
-            return;
-        }
-        i.answers = !live;
-        if (on.live, on.at) == (live, at) {
-            return;
-        }
-        (on.live, on.at) = (live, at);
-        i.turn += 1;
-        i.rest_until = Instant::now();
-        self.look_again();
     }
 
     // ── The pointer and the keys ──
@@ -862,6 +1088,13 @@ impl BrowserWindow {
         if ty == T::KeyDown && event.modifierFlags().contains(NSEventModifierFlags::Option) {
             self.option_spent();
         }
+        let past = self.inspector.as_ref().is_some_and(|i| i.back.is_some());
+        let arrow = || {
+            let others = NSEventModifierFlags::Command
+                | NSEventModifierFlags::Control
+                | NSEventModifierFlags::Option;
+            ARROWS.contains(&event.keyCode()) && !event.modifierFlags().intersects(others)
+        };
         match ty {
             T::FlagsChanged => {
                 let keys = NSEventModifierFlags::Shift
@@ -871,6 +1104,12 @@ impl BrowserWindow {
                 self.option_changed(event.modifierFlags() & keys);
                 false
             }
+            // The page under a picture of itself hears of no key. The arrows go through the steps and the list, also
+            // while nothing has the keyboard.
+            T::KeyDown if past || mine && self.has_no_keys() && arrow() => {
+                self.keys_to_panel();
+                false
+            }
             T::KeyDown if event.keyCode() == ESCAPE => {
                 // While the page or nothing has the keyboard: a field of the browser's keeps its own Escape, and so
                 // does a page the user uses.
@@ -878,11 +1117,7 @@ impl BrowserWindow {
                 let mine = mine
                     && self.window.attachedSheet().is_none()
                     && (page.is_some_and(|p| self.first_responder_in(p.webview()))
-                        || self.window.firstResponder().is_some_and(|r| {
-                            let window: &AnyObject = &self.window;
-                            let first: &AnyObject = &r;
-                            std::ptr::eq(first, window)
-                        }));
+                        || self.has_no_keys());
                 if mine {
                     self.close_inspector();
                 }
@@ -917,9 +1152,11 @@ impl BrowserWindow {
                     self.keep_at(x, y);
                 }
                 // Why the page doesn't get it is said beside what was picked, and on an agent's page in its bar too, as
-                // with the inspector closed.
-                self.tell_missed();
-                self.refuse_if_locked();
+                // with the inspector closed. (A picture is no page to press.)
+                if !past {
+                    self.tell_missed();
+                    self.refuse_if_locked();
+                }
                 true
             }
             T::ScrollWheel => {
@@ -927,7 +1164,8 @@ impl BrowserWindow {
                     return false;
                 }
                 // The user's own page scrolls under the frames; an agent's isn't theirs to move.
-                if !self.active_locked()
+                if !past
+                    && !self.active_locked()
                     && let Some(page) = self.active_page()
                 {
                     page.webview().scrollWheel(event);
@@ -1063,6 +1301,7 @@ impl BrowserWindow {
         drop(scene);
         i.panel.tell("pin", &serde_json::json!(pinned));
         if hit.is_none()
+            && i.back.is_none()
             && let Some(on) = i.on.as_ref().filter(|on| on.why.is_none())
         {
             let (window, turn, page) = (self.id, i.turn, on.page.clone());
@@ -1089,34 +1328,50 @@ impl BrowserWindow {
         let tab = self.model.active()?;
         let (at, _) = self.hole(tab)?;
         let in_root = |r| self.content.convertRect_toView(r, Some(root));
-        let marks = picture_of(&i.marks).map(|image| (image, in_root(at)));
+        let over = [&i.photo, &i.marks];
         Some(InspectorPicture {
             panel: i.panel.view().retain(),
             panel_at: in_root(self.page_frame(tab)),
             page_at: in_root(at),
-            marks,
+            over: over
+                .into_iter()
+                .filter_map(|v| Some((picture_of(v)?, in_root(at))))
+                .collect(),
         })
     }
 }
 
 pub(super) struct InspectorPicture {
     pub panel: Retained<WKWebView>,
-    pub panel_at: objc2_foundation::NSRect,
-    pub page_at: objc2_foundation::NSRect,
-    pub marks: Option<(Retained<objc2_app_kit::NSImage>, objc2_foundation::NSRect)>,
+    pub panel_at: NSRect,
+    pub page_at: NSRect,
+    pub over: Vec<(Retained<NSImage>, NSRect)>,
 }
 
-fn picture_of(view: &NSView) -> Option<Retained<objc2_app_kit::NSImage>> {
+/// The page as it was, on the panel's ground; without a picture, the paper its elements are drawn on.
+fn paint_photo(view: &NSView, photo: &Photo) {
+    let (dark, photo) = (ui::is_dark(view), photo.borrow());
+    match &*photo {
+        Some(_) => inspector::ground(dark).setFill(),
+        None => inspector::sheet(dark).setFill(),
+    }
+    NSBezierPath::fillRect(view.bounds());
+    if let Some((image, at)) = &*photo {
+        if let Some(context) = NSGraphicsContext::currentContext() {
+            context.setImageInterpolation(objc2_app_kit::NSImageInterpolation::High);
+        }
+        inspector::draw_image(image, *at);
+    }
+}
+
+fn picture_of(view: &NSView) -> Option<Retained<NSImage>> {
     if view.isHidden() {
         return None;
     }
     let bounds = view.bounds();
     let rep = view.bitmapImageRepForCachingDisplayInRect(bounds)?;
     view.cacheDisplayInRect_toBitmapImageRep(bounds, &rep);
-    let image = objc2_app_kit::NSImage::initWithSize(
-        <objc2_app_kit::NSImage as objc2::AnyThread>::alloc(),
-        bounds.size,
-    );
+    let image = NSImage::initWithSize(<NSImage as objc2::AnyThread>::alloc(), bounds.size);
     image.addRepresentation(&rep);
     Some(image)
 }
@@ -1140,15 +1395,33 @@ impl BrowserWindow {
             [r.origin.x, r.origin.y, r.size.width, r.size.height]
         };
         let page = self.active_page();
+        let past = i.back.as_ref().map(|back| {
+            let then = scene.then.as_ref();
+            let past = then.and_then(|t| t.past.as_ref());
+            serde_json::json!({
+                "id": back.id,
+                "after": back.after,
+                "shown": [back.told["id"], back.told["after"]],
+                "picture": i.image.borrow().as_ref().map(|(_, at)| {
+                    [at.origin.x, at.origin.y, at.size.width, at.size.height]
+                }),
+                "mine": then.and_then(|t| t.mine),
+                "mine_at": past.and_then(|p| p.mine).map(|(at, _)| at),
+                "away": past.and_then(|p| p.away.as_ref()).map(|(_, name)| name),
+                "fresh": then.map(|t| &t.fresh),
+            })
+        });
         serde_json::json!({
             "ready": i.panel.ready(),
             "tab": i.on.as_ref().map(|on| on.tab.0),
             "why": i.on.as_ref().and_then(|on| on.why),
-            "live": i.on.as_ref().map(|on| on.live),
-            "at": i.on.as_ref().and_then(|on| on.at),
+            "past": past,
+            "steps": i.steps.as_ref().map(|(rows, _)| rows.len()),
             "looks": i.found.is_some(),
-            "took_ms": i.found.as_ref().map(|f| f.look.took.as_secs_f64() * 1000.0),
-            "resting": i.on.as_ref().is_none_or(|on| on.why.is_some()) || !i.looking && !i.again,
+            "took_ms": i.found.as_ref().map(|look| look.took.as_secs_f64() * 1000.0),
+            // (While a step is shown the page waits to be looked at, however much it changes.)
+            "resting": i.on.as_ref().is_none_or(|on| on.why.is_some())
+                || !i.looking && (!i.again || i.back.is_some()),
             "hidden": i.seat.isHidden(),
             "catching": !i.catcher.isHidden(),
             "picking": i.picking,
@@ -1161,6 +1434,7 @@ impl BrowserWindow {
             "hole_on_screen": on_screen(&i.catcher),
             "marks_on_screen": on_screen(&i.marks),
             "page_keys": page.as_ref().is_some_and(|p| self.first_responder_in(p.webview())),
+            "panel_keys": self.first_responder_in(i.panel.view()),
             "frames": scene.frames(),
             "hot": scene.hot,
             "pinned": scene.pinned,

@@ -213,6 +213,7 @@ SIZE = {
 RING = {
     "agent-watched": "var(--agent)", "order-3-question": "var(--needs)", "workflows": "var(--agent)",
     "inspector-list": "var(--agent)", "inspector-rest": "var(--agent)", "inspector-text": "var(--agent)",
+    "inspector-step": "var(--agent)",
 }
 
 

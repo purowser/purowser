@@ -328,7 +328,32 @@ fn inspector(tab: Option<u64>, action: &str) -> Reply {
         "look" => crate::control::look::look(&page, owner.as_deref())
             .map_err(|e| e.message)
             .and_then(|l| serde_json::to_value(l).map_err(|e| e.to_string())),
-        "given" => Ok(json!(crate::control::look::given(&page))),
+        "steps" => {
+            let (rows, work) = crate::control::steps::rows(&page);
+            Ok(json!({ "rows": rows, "work": work }))
+        }
+        "show" => {
+            // A step's id, and which side of it: `12,after`.
+            let (id, side) = about.split_once(',').ok_or("a step and a side")?;
+            let id = id.parse().map_err(|_| "a number".to_string())?;
+            let shown = crate::control::steps::show(&page, id, side == "after");
+            // Its picture by what it holds: two of one page are the same when nothing on them differs.
+            let picture = shown
+                .as_ref()
+                .and_then(|s| s.scene.as_ref()?.picture.as_ref())
+                .map(|p| {
+                    use std::hash::{DefaultHasher, Hash, Hasher};
+                    let mut hash = DefaultHasher::new();
+                    p.hash(&mut hash);
+                    let begins: String = p.iter().take(4).map(|b| format!("{b:02x}")).collect();
+                    json!({ "bytes": p.len(), "begins": begins, "hash": format!("{:x}", hash.finish()) })
+                });
+            let mut shown = json!(shown);
+            if let Some(o) = shown.as_object_mut() {
+                o.insert("picture".into(), json!(picture));
+            }
+            Ok(shown)
+        }
         other => Err(format!("unknown inspector action {other:?}")),
     }
 }

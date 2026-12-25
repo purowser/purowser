@@ -1,6 +1,6 @@
 # D-62: The Agent Inspector
 
-- Status: Decided (built)
+- Status: Decided (built); what an agent was given is shown step by step since D-66
 
 ## Context
 An agent isn't given a picture of a page. It is given a list: the elements it can use, each with a number, a role, a
@@ -36,11 +36,9 @@ at and closed between every two calls. The page hears nothing of it, but for the
 while it has the keyboard; what the browser puts into it is in a world of its own, which the page can't see.
 
 **What an agent was given is kept apart from what the page is now.** It opens on the page now, as an agent's first
-look would have it. On an agent's tab that is **Live**, and **Last answer** is what the agent was last told of the page,
-word for word: a look, a search, a reading, or what changed after its action (the answer's line about the action itself
-isn't there). The ones before it are kept too, twelve at most, in memory, gone with the tab. What a client reads for
-itself (`peek`) was never an answer and isn't shown as one. Which of the two the user picks holds for every page until
-the inspector is closed. (At first it opened on the last answer, which by itself didn't say what it was for.)
+look would have it: **Live**. What the agent was told stands with the step it was the answer to, beside the page of that
+moment ([D-66](0066-an-agents-steps.md)). (At first there was one more view for the whole page, *Last answer*: the words
+without the page they were about, which didn't say what it was for.)
 
 **Looking gives nobody access.** What it finds on the user's tab goes to the panel and nowhere else. A private
 window, the browser's own pages and sites the user blocks for agents are not looked at: the panel says why. Secrets

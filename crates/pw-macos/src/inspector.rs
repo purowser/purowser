@@ -1,9 +1,12 @@
-//! The Agent Inspector: the page beside what an agent is given of it (`control::look`).
+//! The Agent Inspector: the page beside what an agent is given of it (`control::look`), and under it what agents did on
+//! it, step by step (`control::steps`).
 //!
 //! It opens in a window's page area and follows the tab in front (`window::inspecting` is the window's side). The page
 //! keeps the size it was laid out at and is drawn smaller at the area's top left, so nothing on it moves and it can't
 //! tell; the elements of the list are framed over it (`Scene`), and the list itself is a page of the browser's own
-//! behind and beside it (`Panel`). Nothing is put into the site's page, and nothing shown here leaves the browser.
+//! behind and beside it (`Panel`). A step the user goes back to is shown in the page's place, as a picture over it: the
+//! page itself goes on under that, and so does its agent. Nothing is put into the site's page, and nothing shown here
+//! leaves the browser.
 //!
 //! The panel's page is served from the binary at a scheme of its own, with a store that keeps nothing. It can load
 //! nothing else, only its main frame is heard, and what sites wrote reaches it as data it sets as text.
@@ -17,12 +20,12 @@ use objc2::{
     AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, Message, define_class, msg_send,
 };
 use objc2_app_kit::{
-    NSBezierPath, NSColor, NSCompositingOperation, NSFont, NSGraphicsContext, NSStringDrawing as _,
-    NSView,
+    NSBezierPath, NSColor, NSCompositingOperation, NSFont, NSFontWeight, NSGraphicsContext,
+    NSImage, NSStringDrawing as _, NSView,
 };
 use objc2_foundation::{
     NSAffineTransform, NSData, NSDictionary, NSHTTPURLResponse, NSObject, NSObjectProtocol,
-    NSPoint, NSString, NSURL,
+    NSPoint, NSRect, NSSize, NSString, NSURL,
 };
 use objc2_web_kit::{
     WKNavigationAction, WKNavigationActionPolicy, WKNavigationDelegate, WKScriptMessage,
@@ -31,7 +34,8 @@ use objc2_web_kit::{
 };
 use pw_protocol::types::PageId;
 
-use crate::control::look::{Element, Kind, Touched};
+use crate::control::look::{Element, Kind, Place};
+use crate::control::steps::{Past, Touched};
 
 const SCHEME: &str = "purowser-inspector";
 const HOME: &str = "purowser-inspector://panel/";
@@ -43,15 +47,14 @@ pub const WIDTH: f64 = 380.0;
 const CONTENT_POLICY: &str = "default-src 'none'; script-src purowser-inspector:; style-src purowser-inspector:; \
      base-uri 'none'; form-action 'none'";
 
-/// An agent looked at `page` or acted on it: an inspector open on it is told. Any thread.
-pub fn agent_was_there(page: &PageId) {
+/// An agent did something on `page`, or more is known of what it did: an inspector open on it is told. Any thread.
+pub fn stepped(page: &PageId) {
     // Nobody inspects anything, nearly always.
     if OPEN.load(std::sync::atomic::Ordering::Relaxed) == 0 {
         return;
     }
     let page = page.clone();
-    dispatch2::DispatchQueue::main()
-        .exec_async(move || crate::window::inspecting::agent_was_there(&page));
+    dispatch2::DispatchQueue::main().exec_async(move || crate::window::inspecting::stepped(&page));
 }
 
 /// How many inspectors are open.
@@ -65,10 +68,15 @@ pub enum Event {
     /// Its page is built (also after its process ended and it was loaded again): it is told everything.
     Ready,
     Close,
-    /// `true`: the page as it is now; `false`: the last answer an agent got.
-    Live(bool),
-    /// One of the answers an agent got.
-    Answer(u64),
+    /// The strip with the agents' steps is opened, or closed.
+    Journal(bool),
+    /// To the page as it was before a step, or after it.
+    Step {
+        id: u64,
+        after: bool,
+    },
+    /// Back from there to the page as it is now.
+    ToLive,
     /// The pointer is on this element's row.
     Hover(Option<u32>),
     /// The element kept.
@@ -87,8 +95,12 @@ impl Event {
         Some(match v["kind"].as_str()? {
             "ready" => Event::Ready,
             "close" => Event::Close,
-            "mode" => Event::Live(v["live"].as_bool()?),
-            "answer" => Event::Answer(v["id"].as_u64()?),
+            "journal" => Event::Journal(v["on"].as_bool()?),
+            "step" => Event::Step {
+                id: v["id"].as_u64()?,
+                after: v["after"].as_bool()?,
+            },
+            "live" => Event::ToLive,
             "hover" => Event::Hover(node()),
             "pin" => Event::Pin(node()),
             "pick" => Event::Pick(v["on"].as_bool()?),
@@ -342,12 +354,30 @@ pub fn words() -> serde_json::Value {
         ("text", l::INSPECTOR_TEXT()),
         ("pick", l::INSPECTOR_PICK()),
         ("close", l::INSPECTOR_CLOSE()),
-        ("source", l::INSPECTOR_SOURCE()),
-        ("last_answer", l::INSPECTOR_LAST_ANSWER()),
+        ("journal", l::INSPECTOR_JOURNAL()),
+        ("journal_close", l::INSPECTOR_JOURNAL_CLOSE()),
+        ("steps", l::INSPECTOR_STEPS()),
+        ("step_earlier", l::INSPECTOR_STEP_EARLIER()),
+        ("step_later", l::INSPECTOR_STEP_LATER()),
+        ("moment", l::INSPECTOR_MOMENT()),
+        ("before", l::INSPECTOR_BEFORE()),
+        ("after", l::INSPECTOR_AFTER()),
         ("live", l::INSPECTOR_LIVE()),
-        ("answer_before", l::INSPECTOR_ANSWER_BEFORE()),
-        ("answer_after", l::INSPECTOR_ANSWER_AFTER()),
-        ("answer_of", l::INSPECTOR_ANSWER_OF()),
+        ("to_live", l::INSPECTOR_TO_LIVE()),
+        ("n_new", l::INSPECTOR_N_NEW()),
+        ("did", l::INSPECTOR_DID()),
+        ("did_one", l::INSPECTOR_DID_ONE()),
+        ("did_asked", l::INSPECTOR_DID_ASKED()),
+        ("did_asked_one", l::INSPECTOR_DID_ASKED_ONE()),
+        ("did_failed", l::INSPECTOR_DID_FAILED()),
+        ("did_failed_one", l::INSPECTOR_DID_FAILED_ONE()),
+        ("did_took", l::INSPECTOR_DID_TOOK()),
+        ("milliseconds", l::INSPECTOR_MILLISECONDS()),
+        ("seconds", l::INSPECTOR_SECONDS()),
+        ("minutes", l::INSPECTOR_MINUTES()),
+        ("had", l::INSPECTOR_HAD()),
+        ("had_one", l::INSPECTOR_HAD_ONE()),
+        ("had_none", l::INSPECTOR_HAD_NONE()),
         ("size", l::INSPECTOR_SIZE()),
         ("would_see", l::INSPECTOR_WOULD_SEE()),
         ("would_see_one", l::INSPECTOR_WOULD_SEE_ONE()),
@@ -357,18 +387,6 @@ pub fn words() -> serde_json::Value {
         ("agent_some", l::INSPECTOR_AGENT_SEES_SOME()),
         ("with_covered", l::INSPECTOR_WITH_COVERED()),
         ("given_when", l::INSPECTOR_GIVEN_WHEN()),
-        ("given_view", l::INSPECTOR_GIVEN_VIEW()),
-        ("given_view_one", l::INSPECTOR_GIVEN_VIEW_ONE()),
-        ("given_found", l::INSPECTOR_GIVEN_FOUND()),
-        ("given_found_one", l::INSPECTOR_GIVEN_FOUND_ONE()),
-        ("given_changes", l::INSPECTOR_GIVEN_CHANGES()),
-        ("given_changes_one", l::INSPECTOR_GIVEN_CHANGES_ONE()),
-        ("given_appeared", l::INSPECTOR_GIVEN_APPEARED()),
-        (
-            "given_appeared_one",
-            l::INSPECTOR_GIVEN_APPEARED_ONE(),
-        ),
-        ("given_reading", l::INSPECTOR_GIVEN_READING()),
         ("given_cut", l::INSPECTOR_GIVEN_CUT()),
         ("policy_ask", l::INSPECTOR_POLICY_ASK()),
         ("policy_read_only", l::INSPECTOR_POLICY_READ_ONLY()),
@@ -414,7 +432,6 @@ pub fn words() -> serde_json::Value {
         ("in_frame", l::INSPECTOR_IN_FRAME()),
         ("above", l::INSPECTOR_ABOVE()),
         ("below", l::INSPECTOR_BELOW()),
-        ("gone", l::INSPECTOR_GONE()),
         ("bring", l::INSPECTOR_BRING()),
         ("nothing_here", l::INSPECTOR_NOTHING_HERE()),
         ("nothing_picture", l::INSPECTOR_NOTHING_PICTURE()),
@@ -428,6 +445,7 @@ pub fn words() -> serde_json::Value {
         ("key_asks", l::INSPECTOR_KEY_ASKS()),
         ("hint_point", l::INSPECTOR_HINT_POINT()),
         ("hint_use", l::INSPECTOR_HINT_USE()),
+        ("hint_steps", l::INSPECTOR_HINT_STEPS()),
         ("hint_xray", l::INSPECTOR_HINT_XRAY()),
         ("missed_agent", l::INSPECTOR_MISSED_AGENT()),
         ("missed_picking", l::INSPECTOR_MISSED_PICKING()),
@@ -463,6 +481,7 @@ struct Frame {
 #[derive(Debug, Clone)]
 struct Framed {
     node: u32,
+    name: String,
     kind: Kind,
     told: bool,
     covered: bool,
@@ -472,6 +491,15 @@ struct Framed {
     at: Vec<[f64; 4]>,
     /// What is drawn around it.
     frames: Vec<Frame>,
+}
+
+/// What is drawn of a moment the user went back to, beside its elements.
+pub struct Then {
+    /// `None`: nothing was kept of it.
+    pub past: Option<Past>,
+    /// The element its step is about, and the ones that came with the step.
+    pub mine: Option<u32>,
+    pub fresh: Vec<u32>,
 }
 
 /// The frames over the page, and what the user points at. Its measures are the page's own (CSS pixels of its
@@ -500,6 +528,8 @@ pub struct Scene {
     pub zoom: f64,
     /// The part of the page's viewport that shows (`Look::seen`): a pinch magnifies the page.
     pub seen: Seen,
+    /// The page isn't shown as it is now, but as it was then.
+    pub then: Option<Then>,
 }
 
 /// The box around what an agent touched last stays this long, then fades. The list goes on saying which it was.
@@ -596,6 +626,7 @@ fn frame(elements: &[Element]) -> Vec<Framed> {
                     .collect();
             Framed {
                 node: e.node,
+                name: e.name.clone(),
                 kind: e.kind,
                 told: e.told,
                 covered: e.covered,
@@ -712,6 +743,22 @@ impl Scene {
         self.pinned = self.pinned.filter(known);
     }
 
+    /// Fits the moment shown into the page's place (`size`, as the page is laid out now): as large as it goes, at the top.
+    /// The place its picture has there.
+    pub fn fit(&mut self, size: NSSize) -> Option<NSRect> {
+        let stand = self.then.as_ref()?.past.as_ref()?.stand;
+        let ([w, h], [x, y, k]) = (stand.size, stand.seen);
+        let zoom = (size.width / w).min(size.height / h);
+        let left = (size.width - w * zoom) / 2.0;
+        self.zoom = zoom;
+        self.seen = Seen {
+            x: x - left / (zoom * k),
+            y,
+            k,
+        };
+        Some(crate::ui::rect(left, 0.0, w * zoom, h * zoom))
+    }
+
     /// Nothing is known of the page any more.
     pub fn clear(&mut self) {
         self.framed.clear();
@@ -802,9 +849,19 @@ impl Scene {
 
     /// Draws the frames over the page, in a view as big as the page is laid out.
     pub fn draw(&self, view: &NSView) {
-        if self.moving || self.scale() <= 0.0 {
+        if self.shown_at <= 0.0 {
             return;
         }
+        let nothing = self.then.as_ref().is_some_and(|t| t.past.is_none());
+        if !self.moving && !nothing && self.scale() > 0.0 {
+            self.draw_page(view);
+        }
+        if let Some(then) = &self.then {
+            self.draw_then(then, view.bounds().size);
+        }
+    }
+
+    fn draw_page(&self, view: &NSView) {
         let Seen { x, y, k } = self.seen;
         NSGraphicsContext::saveGraphicsState_class();
         let to_page = NSAffineTransform::transform();
@@ -822,7 +879,19 @@ impl Scene {
         } else {
             self.draw_frames(&pen);
         }
-        self.draw_touched(&pen, page);
+        match &self.then {
+            None => self.draw_touched(&pen, page),
+            Some(then) => {
+                if !self.pictured() {
+                    self.draw_names(then, &pen);
+                }
+                if let Some(past) = &then.past
+                    && let Some(at) = past.mine
+                {
+                    self.draw_box(&pen, page, then.mine, at, &past.agent, 1.0);
+                }
+            }
+        }
         let hot = |n: Option<u32>| self.framed.iter().find(|f| Some(f.node) == n);
         if let Some(f) = hot(self.pinned) {
             self.draw_one(f, &pen, 1.0, true);
@@ -838,21 +907,145 @@ impl Scene {
 
     fn halo(&self, alpha: f64) -> Retained<NSColor> {
         match self.dark {
+            // (On the panel's own ground there is nothing to stand out from.)
+            _ if !self.pictured() => color(0, 0.0),
             true => color(0x0e1114, alpha),
             false => color(0xffffff, alpha),
         }
     }
 
-    fn draw_frames(&self, pen: &Pen) {
-        // While the user points at one, the others step back.
-        let dim = if self.hot.is_some() || self.pinned.is_some() {
-            0.42
-        } else {
-            1.0
-        };
-        for f in self.framed.iter().filter(|f| f.kind != Kind::Group) {
-            self.draw_one(f, pen, dim, false);
+    /// A page shows under the frames: the page itself, or a picture of the moment.
+    fn pictured(&self) -> bool {
+        self.then
+            .as_ref()
+            .and_then(|t| t.past.as_ref())
+            .is_none_or(|p| p.picture.is_some())
+    }
+
+    /// The elements a step is about, and the ones that came with it.
+    fn of_step(&self) -> (Option<u32>, &[u32]) {
+        match &self.then {
+            Some(then) => (then.mine, &then.fresh),
+            None => (None, &[]),
         }
+    }
+
+    /// While the user points at one, or a step is about some, the others step back.
+    fn steps_back(&self) -> bool {
+        let (mine, fresh) = self.of_step();
+        self.hot.is_some() || self.pinned.is_some() || mine.is_some() || !fresh.is_empty()
+    }
+
+    fn draw_frames(&self, pen: &Pen) {
+        let (mine, fresh) = self.of_step();
+        let dim = if self.steps_back() { 0.42 } else { 1.0 };
+        for f in self.framed.iter().filter(|f| f.kind != Kind::Group) {
+            let fresh = fresh.contains(&f.node);
+            let own = fresh || mine == Some(f.node);
+            self.draw_one(f, pen, if own { 1.0 } else { dim }, fresh);
+        }
+    }
+
+    /// The elements' names in their boxes, where there is no picture they would be read on.
+    fn draw_names(&self, then: &Then, pen: &Pen) {
+        let line = 13.0 * pen.point;
+        let inside = 3.0 * pen.point;
+        for f in self.framed.iter().filter(|f| f.kind != Kind::Group) {
+            let Some([x, y, w, h]) = f.at.first().copied() else {
+                continue;
+            };
+            if w < 26.0 * pen.point || h < 9.0 * pen.point {
+                continue;
+            }
+            let own = then.mine == Some(f.node) || then.fresh.contains(&f.node);
+            let ink = if own || !self.steps_back() { 1.0 } else { 0.55 };
+            let rgb = if self.dark { 0xecedef } else { 0x1b1c1f };
+            let how = Words::new(11.0 * pen.point, regular(), &color(rgb, ink)).centered();
+            let at = crate::ui::rect(x + inside, y + (h - line) / 2.0, w - 2.0 * inside, line);
+            how.draw_in(&f.name, at);
+        }
+    }
+
+    /// Round the page's place in the past: a line that says so; in it, when the step's element doesn't show, where it is.
+    fn draw_then(&self, then: &Then, size: NSSize) {
+        // One point of the screen, in this view's measure.
+        let pen = Pen {
+            point: 1.0 / self.shown_at,
+        };
+        let point = pen.point;
+        let (w, h) = (size.width, size.height);
+        match &then.past {
+            None => {
+                let soft = color(if self.dark { 0x9da1a8 } else { 0x62666d }, 1.0);
+                let how = Words::new(13.0 * point, regular(), &soft).centered();
+                let at = crate::ui::rect(0.0, h / 2.0 - 9.0 * point, w, 18.0 * point);
+                how.draw_in(pw_i18n::STEP_NO_PICTURE(), at);
+            }
+            Some(past) => {
+                if let Some((place, name)) = &past.away {
+                    self.draw_away(*place, name, &pen, size);
+                }
+            }
+        }
+        let line = NSBezierPath::bezierPathWithRect(crate::ui::rect(
+            point,
+            point,
+            w - 2.0 * point,
+            h - 2.0 * point,
+        ));
+        pen.line(&line, &NSColor::controlAccentColor(), 2.0, &[]);
+    }
+
+    /// The step's element is further up or down the page: said at that edge.
+    fn draw_away(&self, place: Place, name: &str, pen: &Pen, size: NSSize) {
+        let up = place == Place::Above;
+        let text = match up {
+            true => pw_i18n::STEP_EDGE_ABOVE(),
+            false => pw_i18n::STEP_EDGE_BELOW(),
+        };
+        let name = crate::step_words::cut(name.trim(), 60);
+        let text = pw_i18n::fill(text, &[("name", &name)]);
+        let white = color(0xffffff, 1.0);
+        let words = Words::new(12.0 * pen.point, semibold(), &white);
+        let room = words.size(&text);
+        let point = pen.point;
+        let arrow = 13.0 * point;
+        let (w, h) = (room.width + arrow + 25.0 * point, room.height + 9.0 * point);
+        let edge = 9.0 * point;
+        let chip = Frame {
+            x: ((size.width - w) / 2.0).max(edge),
+            y: if up { edge } else { size.height - h - edge },
+            w: w.min(size.width - 2.0 * edge),
+            h,
+            radius: 8.0 * point,
+        };
+        pen.line(&chip.path(), &self.halo(0.85), 3.0, &[]);
+        color(self.purple(), 1.0).setFill();
+        chip.path().fill();
+        let at = crate::ui::rect(
+            chip.x + 8.0 * point,
+            chip.y + (h - arrow) / 2.0,
+            arrow,
+            arrow,
+        );
+        thread_local! {
+            static ARROWS: [Option<Retained<NSImage>>; 2] = ["arrow.up", "arrow.down"]
+                .map(|name| crate::ui::colored_symbol(name, "", &[&NSColor::whiteColor()]));
+        }
+        ARROWS.with(|a| {
+            if let Some(arrow) = &a[usize::from(!up)] {
+                draw_image(arrow, at);
+            }
+        });
+        let left = at.origin.x + arrow + 6.0 * point;
+        let right = chip.x + chip.w - 11.0 * point;
+        let at = crate::ui::rect(left, chip.y + 4.0 * point, right - left, room.height);
+        words.cut_off().draw_in(&text, at);
+    }
+
+    /// The colour of what is an agent's.
+    fn purple(&self) -> u32 {
+        if self.dark { 0xbf6bf7 } else { 0x9450c3 }
     }
 
     fn draw_one(&self, f: &Framed, pen: &Pen, dim: f64, hot: bool) {
@@ -893,7 +1086,7 @@ impl Scene {
     }
 
     /// ⌥: everything an agent can't press goes dark, what it can stays lit.
-    fn draw_dark(&self, pen: &Pen, page: objc2_foundation::NSRect) {
+    fn draw_dark(&self, pen: &Pen, page: NSRect) {
         let list = || self.framed.iter().filter(|f| f.kind != Kind::Group);
         color(0x0e1114, 0.8).setFill();
         NSBezierPath::fillRect(page);
@@ -925,22 +1118,33 @@ impl Scene {
     }
 
     /// What the agent touched last: a line around it, with the agent's name on it. It goes after a while.
-    fn draw_touched(&self, pen: &Pen, page: objc2_foundation::NSRect) {
+    fn draw_touched(&self, pen: &Pen, page: NSRect) {
         let (ink, _) = self.touched_now();
         #[cfg(feature = "test-hooks")]
         self.touched_drawn.set(ink);
-        let (Some(touched), Some(([x, y, w, h], radius))) = (&self.touched, self.touched_at) else {
-            return;
-        };
-        if ink <= 0.0 {
-            return;
+        if let (Some(touched), Some(at)) = (&self.touched, self.touched_at)
+            && ink > 0.0
+        {
+            self.draw_box(pen, page, Some(touched.node), at, &touched.agent, ink);
         }
+    }
+
+    /// A line around an element (its box and its corners' radius), with an agent's name on it.
+    fn draw_box(
+        &self,
+        pen: &Pen,
+        page: NSRect,
+        node: Option<u32>,
+        ([x, y, w, h], radius): ([f64; 4], f64),
+        agent: &str,
+        ink: f64,
+    ) {
         // Around its own frame, if it has one.
-        let own = self.framed.iter().find(|f| f.node == touched.node);
+        let own = self.framed.iter().find(|f| Some(f.node) == node);
         let b = own
             .and_then(|f| f.frames.first().copied())
             .unwrap_or(Frame { x, y, w, h, radius });
-        let purple = if self.dark { 0xbf6bf7 } else { 0x9450c3 };
+        let purple = self.purple();
         let grown = Frame {
             x: b.x - 1.5,
             y: b.y - 1.5,
@@ -950,20 +1154,8 @@ impl Scene {
         };
         pen.line(&grown.path(), &self.halo(0.85 * ink), 5.0, &[]);
         pen.line(&grown.path(), &color(purple, ink), 3.0, &[]);
-        let font = NSFont::systemFontOfSize_weight(10.5 * pen.point, unsafe {
-            objc2_app_kit::NSFontWeightSemibold
-        });
-        let white = color(0xffffff, ink);
-        let keys = unsafe {
-            [
-                objc2_app_kit::NSFontAttributeName,
-                objc2_app_kit::NSForegroundColorAttributeName,
-            ]
-        };
-        let values: [&AnyObject; 2] = [&font, &white];
-        let how = NSDictionary::from_slices(&keys, &values);
-        let name = NSString::from_str(&touched.agent);
-        let size = unsafe { name.sizeWithAttributes(Some(&how)) };
+        let words = Words::new(10.5 * pen.point, semibold(), &color(0xffffff, ink));
+        let size = words.size(agent);
         let (w, h) = (size.width + 10.0 * pen.point, size.height + 3.0 * pen.point);
         let left = page.origin.x;
         let x = (grown.x + grown.w - w).clamp(left, left + (page.size.width - w).max(0.0));
@@ -978,12 +1170,7 @@ impl Scene {
             4.0 * pen.point,
             &color(purple, ink),
         );
-        unsafe {
-            name.drawAtPoint_withAttributes(
-                NSPoint::new(x + 5.0 * pen.point, y + 1.5 * pen.point),
-                Some(&how),
-            )
-        };
+        words.draw_at(agent, x + 5.0 * pen.point, y + 1.5 * pen.point);
     }
 
     /// A small hand on an element whose press waits for the user's yes.
@@ -1001,7 +1188,7 @@ impl Scene {
         color(0xc25400, 1.0).setFill();
         ring.fill();
         thread_local! {
-            static HAND: Option<Retained<objc2_app_kit::NSImage>> =
+            static HAND: Option<Retained<NSImage>> =
                 crate::ui::colored_symbol("hand.raised.fill", "", &[&NSColor::whiteColor()]);
         }
         HAND.with(|hand| {
@@ -1009,23 +1196,107 @@ impl Scene {
                 let size = hand.size();
                 let h = side * 0.62;
                 let w = h * size.width / size.height.max(1.0);
-                unsafe {
-                    hand.drawInRect_fromRect_operation_fraction_respectFlipped_hints(
-                        crate::ui::rect(
-                            at.origin.x + (side - w) / 2.0,
-                            at.origin.y + (side - h) / 2.0,
-                            w,
-                            h,
-                        ),
-                        objc2_foundation::NSRect::ZERO,
-                        NSCompositingOperation::SourceOver,
-                        1.0,
-                        true,
-                        None,
-                    )
-                };
+                let (left, top) = (
+                    at.origin.x + (side - w) / 2.0,
+                    at.origin.y + (side - h) / 2.0,
+                );
+                draw_image(hand, crate::ui::rect(left, top, w, h));
             }
         });
+    }
+}
+
+/// The panel's ground (`panel.css`: `--ground`).
+pub fn ground(dark: bool) -> Retained<NSColor> {
+    color(if dark { 0x1d1f22 } else { 0xf3f4f6 }, 1.0)
+}
+
+/// What the page is laid on where there is no picture of it: the panel's paper (`panel.css`: `--sheet`).
+pub fn sheet(dark: bool) -> Retained<NSColor> {
+    color(if dark { 0x27292d } else { 0xffffff }, 1.0)
+}
+
+/// Draws an image whole, the right way up also in a view whose origin is at its top.
+pub fn draw_image(image: &NSImage, at: NSRect) {
+    unsafe {
+        image.drawInRect_fromRect_operation_fraction_respectFlipped_hints(
+            at,
+            NSRect::ZERO,
+            NSCompositingOperation::SourceOver,
+            1.0,
+            true,
+            None,
+        )
+    };
+}
+
+fn semibold() -> NSFontWeight {
+    unsafe { objc2_app_kit::NSFontWeightSemibold }
+}
+
+fn regular() -> NSFontWeight {
+    unsafe { objc2_app_kit::NSFontWeightRegular }
+}
+
+/// How words are drawn: their size, weight and colour.
+struct Words {
+    font: Retained<NSFont>,
+    color: Retained<NSColor>,
+    lines: Option<Retained<objc2_app_kit::NSMutableParagraphStyle>>,
+}
+
+impl Words {
+    fn new(size: f64, weight: NSFontWeight, color: &NSColor) -> Self {
+        Self {
+            font: NSFont::systemFontOfSize_weight(size, weight),
+            color: color.retain(),
+            lines: None,
+        }
+    }
+
+    /// One line, cut off where its room ends.
+    fn cut_off(mut self) -> Self {
+        let lines = objc2_app_kit::NSMutableParagraphStyle::new();
+        lines.setLineBreakMode(objc2_app_kit::NSLineBreakMode::ByTruncatingTail);
+        self.lines = Some(lines);
+        self
+    }
+
+    fn centered(self) -> Self {
+        let words = self.cut_off();
+        if let Some(lines) = &words.lines {
+            lines.setAlignment(objc2_app_kit::NSTextAlignment::Center);
+        }
+        words
+    }
+
+    fn how(&self) -> Retained<NSDictionary<NSString, AnyObject>> {
+        let mut keys = unsafe {
+            vec![
+                objc2_app_kit::NSFontAttributeName,
+                objc2_app_kit::NSForegroundColorAttributeName,
+            ]
+        };
+        let mut values: Vec<&AnyObject> = vec![&self.font, &self.color];
+        if let Some(lines) = &self.lines {
+            keys.push(unsafe { objc2_app_kit::NSParagraphStyleAttributeName });
+            values.push(lines);
+        }
+        NSDictionary::from_slices(&keys, &values)
+    }
+
+    fn size(&self, text: &str) -> NSSize {
+        unsafe { NSString::from_str(text).sizeWithAttributes(Some(&self.how())) }
+    }
+
+    fn draw_at(&self, text: &str, x: f64, y: f64) {
+        let text = NSString::from_str(text);
+        unsafe { text.drawAtPoint_withAttributes(NSPoint::new(x, y), Some(&self.how())) };
+    }
+
+    fn draw_in(&self, text: &str, at: NSRect) {
+        let text = NSString::from_str(text);
+        unsafe { text.drawInRect_withAttributes(at, Some(&self.how())) };
     }
 }
 

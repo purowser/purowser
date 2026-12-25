@@ -1,11 +1,11 @@
 ---
 title: See what an agent sees
-description: "The Agent Inspector puts a page beside what an agent is given of it: its elements with their numbers, and the text itself."
+description: "The Agent Inspector puts a page beside what an agent is given of it, and goes back to each step an agent took there."
 icon: beside
 ---
 An agent isn't given a picture of a page. It is given a list: the links, buttons and fields, each with a number, under the headings they belong to. The **Agent Inspector** shows you that list beside the page.
 
-![A shop's delivery form in an agent's tab, with a frame around each field and button. Beside it the Agent Inspector lists them with their numbers. Under the page stands what an agent is told about the button Place order, and that you are asked before it is pressed.](../img/inspector-list-light.webp){ data-look="70.6 59 28.7 31.8" }
+![A shop's delivery form in an agent's tab, with a frame around each field and button. Beside it the Agent Inspector lists them with their numbers. Under the page stands what an agent is told about the button Place order, and that you are asked before it is pressed.](../img/inspector-list-light.webp){ data-look="70.2 52.2 28.7 31.9" }
 
 ## Open it
 
@@ -23,7 +23,7 @@ The page gets smaller to make room, and nothing on it moves. An agent that works
 | press the button with the pointer at the top of the list, then click on the page | the same, for what you click. Where no frame is, you read what is there, and why it isn't in the list |
 | hold <kbd>⌥</kbd> | everything an agent can't press or fill in goes dark |
 
-![The same page while the option key is held: all of it has gone dark but its fields, its choices and its button.](../img/inspector-rest-light.webp){ data-look="2.4 45 32.6 25" }
+![The same page while the option key is held: all of it has gone dark but its fields, its choices and its button.](../img/inspector-rest-light.webp){ data-look="3 39.5 32 31" }
 
 Your page works as usual while the inspector is open: clicks and keys go to it. Only while the button with the pointer is on does a click pick an element instead. A line under the page then says so, and its **Use the Page** button gives the page its clicks back.
 
@@ -46,13 +46,33 @@ A long page has more elements than one answer holds. The agent gets what is on t
 
 **Text** shows the answer as the agent reads it, word for word. The line at the top says how long it is, in bytes and in tokens. The tokens are an estimate, because every model counts its own way.
 
-![The Text view: each field and button on a line of its own, with its number, its name and what is in it.](../img/inspector-text-light.webp){ data-look="70.8 51.9 28.3 36" }
+![The Text view: each field and button on a line of its own, with its number, its name and what is in it.](../img/inspector-text-light.webp){ data-look="70.4 44.7 28.2 44" }
 
 ## Your tab, or an agent's
 
 The inspector opens on the page as it is now, and shows what an agent's first look at it would bring. On **one of your tabs** no agent gets that: opening the inspector shares nothing.
 
-On **an agent's tab** this is called **Live**, and there is a second view beside it. **Last answer** shows what the agent was last told about this page, even if the page has changed since. After a press that is often only what changed. The arrows lead to earlier answers.
+Where an agent did something, its steps stand under the page.
+
+## Go back to a step
+
+The strip under the page has a sign for each thing an agent did there. Point at one to read what it was. Click it, and the page goes back to that moment: its picture, the frames, the list and the text are the ones from then. The agent goes on with its work meanwhile.
+
+![A step an agent couldn't take, on the page as it was before it: a cookie notice lies over the button Add to cart. The strip under the page marks the step, and below it stands that the button was covered.](../img/inspector-step-light.webp){ data-look="1 58 68 38" }
+
+| What you press | What you see |
+|---|---|
+| **Before** | the page the agent had when it decided, with a frame around what it went for |
+| **After** | what came of it. New elements are marked, and **Text** is the answer the agent got |
+| <kbd>←</kbd> <kbd>→</kbd> | the step before, or the one after. The two arrows of the strip do the same |
+| **Back to Live**, or <kbd>esc</kbd> | the page as it is now |
+| **Close the Journal** | the inspector without the strip. The button with the film at the top of the list brings it back |
+
+Under the page stands what is worth knowing about the step: what lay over a button, what was new afterwards, what you were asked and what you said, and the call itself. What an agent typed is told only as its length.
+
+An agent that takes several steps in a second can be further on before the page was looked at. The step then says that you see the page of another moment, and when that was.
+
+The steps and their pictures are kept in memory only. They go when the tab is closed, and the oldest pictures of a long session go first. Card numbers and codes are drawn as dots in them.
 
 ## Questions it answers
 
@@ -62,7 +82,11 @@ An agent can't find a button
 
 An agent pressed the wrong thing
 
-:   Look at the names and headings around it. Two buttons with the same name under the same heading look the same to an agent.
+:   Go to that step, and to **Before**. Look at the names and headings around what it went for: two buttons with the same name under the same heading look the same to an agent.
+
+A press did nothing
+
+:   Go to that step. If something lay over the button, or the page moved it away, it says so.
 
 You were asked about a harmless button
 
@@ -74,4 +98,4 @@ You make websites
 
 ## What it never shows
 
-Private windows, Purowser's own pages and [sites you blocked for agents](sites.md) aren't looked at. Passwords and card numbers are left out, as they are for an agent. What the inspector finds stays in the browser.
+Private windows, Purowser's own pages and [sites you blocked for agents](sites.md) aren't looked at. Passwords and card numbers are left out, as they are for an agent. What the inspector finds, and what it keeps of an agent's steps, stays in the browser.
