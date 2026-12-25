@@ -27,10 +27,10 @@ its view but the user.
 
 **A long name is cut where it says least.** Sites give links and buttons names that say more than stands on them. In one
 line of the list such a name is cut at its end. Where the words on the element are the name's last ones ("Toggle the menu
-for the keyword …"), the cut took just them, and a row of steps read the same; where they are its first sentence, what
-follows only tells what the press does to the page. There the line has the words on the element. Everywhere else the name
-is cut as before: "Continue" for "I accept the new terms and continue to the site" would hide what was agreed to. The whole
-name is a pointer's move away, and it alone is what the journal, questions to the user, exports and workflows have. Of a
+for the keyword …"), the cut took just them, and a row of steps read the same. There the line has them, after an
+ellipsis: "…Limestone". What came before may be what matters ("I accept the new terms and wish to continue"), so it is
+never left out without a word. Where they are the name's first sentence, what follows only tells what the press does to
+the page, and the line has that sentence. Everywhere else the name is cut as before. The whole name is a pointer's move away, and it alone is what the journal, questions to the user, exports and workflows have. Of a
 field it is never done: its words may be typed ones.
 
 **Beside the steps the page is left as it is.** Frames around everything say what an agent has to choose from, which is

@@ -239,14 +239,19 @@ pub fn sentence(
     }
 }
 
-/// A sentence in one piece, beginning with who did it: "claude clicked “Add to Cart”". A name too long for a line is the
-/// words the element shows, if they are a part of it, or else it is cut.
+/// A sentence in one piece, beginning with who did it: "claude clicked “Add to Cart”". Of a name too long for a line stand
+/// the words the element shows, if it has told of any, or else its beginning.
 pub fn line(said: &Sentence, agent: Option<&str>) -> String {
     let long = |name: &str| name.chars().count() > NAME_IN_LINE;
     let short = said.shown.as_deref().filter(|shown| !long(shown));
     let short = short.filter(|_| said.name.as_deref().is_some_and(long));
-    let name = short.or(said.name.as_deref());
-    told(said, name.map(|name| cut(name, NAME_IN_LINE)), agent)
+    let name = said.name.as_deref().map(|name| match short {
+        Some(shown) if name.starts_with(shown) => shown.to_string(),
+        // (That something came before them may be what matters: "I accept … and wish to continue".)
+        Some(shown) => format!("…{shown}"),
+        None => cut(name, NAME_IN_LINE),
+    });
+    told(said, name, agent)
 }
 
 /// The same with the whole name.
@@ -626,6 +631,8 @@ mod tests {
                 format!("claude clicked “{name}”")
             )
         );
+        let name = "Focus will be moved to the panel with the Release history";
+        assert_eq!(shows(name).0, "Clicked “…Release history”");
         let name = "Release history, all of it";
         assert_eq!(shows(name).0, format!("Clicked “{name}”"));
     }

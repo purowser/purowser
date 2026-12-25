@@ -42436,7 +42436,8 @@ fn it566_a_moment_gone_by_says_so() {
         "one more, elsewhere",
         json!(["Step 4 of 5: after", cart]),
     );
-    // The page went on by itself: no step, and another address.
+    // The page went on by itself, with all known of the agent's last step: nothing but another address.
+    rest();
     eval_text(
         &mut app,
         Some(tab),
@@ -42816,8 +42817,8 @@ fn it552_what_is_said_of_a_step() {
     app.quit();
 }
 
-/// IT-567: how the list tells of an element with a long name. By the words on it where they are the name's last ones or
-/// its first sentence, else by the name's beginning; never by what stands in a field. The journal has the whole name, and
+/// IT-567: how the list tells of an element with a long name. By the words on it where they are the name's last ones
+/// ("…Limestone") or its first sentence, else by the name's beginning; never by what stands in a field. The journal has the whole name, and
 /// nothing else of it.
 #[test]
 #[ignore]
@@ -42840,17 +42841,22 @@ fn it567_a_long_name_in_the_list_of_steps() {
         (
             "KEYWORD: LIMESTONE",
             "Toggle the menu of everything found for the keyword: Limestone",
-            "keyword: Limestone",
+            "…keyword: Limestone",
         ),
         (
             "LIMESTONE",
             "Toggle the menu of everything found for the keyword: Limestone",
-            "Limestone",
+            "…Limestone",
         ),
         (
             "Continue",
             "I accept the new terms and wish to continue to the site",
             "I accept the new terms and wish to continue t",
+        ),
+        (
+            "Continue",
+            "I accept the new terms of this site and wish to continue",
+            "…continue",
         ),
         (
             "Copy link",
@@ -42883,7 +42889,7 @@ fn it567_a_long_name_in_the_list_of_steps() {
         String(document.querySelectorAll('[aria-label]').length)";
     let pairs: Vec<_> = known.iter().map(|k| (k.0, k.1)).collect();
     let make = make.replace("KNOWN", &json!(pairs).to_string());
-    assert_eq!(eval_text(&mut app, Some(tab), &make), "8");
+    assert_eq!(eval_text(&mut app, Some(tab), &make), "9");
     for n in 0..known.len() {
         let one = format!("button:nth-of-type({})", n + 1);
         agent.ok("act.click", json!({"page": p, "target": {"selector": one}}));
