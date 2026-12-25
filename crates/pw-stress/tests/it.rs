@@ -6032,7 +6032,7 @@ fn it446_a_pinch_on_the_users_page_is_scaled_by_the_browser() {
 fn it447_the_site_panel_shows_its_texts_whole() {
     let fx = Fixtures::start();
     let shots = std::env::var_os("PW_SHOTS").map(std::path::PathBuf::from);
-    for lang in ["en", "tr"] {
+    for lang in ["en", "es", "tr"] {
         let mut app = App::launch_env(
             &[&fx.url("/page?title=Site")],
             &[("PUROWSER_UI_LANG", lang)],
@@ -25004,13 +25004,13 @@ fn it306_tab_hover_card() {
     app.quit();
 }
 
-/// IT-488: the hover card's texts show whole in English and Turkish: a page's numbers with its CPU share, and an
+/// IT-488: the hover card's texts show whole in every maintained language: a page's numbers with its CPU share, and an
 /// agent's tab with the agent on its own line. With `PW_SHOTS=<dir>`, a picture of each.
 #[test]
 #[ignore]
 fn it488_the_tab_card_fits_in_every_language() {
     let shots = std::env::var_os("PW_SHOTS").map(std::path::PathBuf::from);
-    for lang in ["en", "tr"] {
+    for lang in ["en", "es", "tr"] {
         let fx = Fixtures::start();
         let mut app = App::launch_env(
             &["--control", &fx.url("/page?title=Prices")],
@@ -38007,7 +38007,7 @@ fn it439_always_for_this_site_and_show_all() {
 }
 
 /// The bar asking before an agent's send, for showing it before it lands: with `PW_SHOTS=<dir>` set, pictures of the
-/// window (taken from its own views) with a send whose fields the bar cuts, light and dark, in English and Turkish.
+/// window (taken from its own views) with a send whose fields the bar cuts, light and dark, in every maintained language.
 /// Without the variable it does nothing.
 #[test]
 #[ignore]
@@ -38017,7 +38017,7 @@ fn send_bar_looks() {
         return;
     };
     let fx = Fixtures::start();
-    for lang in ["en", "tr"] {
+    for lang in ["en", "es", "tr"] {
         let mut app = App::launch_env(
             &[
                 "--control",

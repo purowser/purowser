@@ -28,7 +28,7 @@ Open them with **Purowser → Settings…** or <kbd>⌘ ,</kbd>.
 
 | Row | What it does |
 |---|---|
-| Purowser's language | English or Turkish, or the Mac's. Takes effect when Purowser opens again |
+| Purowser's language | English, Spanish or Turkish, or the Mac's. Takes effect when Purowser opens again |
 
 It changes Purowser's own words. Web pages keep the Mac's language, and so do the few texts macOS adds.
 

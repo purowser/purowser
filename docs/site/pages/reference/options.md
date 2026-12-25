@@ -52,7 +52,7 @@ pw --profile ~/purowser-work pages
 | `PUROWSER_JOURNAL_SYNC` | `full` or `normal`: see [What survives a crash](durability.md#how-hard-the-journal-is-written) |
 | `PUROWSER_SESSIONS` | where `purowserd` keeps its sessions |
 | `PUROWSER_APP` | where the SDKs find a copy of Purowser that isn't in Applications |
-| `PUROWSER_UI_LANG` | the language of Purowser's own words, such as `en` or `tr` |
+| `PUROWSER_UI_LANG` | the language of Purowser's own words, such as `en`, `es` or `tr` |
 
 ## Sockets
 

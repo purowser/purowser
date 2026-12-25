@@ -72,6 +72,11 @@ mod tests {
         assert_eq!(language(), "en", "an unknown language changes nothing");
         assert_eq!(pick(&["de-DE".into(), "tr-TR".into()]), "tr");
         assert_eq!(pick(&["de-DE".into()]), "en");
+        assert_eq!(
+            pick(&["es-MX".into(), "en-US".into()]),
+            "es",
+            "one Spanish for all"
+        );
         assert!(set_language("tr-TR"));
         assert_eq!(language(), "tr");
         assert_eq!(MENU_FILE(), "Dosya");
