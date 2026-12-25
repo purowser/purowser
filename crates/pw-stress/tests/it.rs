@@ -245,6 +245,66 @@ fn it104_tabs() {
     app.quit();
 }
 
+/// IT-561: a tab that an agent's page opens stays behind while the user is on another one, and the agent works in it. Once
+/// the user looks at the agent's page, what that opens comes to the front as it does from any page.
+#[test]
+#[ignore]
+fn it561_a_tab_opened_behind_stays_behind() {
+    use serde_json::json;
+    let fx = Fixtures::start();
+    let mut app = App::launch(&["--control", &fx.url("/page?title=Human")]);
+    app.wait(None, "finished", 0);
+    let human = tab_id(&app.active_tab());
+    let mut a = Agent::connect(app.profile());
+    a.ok("hello", json!({"protocol": "0.1", "token": "clerk"}));
+    let desk = a.ok("page.open", json!({"url": fx.url("/desk")}))["page"].clone();
+    let mut known = vec![desk.clone()];
+    let mut open_one = |a: &mut Agent| -> Value {
+        let tree = a.ok("tree.view", json!({"page": desk}));
+        let target = json!({"ref": node(&tree, "link", "Sign up")["ref"]});
+        a.ok("act.click", json!({"page": desk, "target": target}));
+        let started = Instant::now();
+        loop {
+            let pages = a.ok("page.list", json!({}));
+            let list = pages["pages"].as_array().unwrap();
+            if let Some(new) = list.iter().find(|p| !known.contains(&p["page"])) {
+                known.push(new["page"].clone());
+                return new["page"].clone();
+            }
+            assert!(started.elapsed() < Duration::from_secs(10), "{pages}");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    };
+    let opened = open_one(&mut a);
+    a.ok("wait.selector", json!({"page": opened, "selector": "#u"}));
+    let target = json!({"selector": "#u"});
+    a.ok(
+        "act.type",
+        json!({"page": opened, "target": target, "text": "ada"}),
+    );
+    assert_eq!(
+        eval_text(
+            &mut app,
+            Some(page_tab(&opened)),
+            "document.querySelector('#u').value"
+        ),
+        "ada"
+    );
+    assert_eq!(tab_id(&app.active_tab()), human, "{}", app.state());
+
+    app.call(Command::SelectTab {
+        tab: page_tab(&desk),
+    });
+    let opened = open_one(&mut a);
+    assert_eq!(
+        tab_id(&app.active_tab()),
+        page_tab(&opened),
+        "{}",
+        app.state()
+    );
+    app.quit();
+}
+
 /// IT-105: `target=_blank` and `window.open` open a tab next to the opener; the opener relationship survives
 /// (`postMessage` round trip).
 #[test]

@@ -2381,9 +2381,12 @@ impl BrowserWindow {
         configuration: &WKWebViewConfiguration,
     ) -> Option<Retained<WKWebView>> {
         let owner = self.model.get(opener)?.owner.clone();
-        let foreground = !self
+        let behind = self
             .page_of(opener)
             .is_some_and(|p| crate::webview::take_background_popup(p.webview()));
+        // It comes to the front from the tab in front only: what an agent's page opens while the user reads another one
+        // doesn't take that from them.
+        let foreground = !behind && self.model.active() == Some(opener);
         let id = self
             .model
             .open(owner, Some(opener), Placement::AfterOpener, foreground);
