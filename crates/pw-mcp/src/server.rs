@@ -5073,6 +5073,7 @@ fn render_node(n: &m::Node, ctx: &Ctx, place: Option<Place>, lines: &mut Vec<Str
     if st.checked == Some(true) {
         flags.push("checked");
     }
+    flags.extend(st.aria.iter().map(String::as_str));
     if st.obscured == Some(true) {
         flags.push("obscured");
     }
@@ -5322,7 +5323,9 @@ mod tests {
                        "focused": true, "obscured": false}, "heading": 0, "form": "search", "region": "header"},
                       {"ref": 7, "role": "button", "name": "Go", "box": [0,0,1,1], "ops": ["click"],
                        "state": {"enabled": true, "visible": true, "in_viewport": true, "focused": false},
-                       "heading": 0, "description": "Runs the search"}]
+                       "heading": 0, "description": "Runs the search"},
+                      {"ref": 8, "role": "tab", "name": "All", "box": [0,0,1,1], "ops": ["click"], "state": {"enabled": true,
+                       "visible": true, "in_viewport": true, "focused": true, "aria": ["selected", "expanded"]}}]
         }))
         .unwrap();
         let text = render_tree(&tree);
@@ -5331,6 +5334,10 @@ mod tests {
         assert!(text.contains(want), "{text}");
         assert!(
             text.contains(r#"[7] button "Go" — "Runs the search""#),
+            "{text}"
+        );
+        assert!(
+            text.contains(r#"[8] tab "All" (focused, selected, expanded)"#),
             "{text}"
         );
         assert_eq!(text.matches("## Find").count(), 1);

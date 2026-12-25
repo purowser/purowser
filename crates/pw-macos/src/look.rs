@@ -212,6 +212,9 @@ pub struct Element {
     pub off: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub checked: bool,
+    /// What else it says of itself (`NodeState::aria`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub says: Vec<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub focused: bool,
     pub place: Place,
@@ -418,6 +421,7 @@ fn element(
         covered: n.state.obscured == Some(true),
         off: !n.state.enabled,
         checked: n.state.checked == Some(true),
+        says: n.state.aria.clone(),
         focused: n.state.focused,
         place: match n.state.in_viewport {
             true => Place::On,

@@ -160,6 +160,7 @@ class Node:
             flags.append("disabled")
         if self.state.get("checked"):
             flags.append("checked")
+        flags += self.state.get("aria", [])
         if not self.state.get("in_viewport", True):
             flags.append("offscreen")
         value = f" value={json.dumps(self.value)}" if self.value is not None else ""

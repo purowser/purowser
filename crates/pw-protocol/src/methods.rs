@@ -1123,6 +1123,11 @@ pub struct NodeState {
     /// would land on that element instead.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub obscured: Option<bool>,
+    /// What the control says of itself beside that, in ARIA's words, and only what is so: `pressed` (a button that stays
+    /// on), `selected` (a tab, an option), `current` (a link to where the page is), `expanded` (what it opens is open),
+    /// `invalid` (the page takes no such value).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub aria: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

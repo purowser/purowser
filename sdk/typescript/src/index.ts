@@ -87,6 +87,7 @@ export class Node {
     if (s.obscured) flags.push("obscured");
     if (s.enabled === false) flags.push("disabled");
     if (s.checked) flags.push("checked");
+    flags.push(...((s.aria as string[] | undefined) ?? []));
     if (s.in_viewport === false) flags.push("offscreen");
     const value = this.value !== undefined ? ` value=${JSON.stringify(this.value)}` : "";
     const url = (this.url ? ` → ${this.url}` : "") + (this.within ? ` · in [${this.within}]` : "");

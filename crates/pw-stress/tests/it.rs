@@ -16000,6 +16000,77 @@ fn it212_tree_delta() {
     app.quit();
 }
 
+/// IT-564: a look says what a control says of itself, where it is so: a button that stays on, the chosen tab, the link to
+/// where the page is, an open menu or section, a value the page doesn't take. A press that changes it is a change.
+#[test]
+#[ignore]
+fn it564_what_a_control_says_of_itself() {
+    use serde_json::json;
+    let fx = Fixtures::start();
+    let mut app = App::launch(&["--control", &fx.url("/page?title=Human")]);
+    app.wait(None, "finished", 0);
+    let mut agent = Agent::connect(app.profile());
+    agent.ok("hello", json!({"protocol": pw_protocol::PROTOCOL_VERSION}));
+    let p = agent.ok("page.open", json!({"url": fx.url("/page?title=Shop")}))["page"].clone();
+    let html = r#"<button aria-pressed="false" onclick="this.setAttribute('aria-pressed', this.ariaPressed !== 'true')">Light</button>
+        <button role="tab" aria-selected="true">Beans</button><button role="tab" aria-selected="false">Mugs</button>
+        <a href="/a" aria-current="page">Shop</a><a href="/b" aria-current="false">Blog</a>
+        <button aria-expanded="true">Menu</button><button aria-expanded="undefined">Sort</button>
+        <details open><summary>Roast</summary>Dark</details><details><summary>Origin</summary>Far</details>
+        <input aria-label="Email" aria-invalid="true"><input aria-label="Name">"#;
+    let put = format!("document.body.innerHTML = {html:?}, ''");
+    eval_text(&mut app, Some(page_tab(&p)), &put);
+    let tree = agent.ok("tree.view", json!({"page": p}));
+    let said: Vec<(String, Value)> = tree["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|n| !n["state"]["aria"].is_null())
+        .map(|n| {
+            (
+                n["name"].as_str().unwrap().into(),
+                n["state"]["aria"].clone(),
+            )
+        })
+        .collect();
+    let of = |name: &str, says: &str| (name.to_string(), json!([says]));
+    assert_eq!(
+        said,
+        [
+            of("Beans", "selected"),
+            of("Shop", "current"),
+            of("Menu", "expanded"),
+            of("Roast", "expanded"),
+            of("Email", "invalid"),
+        ],
+        "{tree:#}"
+    );
+    let light = node(&tree, "button", "Light")["ref"].clone();
+    agent.ok("act.click", json!({"page": p, "target": {"ref": light}}));
+    let now = agent.ok("tree.view", json!({"page": p, "since": tree["state"]}));
+    let changed = now["delta"]["upserted"].as_array().unwrap();
+    assert!(
+        changed
+            .iter()
+            .any(|n| n["ref"] == light && n["state"]["aria"] == json!(["pressed"])),
+        "{now:#}"
+    );
+
+    // The Agent Inspector says it to the user too.
+    app.call(Command::SelectTab { tab: page_tab(&p) });
+    inspector(&mut app, "toggle");
+    inspector_settled(&mut app, |s| s["tab"] == page_tab(&p));
+    for (name, says) in [("Light", "Button, on"), ("Beans", "Tab, selected")] {
+        let look = inspector(&mut app, "look");
+        let (_, x, y) = inspected(&look, name);
+        inspector(&mut app, &format!("keep:{x},{y}"));
+        inspector_told(&mut app, says, |t| {
+            t["under"].as_str().unwrap().contains(says)
+        });
+    }
+    app.quit();
+}
+
 /// IT-213: open shadow DOM: controls inside shadow roots are listed (with their heading), clickable with trusted
 /// input, not wrongly `obscured`, typable; shadow text and slotted content appear in the Markdown reading mode.
 #[test]

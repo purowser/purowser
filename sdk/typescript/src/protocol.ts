@@ -1470,6 +1470,12 @@ export interface Node {
 export type NodeRef = number;
 
 export interface NodeState {
+  /**
+   * What the control says of itself beside that, in ARIA's words, and only what is so: `pressed` (a button that stays
+   * on), `selected` (a tab, an option), `current` (a link to where the page is), `expanded` (what it opens is open),
+   * `invalid` (the page takes no such value).
+   */
+  aria?: string[];
   checked?: boolean | null;
   enabled: boolean;
   focused: boolean;

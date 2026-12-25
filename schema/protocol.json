@@ -3379,6 +3379,13 @@
     },
     "NodeState": {
       "properties": {
+        "aria": {
+          "description": "What the control says of itself beside that, in ARIA's words, and only what is so: `pressed` (a button that stays\non), `selected` (a tab, an option), `current` (a link to where the page is), `expanded` (what it opens is open),\n`invalid` (the page takes no such value).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
         "checked": {
           "type": [
             "boolean",

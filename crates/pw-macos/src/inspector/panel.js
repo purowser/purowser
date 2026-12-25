@@ -107,7 +107,8 @@
   const keeps = () => !!past || picking || !(state && state.usable);
   const kindName = (e) => {
     const name = { combobox: w('popup'), listbox: w('popup'), searchbox: w('search_field'), textbox: w('text_field'), radio: w('radio'), checkbox: w('checkbox'), tab: w('tab'), frame: w('frame'), alert: w('message'), status: w('message'), log: w('message') }[e.role] || w(e.kind);
-    return e.checked ? fill(w('with_state'), { kind: name, state: w('checked') }) : name;
+    const states = [...(e.checked ? ['checked'] : []), ...(e.says || [])];
+    return states.reduce((kind, state) => fill(w('with_state'), { kind, state: w(state) }), name);
   };
   const isTouched = (e) => !past && !!touched && touched.ref === e.ref;
   // The step gone back to is about it; it came with that step.

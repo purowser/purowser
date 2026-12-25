@@ -905,6 +905,13 @@ if (!Object.hasOwn(globalThis, '__pw')) {
     return f;
   };
 
+  // What a control says of itself, only what is so. (Some pages write `undefined` for no.)
+  const SAYS = ['pressed', 'selected', 'current', 'expanded', 'invalid'];
+  const says = (el) => SAYS.filter((k) => {
+    const v = attrOf(el, 'aria-' + k);
+    return v === null ? k === 'expanded' && tagOf(el) === 'SUMMARY' && !!parentOf(el).open : !/^(false|undefined|null)?$/.test(v);
+  });
+
   const OPTIONS_SHOWN = 8;
   const node = (el) => {
     const r = rectOf(el);
@@ -932,6 +939,8 @@ if (!Object.hasOwn(globalThis, '__pw')) {
     if (f.within !== undefined) n.within = f.within;
     if (el.type === 'checkbox' || el.type === 'radio') n.state.checked = !!el.checked;
     else if (attrOf(el, 'aria-checked')) n.state.checked = attrOf(el, 'aria-checked') === 'true';
+    const aria = says(el);
+    if (aria.length) n.state.aria = aria;
     if ('value' in el && tagOf(el) !== 'BUTTON' && !isSecret(el) && typeof el.value === 'string') {
       n.value = el.value;
     } else if (hasAttrOf(el, 'contenteditable') && el.isContentEditable) {

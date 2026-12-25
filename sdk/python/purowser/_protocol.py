@@ -699,6 +699,7 @@ class Node(TypedDict, total=False):
 
 
 class NodeState(TypedDict, total=False):
+    aria: List[str]
     checked: Optional[bool]
     enabled: bool
     focused: bool
