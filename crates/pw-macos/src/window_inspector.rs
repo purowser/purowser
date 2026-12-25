@@ -42,7 +42,7 @@ const ARROWS: std::ops::RangeInclusive<u16> = 123..=126;
 /// What agents do comes in bursts (a call begins, names its element, ends): told together.
 const TOGETHER: Duration = Duration::from_millis(30);
 
-/// Whether the strip with an agent's steps is open where there are some: what the user chose last, in any window.
+/// Whether an agent's steps show where there are some: what the user chose last, in any window.
 static STRIP: AtomicBool = AtomicBool::new(true);
 
 thread_local! {
@@ -151,16 +151,20 @@ fn reason(e: &RpcError) -> Option<&'static str> {
     match e.data.detail.get("reason")?.as_str()? {
         "dialog" => Some("dialog"),
         "site_blocked" => Some("site_blocked"),
-        "internal_page" => Some("internal_page"),
         "no_page" => Some("no_page"),
         _ => None,
     }
 }
 
 impl BrowserWindow {
+    /// Whether the menu's entry does something: the inspector is open, or there is a page to open it on.
+    pub fn can_toggle_inspector(&self) -> bool {
+        self.inspector.is_some() || self.model.active().is_some_and(|t| self.can_inspect(t))
+    }
+
     /// Opens the Agent Inspector on the tab shown, or closes it.
     pub fn toggle_inspector(&mut self) {
-        if self.close_inspector() {
+        if self.close_inspector() || !self.can_toggle_inspector() {
             return;
         }
         // The Web Inspector takes its part of the page area by resizing the page: one of the two at a time.
@@ -281,15 +285,17 @@ impl BrowserWindow {
         }
     }
 
-    /// Whether the inspector lays `tab`'s page beside its list: the tab is the one shown, and it is a page that shows
-    /// (not a new tab, an error, a crash).
+    /// Whether `tab` has something for the inspector: a page that shows (not a new tab, an error, a crash), and not one
+    /// of the browser's own, which no agent ever sees.
+    fn can_inspect(&self, tab: TabId) -> bool {
+        self.tabs.get(&tab).is_some_and(|e| {
+            e.overlay == Overlay::None && e.page.as_ref().is_some_and(|p| !p.shows_own_page())
+        })
+    }
+
+    /// Whether the inspector lays `tab`'s page beside its list. Where it doesn't, the page has its whole area.
     fn inspects(&self, tab: TabId) -> bool {
-        self.inspector.is_some()
-            && self.model.active() == Some(tab)
-            && self
-                .tabs
-                .get(&tab)
-                .is_some_and(|e| e.page.is_some() && e.overlay == Overlay::None)
+        self.inspector.is_some() && self.model.active() == Some(tab) && self.can_inspect(tab)
     }
 
     /// Where the page is laid while the inspector shows it, in the content area, and how much smaller it is drawn.
@@ -459,9 +465,14 @@ impl BrowserWindow {
         }
     }
 
-    /// The inspector follows the tab shown.
+    /// The inspector follows the tab shown, and closes with it.
     pub(super) fn sync_inspector(&mut self) {
-        if self.inspector.is_none() {
+        let Some(i) = &self.inspector else { return };
+        if i.on
+            .as_ref()
+            .is_some_and(|on| self.model.get(on.tab).is_none())
+        {
+            self.close_inspector();
             return;
         }
         let tab = self.model.active().filter(|t| self.inspects(*t));
@@ -512,13 +523,7 @@ impl BrowserWindow {
         let Some(page) = self.page_of(tab) else {
             return;
         };
-        let why = if self.config.private {
-            Some("private")
-        } else if page.shows_own_page() {
-            Some("internal_page")
-        } else {
-            None
-        };
+        let why = self.config.private.then_some("private");
         let i = self.inspector.as_mut().expect("open");
         i.on = Some(On {
             tab,
@@ -595,8 +600,8 @@ impl BrowserWindow {
             return;
         };
         let Some(on) = i.on.as_ref() else { return };
-        // Never looked at: a private window's page, one of the browser's own.
-        if matches!(on.why, Some("private" | "internal_page")) {
+        // Never looked at.
+        if on.why == Some("private") {
             return;
         }
         // While a step is shown nobody sees the page.
@@ -835,6 +840,8 @@ impl BrowserWindow {
                 "from": same,
                 "rows": &rows[same..],
                 "work": work,
+                // Of another page than the ones it was told before, and whether it shows them then.
+                "fresh": i.steps.is_none(),
                 "open": STRIP.load(Ordering::Relaxed),
             }),
         );
@@ -1077,7 +1084,7 @@ impl BrowserWindow {
         });
     }
 
-    /// Opens the inspector with the steps under the page.
+    /// Opens the inspector with the steps.
     pub fn show_strip(&mut self) {
         STRIP.store(true, Ordering::Relaxed);
         match &mut self.inspector {
@@ -1183,12 +1190,7 @@ impl BrowserWindow {
             Event::Close => {
                 self.close_inspector();
             }
-            Event::Journal(open) => {
-                STRIP.store(open, Ordering::Relaxed);
-                if !open {
-                    self.go_live();
-                }
-            }
+            Event::Steps(on) => STRIP.store(on, Ordering::Relaxed),
             Event::Step { id, after } => self.go_back_to(id, after),
             Event::ToLive => self.go_live(),
             Event::Make(what) => self.make_of_steps(what),
@@ -1210,6 +1212,12 @@ impl BrowserWindow {
                 self.redraw_marks();
             }
             Event::Pick(on) => {
+                // On an agent's page a click picks until the user takes it over: that is what is to be done.
+                let tab = i.on.as_ref().map(|on| on.tab);
+                if tab.is_some_and(|t| self.is_locked(t)) {
+                    return self.tell_missed();
+                }
+                let i = self.inspector.as_mut().expect("checked");
                 i.picking = on;
                 i.over = false;
                 i.scene.borrow_mut().hot = None;

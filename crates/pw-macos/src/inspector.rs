@@ -77,8 +77,8 @@ pub enum Event {
     /// Its page is built (also after its process ended and it was loaded again): it is told everything.
     Ready,
     Close,
-    /// The strip with the agents' steps is opened, or closed.
-    Journal(bool),
+    /// The agents' steps are chosen to show, or something else is.
+    Steps(bool),
     /// To the page as it was before a step, or after it.
     Step {
         id: u64,
@@ -114,7 +114,7 @@ impl Event {
         Some(match v["kind"].as_str()? {
             "ready" => Event::Ready,
             "close" => Event::Close,
-            "journal" => Event::Journal(v["on"].as_bool()?),
+            "steps" => Event::Steps(v["on"].as_bool()?),
             "step" => Event::Step {
                 id: v["id"].as_u64()?,
                 after: v["after"].as_bool()?,
@@ -380,12 +380,11 @@ pub fn words() -> serde_json::Value {
     let words: &[(&str, &str)] = &[
         ("title", l::INSPECTOR_TITLE()),
         ("ways", l::INSPECTOR_WAYS()),
+        ("steps_view", l::INSPECTOR_STEPS_VIEW()),
         ("elements", l::INSPECTOR_ELEMENTS()),
         ("text", l::INSPECTOR_TEXT()),
         ("pick", l::INSPECTOR_PICK()),
         ("close", l::INSPECTOR_CLOSE()),
-        ("journal", l::INSPECTOR_JOURNAL()),
-        ("journal_close", l::INSPECTOR_JOURNAL_CLOSE()),
         ("steps", l::INSPECTOR_STEPS()),
         ("step_earlier", l::INSPECTOR_STEP_EARLIER()),
         ("step_later", l::INSPECTOR_STEP_LATER()),
@@ -395,6 +394,7 @@ pub fn words() -> serde_json::Value {
         ("live", l::INSPECTOR_LIVE()),
         ("to_live", l::INSPECTOR_TO_LIVE()),
         ("n_new", l::INSPECTOR_N_NEW()),
+        ("no_steps", l::INSPECTOR_NO_STEPS()),
         ("did", l::INSPECTOR_DID()),
         ("did_one", l::INSPECTOR_DID_ONE()),
         ("did_asked", l::INSPECTOR_DID_ASKED()),
@@ -526,8 +526,6 @@ pub fn words() -> serde_json::Value {
         ("take_over", l::AGENT_BAR_TAKE_OVER()),
         ("use_page", l::INSPECTOR_USE_PAGE()),
         ("why_private", l::INSPECTOR_WHY_PRIVATE()),
-        ("why_internal_page", l::INSPECTOR_WHY_INTERNAL_PAGE()),
-        ("why_internal_page_more", l::INSPECTOR_WHY_INTERNAL_PAGE_MORE()),
         ("why_site_blocked", l::INSPECTOR_WHY_SITE_BLOCKED()),
         ("why_dialog", l::INSPECTOR_WHY_DIALOG()),
         ("why_no_page", l::INSPECTOR_WHY_NO_PAGE()),

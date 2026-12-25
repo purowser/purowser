@@ -1540,8 +1540,9 @@ pub struct Row {
     /// Its sign, by its name in the panel's script, and what it is about.
     pub sign: &'static str,
     pub kind: Kind,
-    /// Who did what.
+    /// Who did what, and the same without who: for the list, which is one agent's.
     pub title: String,
+    pub line: String,
     /// The page it was on.
     pub on: String,
     pub state: State,
@@ -1575,6 +1576,7 @@ fn row(step: &Step) -> Row {
         sign: words::sign(&step.method, &step.params, step.aim.as_ref()),
         kind: words::kind(&step.method, step.aim.as_ref()),
         title: words::line(&step.sentence(), step.agent.as_deref().map(agent_name)),
+        line: words::line(&step.sentence(), None),
         on: step.on.clone(),
         state: step.state,
         asked: step.asked.is_some(),

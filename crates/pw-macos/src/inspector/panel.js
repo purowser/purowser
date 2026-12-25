@@ -9,10 +9,9 @@
   // it is now).
   let state = null;
   let look = null;
-  // What agents did on the page, step by step, and what that comes to; whether the strip with it is open.
+  // What agents did on the page, step by step, and what that comes to.
   let rows = [];
   let work = null;
-  let open = true;
   // The step the user went back to (`null`: the page is shown as it is now), whether they want it after the step, and
   // the newest step there was as they went. `past`: that moment, once the browser told it.
   let chosen = null;
@@ -30,7 +29,10 @@
   let hot = null;
   let pinned = null;
   let place = null;
-  let tab = 'elements';
+  // What stands beside the page: the agent's `steps` (they stand under it as well then), the `elements` or the `text`;
+  // and which of those two it was last.
+  let view = 'elements';
+  let list = 'elements';
   let query = '';
   let picking = false;
   // A press on the page was kept from it (`free`: nothing is asked in the bar over an agent's page).
@@ -74,7 +76,6 @@
     key: 'M13 4v3.25a1.75 1.75 0 01-1.75 1.75H3.25M5.75 6.25L3 9l2.75 2.75',
     play: 'M5 3.25l7.5 4.75L5 12.75z',
     code: 'M6 4.5L2.5 8 6 11.5M10 4.5L13.5 8 10 11.5',
-    film: 'M1.75 5h12.5v6H1.75zM5.9 5v6M10.1 5v6',
     spark: 'M8 2.5l1.35 4.15L13.5 8l-4.15 1.35L8 13.5l-1.35-4.15L2.5 8l4.15-1.35z',
     frame: 'M2.25 3.25h11.5v9.5H2.25zM2.25 6h11.5',
     where: 'M8 14s4.5-4.1 4.5-7.25a4.5 4.5 0 10-9 0C3.5 9.9 8 14 8 14zM8 8.25a1.5 1.5 0 100-3 1.5 1.5 0 000 3z',
@@ -146,20 +147,31 @@
     return s;
   };
 
+  // Whether there are steps to show, or may be: an agent works here, or one did something here.
+  const stepped = () => rows.length > 0 || !!agent();
   const head = () => {
-    const ways = segment(w('ways'), [['elements', w('elements')], ['text', w('text')]], tab, (v) => { tab = v; draw(); });
-    const journal = button('icon', w('journal'), 'film', () => setOpen(!open));
-    journal.setAttribute('aria-pressed', String(open));
-    journal.hidden = !rows.length;
-    const pick = button('icon', w('pick'), 'pick', () => setPicking(!picking));
-    pick.setAttribute('aria-pressed', String(picking));
-    // A page an agent works on isn't the user's to press until they take it over: a click there always keeps. So does one
-    // on the page as it was.
-    pick.hidden = !state || !state.usable || chosen !== null;
-    return el('div', 'head', el('h1', '', w('title')), ways, journal, pick, button('icon', w('close'), 'close', () => say('close')));
+    const ways = segment(w('ways'), [stepped() && ['steps', w('steps_view')], ['elements', w('elements')], ['text', w('text')]].filter(Boolean), view, show);
+    // On while a click on the page keeps what it lands on. So it does on the page as it was, and on one an agent works on
+    // until the user takes it over: pressed there, the browser says who has the page.
+    const locked = !!state && !state.usable;
+    const pick = button('icon', w('pick'), 'pick', () => (locked ? say('pick', { on: true }) : setPicking(!picking)));
+    pick.setAttribute('aria-pressed', String(keeps()));
+    pick.hidden = !state || !!state.why;
+    pick.disabled = chosen !== null;
+    return el('div', 'head', el('h1', '', w('title')), ways, pick, button('icon', w('close'), 'close', () => say('close')));
   };
 
   const setPicking = (on) => { picking = on; say('pick', { on }); draw(); };
+  // The steps, the elements or the text. At a step they are that moment's, and nothing is chosen for later by it.
+  const show = (what) => {
+    if (what === view) return;
+    view = what;
+    if (what !== 'steps') list = what;
+    forget();
+    if (stepped() && chosen === null) say('steps', { on: what === 'steps' });
+    draw();
+    drawFilm(true);
+  };
 
   const clock = (at) => new Date(at).toLocaleTimeString(lang(), { hour: 'numeric', minute: '2-digit', second: '2-digit' });
   // How long something took.
@@ -193,7 +205,7 @@
   const summary = () => {
     const box = (first, ...more) => el('div', 'sum', el('b', '', first), ...more.filter(Boolean).map((text) => el('div', '', text)));
     // Of a step the text is an answer: its own, or the last one its agent had before it.
-    if (past && tab === 'text') {
+    if (past && view === 'text') {
       const t = past.text;
       return box(t.of, t.words && t.at && w('given_when', { agent: past.agent, time: clock(t.at) }), t.words && sizeOf(t.words), t.cut && w('given_cut'));
     }
@@ -275,11 +287,68 @@
     return el('label', 'find', sign('more'), input);
   };
 
+  // ── The steps in words ──
+  // They stay as they are while an agent goes on, as their signs do under the page: one that is being pressed isn't
+  // replaced.
+  const lines = el('div', 'list lines');
+  const line = (r) => {
+    const b = el('button', `item k-${r.kind}${r.state === 'waits' || r.state === 'going' ? ' wait' : ''}`, sign(r.sign), el('span', '', r.line),
+      r.flag && (!r.asked || r.state === 'failed') && sign('no', 'flag'), r.asked && sign('hand', 'flag'), r.took !== undefined && el('u', '', lasts(r.took)));
+    b.type = 'button';
+    b.title = r.title;
+    b.dataset.step = r.id;
+    b.addEventListener('click', () => choose(r.id));
+    return b;
+  };
+  const setLines = (from, more) => {
+    for (const b of Array.from(lines.querySelectorAll('.item')).slice(from)) b.remove();
+    while (lines.lastElementChild && lines.lastElementChild.matches('h2')) lines.lastElementChild.remove();
+    let on = Array.from(lines.querySelectorAll('h2')).pop()?.dataset.on;
+    for (const r of more) {
+      if (r.on !== on) {
+        const page = el('h2', '', el('span', '', r.on), el('time', '', clock(r.at)));
+        on = page.dataset.on = r.on;
+        lines.append(page);
+      }
+      lines.append(line(r));
+    }
+  };
+  lines.addEventListener('pointerover', (e) => { const b = e.target.closest('.item'); pointStep(b ? +b.dataset.step : null); });
+  lines.addEventListener('pointerleave', () => pointStep(null));
+  const atEnd = () => lines.scrollTop + lines.clientHeight > lines.scrollHeight - 30;
+  // The step gone back to is marked; what is marked, or with `toEnd` the newest one, comes in sight.
+  const markLines = (toEnd, still = false) => {
+    let now = null;
+    for (const b of lines.querySelectorAll('.item')) if (+b.dataset.step === chosen) { now = b; b.setAttribute('aria-current', 'true'); } else b.removeAttribute('aria-current');
+    if (!now) { if (toEnd) lines.scrollTop = lines.scrollHeight; return; }
+    if (still) return;
+    const top = now.offsetTop - lines.offsetTop;
+    if (top < lines.scrollTop + 26 || top > lines.scrollTop + lines.clientHeight - 40) lines.scrollTop = top - lines.clientHeight / 2;
+  };
+  // Of steps that are hours apart it says nothing how long they took together.
+  const LONG = 3600000;
+  // What they come to, with the way to the first one worth a look.
+  const tally = () => {
+    if (!work || !work.steps) return null;
+    const first = (text, which) => button('jump', text, null, () => { const r = rows.find(which); if (r) choose(r.id); });
+    return el('div', 'sum', el('b', '', counted('did', work.steps, { agent: work.agent })), el('div', 'did',
+      work.asked > 0 && first(counted('did_asked', work.asked), (r) => r.asked),
+      work.failed > 0 && first(counted('did_failed', work.failed), (r) => r.state === 'failed'),
+      work.took > 0 && work.took < LONG && el('span', '', w('did_took', { time: lasts(work.took) }))));
+  };
+  const drawSteps = () => {
+    const old = root.side.querySelector('.sum');
+    const now = tally();
+    if ((old && old.innerHTML) !== (now && now.innerHTML)) { if (old) old.remove(); if (now) root.side.querySelector('.head').after(now); }
+    const none = root.side.querySelector('.empty');
+    if (rows.length) { if (none) none.remove(); } else if (!none) root.side.append(el('p', 'empty', w('no_steps', { agent: agent() })));
+  };
+
   const listBox = () => root.side.querySelector('.list, .raw');
   const drawList = () => {
     const old = listBox();
     const at = old ? old.scrollTop : 0;
-    const now = tab === 'text' ? text() : elements();
+    const now = view === 'text' ? text() : elements();
     if (old) old.replaceWith(now); else root.side.append(now);
     now.scrollTop = at;
     paint();
@@ -291,24 +360,36 @@
     const row = box && first !== undefined && first !== null && box.querySelector(`[data-ref="${first}"]`);
     if (row) box.scrollTop = row.offsetTop - box.offsetTop - box.clientHeight / 2;
   };
+  // Why there is nothing of the page.
+  const why = () => [el('b', '', w('why_' + state.why)), el('p', '', state.note || '')];
   const draw = () => {
     drawMissed();
+    if (view === 'steps' && !stepped()) view = list;
     const typing = document.activeElement && document.activeElement.closest('.find') ? document.activeElement : null;
     const caret = typing ? [typing.selectionStart, typing.selectionEnd] : null;
     const listed = !!(document.activeElement && document.activeElement.matches('.list, .raw'));
     const old = listBox();
     const at = old ? old.scrollTop : 0;
+    if (view === 'steps') {
+      const here = lines.parentNode === root.side;
+      for (const c of Array.from(root.side.children)) if (c !== lines) c.remove();
+      root.side.prepend(head());
+      if (!here) root.side.append(lines);
+      drawSteps();
+      markLines(!here);
+      return drawUnder();
+    }
     root.side.replaceChildren(head());
     if (!past && (!state || state.why)) {
-      root.side.append(el('div', 'none', el('b', '', state ? w('why_' + state.why) : ''), el('p', '', state ? state.note || w(`why_${state.why}_more`) : '')));
+      root.side.append(el('div', 'none', ...(state ? why() : [])));
       return drawUnder();
     }
     if (!shown()) return drawUnder();
     root.side.append(summary());
     // Nothing is known of them: said above.
-    if (past && !(tab === 'text' ? past.text.words : past.elements)) return drawUnder();
-    if (tab === 'elements') root.side.append(find());
-    const now = tab === 'text' ? text() : elements();
+    if (past && !(view === 'text' ? past.text.words : past.elements)) return drawUnder();
+    if (view === 'elements') root.side.append(find());
+    const now = view === 'text' ? text() : elements();
     root.side.append(now);
     now.scrollTop = at;
     if (typing) { const f = root.side.querySelector('.find input'); if (f) { f.focus(); f.setSelectionRange(...caret); } }
@@ -344,17 +425,9 @@
     alt.append(before, el('kbd', '', '⌥'), after || '');
     return [key, el('div', 'tips', el('p', '', w(keeps() ? 'hint_point' : 'hint_use')), alt)];
   };
-  // Of steps that are hours apart it says nothing how long they took together.
-  const LONG = 3600000;
-  // What the steps come to, over what one can do with them.
-  const did = () => {
-    const went = (text, which) => button('jump', text, null, () => { const r = rows.find(which); if (r) choose(r.id); });
-    return [el('div', 'did', el('b', '', counted('did', work.steps, { agent: work.agent })),
-      work.asked > 0 && went(counted('did_asked', work.asked), (r) => r.asked),
-      work.failed > 0 && went(counted('did_failed', work.failed), (r) => r.state === 'failed'),
-      work.took > 0 && work.took < LONG && el('span', '', w('did_took', { time: lasts(work.took) })), aged()),
-    el('p', '', w('hint_steps', { agent: work.agent })), ...(work.again ? again() : [])];
-  };
+  // Under the page with the steps: what one can do with them.
+  const did = () => (work && work.steps > 0
+    ? [el('p', '', w('hint_steps', { agent: work.agent })), ...(work.again ? again() : []), aged()] : []);
   // How long the journal of what was done here is kept, and a way to keep it for good.
   let age = null;
   const left = () => {
@@ -434,13 +507,12 @@
     const e = byRef(pinned) || byRef(hot);
     const on = pointed !== null && pointed !== chosen && row(pointed);
     const at = past && row(past.id);
-    const steps = open && work && work.steps > 0 ? did() : [];
     root.under.replaceChildren(
       on ? stepCard(on, [fact(on.sign, clock(on.at), '')])
         : e ? card(e)
           : at ? chosenCard(at)
-            : !state || state.why || !look ? el('div', 'hint', ...steps)
-              : place && pinned === null ? nothing(place) : el('div', 'hint', ...steps, ...(steps.length && made ? [] : hint())));
+            : place && pinned === null ? nothing(place)
+              : el('div', 'hint', ...(view === 'steps' ? [...(state && state.why ? why() : []), ...did()] : !state || state.why || !look ? [] : hint())));
     // The button that had the keyboard keeps it.
     if (had) (inAge ? root.under.querySelector('.age button') : Array.from(root.under.querySelectorAll('button')).find((b) => b.textContent === active))?.focus();
   };
@@ -460,8 +532,7 @@
     film.back.append(film.count);
     film.dot = el('i', 'dot');
     film.now = el('div', 'now', film.dot, el('b', '', w('live')));
-    film.close = button('go', w('journal_close'), null, () => setOpen(false));
-    root.film.replaceChildren(el('div', 'two', film.earlier, film.later), film.reel, el('div', 'tail', film.sides, film.back, film.now, film.close));
+    root.film.replaceChildren(el('div', 'two', film.earlier, film.later), film.reel, el('div', 'tail', film.sides, film.back, film.now));
     // A wheel that only turns up and down goes along it too.
     film.reel.addEventListener('wheel', (e) => { if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) { e.preventDefault(); film.reel.scrollLeft += e.deltaY; } }, { passive: false });
     film.reel.addEventListener('pointerover', (e) => { const c = e.target.closest('.cel'); pointStep(c ? +c.dataset.step : null); });
@@ -475,7 +546,12 @@
     film.reel.classList.toggle('left', at > 2);
     film.reel.classList.toggle('right', at + shows < all - 2);
   };
-  const pointStep = (id) => { if (id !== pointed) { pointed = id; drawUnder(); } };
+  const pointStep = (id) => {
+    if (id === pointed) return;
+    pointed = id;
+    for (const b of document.querySelectorAll('.cel, .lines .item')) b.classList.toggle('hot', +b.dataset.step === id);
+    drawUnder();
+  };
   const cel = (r) => {
     const c = button(`cel k-${r.kind}${r.state === 'waits' || r.state === 'going' ? ' wait' : ''}`, r.title, r.sign, () => choose(r.id));
     if (r.flag) c.append(el('u'));
@@ -484,8 +560,9 @@
   };
   // The steps from the one at `from` on are these now. Those before it are left as they are.
   const setRows = (from, more) => {
-    const atEnd = film.reel.scrollLeft + film.reel.clientWidth > film.reel.scrollWidth - 30;
+    const toEnd = film.reel.scrollLeft + film.reel.clientWidth > film.reel.scrollWidth - 30;
     rows = rows.slice(0, from).concat(more);
+    setLines(from, more);
     for (const c of Array.from(film.reel.querySelectorAll('.cel')).slice(from)) {
       const page = c.closest('.on');
       c.remove();
@@ -501,10 +578,11 @@
       page.lastChild.append(cel(r));
     }
     fades();
-    return atEnd;
+    return toEnd;
   };
   const drawFilm = (toEnd) => {
-    const on = open && rows.length > 0;
+    // (Gone back to a step it stays, whatever stands beside the page: it says so, and leads out again.)
+    const on = rows.length > 0 && (view === 'steps' || chosen !== null);
     root.film.hidden = !on;
     root.foot.classList.toggle('steps', on);
     if (!on) return;
@@ -514,7 +592,7 @@
     film.earlier.disabled = back && at <= 0;
     film.later.disabled = !back;
     film.sides.hidden = film.back.hidden = !back;
-    film.now.hidden = film.close.hidden = back;
+    film.now.hidden = back;
     film.dot.classList.toggle('on', rows.some((r) => r.state === 'going' || r.state === 'waits'));
     // Until the browser told of it: as it was asked for.
     const is = past && past.id === chosen ? past : { after: wanted, sides: [true, true] };
@@ -546,22 +624,18 @@
     letGo();
     say('step', { id, after });
     drawFilm();
+    markLines();
     paint();
     drawUnder();
   };
   const toLive = () => { if (chosen !== null) { leave(); say('live'); } };
-  const leave = () => { chosen = null; past = null; letGo(); draw(); drawFilm(true); };
+  // Back to where it was chosen: among the steps.
+  const leave = () => { chosen = null; past = null; view = 'steps'; letGo(); draw(); drawFilm(true); };
   const walk = (by) => {
-    if (!open || !rows.length) return;
+    if (root.film.hidden) return;
     if (chosen === null) { if (by < 0) choose(newest()); return; }
     const at = rows.findIndex((r) => r.id === chosen) + by;
     if (at >= rows.length) toLive(); else if (at >= 0) choose(rows[at].id, wanted);
-  };
-  const setOpen = (on) => {
-    open = on;
-    forget();
-    say('journal', { on });
-    if (!on && chosen !== null) leave(); else { draw(); drawFilm(true); }
   };
 
   // Over that, for a while after a press the page didn't get: why, and the button that gives it the next ones. It goes
@@ -631,7 +705,7 @@
     if (e.key === 'Escape') { if (naming) unname(); else if (chosen !== null) toLive(); else say('close'); return; }
     if (e.target.closest('input')) return;
     if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') { e.preventDefault(); walk(e.key === 'ArrowRight' ? 1 : -1); }
-    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); step(e.key === 'ArrowDown' ? 1 : -1); }
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); (view === 'steps' ? walk : step)(e.key === 'ArrowDown' ? 1 : -1); }
     if (e.key === 'Enter' && e.target.matches('.list') && hot !== null) { e.preventDefault(); keep(pinned === hot ? null : hot); }
   });
 
@@ -659,18 +733,21 @@
       touched = v.touched || null;
       if (past) return;
       if (pinned !== null && !byRef(pinned)) { pinned = null; say('pin', { ref: null }); }
-      draw();
+      if (view === 'steps') { drawMissed(); drawUnder(); } else draw();
     },
-    // What agents did here: the steps from the one at `from` on.
+    // What agents did here: the steps from the one at `from` on. Come to a page (`fresh`), they show where there are any,
+    // or an agent is at work, unless the user looked at something else last. On a page looked at nothing is swapped.
     steps: (v) => {
-      const had = rows.length;
+      const had = stepped();
       const shows = root.film.hidden;
-      open = v.open;
+      const low = atEnd();
       work = v.work;
-      const atEnd = setRows(v.from, v.rows);
-      // (The button for them comes with the first one.)
-      if (!had !== !rows.length) draw(); else drawUnder();
-      drawFilm(atEnd || shows);
+      const toEnd = setRows(v.from, v.rows);
+      if (v.fresh) view = v.open && stepped() ? 'steps' : list;
+      if (v.fresh || had !== stepped()) draw(); else { if (view === 'steps') drawSteps(); drawUnder(); }
+      drawFilm(toEnd || shows);
+      // (Where the user is in the list, they stay.)
+      markLines(low, true);
     },
     // How long the journal of them is kept.
     age: (v) => { age = v; drawUnder(); },
@@ -701,7 +778,8 @@
     told: () => {
       const is = past && past.id === chosen ? past : { after: null, sides: null };
       return JSON.stringify({
-        tab, state, hot, pinned, place,
+        view, state, hot, pinned, place,
+        steps: view === 'steps' ? Array.from(lines.querySelectorAll('.item'), (b) => b.querySelector('span').textContent) : null,
         rows: Array.from(root.side.querySelectorAll('.list [data-ref]'), (r) => +r.dataset.ref),
         text: past ? past.text.words : look && look.text,
         side: root.side.innerText, under: root.under.innerText, missed: missed && root.missed.textContent,

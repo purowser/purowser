@@ -9851,6 +9851,14 @@ define_class!(
             with(&self.ivars().window, |w| w.show_web_inspector());
         }
 
+        /// AppKit asks before it shows one of the entries this window answers, or presses it by its shortcut.
+        #[unsafe(method(validateMenuItem:))]
+        fn validate_menu_item(&self, item: &objc2_app_kit::NSMenuItem) -> bool {
+            let window = self.ivars().window.upgrade();
+            item.action() != Some(objc2::sel!(toggleAgentInspector:))
+                || window.is_some_and(|w| w.try_borrow().is_ok_and(|w| w.can_toggle_inspector()))
+        }
+
         #[unsafe(method(toggleAgentInspector:))]
         fn toggle_agent_inspector_action(&self, _s: Option<&AnyObject>) {
             with(&self.ivars().window, |w| w.toggle_inspector());

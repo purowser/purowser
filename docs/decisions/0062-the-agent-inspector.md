@@ -40,9 +40,14 @@ look would have it: **Live**. What the agent was told stands with the step it wa
 moment ([D-66](0066-an-agents-steps.md)). (At first there was one more view for the whole page, *Last answer*: the words
 without the page they were about, which didn't say what it was for.)
 
-**Looking gives nobody access.** What it finds on the user's tab goes to the panel and nowhere else. A private
-window, the browser's own pages and sites the user blocks for agents are not looked at: the panel says why. Secrets
-the browser knows are masked in it as they are for agents.
+**Looking gives nobody access.** What it finds on the user's tab goes to the panel and nowhere else. A private window
+and sites the user blocks for agents are not looked at: the panel says why. Secrets the browser knows are masked in it as
+they are for agents.
+
+**It is there for a page, and goes with its tab.** Where there is nothing to look at (a new tab, an error, one of the
+browser's own pages), the page has its whole area and the panel steps aside until the next page it can show. When the tab
+it shows is closed, or stopped, it closes too. (At first it went on to whatever came to the front. After an agent's tab was
+stopped, Settings stood there at two thirds of its size, beside a panel with nothing to say.)
 
 **The panel is a page of the browser's own**, served from the app at its own address, with nothing kept between two
 times, able to load nothing, heard only from its main frame. What sites wrote is set as text.
@@ -50,7 +55,8 @@ times, able to load nothing, heard only from its main frame. What sites wrote is
 **The page stays the user's to use.** Pointing at it lights an element in the list; presses, keys and scrolls go to
 the page, as with no inspector. A button in the panel makes a click pick instead: it keeps the element it lands on, and
 the page hears no pointer. (At first picking was on, and had to be turned off before the page could be used.) An agent's
-tab stays read-only until it is taken over: until then a click on it picks too. A click that doesn't reach the page says
+tab stays read-only until it is taken over: until then a click on it picks too, and the button, which is on for as long,
+says who has the page when it is pressed. A click that doesn't reach the page says
 so under it for a few seconds, with the button that lets the next ones through (Take Over, or Use the Page), as the
 agent's bar does on an agent's tab: else a page left in picking looks as if it had stopped working. ⌥ held darkens what
 isn't in the list. While keys are typed somewhere that waits a moment, since ⌥ is also a part of typing.

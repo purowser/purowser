@@ -12,7 +12,15 @@ An agent isn't given a picture of a page. It is given a list: the links, buttons
 - **View → Developer → Agent Inspector** <kbd>⌥ ⌘ A</kbd>, on any tab
 - the eye in the bar of an agent's tab
 
-The page gets smaller to make room, and nothing on it moves. An agent that works there goes on as before. The same keys close it.
+The page gets smaller to make room, and nothing on it moves. An agent that works there goes on as before. The same keys close it, and so does closing the tab.
+
+At the top of the list you choose what stands beside the page:
+
+| View | What it shows |
+|---|---|
+| **Steps** | what an agent [did here](#go-back-to-a-step), one line for each step. An agent's tab opens on it |
+| **Elements** | the list an agent is given. Your own tabs open on it |
+| **Text** | the same list [as the agent reads it](#the-text) |
 
 ## Point at things
 
@@ -20,14 +28,14 @@ The page gets smaller to make room, and nothing on it moves. An agent that works
 |---|---|
 | point at something on the page, or in the list | it lights up in both |
 | click it in the list | what an agent is told about it stays under the page |
-| press the button with the pointer at the top of the list, then click on the page | the same, for what you click. Where no frame is, you read what is there, and why it isn't in the list |
+| press the button with the pointer at the top, then click on the page | the same, for what you click. Where no frame is, you read what is there, and why it isn't in the list |
 | hold <kbd>⌥</kbd> | everything an agent can't press or fill in goes dark |
 
 ![The same page while the option key is held: all of it has gone dark but its fields, its choices and its button.](../img/inspector-rest-light.webp){ data-look="3 39.5 32 31" }
 
 Your page works as usual while the inspector is open: clicks and keys go to it. Only while the button with the pointer is on does a click pick an element instead. A line under the page then says so, and its **Use the Page** button gives the page its clicks back.
 
-An agent's page stays read-only until you [take over](watch.md). Until then a click there always picks, without the button. The bar and the line under the page say so, each with **Take Over**.
+An agent's page stays read-only until you [take over](watch.md). Until then a click there always picks, and the button with the pointer stays on. The bar and the line under the page say so, each with **Take Over**.
 
 ## Read the marks
 
@@ -52,11 +60,11 @@ A long page has more elements than one answer holds. The agent gets what is on t
 
 The inspector opens on the page as it is now, and shows what an agent's first look at it would bring. On **one of your tabs** no agent gets that: opening the inspector shares nothing.
 
-Where an agent did something, its steps stand under the page.
+Where an agent did something, there are **Steps** as well. If you leave them for the elements or the text, the next agent's tab opens on those too.
 
 ## Go back to a step
 
-The strip under the page has a sign for each thing an agent did there. Point at one to read what it was. Click it, and the page goes back to that moment: its picture, the frames, the list and the text are the ones from then. The agent goes on with its work meanwhile.
+**Steps** lists each thing an agent did there, and the strip under the page has a sign for each. Click one of either, and the page goes back to that moment: its picture, the frames, the list and the text are the ones from then. The agent goes on with its work meanwhile.
 
 ![A step an agent couldn't take, on the page as it was before it: a cookie notice lies over the button Add to cart. The strip under the page marks the step, and below it stands that the button was covered.](../img/inspector-step-light.webp){ data-look="1 58 68 38" }
 
@@ -64,9 +72,9 @@ The strip under the page has a sign for each thing an agent did there. Point at 
 |---|---|
 | **Before** | the page the agent had when it decided, with a frame around what it went for |
 | **After** | what came of it. New elements are marked, and **Text** is the answer the agent got |
+| **Elements**, or **Text** | the list or the text of that moment |
 | <kbd>←</kbd> <kbd>→</kbd> | the step before, or the one after. The two arrows of the strip do the same |
 | **Back to Live**, or <kbd>esc</kbd> | the page as it is now |
-| **Close the Journal** | the inspector without the strip. The button with the film at the top of the list brings it back |
 
 Under the page stands what is worth knowing about the step: what lay over a button, what was new afterwards, what you were asked and what you said, and the call itself. What an agent typed is told only as its length.
 
@@ -76,13 +84,13 @@ The pictures, the lists and the answers are kept in memory only. They go when th
 
 ## How long it is kept
 
-What the agent did is also written to its journal, on this Mac: the calls and the addresses, never what it typed. The line at the top says when that journal is deleted, 30 days after the last thing in it. **Keep on this Mac** beside it keeps it until you say otherwise.
+What the agent did is also written to its journal, on this Mac: the calls and the addresses, never what it typed. A line under the page says when that journal is deleted, 30 days after the last thing in it. **Keep on this Mac** beside it keeps it until you say otherwise.
 
 A journal is one piece of work: everything the agent did, in all its tabs, until it paused for half an hour or you quit Purowser. For another time than 30 days, or none, see [Settings](../browser/settings.md#agent-journal). **All Journals** opens [the page with all of them](journal.md), also of tabs that are gone. There you can delete one, too.
 
 ## Have it done again
 
-While you are on **Live**, four buttons under the page make something of everything the agent did there:
+In **Steps**, while you are on **Live**, four buttons under the page make something of everything the agent did there:
 
 | Button | What you get |
 |---|---|
@@ -119,4 +127,4 @@ You make websites
 
 ## What it never shows
 
-Private windows, Purowser's own pages and [sites you blocked for agents](sites.md) aren't looked at. Passwords and card numbers are left out, as they are for an agent. What the inspector finds, and what it keeps of an agent's steps, stays in the browser.
+Private windows and [sites you blocked for agents](sites.md) aren't looked at. Purowser's own pages, such as Settings, have nothing beside them, because no agent ever gets them. Passwords and card numbers are left out, as they are for an agent. What the inspector finds, and what it keeps of an agent's steps, stays in the browser.

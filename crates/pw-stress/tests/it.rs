@@ -40735,6 +40735,22 @@ fn inspector_settled(app: &mut App, check: impl Fn(&Value) -> bool) -> Value {
     }
 }
 
+/// The inspector open, with nothing beside the page shown: that has its whole area.
+fn inspector_aside(app: &mut App) {
+    let start = Instant::now();
+    loop {
+        let (s, v) = (
+            inspector(app, "state"),
+            app.state()["windows"][0]["page_view"].clone(),
+        );
+        if s["hidden"] == true && s["in_hole"] == false && v["in_content"] == true {
+            return;
+        }
+        assert!(start.elapsed() < Duration::from_secs(5), "{s:#} {v}");
+        std::thread::sleep(Duration::from_millis(30));
+    }
+}
+
 /// The inspector gone (a key goes through the page first when that has the keyboard).
 fn inspector_closed(app: &mut App) {
     let start = Instant::now();
@@ -41210,7 +41226,7 @@ fn it523_inspector_on_an_agents_tab() {
         "{words}"
     );
     inspector(&mut app, "press:Text");
-    let t = inspector_told(&mut app, "its text", |t| t["tab"] == "text");
+    let t = inspector_told(&mut app, "its text", |t| t["view"] == "text");
     assert!(
         !t["side"].as_str().unwrap().contains("there was more"),
         "{t:#}"
@@ -41228,8 +41244,12 @@ fn it523_inspector_on_an_agents_tab() {
         words.contains(read["text"].as_str().unwrap().trim()),
         "{words}"
     );
-    let t = live(&mut app);
-    assert!(t["side"].as_str().unwrap().contains("Late offer"));
+    live(&mut app);
+    assert_eq!(inspector(&mut app, "press:Elements"), "1");
+    inspector_told(&mut app, "the page's elements", |t| {
+        t["side"].as_str().unwrap().contains("Late offer")
+    });
+    assert_eq!(inspector(&mut app, "press:Steps"), "1");
     inspector(&mut app, "toggle");
     app.call(Command::SelectTab { tab: 1 });
 
@@ -41525,17 +41545,11 @@ fn it525_inspector_where_agents_see_nothing() {
         !t.to_string().contains("Blocked"),
         "nothing of the page: {t:#}"
     );
-    // One of the browser's own pages.
+    // One of the browser's own pages has its whole area.
     app.call(Command::Navigate {
         text: "purowser://settings".into(),
     });
-    inspector_settled(&mut app, |s| s["why"] == "internal_page");
-    inspector_told(&mut app, "own page", |t| {
-        t["side"]
-            .as_str()
-            .unwrap()
-            .contains("Agents never see this page")
-    });
+    inspector_aside(&mut app);
     app.call(Command::Navigate {
         text: fx.url("/inspect"),
     });
@@ -41580,17 +41594,21 @@ fn it525_inspector_where_agents_see_nothing() {
         tab: Some(tab),
         js: "setTimeout(() => confirm('Sure about it?'), 50), 0".into(),
     });
-    inspector_told(&mut app, "its dialog", |t| {
-        let side = t["side"].as_str().unwrap();
-        side.contains("waiting for an answer to its dialog") && side.contains("Sure about it?")
-    });
+    let waits = |t: &Value, place: &str| {
+        let says = t[place].as_str().unwrap();
+        says.contains("waiting for an answer to its dialog") && says.contains("Sure about it?")
+    };
+    inspector_told(&mut app, "its dialog", |t| waits(t, "under"));
+    assert_eq!(inspector(&mut app, "press:Elements"), "1");
+    inspector_told(&mut app, "no elements", |t| waits(t, "side"));
     // (Its yes would be the user's to give here: the site's policy is to ask.)
     a.ok("page.dialog", json!({"page": p, "accept": false}));
     inspector_settled(&mut app, |s| s["why"].is_null() && s["looks"] == true);
-    // The tab goes, and the one shown next has no page; back on the user's, the inspector goes on.
+    // The tab goes, and the inspector with it; it opens again on the user's.
     a.ok("page.close", json!({"page": p}));
-    app.until("the tab gone", |s| s["windows"][0]["active_tab"] != tab);
+    inspector_closed(&mut app);
     app.call(Command::SelectTab { tab: mine });
+    inspector(&mut app, "toggle");
     let s = inspector_settled(&mut app, |s| s["looks"] == true);
     assert_eq!((&s["tab"], &s["in_hole"]), (&json!(mine), &json!(true)));
     inspector(&mut app, "toggle");
@@ -41819,8 +41837,8 @@ fn it537_the_inspector_shows_the_page_now_and_lets_it_be_used() {
     };
     kept(&mut app, more);
     assert_eq!(pressed(&mut app), "[]");
-    let button = "eval:String(document.querySelector('.head .icon[title^=Pick]').hidden)";
-    assert_eq!(inspector(&mut app, button), "true", "nothing to turn off");
+    let button = "eval:(({ hidden, ariaPressed }) => `${hidden} ${ariaPressed}`)(document.querySelector('.head .icon[title^=Pick]'))";
+    assert_eq!(inspector(&mut app, button), "false true", "a click picks");
 
     // Taken over with the inspector open: the user's at once, and the button with the pointer is there.
     let bar_button = |app: &mut App| {
@@ -41832,7 +41850,8 @@ fn it537_the_inspector_shows_the_page_now_and_lets_it_be_used() {
     let s = inspector_settled(&mut app, |s| s["catching"] == false);
     assert_eq!(s["picking"], false);
     inspector_told(&mut app, "the user's", |t| t["state"]["usable"] == true);
-    assert_eq!(inspector(&mut app, button), "false");
+    assert_eq!(inspector(&mut app, button), "false false");
+    assert_eq!(inspector(&mut app, "press:Elements"), "1");
     app.call(Command::AppClick { x: mx, y: my });
     inspector_told(&mut app, "what the press brought", |t| {
         t["side"].as_str().unwrap().contains("Late offer")
@@ -41921,6 +41940,13 @@ fn it539_the_inspector_says_when_a_press_is_kept_from_the_page() {
     press(&mut app);
     says(&mut app, working);
     assert_eq!(got(&mut app, theirs), 0);
+    // So does the button with the pointer, which is on there: a click picks until the user has the page.
+    silent(&mut app, "it goes by itself again");
+    let on = "eval:String(document.querySelector('.head [aria-pressed]').ariaPressed)";
+    assert_eq!(inspector(&mut app, on), "true");
+    assert_eq!(inspector(&mut app, PICK), "1");
+    says(&mut app, working);
+    assert_eq!(inspector(&mut app, "state")["picking"], false);
 
     // Its button takes the page over: nothing left to say, and presses get there.
     assert_eq!(inspector(&mut app, "press:Take Over"), "1");
@@ -42006,9 +42032,11 @@ fn step_pictured(app: &mut App, tab: u64, id: &Value, after: bool) -> Value {
 /// IT-551: the journal under the page in the Agent Inspector. What an agent did there stands in it step by step, in words.
 /// A step chosen shows the page as it was before it and after it: its picture, its elements with the one the step was
 /// about where it was then, why it didn't work, and what the agent had been answered. The page hears nothing of that and
-/// the agent goes on; how much came meanwhile stands on the button back. Back at the page one button closes the journal,
-/// and one opens it again; it stays as it was left. ← and → go along the steps; Esc goes back to the page, and closes the
-/// inspector from there. Another tab has steps of its own, and the user's own turn stands among them.
+/// the agent goes on; how much came meanwhile stands on the button back. The same steps stand in words beside the page;
+/// the elements and the text of the page take their place without leaving the step, and without the steps where the page
+/// is as it is now. What was chosen last stays. ← and → go along the steps, and so do ↑ and ↓ where the list is theirs;
+/// Esc goes back to the page, and closes the inspector from there. Another tab has steps of its own, and the user's own
+/// turn stands among them.
 #[test]
 #[ignore]
 fn it551_the_journal_under_the_page() {
@@ -42066,12 +42094,19 @@ fn it551_the_journal_under_the_page() {
     assert_eq!(t["strip"]["steps"], json!(words));
     let live = |t: &Value| {
         let tail = t["strip"]["tail"].as_str().unwrap_or_default();
-        t["strip"]["chosen"].is_null()
-            && tail.starts_with("Live")
-            && tail.contains("Close the Journal")
+        t["strip"]["chosen"].is_null() && tail.starts_with("Live")
     };
     assert!(live(&t), "{t:#}");
-    assert!(t["under"].as_str().unwrap().contains("1 step failed"));
+    assert_eq!(t["view"], "steps");
+    let listed = [
+        format!("Opened {host}"),
+        "Read the page".into(),
+        "Couldn’t click “Add to cart”".into(),
+        "Clicked “That’s fine”".into(),
+        "Clicked “Add to cart”".into(),
+    ];
+    assert_eq!(t["steps"], json!(listed));
+    assert!(t["side"].as_str().unwrap().contains("1 step failed"));
     let heard = "JSON.stringify([saw, innerWidth, innerHeight, scrollY])";
     let quiet = eval_text(&mut app, Some(tab), heard);
 
@@ -42102,8 +42137,13 @@ fn it551_the_journal_under_the_page() {
         under.contains(&format!("click {{\"ref\": {add}}}")),
         "{under}"
     );
-    // The elements of then: the notice and its button are gone from the page now.
+    // The elements of then: the notice and its button are gone from the page now. The step stays.
     let elements = |t: &Value| t["side"].as_str().unwrap().to_string();
+    assert_eq!(inspector(&mut app, "press:Elements"), "1");
+    let t = inspector_told(&mut app, "the elements of then", |t| {
+        t["view"] == "elements"
+    });
+    assert_eq!(t["strip"]["chosen"], id(2), "{t:#}");
     assert!(elements(&t).contains("That’s fine"), "{t:#}");
     assert_eq!(inspector(&mut app, "press:Text"), "1");
     let t = inspector_told(&mut app, "what it had been answered", |t| {
@@ -42161,25 +42201,28 @@ fn it551_the_journal_under_the_page() {
     let (cart, ..) = inspected(&look, "View cart");
     assert_eq!(s["past"]["fresh"], json!([cart]), "{s:#}");
 
-    // Back at the page as it is, and out of the journal and into it again.
+    // Back at the page as it is, among the steps again; then its elements, with no steps beside or under it.
+    let strip = |t: &Value| !t["strip"].is_null();
     assert_eq!(inspector(&mut app, "press:Back to Live"), "1");
     let s = inspector_settled(&mut app, |s| s["past"].is_null());
     assert_eq!(s["moving"], false);
-    let t = inspector_told(&mut app, "the page now", |t| live(t));
+    inspector_told(&mut app, "the page now", |t| {
+        live(t) && t["view"] == "steps"
+    });
+    assert_eq!(inspector(&mut app, "press:Elements"), "1");
+    let t = inspector_told(&mut app, "its elements", |t| !strip(t));
     assert!(elements(&t).contains("One more, 2 so far"), "{t:#}");
-    let strip = |t: &Value| !t["strip"].is_null();
-    assert_eq!(inspector(&mut app, "press:Close the Journal"), "1");
-    inspector_told(&mut app, "closed", |t| !strip(t));
     inspector(&mut app, "toggle");
     inspector_closed(&mut app);
     inspector(&mut app, "toggle");
     inspector_settled(&mut app, |s| s["steps"] == 7);
-    inspector_told(&mut app, "still closed", |t| {
-        !strip(t) && !t["side"].is_null()
+    inspector_told(&mut app, "still its elements", |t| {
+        !strip(t) && t["view"] == "elements"
     });
-    assert_eq!(inspector(&mut app, "press:Agent Journal"), "1");
-    let t = inspector_told(&mut app, "open again", |t| strip(t));
+    assert_eq!(inspector(&mut app, "press:Steps"), "1");
+    let t = inspector_told(&mut app, "the steps again", |t| strip(t) && live(t));
     assert_eq!(t["strip"]["steps"].as_array().unwrap().len(), 7);
+    assert_eq!(t["steps"].as_array().unwrap().len(), 7);
 
     // By the keys: the last step, the one before it, and out again.
     let key = |app: &mut App, key: &str, code: u16| {
@@ -42204,6 +42247,39 @@ fn it551_the_journal_under_the_page() {
     back_at(&mut app, id(6), false);
     key(&mut app, "\u{1b}", 53);
     inspector_settled(&mut app, |s| s["past"].is_null());
+    let (up, down) = (("\u{f700}", 126), ("\u{f701}", 125));
+    key(&mut app, up.0, up.1);
+    back_at(&mut app, id(6), false);
+    key(&mut app, up.0, up.1);
+    back_at(&mut app, id(5), false);
+    key(&mut app, down.0, down.1);
+    back_at(&mut app, id(6), false);
+    key(&mut app, down.0, down.1);
+    inspector_settled(&mut app, |s| s["past"].is_null());
+
+    // A step of the list, pressed: the same as its sign under the page, marked in both.
+    inspector(
+        &mut app,
+        "eval:document.querySelectorAll('.lines .item')[3].click(), 0",
+    );
+    back_at(&mut app, id(3), false);
+    let marked = "eval:[...document.querySelectorAll('[aria-current=true][data-step]')].map((b) => b.dataset.step).join()";
+    assert_eq!(inspector(&mut app, marked), format!("{0},{0}", id(3)));
+    // A long list stays where the user scrolled it when a step comes.
+    inspector(
+        &mut app,
+        "eval:Object.assign(document.querySelector('.lines'), { style: 'flex: none; height: 60px', scrollTop: 0 }), 0",
+    );
+    agent.ok("tree.view", json!({"page": p}));
+    inspector_told(&mut app, "one more", |t| {
+        t["steps"].as_array().is_some_and(|s| s.len() == 8)
+    });
+    let at = "eval:String(document.querySelector('.lines').scrollTop)";
+    assert_eq!(inspector(&mut app, at), "0");
+    inspector(
+        &mut app,
+        "eval:document.querySelector('.lines').style = '', 0",
+    );
 
     // Another tab: nothing was done in it. Back on the agent's, the page as it is.
     choose(&mut app, 2);
@@ -42211,7 +42287,9 @@ fn it551_the_journal_under_the_page() {
     app.call(Command::SelectTab { tab: mine });
     let s = inspector_settled(&mut app, |s| s["tab"] == mine);
     assert_eq!((&s["past"], &s["steps"]), (&Value::Null, &json!(0)));
-    inspector_told(&mut app, "the user's own tab", |t| !strip(t));
+    let t = inspector_told(&mut app, "the user's own tab", |t| !strip(t));
+    assert_eq!(t["view"], "elements");
+    assert_eq!(inspector(&mut app, "press:Steps"), "0", "nothing to show");
     app.call(Command::SelectTab { tab });
     inspector_settled(&mut app, |s| s["tab"] == tab && s["past"].is_null());
     inspector_told(&mut app, "the agent's", |t| live(t));
@@ -42228,10 +42306,12 @@ fn it551_the_journal_under_the_page() {
         std::thread::sleep(Duration::from_millis(300));
     }
     let t = inspector_told(&mut app, "their turn", |t| {
-        t["strip"]["steps"].as_array().is_some_and(|s| s.len() == 9)
+        t["strip"]["steps"]
+            .as_array()
+            .is_some_and(|s| s.len() == 10)
     });
-    assert_eq!(t["strip"]["steps"][7], "You took the tab over");
-    assert_eq!(t["strip"]["steps"][8], "You gave the tab back");
+    assert_eq!(t["strip"]["steps"][8], "You took the tab over");
+    assert_eq!(t["strip"]["steps"][9], "You gave the tab back");
 
     // Esc at the page as it is closes the inspector.
     choose(&mut app, 0);
@@ -42240,6 +42320,128 @@ fn it551_the_journal_under_the_page() {
     inspector_settled(&mut app, |s| s["past"].is_null());
     key(&mut app, "\u{1b}", 53);
     inspector_closed(&mut app);
+    app.quit();
+}
+
+/// IT-565: the inspector goes with the tab it shows, and is only beside pages an agent could be given. An agent's tab
+/// stopped while it is inspected: the tab that comes to the front has its whole area, and nothing beside it. On one of the
+/// browser's own pages it can't be opened, and it steps aside for them in a tab it was open on. An agent's tab opens on
+/// the steps, also before there are any; the user's own on its elements.
+#[test]
+#[ignore]
+fn it565_the_inspector_goes_with_its_tab() {
+    use serde_json::json;
+    let fx = Fixtures::start();
+    let mut app = App::launch(&["--control", &fx.url("/page?title=Human")]);
+    app.wait(None, "finished", 0);
+    app.call(Command::ShowPage {
+        page: "settings".into(),
+    });
+    let settings = tab_id(&app.active_tab());
+    app.until_eval(
+        Some(settings),
+        "document.readyState === 'complete'",
+        "settings",
+    );
+    let view = |app: &mut App| app.state()["windows"][0]["page_view"].clone();
+    let whole = view(&mut app);
+    assert_eq!(whole["in_content"], true, "{whole}");
+
+    // Nothing to inspect here.
+    inspector(&mut app, "toggle");
+    assert!(inspector(&mut app, "state").is_null());
+    assert_eq!(view(&mut app), whole);
+
+    let mut agent = Agent::connect(app.profile());
+    agent.ok(
+        "hello",
+        json!({"protocol": pw_protocol::PROTOCOL_VERSION, "token": "keeper"}),
+    );
+    let open = |app: &mut App, agent: &mut Agent| {
+        let p = agent.ok("page.open", json!({"url": fx.url("/steps")}))["page"].clone();
+        app.call(Command::SelectTab { tab: page_tab(&p) });
+        inspector(app, "toggle");
+        inspector_settled(app, |s| s["tab"] == page_tab(&p) && s["hidden"] == false);
+        let t = inspector_told(app, "its steps", |t| t["view"] == "steps");
+        assert!(!t["strip"].is_null(), "{t:#}");
+        page_tab(&p)
+    };
+    let front = |app: &mut App, tab: u64| {
+        app.until("the tab before it", |s| {
+            s["windows"][0]["tabs"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|t| t["active"] == true && t["id"] == tab)
+        });
+    };
+
+    // Taken over, then stopped.
+    let theirs = open(&mut app, &mut agent);
+    app.call(Command::Click {
+        control: "agent_bar".into(),
+    });
+    app.until("taken over", |s| {
+        s["windows"][0]["agent_bar"]
+            .as_str()
+            .is_some_and(|b| b.contains("You have control"))
+    });
+    app.call(Command::Click {
+        control: "agent_bar_secondary".into(),
+    });
+    let gone = |s: &Value| {
+        !s["windows"][0]["tabs"]
+            .to_string()
+            .contains(&format!("\"id\":{theirs},"))
+    };
+    app.until("stopped", gone);
+    front(&mut app, settings);
+    inspector_closed(&mut app);
+    assert_eq!(view(&mut app), whole, "its whole area");
+
+    // The same where the page before it is one agents could be given.
+    app.call(Command::OpenTab {
+        url: Some(fx.url("/inspect")),
+        owner: None,
+        background: None,
+    });
+    let mine = tab_id(&app.active_tab());
+    app.until_eval(Some(mine), "frames.length === 1", "a page of the user's");
+    let theirs = open(&mut app, &mut agent);
+    app.call(Command::CloseTab { tab: theirs });
+    front(&mut app, mine);
+    inspector_closed(&mut app);
+    assert_eq!(view(&mut app), whole);
+
+    // The user's own tab: its elements, then one of the browser's own pages in it, and back.
+    inspector(&mut app, "toggle");
+    inspector_settled(&mut app, |s| s["tab"] == mine && s["looks"] == true);
+    let t = inspector_told(&mut app, "its elements", |t| t["view"] == "elements");
+    assert!(t["side"].as_str().unwrap().contains("Place order"), "{t:#}");
+    app.call(Command::Navigate {
+        text: "purowser://about".into(),
+    });
+    inspector_aside(&mut app);
+    assert_eq!(view(&mut app), whole);
+    app.call(Command::Navigate {
+        text: fx.url("/inspect"),
+    });
+    let s = inspector_settled(&mut app, |s| s["looks"] == true && s["in_hole"] == true);
+    assert_eq!((&s["hidden"], &s["tab"]), (&json!(false), &json!(mine)));
+
+    // An agent's tab nothing was done in yet.
+    app.call(Command::OpenTab {
+        url: Some(fx.url("/page?title=Quiet")),
+        owner: Some("agent:keeper".into()),
+        background: None,
+    });
+    inspector_told(&mut app, "no steps yet", |t| {
+        t["view"] == "steps"
+            && t["side"]
+                .as_str()
+                .unwrap()
+                .contains("keeper hasn’t done anything here yet.")
+    });
     app.quit();
 }
 
@@ -42689,7 +42891,7 @@ fn it560_the_steps_taken_again() {
     inspector(&mut app, "toggle");
     inspector_settled(&mut app, |s| s["tab"] == page_tab(&read));
     let t = inspector_told(&mut app, "what was read", |t| {
-        t["under"].as_str().unwrap().contains("buyer took")
+        t["side"].as_str().unwrap().contains("buyer took")
     });
     assert!(!t["under"].as_str().unwrap().contains("Workflow"), "{t:#}");
 
@@ -43336,11 +43538,11 @@ fn it563_the_page_of_what_agents_did() {
     says(&mut app, ".made", "Saved as test_place_order.py.");
     assert!(saved.path().join("test_place_order.py").exists());
 
-    // Its tab, with the steps under it, also where the user had closed them.
+    // Its tab, with the steps, also where the user had looked at the elements last.
     app.call(Command::SelectTab { tab: page_tab(&p) });
     inspector_settled(&mut app, |s| s["tab"] == page_tab(&p));
-    assert_eq!(inspector(&mut app, "press:Close the Journal"), "1");
-    inspector_told(&mut app, "closed", |t| t["strip"].is_null());
+    assert_eq!(inspector(&mut app, "press:Elements"), "1");
+    inspector_told(&mut app, "no steps", |t| t["strip"].is_null());
     app.call(Command::SelectTab { tab: page });
     press(&mut app, "[data-id=show]");
     inspector_settled(&mut app, |s| s["tab"] == page_tab(&p));
@@ -43651,6 +43853,7 @@ fn it538_the_box_around_an_agents_touch_goes() {
     };
     let (search, before, after) = touch(&mut app, &mut agent, &p);
     goes(&mut app, before, after);
+    assert_eq!(inspector(&mut app, "press:Elements"), "1");
     let sign = format!(
         "eval:document.querySelector('.list [data-ref=\"{search}\"] .mine') ? 'there' : 'none'"
     );

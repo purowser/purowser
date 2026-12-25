@@ -9,7 +9,8 @@ the page when the agent decided, what came of a step. The words of an old answer
 and the journal has the calls but no page at all.
 
 A list of the steps in the panel, a strip of them under the page, and a page of its own were drawn. The strip was picked
-for the inspector: the list beside the page stays what it is, the elements, and the page itself goes back.
+for the inspector first, with the elements beside the page as before. In use its way in and out was a sign without a name,
+and the strip has only signs, so the list of the drawing came in beside it.
 
 ## Decision
 **The steps stand under the page, in words.** One sign for each, in the order they were made. A step is what an agent
@@ -17,11 +18,17 @@ decided on: an action, a look or a reading of its own, a script or a workflow fo
 user taking the tab over and giving it back. A press that was held until the user said yes is one step with the press that
 followed. What an agent's tools look at by themselves, to say what an action changed, is the answer to that action.
 
+**They have a name in the panel.** *Steps* stands before *Elements* and *Text*. It is the strip under the page and, beside
+the page, the same steps in words. The other two are the inspector without the strip while the page is as it is now. At a
+step they are that moment's elements and text, and the strip stays: it says which moment that is, and leads out. An
+agent's tab opens on its steps, unless the user looked at something else last. While a tab is looked at, nothing swaps
+its view but the user.
+
 **Choosing one takes the page back to that moment.** *Before* is the page the agent had when it decided, with a frame
 around what it went for. *After* is what came of it. The picture of then lies over the page, which goes on underneath, with
 the frames, the list and the text of then. In *After* the text is the answer the agent got, word for word. Under the page
 stands what is worth knowing about the step: what lay over a button, what was new afterwards, what the user was asked and
-said, and the call. This takes the place of *Last answer*. *Back to Live* and a button that closes the strip lead out again.
+said, and the call. This takes the place of *Last answer*. *Back to Live* leads out again.
 
 **A picture of the wrong moment is worse than none.** A moment belongs to a step only if nothing was done on the page
 between the two. The page does what it is asked in turn, so once it was asked to paint, the picture is of before whatever
