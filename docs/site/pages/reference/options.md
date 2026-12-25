@@ -53,6 +53,7 @@ pw --profile ~/purowser-work pages
 | `PUROWSER_SESSIONS` | where `purowserd` keeps its sessions |
 | `PUROWSER_APP` | where the SDKs find a copy of Purowser that isn't in Applications |
 | `PUROWSER_UI_LANG` | the language of Purowser's own words, such as `en`, `es` or `tr` |
+| `PUROWSER_LANGUAGES_DIR` | another folder for the languages you add |
 
 ## Sockets
 

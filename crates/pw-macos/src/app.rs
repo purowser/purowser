@@ -1295,7 +1295,7 @@ pub fn set_pinch_zoom(on: bool) {
 }
 
 /// The interface's language: `PUROWSER_UI_LANG` when set (a test pins it), else the user's choice, else the first
-/// of the Mac's languages a pack speaks (English when none does).
+/// of the Mac's languages a built-in pack speaks (English when none does).
 fn ui_language(chosen: Option<String>) -> String {
     std::env::var("PUROWSER_UI_LANG")
         .ok()
@@ -1723,6 +1723,7 @@ pub fn run() -> ExitCode {
     if let Ok(lang) = std::env::var("PUROWSER_LANG") {
         prefer_language(&lang);
     }
+    crate::languages::load();
     // The interface's language, until the profile says: the Mac's (an alert about the profile speaks it).
     pw_i18n::set_language(&ui_language(None));
     // Spike the scroll bar style of this run's pages, whatever the system says.
@@ -1791,6 +1792,7 @@ pub fn run() -> ExitCode {
     }
 
     crate::log::init(profile.dir().to_path_buf());
+    crate::languages::tell_the_log();
     crate::control::log_timing_overrides();
     crate::log::log(format!(
         "start {} pid {}",

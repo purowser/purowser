@@ -66,6 +66,8 @@ impl App {
             .env("PUROWSER_DOWNLOADS_DIR", profile.path().join("downloads"))
             // Nor the agents' folder in the home directory.
             .env("PUROWSER_AGENTS_DIR", profile.path().join("agents"))
+            // Nor the folder of languages the user added.
+            .env("PUROWSER_LANGUAGES_DIR", profile.path().join("languages"))
             // Tests answer agents' questions in the bar through hooks (a test may say no one does).
             .env("PUROWSER_TEST_ANSWERS", "1")
             // Web notifications go to a list, never to Notification Center.

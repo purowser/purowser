@@ -1,22 +1,67 @@
-//! User-facing strings. Every pack in `locales/` is compiled in; one is in force at a time, picked when the app
-//! starts (`set_language`): the user's choice in Settings, or the Mac's own language. Code never contains UI text;
-//! it calls the function for a key, such as `pw_i18n::MENU_FILE()`.
+//! User-facing strings. Every pack in `locales/` is compiled in, and the user may add packs of their own (`own`); one
+//! is in force at a time, picked when the app starts (`set_language`): the user's choice in Settings, or the Mac's own
+//! language. Code never contains UI text; it calls the function for a key, such as `pw_i18n::MENU_FILE()`.
 
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicUsize, Ordering};
+
+pub mod own;
+mod pack;
 
 include!(concat!(env!("OUT_DIR"), "/strings.rs"));
 
-/// The pack in force: an index into `LANGUAGES` (English until one is picked).
+/// The English pack as it is written: what a translation is made from.
+pub const REFERENCE: &str = include_str!("../../../locales/en.lang");
+
+/// The user's own packs, put there once as the app starts.
+static OWN: OnceLock<Vec<own::Pack>> = OnceLock::new();
+
+/// The pack in force: an index into `LANGUAGES`, or past them into `OWN` (English until one is picked).
 static CURRENT: AtomicUsize = AtomicUsize::new(0);
 
 fn current() -> usize {
     CURRENT.load(Ordering::Relaxed)
 }
 
-/// Puts the pack for `code` in force (`"tr"`, or a language tag such as `"tr-TR"`: its first part counts). False,
-/// and nothing changes, when no pack has that language.
+fn own_packs() -> &'static [own::Pack] {
+    OWN.get().map_or(&[], Vec::as_slice)
+}
+
+/// The text of the `i`-th key in the language in force; in English where a pack of the user's own has none.
+fn text(i: usize) -> &'static str {
+    let at = current();
+    match TEXT.get(at) {
+        Some(pack) => pack[i],
+        None => own_packs()
+            .get(at - TEXT.len())
+            .and_then(|pack| pack.text[i].as_deref())
+            .unwrap_or(TEXT[0][i]),
+    }
+}
+
+/// The user's own packs join the built-in ones: once, before a language is picked. False when some did already.
+pub fn add_own(packs: Vec<own::Pack>) -> bool {
+    OWN.set(packs).is_ok()
+}
+
+/// Every language there is, the built-in ones first: their codes and names (each in its own language).
+pub fn languages() -> impl Iterator<Item = (&'static str, &'static str)> {
+    let own = own_packs().iter().map(|p| (&*p.code, &*p.name));
+    LANGUAGES.iter().copied().chain(own)
+}
+
+/// How many texts of the language in force are in English, because the user's own pack has none for them.
+pub fn missing() -> usize {
+    let own = current().checked_sub(LANGUAGES.len());
+    own.and_then(|i| own_packs().get(i))
+        .map_or(0, own::Pack::missing)
+}
+
+/// Puts the pack for `code` in force: the one of just that name (`"tr"`, `"pt-BR"`), else the built-in one for its
+/// language (`"tr-TR"`: its first part counts). False, and nothing changes, when no pack has that language.
 pub fn set_language(code: &str) -> bool {
-    match index_of(code) {
+    let named = own::tag(code).and_then(|tag| languages().position(|(c, _)| c == tag));
+    match named.or_else(|| built_in(code)) {
         Some(i) => {
             CURRENT.store(i, Ordering::Relaxed);
             true
@@ -27,19 +72,19 @@ pub fn set_language(code: &str) -> bool {
 
 /// The code of the pack in force.
 pub fn language() -> &'static str {
-    LANGUAGES[current()].0
+    languages().nth(current()).map_or("en", |(code, _)| code)
 }
 
-/// The first of `preferred` (language tags, most wanted first, as the Mac lists them) that a pack speaks, else
-/// English.
+/// The first of `preferred` (language tags, most wanted first, as the Mac lists them) that a built-in pack speaks,
+/// else English. (A pack of the user's own is in force only when they choose it.)
 pub fn pick(preferred: &[String]) -> &'static str {
     preferred
         .iter()
-        .find_map(|tag| index_of(tag))
+        .find_map(|tag| built_in(tag))
         .map_or("en", |i| LANGUAGES[i].0)
 }
 
-fn index_of(code: &str) -> Option<usize> {
+fn built_in(code: &str) -> Option<usize> {
     let lang = code
         .split(['-', '_'])
         .next()
@@ -83,5 +128,27 @@ mod tests {
         assert!(fill(ERROR_PROFILE_LOCKED_MESSAGE(), &[("path", "/x")]).ends_with("/x"));
         assert!(set_language("en"));
         assert_eq!(MENU_FILE(), "File");
+
+        // Packs of the user's own.
+        let own = |code: &str, text: &str| own::read(code.into(), text, &[]).unwrap().0;
+        assert!(add_own(vec![
+            own("es-MX", "language.name = Mexicano\nmenu.file = Expediente"),
+            own("pt-BR", "language.name = Português\nmenu.file = Arquivo"),
+        ]));
+        assert!(!add_own(Vec::new()), "once");
+        assert_eq!(missing(), 0);
+        let codes: Vec<&str> = languages().map(|(code, _)| code).collect();
+        assert_eq!(codes, ["en", "es", "tr", "es-MX", "pt-BR"]);
+        assert!(set_language("pt-BR"));
+        assert_eq!((language(), MENU_FILE()), ("pt-BR", "Arquivo"));
+        assert_eq!(MENU_HELP(), "Help", "in English where the pack has nothing");
+        assert_eq!(missing(), KEYS.len() - 2);
+        assert!(!set_language("pt-PT"), "another Portuguese");
+        assert_eq!(pick(&["pt-BR".into()]), "en", "only when it is chosen");
+        assert!(set_language("es-MX"));
+        assert_eq!((language(), MENU_FILE()), ("es-MX", "Expediente"));
+        assert!(set_language("es-AR"));
+        assert_eq!((language(), MENU_FILE()), ("es", "Archivo"));
+        assert!(set_language("en"));
     }
 }

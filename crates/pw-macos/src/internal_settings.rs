@@ -82,6 +82,18 @@ pub fn strings() -> Value {
             ("bars_hint", l::SETTINGS_BARS_HINT()),
             ("bars_compact", l::SETTINGS_BARS_COMPACT()),
             ("bars_roomy", l::SETTINGS_BARS_ROOMY()),
+            ("language_missing", l::SETTINGS_LANGUAGE_MISSING()),
+            ("language_refused", l::SETTINGS_LANGUAGE_REFUSED()),
+            ("language_wish", l::SETTINGS_LANGUAGE_WISH()),
+            ("language_wish_open", l::SETTINGS_LANGUAGE_WISH_OPEN()),
+            ("language_add", l::SETTINGS_LANGUAGE_ADD()),
+            ("language_add_title", l::SETTINGS_LANGUAGE_ADD_TITLE()),
+            ("language_add_how", l::SETTINGS_LANGUAGE_ADD_HOW()),
+            ("language_add_copy", l::SETTINGS_LANGUAGE_ADD_COPY()),
+            ("language_add_done", l::SETTINGS_LANGUAGE_ADD_DONE()),
+            ("language_add_failed", l::SETTINGS_LANGUAGE_ADD_FAILED()),
+            ("copied", l::ABOUT_COPIED()),
+            ("show_in_finder", l::ABOUT_SHOW_IN_FINDER()),
         ] {
             o.insert(k.into(), v.into());
         }
@@ -107,6 +119,10 @@ pub fn post(route: &str, body: &Value) -> Option<Value> {
             Some(json!({ "undone": crate::import::undo(body["id"].as_str().unwrap_or_default()) }))
         }
         "set" => Some(set(mtm, body)),
+        // Add Language…: the window with the folder, what an agent is given, and the folder in the Finder.
+        "language_add" => Some(crate::languages::add()),
+        "language_copy" => Some(crate::languages::copy_for_agent()),
+        "language_folder" => Some(crate::languages::show_folder()),
         "passwords" => {
             crate::window::defer(move || {
                 crate::app::show_internal_page(mtm, "purowser://passwords")
@@ -162,12 +178,11 @@ pub fn state() -> Value {
             })
         })
         .collect();
-    let system_language = pw_i18n::LANGUAGES
-        .iter()
-        .find(|(code, _)| *code == crate::app::system_language())
-        .map_or("", |(_, name)| *name);
-    let languages: Vec<Value> = pw_i18n::LANGUAGES
-        .iter()
+    let system_language = crate::app::system_language();
+    let system_language = pw_i18n::languages()
+        .find(|(code, _)| *code == system_language)
+        .map_or("", |(_, name)| name);
+    let languages: Vec<Value> = pw_i18n::languages()
         .map(|(code, name)| json!({ "code": code, "name": name }))
         .collect();
     let approvals: Vec<Value> = Approval::ALL
@@ -194,6 +209,9 @@ pub fn state() -> Value {
         "language": s.language,
         "language_system": pw_i18n::fill(l::SETTINGS_LANGUAGE_SYSTEM(), &[("language", system_language)]),
         "languages": languages,
+        "language_missing": pw_i18n::missing(),
+        "languages_refused": crate::languages::refused(),
+        "language_issue": crate::languages::issue(),
         "share_passwords": crate::passwords::shared_setting(),
         "private_passwords": s.private_passwords,
         "loop_guard": s.loop_guard,
@@ -301,7 +319,7 @@ pub fn set(mtm: MainThreadMarker, body: &Value) -> Value {
         ("language", Some(v), _) => {
             let choice = if v == "system" {
                 None
-            } else if pw_i18n::LANGUAGES.iter().any(|(code, _)| *code == v) {
+            } else if pw_i18n::languages().any(|(code, _)| code == v) {
                 Some(v.to_string())
             } else {
                 return applied(false);

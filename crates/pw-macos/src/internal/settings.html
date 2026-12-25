@@ -17,6 +17,17 @@
   </header>
   <main id="sections"></main>
 </div>
+<!-- (Apart from the sections: they are drawn anew whenever a setting changes.) -->
+<dialog id="add" aria-labelledby="add-title">
+  <h2 id="add-title"></h2>
+  <p id="add-how"></p>
+  <button id="add-copy" class="copy" type="button"></button>
+  <div class="folder">
+    <span id="add-folder"></span>
+    <button id="add-show" class="quiet" type="button"></button>
+  </div>
+  <div class="actions"><button id="add-done" class="plain" type="button"></button></div>
+</dialog>
 <script src="/shell.js"></script>
 <script src="/settings.js"></script>
 </body>

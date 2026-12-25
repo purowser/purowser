@@ -6,53 +6,22 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+#[path = "src/pack.rs"]
+mod pack;
+
+use pack::placeholders;
+
 fn parse(path: &Path) -> BTreeMap<String, String> {
     let text = std::fs::read_to_string(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
-    let mut map = BTreeMap::new();
-    for (n, line) in text.lines().enumerate() {
-        let line = line.trim();
-        if line.is_empty() || line.starts_with('#') {
-            continue;
-        }
-        let (k, v) = line
-            .split_once('=')
-            .unwrap_or_else(|| panic!("{}:{}: expected `key = value`", path.display(), n + 1));
-        let key = k.trim();
-        assert!(
-            !key.is_empty()
-                && key
-                    .chars()
-                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '.' || c == '_'),
-            "{}:{}: invalid key `{key}`",
-            path.display(),
-            n + 1
-        );
-        let value = v.trim().replace("\\n", "\n");
-        assert!(
-            map.insert(key.to_string(), value).is_none(),
-            "{}:{}: duplicate key `{key}`",
-            path.display(),
-            n + 1
-        );
-    }
+    let (map, wrong) = pack::parse(&text);
+    assert!(wrong.is_empty(), "{}: {}", path.display(), wrong.join("; "));
     map
-}
-
-/// `{name}` placeholders of a value, sorted.
-fn placeholders(value: &str) -> Vec<String> {
-    let mut out: Vec<String> = value
-        .split('{')
-        .skip(1)
-        .filter_map(|rest| rest.split_once('}').map(|(name, _)| name.to_string()))
-        .collect();
-    out.sort();
-    out.dedup();
-    out
 }
 
 fn main() {
     let dir = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap()).join("../../locales");
     println!("cargo:rerun-if-changed={}", dir.display());
+    println!("cargo:rerun-if-changed=src/pack.rs");
 
     let reference = parse(&dir.join("en.lang"));
     let mut codes: Vec<String> = std::fs::read_dir(&dir)
@@ -107,6 +76,10 @@ fn main() {
     }
     out.push_str("];\n\n");
     out.push_str(&format!(
+        "/// Every key, in the order of a pack's texts.\nstatic KEYS: [&str; {}] = {keys:?};\n\n",
+        keys.len()
+    ));
+    out.push_str(&format!(
         "static TEXT: [[&str; {}]; {}] = [\n",
         keys.len(),
         codes.len()
@@ -129,7 +102,7 @@ fn main() {
     for (i, key) in keys.iter().enumerate() {
         let ident = key.replace('.', "_").to_uppercase();
         out.push_str(&format!(
-            "/// `{key}`\n#[allow(non_snake_case)]\n#[inline]\npub fn {ident}() -> &'static str {{\n    TEXT[current()][{i}]\n}}\n"
+            "/// `{key}`\n#[allow(non_snake_case)]\n#[inline]\npub fn {ident}() -> &'static str {{\n    text({i})\n}}\n"
         ));
     }
     let dest = PathBuf::from(std::env::var("OUT_DIR").unwrap()).join("strings.rs");

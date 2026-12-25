@@ -28,9 +28,23 @@ Open them with **Purowser → Settings…** or <kbd>⌘ ,</kbd>.
 
 | Row | What it does |
 |---|---|
-| Purowser's language | English, Spanish or Turkish, or the Mac's. Takes effect when Purowser opens again |
+| Purowser's language | English, Spanish or Turkish, or the Mac's. or one you added. Takes effect when Purowser opens again |
 
 It changes Purowser's own words. Web pages keep the Mac's language, and so do the few texts macOS adds.
+
+### Add a language
+
+Your agent can translate Purowser into any other language.
+
+1. Choose **Add Language…** at the end of the list.
+2. Press **Copy for Your Agent** and paste it to an agent that can write files on this Mac.
+3. Quit Purowser and open it again. The language is in the list.
+
+The language is a file, `<code>.lang`, in `~/Library/Application Support/Purowser/languages`. A built-in language can't be replaced. A text your file doesn't have, or that lost a placeholder such as `{name}`, is shown in English.
+
+After an update of Purowser a few texts may be in English again. The Settings page says how many: give your agent the same instructions once more, and it adds them.
+
+To have a language built in, use **Suggest It on GitHub** below the list.
 
 ## Typing
 

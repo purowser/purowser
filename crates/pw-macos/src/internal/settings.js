@@ -145,6 +145,68 @@ function swatches(key, current, firstValue, firstLabel, firstCss) {
   return col;
 }
 
+// Add Language…: a small window with what the user copies for an agent, and the folder the language goes into.
+async function addLanguage() {
+  let answer;
+  try {
+    answer = await api('/api/language_add', {});
+  } catch (e) {
+    return;
+  }
+  $('add-how').textContent = answer.failed
+    ? S.language_add_failed.replace('{why}', () => answer.failed) : S.language_add_how;
+  $('add-copy').hidden = !!answer.failed;
+  $('add-folder').textContent = answer.folder || '';
+  $('add-folder').parentElement.hidden = !answer.folder;
+  if (!$('add').open) $('add').showModal();
+}
+
+function readyToAdd() {
+  $('add-title').textContent = S.language_add_title;
+  $('add-copy').textContent = S.language_add_copy;
+  $('add-show').textContent = S.show_in_finder;
+  $('add-done').textContent = S.language_add_done;
+  let copied = 0;
+  $('add-copy').addEventListener('click', async () => {
+    const answer = await api('/api/language_copy', {}).catch(() => ({}));
+    if (!answer.copied) return;
+    $('add-copy').textContent = S.copied;
+    clearTimeout(copied);
+    copied = setTimeout(() => { $('add-copy').textContent = S.language_add_copy; }, 1600);
+  });
+  $('add-show').addEventListener('click', () => api('/api/language_folder', {}).catch(() => {}));
+  $('add-done').addEventListener('click', () => $('add').close());
+  // A click beside it closes it, as Escape does.
+  $('add').addEventListener('click', (e) => { if (e.target === $('add')) $('add').close(); });
+}
+
+function languages(st) {
+  // (No language's code.)
+  const ADD = '+';
+  const now = st.language || 'system';
+  const known = [['system', st.language_system]].concat(st.languages.map((x) => [x.code, x.name]));
+  const list = select(known, now, (v) => {
+    if (v !== ADD) return set('language', v);
+    // It is no language: the list stays on the one it was on.
+    list.value = now;
+    addLanguage();
+  }, S.ui_language);
+  list.dataset.key = 'language';
+  const add = el('option', '', S.language_add);
+  add.value = ADD;
+  list.append(el('hr'), add);
+  const hints = [S.language_hint];
+  if (st.language_missing) hints.push(S.language_missing.replace('{n}', () => st.language_missing));
+  if (st.languages_refused.length) {
+    hints.push(S.language_refused.replace('{files}', () => st.languages_refused.join(', ')));
+  }
+  const wish = el('a', 'plain link', S.language_wish_open);
+  wish.href = st.language_issue;
+  wish.target = '_blank';
+  wish.rel = 'noopener';
+  return section(S.language, [row(S.ui_language, list, hints.join(' ')), row(S.language_wish, wish)]);
+}
+
 function render() {
   if (!state) return;
   const st = state;
@@ -170,10 +232,7 @@ function render() {
     toggle(S.tabs_collapse, 'collapsed', st.collapsed, null, st.tabs === 'top'),
   ]));
 
-  const langs = [['system', st.language_system]].concat(st.languages.map((x) => [x.code, x.name]));
-  main.appendChild(section(S.language, [
-    row(S.ui_language, select(langs, st.language || 'system', (v) => set('language', v), S.language), S.language_hint),
-  ]));
+  main.appendChild(languages(st));
 
   main.appendChild(section(S.typing, [
     toggle(S.typing_changes, 'typing_changes', st.typing_changes, S.typing_changes_hint),
@@ -269,6 +328,7 @@ function render() {
 
 async function start() {
   await loadStrings();
+  readyToAdd();
   window.addEventListener('scroll', () => {
     document.querySelector('.top').classList.toggle('scrolled', window.scrollY > 4);
   }, { passive: true });

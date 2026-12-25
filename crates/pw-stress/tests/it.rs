@@ -9609,6 +9609,188 @@ fn it315_theme() {
     app.quit();
 }
 
+/// IT-568: languages the user added: files in a folder of theirs, read as Purowser opens. One is in the list after the
+/// built-in ones and in force only once it is chosen; a text it lacks, or that lost a placeholder, is in English, and
+/// what it says is text on every page, never a part of it. A file replaces no built-in language, and when the chosen
+/// one is gone the interface is the Mac's again.
+#[test]
+#[ignore]
+fn it568_a_language_the_user_added() {
+    const ENGLISH: [(&str, &str); 2] = [("PUROWSER_UI_LANG", ""), ("PUROWSER_LANG", "en-US")];
+    let settings = |app: &mut App, action: &str| {
+        app.call(Command::SettingsPage {
+            action: action.into(),
+        })
+    };
+    let menus = |app: &mut App| -> Vec<String> {
+        serde_json::from_value(app.state()["menu_titles"].clone()).unwrap()
+    };
+    let codes = |st: &Value| -> Vec<String> {
+        let all = st["languages"].as_array().unwrap();
+        all.iter()
+            .map(|l| l["code"].as_str().unwrap().to_string())
+            .collect()
+    };
+    let title = "<img src=x onerror=\"document.title='run'\"> \"Einstellungen\" & mehr";
+
+    let mut app = App::launch_env(&[], &ENGLISH);
+    let st = settings(&mut app, "state");
+    assert_eq!(codes(&st), ["en", "es", "tr"]);
+    assert_eq!(st["languages_refused"], serde_json::json!([]));
+    let profile = app.quit_keep_profile();
+    let folder = profile.path().join("languages");
+    std::fs::create_dir_all(&folder).unwrap();
+    for (file, text) in [
+        (
+            "de.lang",
+            format!(
+                "language.name = Deutsch\nmenu.file = Ablage\nsettings.title = {title}\n\
+                 settings.journal_n_days = {{tage}} Tage\nsettings.journal_never = Nie\n"
+            ),
+        ),
+        ("en.lang", "menu.file = Mine\n".into()),
+        ("German.lang", "menu.file = Ablage\n".into()),
+    ] {
+        std::fs::write(folder.join(file), text).unwrap();
+    }
+
+    // There, and nothing else is different.
+    let mut app = App::launch_env_in(profile, &[], &ENGLISH);
+    assert_eq!(app.state()["ui_language"], "en");
+    assert!(menus(&mut app).contains(&"File".to_string()));
+    let st = settings(&mut app, "state");
+    assert_eq!(codes(&st), ["en", "es", "tr", "de"]);
+    assert_eq!(st["languages"][3]["name"], "Deutsch");
+    assert_eq!(
+        st["languages_refused"],
+        serde_json::json!(["German.lang", "en.lang"])
+    );
+    assert_eq!(st["language_missing"], 0);
+    assert_eq!(settings(&mut app, "set:language=ja")["applied"], false);
+    assert_eq!(settings(&mut app, "set:language=de")["applied"], true);
+    std::thread::sleep(Duration::from_millis(1500));
+    let profile = app.quit_keep_profile();
+
+    // Chosen: its words where it has some, English for the rest.
+    let mut app = App::launch_env_in(profile, &[], &ENGLISH);
+    assert_eq!(app.state()["ui_language"], "de");
+    let bar = menus(&mut app);
+    assert!(bar.contains(&"Ablage".to_string()), "{bar:?}");
+    assert!(bar.contains(&"Edit".to_string()), "{bar:?}");
+    settings(&mut app, "open");
+    app.until_eval(
+        None,
+        "!!document.querySelector('[data-key=journal_days] option')",
+        "the page",
+    );
+    let page = app.eval(
+        "(() => { const o = [...document.querySelectorAll('[data-key=journal_days] option')]; return JSON.stringify({ \
+         title: document.title, head: document.getElementById('title').textContent, images: document.images.length, \
+         days: o.map((x) => x.textContent), hint: document.querySelector('[data-key=language]').closest('.set-row').textContent }); })()",
+    );
+    let page: Value = serde_json::from_str(&page).unwrap();
+    assert_eq!(page["title"], title, "{page:#}");
+    assert_eq!(page["head"], title, "{page:#}");
+    assert_eq!(page["images"], 0, "{page:#}");
+    assert_eq!(page["days"][1], "30 days", "{page:#}");
+    assert_eq!(page["days"][4], "Nie", "{page:#}");
+    let hint = page["hint"].as_str().unwrap();
+    let missing = settings(&mut app, "state")["language_missing"].clone();
+    assert!(missing.as_u64().unwrap() > 1000, "{missing}");
+    assert!(
+        hint.contains(&format!("still in English: {missing}.")),
+        "{hint}"
+    );
+    assert!(hint.contains("German.lang, en.lang"), "{hint}");
+    let profile = app.quit_keep_profile();
+
+    // Gone: the Mac's language again.
+    std::fs::remove_file(folder.join("de.lang")).unwrap();
+    let mut app = App::launch_env_in(profile, &[], &ENGLISH);
+    assert_eq!(app.state()["ui_language"], "en");
+    assert_eq!(codes(&settings(&mut app, "state")), ["en", "es", "tr"]);
+    app.quit();
+}
+
+/// IT-569: Add Language… at the end of the list is no language: the list stays on the one in it, and a small window
+/// opens. It has what an agent needs on the clipboard at a press and shows the folder, where the English texts of this
+/// version are ready to be translated. It stays while the page behind it is drawn anew.
+#[test]
+#[ignore]
+fn it569_add_language_gives_an_agent_what_it_needs() {
+    let mut app = App::launch(&[]);
+    app.call(Command::SettingsPage {
+        action: "open".into(),
+    });
+    let list = "document.querySelector('[data-key=language]')";
+    app.until_eval(None, &format!("!!{list}"), "the list");
+    let folder = app.profile().join("languages");
+    assert!(!folder.exists(), "not before it is asked for");
+    app.call(Command::TestClipboardText {
+        set: Some("before".into()),
+    });
+    let choose = format!(
+        "(() => {{ const l = {list}; l.value = l.options[l.options.length - 1].value; l.dispatchEvent(new Event('change')); return l.value; }})()"
+    );
+    assert_eq!(app.eval(&choose), "system", "the list stays as it was");
+    let look =
+        "(() => { const d = document.getElementById('add'); return d.open ? d.innerText : ''; })()";
+    app.until_eval(None, "document.getElementById('add').open", "the window");
+    let words = app.eval(look);
+    for part in [
+        "Add a language",
+        "Copy for Your Agent",
+        "/languages",
+        "Show in Finder",
+    ] {
+        assert!(words.contains(part), "{part}: {words}");
+    }
+    let state = app.call(Command::SettingsPage {
+        action: "state".into(),
+    });
+    assert_eq!(state["language"], Value::Null, "nothing was chosen");
+
+    // Drawn anew behind it: it stays.
+    app.eval("(() => { document.querySelector('[data-key=language]').id = 'old'; return ''; })()");
+    app.call(Command::Theme {
+        appearance: Some("dark".into()),
+        accent: None,
+        tint: None,
+    });
+    app.until_eval(None, "!document.getElementById('old')", "a page drawn anew");
+    assert_eq!(app.eval(look), words);
+
+    app.eval("(() => { document.getElementById('add-copy').click(); return ''; })()");
+    app.until_eval(
+        None,
+        "document.getElementById('add-copy').textContent === 'Copied'",
+        "Copied",
+    );
+    let copied = app.call(Command::TestClipboardText { set: None });
+    let copied = copied.as_str().unwrap();
+    let reference = folder.join("reference/en.lang");
+    for part in [
+        reference.display().to_string(),
+        folder.join("<code>.lang").display().to_string(),
+        "en, es, tr".into(),
+    ] {
+        assert!(copied.contains(&part), "{part}: {copied}");
+    }
+    let english = include_str!("../../../locales/en.lang");
+    assert_eq!(std::fs::read_to_string(&reference).unwrap(), english);
+
+    app.eval("(() => { document.getElementById('add-done').click(); return ''; })()");
+    assert_eq!(app.eval(look), "");
+    // A language to be built in is asked for in an issue with the questions in it.
+    let wish = app.eval("document.querySelector('a.link').href");
+    assert!(
+        wish.starts_with("https://github.com/purowser/purowser/issues/new?title=Language")
+            && wish.contains("&body="),
+        "{wish}"
+    );
+    app.quit();
+}
+
 /// IT-316: the settings page, `purowser://settings`. Its swatches, segments and switches set the browser's settings
 /// as the user clicks them, and it follows changes made elsewhere (the View menu, the theme). A change that widens
 /// what agents may do (sharing saved passwords, an approval set to Allow) waits for the browser's own sheet on the
@@ -32121,6 +32303,19 @@ fn settings_page_looks() {
                 .display()
                 .to_string(),
         });
+        // Add Language…, over the row it is chosen in.
+        app.eval(
+            "(() => { const l = document.querySelector('[data-key=language]'); l.closest('.group').scrollIntoView({ block: 'center' }); \
+             l.value = l.options[l.options.length - 1].value; l.dispatchEvent(new Event('change')); return 'ok'; })()",
+        );
+        std::thread::sleep(Duration::from_millis(500));
+        app.call(Command::Screenshot {
+            path: dir
+                .join(format!("settings-language-{tone}.png"))
+                .display()
+                .to_string(),
+        });
+        app.eval("(() => { document.getElementById('add').close(); return 'ok'; })()");
     }
     app.quit();
 }
