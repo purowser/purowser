@@ -1520,6 +1520,8 @@ pub struct Work {
     pub steps: usize,
     pub asked: usize,
     pub failed: usize,
+    /// How many of them did something that can be done again.
+    pub again: usize,
     /// Milliseconds from the first step's beginning to the last one's end.
     pub took: u64,
 }
@@ -1540,6 +1542,26 @@ fn row(step: &Step) -> Row {
         asked: step.asked.is_some(),
         flag: step.asked.is_some() || !matches!(step.state, State::Done | State::Going),
     }
+}
+
+/// Whether a call does something on the page, or takes it elsewhere.
+fn does(method: &str) -> bool {
+    let moves = ["page.navigate", "page.back", "page.forward", "page.reload"];
+    method.starts_with("act.") || moves.contains(&method)
+}
+
+/// The agent whose steps a page shows: the one that did something there last.
+pub(super) fn agent_on(page: &PageId) -> Option<String> {
+    tabs().get(page)?.agent()
+}
+
+/// The address the page had after the last step, once it was looked at.
+pub(super) fn ended_at(page: &PageId) -> Option<String> {
+    let all = tabs();
+    let tab = all.get(page)?;
+    let last = tab.steps.back()?.id;
+    let moment = tab.moments.back().filter(|m| m.after == last)?;
+    Some(moment.url.clone())
 }
 
 /// The steps kept of a page, the oldest first, and what they come to.
@@ -1565,6 +1587,10 @@ pub fn rows(page: &PageId) -> (Vec<Row>, Work) {
         steps: steps.len(),
         asked: steps.iter().filter(|s| s.asked.is_some()).count(),
         failed: steps.iter().filter(|s| s.state == State::Failed).count(),
+        again: steps
+            .iter()
+            .filter(|s| s.state == State::Done && does(&s.method))
+            .count(),
         took: took.as_millis() as u64,
     };
     (tab.steps.iter().map(row).collect(), work)

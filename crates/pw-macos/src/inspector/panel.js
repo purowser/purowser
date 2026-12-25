@@ -21,6 +21,11 @@
   let past = null;
   // The step the pointer is on.
   let pointed = null;
+  // What was made of the steps (code, a test), or why it wasn't; whether it is being made; and the card that asks for a
+  // workflow's name.
+  let made = null;
+  let making = false;
+  let naming = null;
   let touched = null;
   let hot = null;
   let pinned = null;
@@ -335,7 +340,7 @@
     // The key stands where the pack put it.
     const [before, after] = w('hint_xray').split('{key}');
     alt.append(before, el('kbd', '', '⌥'), after || '');
-    return [key, el('p', '', w(keeps() ? 'hint_point' : 'hint_use')), alt];
+    return [key, el('div', 'tips', el('p', '', w(keeps() ? 'hint_point' : 'hint_use')), alt)];
   };
   // Of steps that are hours apart it says nothing how long they took together.
   const LONG = 3600000;
@@ -346,8 +351,48 @@
       work.asked > 0 && went(counted('did_asked', work.asked), (r) => r.asked),
       work.failed > 0 && went(counted('did_failed', work.failed), (r) => r.state === 'failed'),
       work.took > 0 && work.took < LONG && el('span', '', w('did_took', { time: lasts(work.took) }))),
-    el('p', '', w('hint_steps', { agent: work.agent }))];
+    el('p', '', w('hint_steps', { agent: work.agent })), ...(work.again ? again() : [])];
   };
+  // The steps, to be taken again: as a workflow, a test or a program.
+  const MAKES = ['workflow', 'test', 'python', 'typescript'];
+  const again = () => {
+    const make = (what) => { if (!making) { making = true; made = null; say('make', { what }); drawUnder(); } };
+    const row = el('div', 'make', ...MAKES.map((what) => button('go', w('make_' + what), null, () => make(what))));
+    row.setAttribute('role', 'group');
+    row.setAttribute('aria-label', w('make', { agent: work.agent }));
+    const said = made && el('div', 'made', ...madeOf(made).map((text) => el('p', '', text)), made.kept && button('jump', w('name_show'), null, () => say('workflows')));
+    if (said) said.setAttribute('role', 'status');
+    return said ? [row, said] : [row];
+  };
+  const madeOf = (v) => {
+    if (v.kept) return [w('name_kept', { name: v.kept })];
+    if (v.why) return [w('made_' + v.why)];
+    return [v.file ? w('made_file', { name: v.file }) : w('made_copied'), ...lacks(v, 'made_left')];
+  };
+  // What the user should know of it: what is to be filled in, and what it doesn't do.
+  const lacks = (v, left) => [v.blank > 0 && left === 'made_left' && counted('made_blank', v.blank), v.left > 0 && counted(left, v.left), v.tabs && w('made_tabs'), v.gap && w('made_gap')].filter(Boolean);
+  // Asks for the workflow's name. It stands in the place of all else there, and stays as it is while the agent goes on.
+  const nameIt = (v) => {
+    const field = el('input');
+    field.value = v.name;
+    field.maxLength = 64;
+    field.spellcheck = false;
+    field.setAttribute('aria-label', w('name'));
+    const no = el('p', 'no');
+    no.setAttribute('role', 'alert');
+    const keep = () => { if (field.value.trim()) say('keep', { name: field.value }); };
+    field.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.isComposing) keep(); });
+    field.addEventListener('input', () => no.replaceChildren());
+    const asks = v.asks.length > 0 && w('name_asks', { list: v.asks.join(', ') });
+    naming = el('div', 'card naming', el('h2', '', w('name')), el('div', 'name', field, button('go blue', w('name_save'), null, keep), button('go', w('name_cancel'), null, unname)),
+      no, ...[w('name_what'), asks, ...lacks(v, 'made_out')].filter(Boolean).map((text) => el('p', '', text)));
+    drawUnder();
+    field.focus();
+    field.select();
+  };
+  const unname = () => { naming = null; drawUnder(); };
+  // Another page's steps, or none shown: what was made of these is over.
+  const forget = () => { made = null; making = false; naming = null; };
   const row = (r) => rows.find((x) => x.id === r);
   const stepCard = (r, kids) => el('div', `card k-${r.kind}`, el('h2', '', r.title), r.took !== undefined && el('span', 'num ms', lasts(r.took)), ...kids);
   const fact = (s, says, how) => el('div', `row ${how}`, sign(s), el('span', '', says));
@@ -361,7 +406,14 @@
       past.note && fact('frame', fill(past.note, { time: past.at ? clock(past.at) : '' }), 'plain'),
       el('code', 'call', el('div', '', past.call), past.head && el('div', '', past.head))]);
   };
+  // While something there is pressed it isn't replaced: the press would be lost.
+  let pressing = false;
+  root.under.addEventListener('pointerdown', () => { pressing = true; });
+  for (const ends of ['pointerup', 'pointercancel']) window.addEventListener(ends, () => { if (pressing) setTimeout(() => { pressing = false; drawUnder(); }); });
   const drawUnder = () => {
+    if (pressing) return;
+    if (naming) { if (root.under.firstChild !== naming) root.under.replaceChildren(naming); return; }
+    const active = root.under.contains(document.activeElement) && document.activeElement.textContent;
     const e = byRef(pinned) || byRef(hot);
     const on = pointed !== null && pointed !== chosen && row(pointed);
     const at = past && row(past.id);
@@ -371,7 +423,9 @@
         : e ? card(e)
           : at ? chosenCard(at)
             : !state || state.why || !look ? el('div', 'hint', ...steps)
-              : place && pinned === null ? nothing(place) : el('div', 'hint', ...steps, ...hint()));
+              : place && pinned === null ? nothing(place) : el('div', 'hint', ...steps, ...(steps.length && made ? [] : hint())));
+    // The button that had the keyboard keeps it.
+    if (active) Array.from(root.under.querySelectorAll('button')).find((b) => b.textContent === active)?.focus();
   };
 
   // ── The strip under the page: what agents did there, step by step ──
@@ -471,6 +525,7 @@
   const choose = (id, after = false) => {
     if (chosen === null) seen = newest();
     [chosen, wanted] = [id, after];
+    forget();
     letGo();
     say('step', { id, after });
     drawFilm();
@@ -487,6 +542,7 @@
   };
   const setOpen = (on) => {
     open = on;
+    forget();
     say('journal', { on });
     if (!on && chosen !== null) leave(); else { draw(); drawFilm(true); }
   };
@@ -555,7 +611,7 @@
   };
   document.addEventListener('keydown', (e) => {
     // From a step back to the page as it is, and from there out.
-    if (e.key === 'Escape') { if (chosen !== null) toLive(); else say('close'); return; }
+    if (e.key === 'Escape') { if (naming) unname(); else if (chosen !== null) toLive(); else say('close'); return; }
     if (e.target.closest('input')) return;
     if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') { e.preventDefault(); walk(e.key === 'ArrowRight' ? 1 : -1); }
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); step(e.key === 'ArrowDown' ? 1 : -1); }
@@ -576,7 +632,7 @@
     // Another tab, or another reason there is nothing: what was shown goes. (The steps are told on their own.)
     state: (v) => {
       state = v;
-      if (!v.same) { look = null; touched = null; parts = 1; if (!past) { hot = null; pinned = null; place = null; } }
+      if (!v.same) { forget(); look = null; touched = null; parts = 1; if (!past) { hot = null; pinned = null; place = null; } }
       if (v.picking !== undefined) picking = v.picking;
       draw();
     },
@@ -598,6 +654,13 @@
       // (The button for them comes with the first one.)
       if (!had !== !rows.length) draw(); else drawUnder();
       drawFilm(atEnd || shows);
+    },
+    // What was made of the steps.
+    made: (v) => { if (making) { making = false; made = Object.keys(v).length ? v : null; drawUnder(); } },
+    name: (v) => { if (making) { making = false; nameIt(v); } },
+    kept: (v) => {
+      if (!naming) return;
+      if (v.why) naming.querySelector('.no').textContent = w('name_' + v.why, { agent: work.agent }); else { naming = null; made = v; drawUnder(); }
     },
     // The step gone back to, as it is known now; nothing: the page as it is.
     past: (v) => {

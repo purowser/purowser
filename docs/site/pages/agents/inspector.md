@@ -74,6 +74,21 @@ An agent that takes several steps in a second can be further on before the page 
 
 The steps and their pictures are kept in memory only. They go when the tab is closed, and the oldest pictures of a long session go first. Card numbers and codes are drawn as dots in them.
 
+## Have it done again
+
+While you are on **Live**, four buttons under the page make something of everything the agent did there:
+
+| Button | What you get |
+|---|---|
+| **Make a Workflow…** | a [workflow](workflows.md) under a name you choose. You run it on the Workflows page, and fill in what the agent typed or picked |
+| **Export as Test…** | a [test](tests.md) in a file: for pytest, or a script if its name ends in `.js` |
+| **Copy as Python** | a program with the [Python SDK](../sdks/python.md), on the clipboard |
+| **Copy as TypeScript** | the same with the [TypeScript SDK](../sdks/typescript.md) |
+
+What an agent types isn't kept, so those places are left blank, and the line under the buttons says how many there are. It also says when a step couldn't be put in, or when the agent worked in another tab meanwhile.
+
+What the browser held before it was sent is held again: a workflow asks you, a program asks in the terminal, and a test stops there [unless you allow it](tests.md#when-it-sends-something).
+
 ## Questions it answers
 
 An agent can't find a button

@@ -43,6 +43,7 @@ const OPS: &[&str] = &[
     "marks",
     "sendsOf",
     "whatAt",
+    "mainHeading",
 ];
 
 /// Whether this thread runs a look (not an agent's call).
@@ -302,6 +303,20 @@ struct Mark {
 struct Marks {
     marks: Vec<Option<Mark>>,
     seen: [f64; 3],
+}
+
+/// The page's main heading and its address.
+pub fn ends_at(page: &PageId) -> Rpc<(String, String)> {
+    #[derive(serde::Deserialize)]
+    struct Heading {
+        text: String,
+    }
+    let of = page.clone();
+    let url = on_main(move |_| Ok(open_page(&of)?.0.url().unwrap_or_default()))?;
+    let agent = AgentId("inspector".into());
+    let _alone = Alone::on(page);
+    let heading: Heading = trial(page, || helper(&agent, page, "mainHeading", Value::Null))?;
+    Ok((heading.text, url))
 }
 
 /// Elements by the document they are in: the page's own (`None`), or a frame of another site.

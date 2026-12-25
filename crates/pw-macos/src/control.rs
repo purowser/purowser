@@ -1215,7 +1215,7 @@ pub mod steps;
 
 #[path = "draft.rs"]
 mod draft;
-pub use draft::recording_to_test;
+pub use draft::{For, Made, keep, made, recording_to_test};
 
 /// Running scripts: id → (agent, worker pid), for `script.cancel`.
 static RUNNING_SCRIPTS: std::sync::LazyLock<Mutex<HashMap<String, (String, u32)>>> =
@@ -10490,7 +10490,7 @@ fn workflow_repair(
     }
     let w =
         crate::workflows::get_version(&agent.0, base, version).ok_or_else(|| no_workflow(base))?;
-    let mut hand = draft::from_journal(agent, &p.page, &p.inputs, Some(ts), true);
+    let mut hand = draft::from_journal(agent, &p.page, &p.inputs, Some(ts), draft::For::Agent);
     let hand_params = std::mem::take(&mut hand.params);
     let (hand, mut notes) = hand.into_steps();
     let kept = step.min(w.spec.steps.len());
@@ -10718,7 +10718,7 @@ fn workflow_learn(agent: &AgentId, p: m::WorkflowLearnParams) -> Rpc<m::Workflow
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .insert((agent.0.clone(), p.name.clone()), p.inputs.clone());
-    let mut acted = draft::from_journal(agent, &p.page, &p.inputs, None, true);
+    let mut acted = draft::from_journal(agent, &p.page, &p.inputs, None, draft::For::Agent);
     if let Some(first) = acted.since {
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)

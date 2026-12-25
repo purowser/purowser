@@ -484,6 +484,17 @@ fn with(weak: &Weak<RefCell<BrowserWindow>>, f: impl FnOnce(&mut BrowserWindow) 
     }
 }
 
+/// What a test is written as, by the file the user chose for it: its format, and its name.
+fn test_file(path: &std::path::Path) -> (pw_protocol::methods::ExportFormat, String) {
+    use pw_protocol::methods::ExportFormat;
+    let format = match path.extension() {
+        Some(e) if e == "js" => ExportFormat::Js,
+        _ => ExportFormat::Pytest,
+    };
+    let stem = path.file_stem().unwrap_or_default().to_string_lossy();
+    (format, stem.trim_start_matches("test_").to_string())
+}
+
 /// Opens the toolbar's menu under its button.
 fn show_toolbar_menu(me: &Weak<RefCell<BrowserWindow>>) {
     let Some(window) = me.upgrade() else { return };
@@ -5462,31 +5473,28 @@ impl BrowserWindow {
             return;
         };
         let (entries, heading) = (r.entries.clone(), r.heading.clone());
-        let panel = objc2_app_kit::NSSavePanel::savePanel(self.mtm);
-        panel.setNameFieldStringValue(&NSString::from_str("test_recording.py"));
-        let panel_c = panel.clone();
-        let block = RcBlock::new(move |response: objc2_app_kit::NSModalResponse| {
-            if response != objc2_app_kit::NSModalResponseOK {
-                return;
-            }
-            let Some(path) = panel_c
-                .URL()
-                .and_then(|u| u.path())
-                .map(|p| std::path::PathBuf::from(p.to_string()))
-            else {
-                return;
-            };
-            let format = if path.extension().is_some_and(|e| e == "js") {
-                pw_protocol::methods::ExportFormat::Js
-            } else {
-                pw_protocol::methods::ExportFormat::Pytest
-            };
-            let name = path.file_stem().map_or("recording".into(), |s| {
-                s.to_string_lossy().trim_start_matches("test_").to_string()
-            });
+        self.ask_where("test_recording.py", move |path| {
+            let Some(path) = path else { return };
+            let (format, name) = test_file(&path);
             let code =
                 crate::control::recording_to_test(&entries, heading.as_deref(), format, &name);
             let _ = std::fs::write(&path, code); // io-ok: the user's save, once, on their click
+        });
+    }
+
+    /// Asks where a file goes, over the window: `done` gets the place, or nothing when the user doesn't want it.
+    fn ask_where(&self, name: &str, done: impl Fn(Option<std::path::PathBuf>) + 'static) {
+        // (Tests: into the downloads folder, without a panel.)
+        if requests::auto_policy().is_some() {
+            return done(Some(requests::downloads_dir().join(name)));
+        }
+        let panel = objc2_app_kit::NSSavePanel::savePanel(self.mtm);
+        panel.setNameFieldStringValue(&NSString::from_str(name));
+        let asked = panel.clone();
+        let block = RcBlock::new(move |response: objc2_app_kit::NSModalResponse| {
+            let path = asked.URL().and_then(|u| u.path());
+            let path = path.filter(|_| response == objc2_app_kit::NSModalResponseOK);
+            done(path.map(|p| p.to_string().into()));
         });
         panel.beginSheetModalForWindow_completionHandler(&self.window, &block);
     }

@@ -152,7 +152,7 @@ After a restart, the browser no longer knows the page's cookies and tokens. The 
 
 ## The Workflows page
 
-**Purowser → Workflows…** lists what your agents have saved, the site you came from first. You can run one yourself.
+**Purowser → Workflows…** lists what your agents have saved, the site you came from first. You can run one yourself, and [make one of what an agent just did](inspector.md#have-it-done-again).
 
 ![The Workflows page: the list on the left, and one workflow with its input, the Run button and its result.](../img/workflows-light.webp){ data-look="9.6 21.4 80 52.5" }
 

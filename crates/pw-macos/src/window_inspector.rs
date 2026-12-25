@@ -16,12 +16,15 @@ use objc2_app_kit::{
 };
 use objc2_foundation::NSRect;
 use pw_protocol::error::RpcError;
-use pw_protocol::types::PageId;
+use pw_protocol::methods::ExportFormat;
+use pw_protocol::types::{AgentId, PageId};
+use pw_protocol::workflow::WorkflowSpec;
 
 use super::*;
 use crate::control::look::{self, Look, SendRule};
 use crate::control::steps::{self, Row, Shown, Touched, Work};
-use crate::inspector::{self, Event, Panel, Scene, Seen, Then};
+use crate::control::{For, Made};
+use crate::inspector::{self, Event, Make, Panel, Scene, Seen, Then};
 
 /// A page that keeps changing by itself is looked at again after this many times as long as the last look took, so that
 /// looking costs it a tenth of its time. Scrolled, it is looked at after the least: the frames are gone until then.
@@ -112,6 +115,8 @@ pub struct Inspector {
     steps: Option<(Vec<Row>, Work)>,
     /// They changed, and a timer will tell.
     steps_due: bool,
+    /// The workflow made of them, until it has a name: whose, and of which page.
+    unnamed: Option<(PageId, AgentId, WorkflowSpec)>,
     /// A click on the page keeps the element there and doesn't press it. Off, the page is the user's to use, but for an
     /// agent's they haven't taken over. Pointing lights an element either way.
     picking: bool,
@@ -207,6 +212,7 @@ impl BrowserWindow {
             read_again: false,
             steps: None,
             steps_due: false,
+            unnamed: None,
             picking: false,
             over: false,
             option_ready: false,
@@ -939,6 +945,113 @@ impl BrowserWindow {
         }
     }
 
+    // ── What was done, to do it again ──
+
+    /// Has a workflow, a test or a program made of what the agent did on the page shown.
+    fn make_of_steps(&mut self, what: Make) {
+        let Some(on) = self.inspector.as_ref().and_then(|i| i.on.as_ref()) else {
+            return;
+        };
+        let (window, page) = (self.id, on.page.clone());
+        let goal = match what {
+            Make::Workflow => For::User,
+            _ => For::Code,
+        };
+        std::thread::spawn(move || {
+            let made = crate::control::made(&page, goal);
+            in_window(window, move |w| w.made_of_steps(&page, what, made));
+        });
+    }
+
+    fn made_of_steps(&mut self, page: &PageId, what: Make, made: Option<Made>) {
+        // Another tab is shown by now: its steps are other ones.
+        let on = self.inspector.as_mut();
+        let Some(i) = on.filter(|i| i.on.as_ref().is_some_and(|on| on.page == *page)) else {
+            return;
+        };
+        let Some(made) = made else {
+            return i
+                .panel
+                .tell("made", &serde_json::json!({ "why": "nothing" }));
+        };
+        let format = match what {
+            Make::Python => ExportFormat::Python,
+            Make::Typescript => ExportFormat::Typescript,
+            Make::Test => return self.save_test(page, made),
+            Make::Workflow => {
+                let mut told = made.told(None);
+                let (agent, spec) = made.workflow();
+                told["name"] = spec.name.clone().into();
+                told["asks"] = spec.params.clone().into();
+                i.panel.tell("name", &told);
+                i.unnamed = Some((page.clone(), agent, spec));
+                return;
+            }
+        };
+        crate::clipboard::put_text(&made.code(format, &made.name));
+        i.panel.tell("made", &made.told(Some(format)));
+    }
+
+    /// Asks where the test goes, and writes it there.
+    fn save_test(&self, page: &PageId, made: Made) {
+        let (me, page) = (self.me.clone(), page.clone());
+        let name = format!("test_{}.py", made.name.replace('-', "_"));
+        self.ask_where(&name, move |path| {
+            let said = path.map(|path| {
+                let (format, name) = test_file(&path);
+                let wrote = std::fs::write(&path, made.code(format, &name)); // io-ok: the user's save, on their click
+                let mut told = made.told(Some(format));
+                match wrote {
+                    Ok(()) => {
+                        let file = path.file_name().unwrap_or_default();
+                        told["file"] = file.to_string_lossy().into();
+                    }
+                    Err(e) => {
+                        eprintln!("purowser: a test wasn't saved: {e}");
+                        told["why"] = "unsaved".into();
+                    }
+                }
+                told
+            });
+            let page = page.clone();
+            with(&me, move |w| {
+                let i = w.inspector.as_ref();
+                if let Some(i) = i.filter(|i| i.on.as_ref().is_some_and(|on| on.page == page)) {
+                    i.panel.tell("made", &said.unwrap_or_default());
+                }
+            });
+        });
+    }
+
+    fn keep_workflow(&mut self, name: String) {
+        let Some(i) = self.inspector.as_ref() else {
+            return;
+        };
+        let Some((page, agent, spec)) = i.unnamed.clone() else {
+            return;
+        };
+        let window = self.id;
+        std::thread::spawn(move || {
+            let kept = crate::control::keep(&agent, spec, &name);
+            in_window(window, move |w| {
+                let Some(i) = w.inspector.as_mut() else {
+                    return;
+                };
+                if i.unnamed.as_ref().is_none_or(|(of, ..)| *of != page) {
+                    return;
+                }
+                let told = match kept {
+                    Ok(name) => {
+                        i.unnamed = None;
+                        serde_json::json!({ "kept": name })
+                    }
+                    Err(why) => serde_json::json!({ "why": why }),
+                };
+                i.panel.tell("kept", &told);
+            });
+        });
+    }
+
     /// From a step to the page as it is now.
     fn go_live(&mut self) {
         let Some(i) = self.inspector.as_mut() else {
@@ -1011,6 +1124,9 @@ impl BrowserWindow {
             }
             Event::Step { id, after } => self.go_back_to(id, after),
             Event::ToLive => self.go_live(),
+            Event::Make(what) => self.make_of_steps(what),
+            Event::Keep(name) => self.keep_workflow(name),
+            Event::Workflows => self.show_internal("purowser://workflows"),
             Event::Hover(node) => {
                 i.over = false;
                 i.scene.borrow_mut().hot = node;

@@ -124,9 +124,14 @@ svg { display: block; flex: none; width: 16px; height: 16px; fill: none; stroke:
 .missed span { flex: 1; min-width: 0 }
 .missed .go { flex: none; margin: 0 }
 
-.hint { display: grid; gap: 10px; max-width: 640px; color: var(--soft) }
+.hint { display: grid; gap: 10px; max-width: 860px; color: var(--soft) } .tips { display: flex; flex-wrap: wrap; gap: 6px 14px }
 .steps .hint { gap: 8px }
 .did { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 14px; font-size: 12px } .did b { color: var(--ink); font-size: 13px; font-weight: 600 }
+.make { display: flex; flex-wrap: wrap; gap: 8px } .make .go { margin: 0; color: var(--ink) }
+.made { color: var(--ink) }
+.naming { gap: 6px } .naming p { grid-column: 1 / -1; color: var(--soft) } .naming .no { color: var(--ink) } .naming .no:empty { display: none }
+.name { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 8px; margin: 3px 0 }
+.name input { flex: 1 1 180px; min-width: 0; height: 26px; border: 0; padding: 0 8px; border-radius: 7px; background: var(--sheet); box-shadow: inset 0 0 0 .5px var(--rule); color: var(--ink); font: inherit; -webkit-user-select: text } .name .go { margin: 0 }
 .jump { color: AccentColor } .jump:hover { text-decoration: underline }
 .key { display: flex; flex-wrap: wrap; gap: 6px 16px }
 .key span { display: flex; align-items: center; gap: 6px; font-size: 12px }

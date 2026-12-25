@@ -62,6 +62,15 @@ static OPEN: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::ne
 
 // ── The panel ───────────────────────────────────────────────────────────────────────────────────────────────────
 
+/// What the user has made of an agent's steps.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Make {
+    Workflow,
+    Test,
+    Python,
+    Typescript,
+}
+
 /// What the panel's page asks of the window.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Event {
@@ -77,6 +86,12 @@ pub enum Event {
     },
     /// Back from there to the page as it is now.
     ToLive,
+    /// What the agent did here, to be done again.
+    Make(Make),
+    /// Keep the workflow made of it, by this name.
+    Keep(String),
+    /// To the page with the workflows.
+    Workflows,
     /// The pointer is on this element's row.
     Hover(Option<u32>),
     /// The element kept.
@@ -101,6 +116,15 @@ impl Event {
                 after: v["after"].as_bool()?,
             },
             "live" => Event::ToLive,
+            "make" => Event::Make(match v["what"].as_str()? {
+                "workflow" => Make::Workflow,
+                "test" => Make::Test,
+                "python" => Make::Python,
+                "typescript" => Make::Typescript,
+                _ => return None,
+            }),
+            "keep" => Event::Keep(v["name"].as_str()?.into()),
+            "workflows" => Event::Workflows,
             "hover" => Event::Hover(node()),
             "pin" => Event::Pin(node()),
             "pick" => Event::Pick(v["on"].as_bool()?),
@@ -446,6 +470,33 @@ pub fn words() -> serde_json::Value {
         ("hint_point", l::INSPECTOR_HINT_POINT()),
         ("hint_use", l::INSPECTOR_HINT_USE()),
         ("hint_steps", l::INSPECTOR_HINT_STEPS()),
+        ("make", l::INSPECTOR_MAKE()),
+        ("make_workflow", l::INSPECTOR_MAKE_WORKFLOW()),
+        ("make_test", l::INSPECTOR_MAKE_TEST()),
+        ("make_python", l::INSPECTOR_MAKE_PYTHON()),
+        ("make_typescript", l::INSPECTOR_MAKE_TYPESCRIPT()),
+        ("made_copied", l::INSPECTOR_MADE_COPIED()),
+        ("made_file", l::INSPECTOR_MADE_FILE()),
+        ("made_unsaved", l::INSPECTOR_MADE_UNSAVED()),
+        ("made_nothing", l::INSPECTOR_MADE_NOTHING()),
+        ("made_blank", l::INSPECTOR_MADE_BLANK()),
+        ("made_blank_one", l::INSPECTOR_MADE_BLANK_ONE()),
+        ("made_left", l::INSPECTOR_MADE_LEFT()),
+        ("made_left_one", l::INSPECTOR_MADE_LEFT_ONE()),
+        ("made_out", l::INSPECTOR_MADE_OUT()),
+        ("made_out_one", l::INSPECTOR_MADE_OUT_ONE()),
+        ("made_tabs", l::INSPECTOR_MADE_TABS()),
+        ("made_gap", l::INSPECTOR_MADE_GAP()),
+        ("name", l::INSPECTOR_NAME()),
+        ("name_what", l::INSPECTOR_NAME_WHAT()),
+        ("name_asks", l::INSPECTOR_NAME_ASKS()),
+        ("name_save", l::PASSWORDS_SAVE()),
+        ("name_cancel", l::DIALOG_CANCEL()),
+        ("name_taken", l::INSPECTOR_NAME_TAKEN()),
+        ("name_full", l::INSPECTOR_NAME_FULL()),
+        ("name_failed", l::INSPECTOR_NAME_FAILED()),
+        ("name_kept", l::INSPECTOR_NAME_KEPT()),
+        ("name_show", l::INSPECTOR_NAME_SHOW()),
         ("hint_xray", l::INSPECTOR_HINT_XRAY()),
         ("missed_agent", l::INSPECTOR_MISSED_AGENT()),
         ("missed_picking", l::INSPECTOR_MISSED_PICKING()),

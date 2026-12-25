@@ -41,6 +41,16 @@ pub fn described(value: &AnyObject) -> String {
     of(&text)
 }
 
+/// The text in plain letters (`Köşe ısı` → `Kose isi`), for names in code and of files.
+pub fn plain_letters(text: &str) -> String {
+    if text.is_ascii() {
+        return text.into();
+    }
+    let how = NSString::from_str("Any-Latin; Latin-ASCII");
+    let plain = NSString::from_str(text).stringByApplyingTransform_reverse(&how, false);
+    plain.map_or_else(|| text.into(), |s| of(&s))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -48,6 +58,13 @@ mod tests {
     fn string(units: &[u16]) -> Retained<NSString> {
         let at = NonNull::new(units.as_ptr().cast_mut()).unwrap();
         unsafe { NSString::stringWithCharacters_length(at, units.len()) }
+    }
+
+    #[test]
+    fn plain_letters_for_names() {
+        assert_eq!(plain_letters("Köşe ısı ÇĞ"), "Kose isi CG");
+        assert_eq!(plain_letters("Заказ"), "Zakaz");
+        assert_eq!(plain_letters("Place order"), "Place order");
     }
 
     #[test]

@@ -42477,6 +42477,254 @@ fn it554_the_pages_of_the_steps_stay_in_memory() {
     app.quit();
 }
 
+/// IT-560: what an agent did can be taken again from the inspector: as code on the clipboard, as a test's file, and as a
+/// workflow the user names, fills in and runs. Steps that come meanwhile lose neither a name being typed nor a press.
+#[test]
+#[ignore]
+fn it560_the_steps_taken_again() {
+    use serde_json::json;
+    let fx = Fixtures::start();
+    let mut app = App::launch(&["--control", &fx.url("/page?title=Human")]);
+    app.wait(None, "finished", 0);
+    let saved = tempfile::tempdir().unwrap();
+    let into = saved.path().to_string_lossy().to_string();
+    app.call(policy(false, None, vec![], Some(into)));
+    let mut a = Agent::connect(app.profile());
+    a.ok("hello", json!({"protocol": "0.1", "token": "buyer"}));
+    let read = a.ok("page.open", json!({"url": fx.url("/page?title=Read")}))["page"].clone();
+    a.ok("tree.view", json!({"page": read}));
+    let p = a.ok("page.open", json!({"url": fx.url("/mugs")}))["page"].clone();
+    let press = |a: &mut Agent, name: &str, item: &str| {
+        let started = Instant::now();
+        loop {
+            let tree = a.ok("tree.view", json!({"page": p, "budget_bytes": 0}));
+            let nodes = tree["nodes"].as_array().unwrap();
+            let inside = |x: &Value| {
+                nodes.iter().any(|i| {
+                    i["ref"] == x["within"] && i["name"].as_str().is_some_and(|w| w.contains(item))
+                })
+            };
+            let found = nodes.iter().find(|x| {
+                x["role"] == "button" && x["name"] == name && (item.is_empty() || inside(x))
+            });
+            if let Some(x) = found {
+                return a.ok("act.click", json!({"page": p, "target": {"ref": x["ref"]}}));
+            }
+            assert!(
+                started.elapsed() < Duration::from_secs(10),
+                "no {name}: {tree}"
+            );
+            std::thread::sleep(Duration::from_millis(200));
+        }
+    };
+    press(&mut a, "Add", "Blue mug");
+    let tree = a.ok("tree.view", json!({"page": p, "budget_bytes": 0}));
+    let coupon = json!({"ref": node(&tree, "textbox", "Coupon")["ref"]});
+    a.ok(
+        "act.type",
+        json!({"page": p, "target": coupon, "text": "MUG10"}),
+    );
+    press(&mut a, "Continue", "");
+    press(&mut a, "Place order", "");
+    a.ok("wait.text", json!({"page": p, "text": "Thank you,"}));
+    let orders = || -> Vec<String> {
+        let all = fx.net_requests().into_iter();
+        all.filter_map(|r| r.split_once(" body=").map(|(_, body)| body.to_string()))
+            .collect()
+    };
+    assert_eq!(orders().len(), 1);
+
+    // A page that was only read has nothing to take again.
+    app.call(Command::SelectTab {
+        tab: page_tab(&read),
+    });
+    inspector(&mut app, "toggle");
+    inspector_settled(&mut app, |s| s["tab"] == page_tab(&read));
+    let t = inspector_told(&mut app, "what was read", |t| {
+        t["under"].as_str().unwrap().contains("buyer took")
+    });
+    assert!(!t["under"].as_str().unwrap().contains("Workflow"), "{t:#}");
+
+    app.call(Command::SelectTab { tab: page_tab(&p) });
+    inspector_settled(&mut app, |s| s["tab"] == page_tab(&p));
+    let says = |app: &mut App, words: &str| -> String {
+        let t = inspector_told(app, words, |t| t["under"].as_str().unwrap().contains(words));
+        t["under"].as_str().unwrap().to_string()
+    };
+    let choose = |app: &mut App, button: &str| {
+        says(app, button);
+        assert_eq!(inspector(app, &format!("press:{button}")), "1", "{button}");
+    };
+
+    // The same code an agent gets, under a name from the last press. What was typed isn't in it, and the panel says so.
+    choose(&mut app, "Copy as Python");
+    let told = says(&mut app, "Copied.");
+    assert!(told.contains("1 text is left blank"), "{told}");
+    let copied = app.call(Command::TestClipboardText { set: None });
+    let export = |a: &mut Agent, format: &str| {
+        a.ok(
+            "journal.export",
+            json!({"page": p, "format": format, "name": "place-order"}),
+        )["code"]
+            .clone()
+    };
+    assert_eq!(copied, export(&mut a, "python"));
+    assert!(copied.as_str().unwrap().contains("Place order"));
+    assert!(!copied.as_str().unwrap().contains("MUG10"), "{copied}");
+    choose(&mut app, "Copy as TypeScript");
+    let started = Instant::now();
+    while app.call(Command::TestClipboardText { set: None }) != export(&mut a, "typescript") {
+        assert!(started.elapsed() < Duration::from_secs(10), "TypeScript");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    choose(&mut app, "Export as Test…");
+    says(&mut app, "Saved as test_place_order.py.");
+    let file = std::fs::read_to_string(saved.path().join("test_place_order.py")).unwrap();
+    assert!(file.contains("def test_place_order("), "{file}");
+
+    // A workflow asks for its name. A step the agent takes meanwhile leaves it there, with what was typed.
+    choose(&mut app, "Make a Workflow…");
+    let told = says(&mut app, "Name of the workflow");
+    assert!(told.contains("which_item, coupon"), "{told}");
+    let field = "eval:document.querySelector('.naming input').value";
+    assert_eq!(inspector(&mut app, field), "place-order");
+    inspector(
+        &mut app,
+        "eval:document.querySelector('.naming input').value = 'Buy a mug', 0",
+    );
+    let steps = steps_of(&mut app, page_tab(&p))["rows"]
+        .as_array()
+        .unwrap()
+        .len();
+    press(&mut a, "Account", "");
+    inspector_told(&mut app, "the new step", |t| {
+        t["strip"]["steps"]
+            .as_array()
+            .is_some_and(|s| s.len() > steps)
+    });
+    assert_eq!(inspector(&mut app, field), "Buy a mug");
+    // Escape takes back the asking, not the inspector.
+    let escape = "eval:document.querySelector('.naming input').dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })), 0";
+    inspector(&mut app, escape);
+    let told = says(&mut app, "Make a Workflow…");
+    assert!(!told.contains("Name of the workflow"), "{told}");
+    let none = a.ok("workflow.list", json!({}));
+    assert!(!none.to_string().contains("mug"), "{none}");
+
+    choose(&mut app, "Make a Workflow…");
+    says(&mut app, "Name of the workflow");
+    inspector(
+        &mut app,
+        "eval:document.querySelector('.naming input').value = 'Köşe Mug', 0",
+    );
+    choose(&mut app, "Save");
+    says(&mut app, "Saved as “kose-mug”.");
+    choose(&mut app, "Show Workflows");
+    app.until("the page with the workflows", |s| {
+        let tabs = s["windows"][0]["tabs"].as_array().unwrap();
+        let front = tabs.iter().find(|t| t["active"] == true).unwrap();
+        front["url"] == "purowser://workflows"
+    });
+    app.call(Command::SelectTab { tab: page_tab(&p) });
+    inspector_settled(&mut app, |s| s["tab"] == page_tab(&p));
+    // The same name again would take the first one's place.
+    choose(&mut app, "Make a Workflow…");
+    says(&mut app, "Name of the workflow");
+    inspector(
+        &mut app,
+        "eval:document.querySelector('.naming input').value = 'kose mug', 0",
+    );
+    choose(&mut app, "Save");
+    says(&mut app, "buyer has a workflow with this name already.");
+    inspector(&mut app, escape);
+    says(&mut app, "Make a Workflow…");
+
+    // It runs with what is filled in: another mug, another coupon.
+    let r = a.ok(
+        "workflow.run",
+        json!({"name": "kose-mug", "params": {"which_item": "Green mug", "coupon": "TEA5"},
+               "allow_side_effects": true}),
+    );
+    assert_eq!(r["status"], "done", "{r}");
+    assert!(r["result"].to_string().contains("Thank you,"), "{r}");
+    let all = orders();
+    let again = all.last().unwrap();
+    assert!(all.len() == 2, "{all:?}");
+    assert!(
+        again.contains("add Green small") && again.contains("TEA5"),
+        "{again}"
+    );
+
+    // A button that has the keyboard as a step comes still has it.
+    let focus = "eval:(() => { const b = [...document.querySelectorAll('#under button')].find((x) => x.textContent === 'Copy as TypeScript'); b.focus(); return document.activeElement === b ? 1 : 0; })()";
+    assert_eq!(inspector(&mut app, focus), "1");
+    let steps = steps_of(&mut app, page_tab(&p))["rows"]
+        .as_array()
+        .unwrap()
+        .len();
+    press(&mut a, "Account", "");
+    inspector_told(&mut app, "a step meanwhile", |t| {
+        t["strip"]["steps"]
+            .as_array()
+            .is_some_and(|s| s.len() > steps)
+    });
+    assert_eq!(
+        inspector(&mut app, "eval:document.activeElement.textContent"),
+        "Copy as TypeScript"
+    );
+    // What is pressed as a step comes is still there when the button is let go.
+    let hold = "eval:(() => { const b = [...document.querySelectorAll('#under button')].find((x) => x.textContent === 'Copy as Python'); window.held = b; b.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true })); return 1; })()";
+    assert_eq!(inspector(&mut app, hold), "1");
+    let steps = steps_of(&mut app, page_tab(&p))["rows"]
+        .as_array()
+        .unwrap()
+        .len();
+    press(&mut a, "Account", "");
+    inspector_told(&mut app, "a step while it is pressed", |t| {
+        t["strip"]["steps"]
+            .as_array()
+            .is_some_and(|s| s.len() > steps)
+    });
+    assert_eq!(
+        inspector(&mut app, "eval:window.held.isConnected ? 1 : 0"),
+        "1"
+    );
+    let release =
+        "eval:window.dispatchEvent(new PointerEvent('pointerup')), window.held.click(), 0";
+    inspector(&mut app, release);
+    says(&mut app, "Copied.");
+    let copied = |app: &mut App| {
+        app.call(Command::TestClipboardText { set: None })
+            .to_string()
+    };
+    assert!(
+        copied(&mut app).contains("Thank you,"),
+        "{}",
+        copied(&mut app)
+    );
+
+    // The page went elsewhere by itself since: the code doesn't look for what it says there. (For 5 s after a step, what
+    // comes on the page is taken for the step's.)
+    std::thread::sleep(Duration::from_secs(6));
+    eval_text(
+        &mut app,
+        Some(page_tab(&p)),
+        "history.pushState({}, '', '/mugs?later'), document.querySelector('h1').textContent = 'Elsewhere', ''",
+    );
+    choose(&mut app, "Copy as Python");
+    let started = Instant::now();
+    while copied(&mut app).contains("Thank you,") {
+        assert!(started.elapsed() < Duration::from_secs(10), "a new copy");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(
+        !copied(&mut app).contains("Elsewhere"),
+        "{}",
+        copied(&mut app)
+    );
+    app.quit();
+}
+
 /// IT-553: what a step shows is the page of that moment, however soon its agent goes on: its picture is the one the
 /// same moment has in a tab where nobody was in a hurry, and its elements are that moment's. Where nothing is known of
 /// that very moment, it is said.

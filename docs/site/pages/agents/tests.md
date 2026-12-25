@@ -5,6 +5,8 @@ icon: flask
 ---
 ## From an agent's page
 
+In the [Agent Inspector](inspector.md#have-it-done-again), **Export as Test…**, **Copy as Python** and **Copy as TypeScript** give you the code of what an agent did on the page. An agent, or your own program, asks for it with `journal.export`:
+
 ```python
 code = browser.call("journal.export", {
     "page": page.id, "format": "pytest", "name": "signup",

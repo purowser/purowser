@@ -22,6 +22,17 @@ const MOST_SCROLLS: u32 = 10;
 /// How far an item (a post in a feed) is looked for down the page.
 const ITEM_SCROLLS: u32 = 5;
 
+/// Who does it again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum For {
+    /// A test or a program, the same way.
+    Code,
+    /// The agent, as a workflow: each run asks for what the agent decided (D-36).
+    Agent,
+    /// The user, as a workflow: what the agent decided is filled in before a run.
+    User,
+}
+
 pub(super) struct Draft {
     /// The address it was opened at, or had when the agent began on it.
     pub opened: Option<String>,
@@ -34,6 +45,10 @@ pub(super) struct Draft {
     /// Parameters for typed text that is none of the inputs, with the text where it is known (a recording).
     pub params: Vec<(String, Option<String>)>,
     pub notes: Vec<String>,
+    /// Entries were lost: steps may be missing.
+    pub gap: bool,
+    /// How many other tabs were used meanwhile.
+    pub tabs: usize,
 }
 
 impl Draft {
@@ -99,14 +114,13 @@ impl Did {
     }
 }
 
-/// `since_ts`: only what was done from then on (a repair: by hand, after a run diverged). `workflow`: for a draft that
-/// asks at each run for what the agent decided (D-36); else for a test or a program.
+/// `since_ts`: only what was done from then on (a repair: by hand, after a run diverged).
 pub(super) fn from_journal(
     agent: &AgentId,
     page: &PageId,
     inputs: &Inputs,
     since_ts: Option<u64>,
-    workflow: bool,
+    goal: For,
 ) -> Draft {
     let mut entries = vec![];
     let mut since = crate::journal::before_launch();
@@ -125,7 +139,7 @@ pub(super) fn from_journal(
                 }
             }
             Err(e) => {
-                let mut draft = Drafting::new(inputs, workflow, None).out;
+                let mut draft = Drafting::new(inputs, goal, None).out;
                 draft.notes.push(format!(
                     "the journal couldn't be read ({e}): nothing you did on the page is in this draft"
                 ));
@@ -133,7 +147,8 @@ pub(super) fn from_journal(
             }
         }
     }
-    let mut out = from_entries(agent, &entries[begins(&entries)..], inputs, workflow);
+    let mut out = from_entries(agent, &entries[begins(&entries)..], inputs, goal);
+    out.gap = gap;
     if gap {
         out.notes.insert(
             0,
@@ -152,8 +167,9 @@ pub(super) fn from_journal(
                 .filter(|e| e.page.as_ref() != Some(page) && e.data["method"] == "page.open")
                 .filter_map(|e| e.data["url"].as_str().map(str::to_owned))
                 .collect();
+        out.tabs = others.len();
         out.notes.extend(others.into_iter().map(|u| {
-            let advice = if workflow {
+            let advice = if goal == For::Agent {
                 ". To take something from it (a code in an email), add a `read` with `url` (it reads that page in a tab \
                  of its own; a second `open` would move the workflow there) and a `match`"
             } else {
@@ -166,8 +182,8 @@ pub(super) fn from_journal(
 }
 
 /// `work`: the entries of one page, in order.
-fn from_entries(agent: &AgentId, work: &[Event], inputs: &Inputs, workflow: bool) -> Draft {
-    let mut drafting = Drafting::new(inputs, workflow, Some(agent));
+fn from_entries(agent: &AgentId, work: &[Event], inputs: &Inputs, goal: For) -> Draft {
+    let mut drafting = Drafting::new(inputs, goal, Some(agent));
     drafting.out.first = work.first().map(|e| e.seq);
     drafting.out.since = work.first().map(began);
     // Typed text is matched to the inputs through the keyed digests; the journal keeps only how long it was.
@@ -344,7 +360,7 @@ fn with_inputs(inputs: &Inputs, words: &str) -> String {
 /// The drafting, with what goes along from one step to the next.
 struct Drafting<'a> {
     inputs: &'a Inputs,
-    workflow: bool,
+    goal: For,
     /// Whose journal it is (none: a recording).
     agent: Option<&'a AgentId>,
     out: Draft,
@@ -361,10 +377,10 @@ struct Drafting<'a> {
 }
 
 impl<'a> Drafting<'a> {
-    fn new(inputs: &'a Inputs, workflow: bool, agent: Option<&'a AgentId>) -> Self {
+    fn new(inputs: &'a Inputs, goal: For, agent: Option<&'a AgentId>) -> Self {
         Self {
             inputs,
-            workflow,
+            goal,
             agent,
             out: Draft {
                 opened: None,
@@ -374,6 +390,8 @@ impl<'a> Drafting<'a> {
                 lines: vec![],
                 params: vec![],
                 notes: vec![],
+                gap: false,
+                tabs: 0,
             },
             names: inputs.keys().cloned().collect(),
             scrolled: 0,
@@ -387,15 +405,19 @@ impl<'a> Drafting<'a> {
         self.out.lines.push(Line::Step(step));
     }
 
-    /// A variable's name from an element's (`email_textbox`), never one that is taken.
+    /// A variable's name from an element's (`email_textbox`; without `what`, `email`), never one that is taken.
     fn var(&mut self, label: &str, what: &str) -> String {
-        let label = label.to_ascii_lowercase();
+        let label = crate::words::plain_letters(label).to_ascii_lowercase();
         let mut words: Vec<&str> = label
             .split(|c: char| !c.is_ascii_alphanumeric())
             .filter(|w| !w.is_empty())
             .take(4)
             .collect();
-        words.push(what);
+        match what {
+            "" if words.is_empty() => words.push("text"),
+            "" => {}
+            what => words.push(what),
+        }
         let base = words.join("_");
         let mut name = base.clone();
         let mut n = 2;
@@ -413,7 +435,7 @@ impl<'a> Drafting<'a> {
         // At an address another workflow gave (the post `find-post` found): that workflow runs first.
         let held = asked
             .or(url)
-            .filter(|_| self.workflow)
+            .filter(|_| self.goal == For::Agent)
             .zip(self.agent)
             .and_then(|(asked, agent)| result_holding(agent, asked));
         if let Some((name, params, at)) = held {
@@ -575,8 +597,10 @@ impl<'a> Drafting<'a> {
                 self.out.params.push((k.clone(), Some(text.clone())));
                 k
             }
-            Typed::Unknown if !self.workflow => {
-                let k = self.var(&name, "text");
+            Typed::Unknown if self.goal != For::Agent => {
+                // (The user reads it over the field to fill in.)
+                let what = if self.goal == For::User { "" } else { "text" };
+                let k = self.var(&name, what);
                 self.out.params.push((k.clone(), None));
                 k
             }
@@ -630,7 +654,7 @@ impl<'a> Drafting<'a> {
             // of many; a test takes the same one again, where the element alone wouldn't do.
             let several = among.is_object() || el["of"].is_null();
             let by = self.input_in(held).or_else(|| {
-                (self.workflow && several)
+                (self.goal != For::Code && several)
                     .then(|| self.asked_for(item_role, words(item, "by").unwrap_or(held)))
             });
             // What such an element is called in another item, or in this one on another day ("12 comments").
@@ -716,6 +740,13 @@ impl<'a> Drafting<'a> {
         if let Some(choice) = self.chosen.get(&known) {
             return format!("{{{choice}}}");
         }
+        if self.goal == For::User {
+            let what = if item_role == "row" { "row" } else { "item" };
+            let choice = self.var("which", what);
+            self.chosen.insert(known, choice.clone());
+            self.out.params.push((choice.clone(), None));
+            return format!("{{{choice}}}");
+        }
         let choice = self.var(item_role, "choice");
         self.chosen.insert(known, choice.clone());
         self.step(Step::Input {
@@ -732,7 +763,7 @@ impl<'a> Drafting<'a> {
     }
 
     fn finish(mut self) -> Draft {
-        if !self.workflow {
+        if self.goal == For::Code {
             return self.out;
         }
         let mut steps = self.out.lines.iter_mut().filter_map(|l| match l {
@@ -768,6 +799,18 @@ impl<'a> Drafting<'a> {
                     .into(),
             );
         }
+        // The tab goes when the run is over: all it says at the end is the result. (As Markdown it would be the main
+        // content alone, which may be without the line that says it went through.)
+        if self.goal == For::User && !self.out.lines.is_empty() {
+            let into = self.var("", "page");
+            let value = json!(format!("{{{into}}}"));
+            self.step(Step::Read {
+                into,
+                markdown: false,
+                url: None,
+            });
+            self.step(Step::Result { value });
+        }
         if !self.out.lines.is_empty() {
             self.out.notes.push(
                 "after each click or key press that submits, add a `wait` for text the next page shows, so a refused \
@@ -787,7 +830,7 @@ pub(super) fn journal_export(
     p: m::JournalExportParams,
 ) -> Rpc<m::JournalExportResult> {
     let info = page_info(agent, &p.page)?;
-    let mut draft = from_journal(agent, &p.page, &p.inputs, None, false);
+    let mut draft = from_journal(agent, &p.page, &p.inputs, None, For::Code);
     let mut notes = std::mem::take(&mut draft.notes);
     // Where it ended: the page's main heading as it shows now, with the inputs as parameters.
     #[derive(serde::Deserialize)]
@@ -828,6 +871,188 @@ pub(super) fn journal_export(
     Ok(m::JournalExportResult { code, notes })
 }
 
+// ── For the user, from the Agent Inspector ──────────────────────────────────────────────────────────────────────
+
+/// What an agent did on a page, for the user to have it done again.
+pub struct Made {
+    agent: AgentId,
+    /// A name for it, from what it ends with (`place-order`).
+    pub name: String,
+    draft: Draft,
+    /// The page's main heading, as it ended.
+    heading: Option<String>,
+}
+
+/// What was done on `page` by the agent that did something there last; `None` when there is nothing to do again.
+/// Not the agent's own call: it leaves no trace, and needs no page the agent may still act on.
+pub fn made(page: &PageId, goal: For) -> Option<Made> {
+    let agent = AgentId(steps::agent_on(page)?);
+    let mut draft = from_journal(&agent, page, &Inputs::new(), None, goal);
+    if draft.lines.is_empty() {
+        return None;
+    }
+    // The page may have gone on since: then its heading isn't where the steps end.
+    let heading = look::ends_at(page)
+        .ok()
+        .filter(|(_, url)| steps::ended_at(page).is_none_or(|ended| ended == *url))
+        .map(|(heading, _)| plain(&heading))
+        .filter(|h| !h.is_empty());
+    let url = draft.opened.clone().or_else(|| steps::ended_at(page))?;
+    let name = named(&draft.lines).unwrap_or_else(|| slug(site_of(&url)));
+    draft.lines.insert(0, Line::Step(Step::Open { url }));
+    Some(Made {
+        agent,
+        name,
+        draft,
+        heading,
+    })
+}
+
+impl Made {
+    /// The code, as `name`.
+    pub fn code(&self, format: m::ExportFormat, name: &str) -> String {
+        let Some(Line::Step(Step::Open { url })) = self.draft.lines.first() else {
+            return String::new();
+        };
+        export::program(
+            &export::Program {
+                name,
+                source: &format!("what {} did on {}", self.agent.0, site_of(url)),
+                lines: &self.draft.lines,
+                params: &self.draft.params.iter().cloned().collect(),
+                expect: self.heading.as_deref(),
+            },
+            format,
+        )
+    }
+
+    /// What the user should know of it. (`format`: of the code; none: of the workflow.)
+    pub fn told(&self, format: Option<m::ExportFormat>) -> Value {
+        let lines = &self.draft.lines;
+        let left = lines.iter().filter(|l| match l {
+            Line::Left(_) => true,
+            Line::Secret { .. } => format.is_none(),
+            Line::Step(_) => false,
+        });
+        let blank = self.draft.params.len();
+        let secrets = format.map_or(0, |f| export::secret_params(lines, f).len());
+        json!({
+            "blank": blank + secrets,
+            "left": left.count(),
+            "tabs": self.draft.tabs > 0,
+            "gap": self.draft.gap,
+        })
+    }
+
+    /// As a workflow that ends by giving what the page says, with a name none of the agent's others has.
+    pub fn workflow(self) -> (AgentId, pw_protocol::workflow::WorkflowSpec) {
+        let Self {
+            agent, name, draft, ..
+        } = self;
+        let site = match draft.lines.first() {
+            Some(Line::Step(Step::Open { url })) => site_of(url).to_string(),
+            _ => String::new(),
+        };
+        let mut free = name.clone();
+        let mut n = 2;
+        while crate::workflows::get(&agent.0, &free).is_some() {
+            free = format!("{name}-{n}");
+            n += 1;
+        }
+        let spec = pw_protocol::workflow::WorkflowSpec {
+            name: free,
+            scope: pw_protocol::notes::NoteScope::Origin(host_of(&site).into()),
+            description: format!("What {} did on {site}.", agent.0),
+            params: draft.params.iter().map(|(k, _)| k.clone()).collect(),
+            steps: draft.into_steps().0,
+            expect: None,
+        };
+        (agent, spec)
+    }
+}
+
+/// Keeps a workflow the user made, under the name they gave it (`slug`). `Err`: why not, by the panel's words.
+pub fn keep(
+    agent: &AgentId,
+    mut spec: pw_protocol::workflow::WorkflowSpec,
+    name: &str,
+) -> Result<String, &'static str> {
+    spec.name = slug(name);
+    if spec.name.is_empty() {
+        return Err("failed");
+    }
+    // Another version of a workflow the agent has would take its place.
+    if crate::workflows::get(&agent.0, &spec.name).is_some() {
+        return Err("taken");
+    }
+    match workflow_save(agent, spec) {
+        Ok(kept) => Ok(kept.name),
+        Err(e) if e.kind() == ErrorKind::LimitExceeded => Err("full"),
+        Err(e) => {
+            eprintln!("purowser: a workflow wasn't kept: {}", e.message);
+            Err("failed")
+        }
+    }
+}
+
+/// A name from the last thing pressed: the one that sends something, if there is one.
+fn named(lines: &[Line]) -> Option<String> {
+    let name_of = |var: &str| {
+        lines.iter().find_map(|l| match l {
+            Line::Step(Step::Find {
+                into,
+                name: Some(name),
+                ..
+            }) if into == var => Some(name),
+            _ => None,
+        })
+    };
+    let pressed = |sends: bool| {
+        lines.iter().rev().find_map(|l| match l {
+            Line::Step(Step::Act {
+                action,
+                target,
+                side_effect,
+                ..
+            }) if *side_effect || !sends && *action == ActKind::Click => {
+                let name = slug(name_of(target)?);
+                let few: Vec<&str> = name.split('-').take(4).collect();
+                Some(few.join("-")).filter(|n| !n.is_empty())
+            }
+            _ => None,
+        })
+    };
+    pressed(true).or_else(|| pressed(false))
+}
+
+/// A name's most letters (with a number after it, it is still one a workflow can have).
+const LONGEST_NAME: usize = 48;
+
+/// Words as the name of a workflow or a file: `Siparişi ver` → `siparisi-ver`.
+fn slug(words: &str) -> String {
+    let words = crate::words::plain_letters(words).to_ascii_lowercase();
+    let mut out = String::new();
+    for word in words
+        .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+        .filter(|w| !w.is_empty())
+    {
+        if out.is_empty() {
+            out.push_str(&word[..word.len().min(LONGEST_NAME)]);
+        } else if out.len() + 1 + word.len() <= LONGEST_NAME {
+            out.push('-');
+            out.push_str(word);
+        } else {
+            break;
+        }
+    }
+    out
+}
+
+/// `host:port` without the port.
+fn host_of(site: &str) -> &str {
+    site.split(':').next().unwrap_or_default()
+}
+
 /// A recording (the user's own actions, `window::Recording`) as a test: what the recorder told, drafted as agents'
 /// actions are. Typed text is a parameter whose default is what was typed; a password is never recorded, so it is given
 /// when the test runs.
@@ -838,7 +1063,7 @@ pub fn recording_to_test(
     name: &str,
 ) -> String {
     let inputs = Inputs::new();
-    let mut drafting = Drafting::new(&inputs, false, None);
+    let mut drafting = Drafting::new(&inputs, For::Code, None);
     let start = entries.iter().rfind(|r| r["kind"] == "start");
     let start = start.and_then(|r| r["url"].as_str()).unwrap_or_default();
     let dids: Vec<Did> = entries.iter().filter_map(recorded).collect();
@@ -910,22 +1135,17 @@ mod tests {
             .collect()
     }
 
-    /// What is drafted, in words; `workflow` or a test.
-    fn drafted(entries: &[Event], given: &[(&str, &str)], workflow: bool) -> Vec<String> {
-        from_entries(
-            &AgentId("drafter".into()),
-            entries,
-            &inputs(given),
-            workflow,
-        )
-        .lines
-        .iter()
-        .map(|l| match l {
-            Line::Step(step) => describe_step(step),
-            Line::Secret { into, .. } => format!("secret into {into}"),
-            Line::Left(what) => format!("left out: {what}"),
-        })
-        .collect()
+    /// What is drafted, in words.
+    fn drafted(entries: &[Event], given: &[(&str, &str)], goal: For) -> Vec<String> {
+        from_entries(&AgentId("drafter".into()), entries, &inputs(given), goal)
+            .lines
+            .iter()
+            .map(|l| match l {
+                Line::Step(step) => describe_step(step),
+                Line::Secret { into, .. } => format!("secret into {into}"),
+                Line::Left(what) => format!("left out: {what}"),
+            })
+            .collect()
     }
 
     fn el(role: &str, name: &str) -> Value {
@@ -976,7 +1196,7 @@ mod tests {
         ];
         let done = entries(&done);
         assert_eq!(
-            drafted(&done, &[], false),
+            drafted(&done, &[], For::Code),
             [
                 r#"find button "Menu" → menu_button"#,
                 "point at menu_button",
@@ -1008,11 +1228,16 @@ mod tests {
         );
         // A field the page said nothing of: nobody is asked for the text.
         let unknown = entries(&[("act.type", json!({}), none.clone())]);
-        let draft = from_entries(&AgentId("drafter".into()), &unknown, &inputs(&[]), false);
+        let draft = from_entries(
+            &AgentId("drafter".into()),
+            &unknown,
+            &inputs(&[]),
+            For::Code,
+        );
         assert!(matches!(&draft.lines[..], [Line::Left(what)] if what == "type into"));
         assert!(draft.params.is_empty(), "{:?}", draft.params);
         // The first typing takes the place of what the field held, the second goes on from there.
-        let draft = from_entries(&AgentId("drafter".into()), &done, &inputs(&[]), false);
+        let draft = from_entries(&AgentId("drafter".into()), &done, &inputs(&[]), For::Code);
         let clears: Vec<bool> = draft
             .lines
             .iter()
@@ -1027,7 +1252,7 @@ mod tests {
             .collect();
         assert_eq!(clears, [true, false, true, true]);
         // A workflow asks for each text, and names what it can't do.
-        let draft = from_entries(&AgentId("drafter".into()), &done, &inputs(&[]), true);
+        let draft = from_entries(&AgentId("drafter".into()), &done, &inputs(&[]), For::Agent);
         let (steps, notes) = draft.into_steps();
         let steps: Vec<String> = steps.iter().map(describe_step).collect();
         assert_eq!(
@@ -1073,7 +1298,7 @@ mod tests {
         ];
         let given = inputs(&[("user", "anna"), ("plan", "Pro")]);
         let steps = |entries: &[Event]| -> Vec<String> {
-            let (steps, _) = from_entries(&agent, entries, &given, true).into_steps();
+            let (steps, _) = from_entries(&agent, entries, &given, For::Agent).into_steps();
             steps.iter().map(describe_step).collect()
         };
         assert_eq!(steps(&done), expected);
@@ -1099,7 +1324,7 @@ mod tests {
         ]);
         // The item is the one an input is in, else a run asks which, once; the element in it is found as in any other.
         assert_eq!(
-            drafted(&done, &[("match", "harbour")], true),
+            drafted(&done, &[("match", "harbour")], For::Agent),
             [
                 r#"find article "{match}" (scrolling up to 5 times) → article_item"#,
                 r#"find link linking to "/status/" inside article_item → oct_2_link"#,
@@ -1113,9 +1338,23 @@ mod tests {
                 "click add_to_cart_button_2 [side effect: asks first]",
             ]
         );
+        // The user reads what is asked over the field to fill in, and what the page says at the end.
+        assert_eq!(
+            drafted(&done[..3], &[], For::User),
+            [
+                r#"find article "{which_item}" (scrolling up to 5 times) → article_item"#,
+                r#"find link linking to "/status/" inside article_item → oct_2_link"#,
+                "click oct_2_link",
+                r#"find listitem "{which_item_2}" (scrolling up to 5 times) → listitem_item"#,
+                r#"find button "Add to cart" inside listitem_item (number 2 of them) → add_to_cart_button"#,
+                "click add_to_cart_button [side effect: asks first]",
+                "read the page → page",
+                "result {page}",
+            ]
+        );
         // A test takes the same one again; a date there may be another by then.
         assert_eq!(
-            drafted(&done[..3], &[], false),
+            drafted(&done[..3], &[], For::Code),
             [
                 r#"find article "Anna" (scrolling up to 5 times) → article_item"#,
                 r#"find link linking to "/status/" inside article_item → oct_2_link"#,
@@ -1130,7 +1369,11 @@ mod tests {
             "ref": 9, "role": "textbox", "name": "Email", "of": 1, "within": { "role": "listitem", "name": "Email *", "by": "Email" }
         });
         assert_eq!(
-            drafted(&entries(&[("act.focus", json!({}), alone)]), &[], true),
+            drafted(
+                &entries(&[("act.focus", json!({}), alone)]),
+                &[],
+                For::Agent
+            ),
             [
                 r#"find textbox "Email" → email_textbox"#,
                 "focus email_textbox"
@@ -1184,7 +1427,7 @@ mod tests {
         };
         let work = |entries: &[Event]| {
             let work = &entries[begins(entries)..];
-            let draft = from_entries(&AgentId("drafter".into()), work, &inputs(&[]), false);
+            let draft = from_entries(&AgentId("drafter".into()), work, &inputs(&[]), For::Code);
             let site = site_of(draft.opened.as_deref().unwrap_or_default()).to_string();
             (site, draft.since, draft.lines.len())
         };
@@ -1252,7 +1495,7 @@ mod tests {
             done.insert(at, serde_json::from_value(entry).unwrap());
         }
         assert_eq!(
-            drafted(&done, &[], false)[1..3],
+            drafted(&done, &[], For::Code)[1..3],
             [
                 "click next_button",
                 "left out: what the user did by hand while they had the tab"
@@ -1265,7 +1508,7 @@ mod tests {
         let none = Value::Null;
         let down = |dy: f64| ("act.scroll", json!({ "dy": dy }), none.clone());
         let go = || ("act.click", json!({}), el("button", "Go"));
-        let looked_for = |done: &[(&str, Value, Value)]| drafted(&entries(done), &[], false);
+        let looked_for = |done: &[(&str, Value, Value)]| drafted(&entries(done), &[], For::Code);
         assert_eq!(
             looked_for(&[down(1200.0), down(100.0), go(), go()]),
             [
@@ -1310,7 +1553,7 @@ mod tests {
             ("act.click", json!({}), more),
             ("act.click", json!({}), braces),
         ]);
-        let steps = drafted(&done, &[], false);
+        let steps = drafted(&done, &[], For::Code);
         assert_eq!(
             [&steps[0], &steps[2]],
             [
@@ -1321,7 +1564,7 @@ mod tests {
         // What couldn't be done isn't done again.
         let mut failed = done.clone();
         failed[1].kind = "action.failed".into();
-        assert_eq!(drafted(&failed, &[], false).len(), 2);
+        assert_eq!(drafted(&failed, &[], For::Code).len(), 2);
         // A name that is in the page's address is in every item there: it says nothing of which.
         let post = json!({
             "ref": 9, "role": "button", "name": "Like", "of": 2, "among": { "by": "Like" },
@@ -1330,7 +1573,7 @@ mod tests {
         let mut done = entries(&[("act.click", json!({}), post)]);
         let given = [("user", "anna")];
         assert_eq!(
-            drafted(&done, &given, true)[0],
+            drafted(&done, &given, For::Agent)[0],
             r#"find article "{user}" (scrolling up to 5 times) → article_item"#
         );
         for at in ["url", "params"] {
@@ -1342,7 +1585,7 @@ mod tests {
             };
         }
         assert_eq!(
-            drafted(&done, &given, true)[0],
+            drafted(&done, &given, For::Agent)[0],
             r#"ask "Which article? (some of its text)" → article_choice"#
         );
     }
@@ -1366,19 +1609,72 @@ mod tests {
                 .collect()
         };
         assert_eq!(
-            asks(drafted(&done, &[], true)),
+            asks(drafted(&done, &[], For::Agent)),
             [
                 "press Enter [side effect: asks first]",
                 "click post_button [side effect: asks first]"
             ]
         );
         // None was: the last click is taken for it, in a workflow.
-        assert!(asks(drafted(&done[..1], &[], true)).is_empty());
+        assert!(asks(drafted(&done[..1], &[], For::Agent)).is_empty());
         let done = [done[0].clone(), done[3].clone()];
         assert_eq!(
-            asks(drafted(&done, &[], true)),
+            asks(drafted(&done, &[], For::Agent)),
             ["click close_button [side effect: asks first]"]
         );
-        assert!(asks(drafted(&done, &[], false)).is_empty());
+        assert!(asks(drafted(&done, &[], For::Code)).is_empty());
+    }
+
+    #[test]
+    fn a_name_from_the_last_press() {
+        assert_eq!(slug("Siparişi Ver  (3)"), "siparisi-ver-3");
+        assert_eq!(slug("  …"), "");
+        assert_eq!(slug(&"word ".repeat(20)), ["word"; 9].join("-"));
+        assert_eq!(slug(&"w".repeat(60)).len(), LONGEST_NAME);
+        let named_by = |done: &[(&str, Value, Value)]| {
+            let draft = from_entries(
+                &AgentId("drafter".into()),
+                &entries(done),
+                &inputs(&[]),
+                For::User,
+            );
+            named(&draft.lines)
+        };
+        let press = |name: &str, held: bool| {
+            let params = if held {
+                json!({ "confirm": "key" })
+            } else {
+                json!({})
+            };
+            ("act.click", params, el("button", name))
+        };
+        // The one that sent something, else the last.
+        let order = press("Place order", true);
+        assert_eq!(
+            named_by(&[press("Cart", false), order, press("Close", false)]),
+            Some("place-order".into())
+        );
+        let long = press("Blue mug, large, for two cups of tea", false);
+        assert_eq!(
+            named_by(&[press("Cart", false), long]),
+            Some("blue-mug-large-for".into())
+        );
+        let read = [("act.hover", json!({}), el("button", "Menu"))];
+        assert_eq!(named_by(&read), None);
+    }
+
+    #[test]
+    fn what_was_typed_is_filled_in_by_the_user() {
+        let done = entries(&[
+            ("act.type", json!({}), el("textbox", "Şehir")),
+            ("act.type", json!({}), el("textbox", "")),
+        ]);
+        let params = |goal: For| -> Vec<String> {
+            let draft = from_entries(&AgentId("drafter".into()), &done, &inputs(&[]), goal);
+            draft.params.into_iter().map(|(k, _)| k).collect()
+        };
+        assert_eq!(params(For::User), ["sehir", "text"]);
+        assert_eq!(params(For::Code), ["sehir_text", "text"]);
+        assert!(params(For::Agent).is_empty());
     }
 }

@@ -40,6 +40,11 @@ given, by the user or by a page that opened it, is opened at the address of the 
 go to another address, it is that one: what the user had in the tab before is nobody's business. Only what was done since the
 browser was started counts: tabs get their numbers anew with each start, so an older entry is of another page.
 
+**The user has it as well.** The Agent Inspector makes the same code of an agent's steps, and a workflow. In that one, what
+the agent typed or chose is a field to fill in before a run, where an agent's own workflow asks for it on the way. It ends
+with all the page says, since the tab goes when the run is over. The user gives it a name, and a name that is taken is
+refused: under it an agent would have found another workflow than its own.
+
 **Nothing is left out in silence.** What no step can do stands as a comment at its place, and in the notes. So does the time
 the user had the tab, since nothing says what they did in it.
 
