@@ -1394,6 +1394,66 @@ fn serve(
                 ),
             )
         }
+        // IT-551 and what follows it: a page an agent does things on, step by step. A notice lies over `Add to cart` until
+        // its own button is pressed; that one brings a link; `One more`, or the key `n`, counts in its own name and
+        // in large letters (`rows`: with so many links under it all); `Find them` has something two seconds later; and a log
+        // of what the page notices (`window.saw`). `form`: with a form that sends, and a code's field in it. `veil`:
+        // nothing of it shows for so many milliseconds.
+        "/steps" => {
+            let rows = param("rows").and_then(|n| n.parse().ok()).unwrap_or(0usize);
+            let rows: String = (1..=rows)
+                .map(|n| format!("<a href=\"/page?title=Row{n}\">row {n}</a> "))
+                .collect();
+            let title = param("title").unwrap_or_else(|| "Beans".into());
+            let veil = param("veil").and_then(|n| n.parse().ok()).unwrap_or(0u32);
+            let form = match param("form") {
+                Some(_) => {
+                    r#"<h2>Order</h2>
+                   <form method=post action="/page?title=Ordered">
+                     <p><label>Name <input name=name></label>
+                       <label>Code <input name=code autocomplete=one-time-code></label>
+                       <label><input type=checkbox name=gift> A gift</label></p>
+                     <p><button id=order>Place order</button></p></form>"#
+                }
+                None => "",
+            };
+            (
+                200,
+                page(
+                    &title,
+                    &format!(
+                        r#"<style>@keyframes veil {{ from {{ opacity: 0; }} }} body {{ animation: veil {veil}ms step-end; }}</style>
+                   <nav><a href="/steps?title=Brewing">Brewing</a></nav>
+                   <h1 id=count style="font-size:60px;margin:0">0</h1>
+                   <p><button id=more type=button>One more, 0 so far</button>
+                     <button id=find type=button>Find them</button> <span id=found></span></p>
+                   <div style="position:relative;width:420px;height:50px">
+                     <button id=add type=button style="height:30px">Add to cart</button> <span id=slot></span>
+                     <div id=notice role=dialog aria-label="Cookies" style="position:absolute;inset:0;background:#eee">We count visits.
+                       <button id=fine type=button style="position:absolute;right:10px;top:10px">That’s fine</button></div></div>
+                   {form}
+                   <div style="font-size:5px;line-height:6px">{rows}</div>
+                   <script>
+                   window.saw = [];
+                   for (const t of ['resize', 'pointermove', 'mouseover', 'pointerdown', 'wheel', 'blur', 'focus', 'keydown']) addEventListener(t, (e) => {{ if (e.isTrusted) saw.push(t); }}, true);
+                   const by = (id) => document.getElementById(id);
+                   const colors = ['#fff', '#fdd', '#dfd', '#ddf', '#ffd', '#dff', '#fdf'];
+                   let n = 0;
+                   const count = () => {{
+                     by('count').textContent = ++n;
+                     by('more').textContent = `One more, ${{n}} so far`;
+                     document.body.style.background = colors[n % colors.length];
+                   }};
+                   by('more').onclick = count;
+                   addEventListener('keydown', (e) => {{ if (e.key === 'n' && e.target === document.body) count(); }});
+                   by('fine').onclick = () => by('notice').remove();
+                   by('add').onclick = () => {{ by('slot').innerHTML = '<a href="/steps?title=Cart">View cart</a>'; }};
+                   by('find').onclick = () => setTimeout(() => {{ by('found').innerHTML = '<a href="/steps?title=Found">The first one</a>'; }}, 2000);
+                   </script>"#
+                    ),
+                ),
+            )
+        }
         // IT-527: cards whose title comes after some of what is on them.
         "/cards" => (
             200,

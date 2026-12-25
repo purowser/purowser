@@ -4068,6 +4068,11 @@ impl BrowserWindow {
             .and_then(|t| t.page.clone())
         {
             let prev_id = self.shown_page.expect("checked above");
+            // If it had the keyboard nothing has it then: once it is hidden AppKit would give it to the next view that
+            // takes keys, the tab strip, and that keeps it from the page shown next.
+            if self.first_responder_in(prev.webview()) {
+                self.window.makeFirstResponder(None);
+            }
             if self.staged(prev_id) {
                 self.park(prev.webview(), prev_id);
             } else {
@@ -5639,10 +5644,14 @@ impl BrowserWindow {
         }
         crate::control::assistant_closed();
         self.paw_is_done();
+        let typed_in_it = self.first_responder_in(panel.view());
         panel.view().removeFromSuperview();
         // Released outside the current callback; its page's process exits once the view is gone.
         defer(move || drop(panel));
         self.layout();
+        if typed_in_it && let Some(page) = self.active_page() {
+            self.focus_page(page.webview());
+        }
         true
     }
 

@@ -11371,6 +11371,141 @@ fn it_tab_strip_keyboard() {
     app.quit();
 }
 
+/// IT-555: the page shown has the keyboard, however it came to be shown: a press on its tab, its number with ⌘, the tab
+/// in front closed, an agent's tab left, the assistant or the inspector closed after a press in it. (A page that is left
+/// would leave it to the tab strip otherwise, which keeps it.) While an agent's tab is shown nothing has it. In the tab
+/// strip it stays.
+#[test]
+#[ignore]
+fn it555_the_page_shown_has_the_keyboard() {
+    let fx = Fixtures::start();
+    let mut app = App::launch_env(
+        &["--control", &fx.url("/steps?title=One")],
+        &[("PUROWSER_ASSISTANT", "1")],
+    );
+    app.wait(None, "finished", 0);
+    let one = tab_id(&app.active_tab());
+    let open = |app: &mut App, title: &str| {
+        let r = app.call(Command::OpenTab {
+            url: Some(fx.url(&format!("/steps?title={title}"))),
+            owner: None,
+            background: Some(true),
+        });
+        let tab = r["tab"].as_u64().unwrap();
+        app.wait(Some(tab), "finished", 0);
+        tab
+    };
+    let (two, three) = (open(&mut app, "Two"), open(&mut app, "Three"));
+    let key = |app: &mut App, key: &str, modifiers: &str, code: u16| {
+        app.call(Command::Key {
+            key: key.into(),
+            modifiers: modifiers.into(),
+            key_code: Some(code),
+        });
+    };
+    // A key typed now reaches the page of `tab`: it counts it.
+    let typed = |app: &mut App, tab: u64, how: &str| {
+        let count = "document.getElementById('count').textContent";
+        let was: u32 = eval_text(app, Some(tab), count).parse().unwrap();
+        assert_eq!(tab_id(&app.active_tab()), tab, "{how}");
+        key(app, "n", "", 45);
+        app.until_eval(Some(tab), &format!("{count} === '{}'", was + 1), how);
+    };
+    let click = |app: &mut App, x: f64, y: f64| {
+        app.call(Command::WindowClick {
+            x,
+            y,
+            clicks: None,
+            drag_to: None,
+            drag_to_y: None,
+            hold_ms: None,
+        });
+    };
+    let active = |s: &Value| {
+        let tabs = s["windows"][0]["tabs"].as_array().unwrap();
+        tabs.iter().find(|t| t["active"] == true).map(tab_id)
+    };
+    typed(&mut app, one, "at launch");
+    for tab in [two, one] {
+        let tabs = app.tabs();
+        let frame = &tabs.iter().find(|t| tab_id(t) == tab).unwrap()["frame"];
+        let [x, y, w, h]: [f64; 4] = serde_json::from_value(frame.clone()).unwrap();
+        click(&mut app, x + w / 2.0, y + h / 2.0);
+        app.until("the tab pressed", |s| active(s) == Some(tab));
+        typed(&mut app, tab, "after a press on its tab");
+    }
+    key(&mut app, "3", "cmd", 20);
+    app.until("the third tab", |s| active(s) == Some(three));
+    typed(&mut app, three, "after its number");
+    app.call(Command::CloseTab { tab: three });
+    app.until("the one beside it", |s| active(s) == Some(two));
+    typed(&mut app, two, "after the one in front was closed");
+
+    // While an agent's tab is shown nothing has it.
+    let mut agent = Agent::connect(app.profile());
+    agent.ok(
+        "hello",
+        serde_json::json!({"protocol": "0.1", "token": "keeper"}),
+    );
+    let p = agent.ok("page.open", serde_json::json!({"url": fx.url("/steps")}))["page"].clone();
+    app.call(Command::SelectTab { tab: page_tab(&p) });
+    let has = app.call(Command::Developer {
+        action: "state".into(),
+    });
+    let has = has["first_responder"]["class"].as_str().unwrap();
+    assert!(has.ends_with("NSWindow"), "{has}");
+    app.call(Command::SelectTab { tab: one });
+    typed(&mut app, one, "after an agent's tab");
+
+    // The assistant beside it, pressed and closed.
+    let assistant = |app: &mut App| {
+        app.call(Command::Click {
+            control: "assistant".into(),
+        });
+    };
+    assistant(&mut app);
+    let s = app.until("the assistant", |s| {
+        s["windows"][0]["assistant"]["ready"] == true
+    });
+    let (window, panel) = (&s["windows"][0]["frame"], &s["windows"][0]["assistant"]);
+    let num = |v: &Value| v.as_f64().unwrap();
+    let at = num(&window["w"]) - num(&panel["width"]) / 2.0;
+    click(&mut app, at, num(&window["h"]) / 2.0);
+    app.until("the keyboard there", |s| {
+        s["windows"][0]["watch"]["page_keyboard"] == false
+    });
+    assistant(&mut app);
+    app.until("no assistant", |s| s["windows"][0]["assistant"].is_null());
+    typed(&mut app, one, "after the assistant");
+
+    // The inspector beside it, the page typed in, the inspector pressed and closed.
+    inspector(&mut app, "toggle");
+    inspector_settled(&mut app, |s| s["tab"] == one);
+    typed(&mut app, one, "beside the inspector");
+    click(&mut app, at, num(&window["h"]) / 2.0);
+    app.until("the keyboard there", |s| {
+        s["windows"][0]["watch"]["page_keyboard"] == false
+    });
+    key(&mut app, "\u{1b}", "", 53);
+    inspector_closed(&mut app);
+    typed(&mut app, one, "after the inspector");
+
+    // Going along the tabs with the keys, they stay in the strip.
+    app.call(Command::Focus {
+        control: "tab_strip".into(),
+    });
+    for tab in [two, one] {
+        let (arrow, code) = if tab == two {
+            ("\u{F703}", 124)
+        } else {
+            ("\u{F702}", 123)
+        };
+        key(&mut app, arrow, "", code);
+        app.until("the tab beside it", |s| active(s) == Some(tab));
+    }
+    app.quit();
+}
+
 /// IT-309: side tabs. The View menu's tab layout moves the tabs into a column at the left or the
 /// right and the toolbar into the title band, at once and without touching the tabs; back on top, every frame is
 /// where it was. In a column ↑/↓ switch tabs and the hover card shows; collapsed, the column is icons alone. The
