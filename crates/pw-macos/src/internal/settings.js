@@ -245,6 +245,16 @@ function render() {
   if (st.approvals.some((a) => a.fixed)) agents.appendChild(el('p', 'group-note', S.approvals_fixed));
   main.appendChild(agents);
 
+  // How long what agents did is kept; a number of the user's own (in the settings file) stands among the usual ones.
+  const age = String(st.journal_days);
+  const days = [7, 30, 90, 365].concat(age === 'never' ? [] : Number(age));
+  const ages = Array.from(new Set(days)).sort((a, b) => a - b)
+    .map((n) => [String(n), n === 365 ? S.journal_year : S.journal_n_days.replace('{n}', () => n)]);
+  const kept = select(ages.concat([['never', S.journal_never]]), age,
+    (v) => set('journal_days', v === 'never' ? v : Number(v)), S.journal_days);
+  kept.dataset.key = 'journal_days';
+  main.appendChild(section(S.journal, [row(S.journal_days, kept, S.journal_days_hint)]));
+
   main.appendChild(section(S.experiments, [
     toggle(S.loop_guard, 'loop_guard', st.loop_guard, S.loop_guard_hint),
     toggle(S.pinch_zoom, 'pinch_zoom', st.pinch_zoom, S.pinch_zoom_hint),

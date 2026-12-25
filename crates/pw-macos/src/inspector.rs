@@ -92,6 +92,8 @@ pub enum Event {
     Keep(String),
     /// To the page with the workflows.
     Workflows,
+    /// The journal of what was done here stays on this Mac, or no longer.
+    KeepJournal(bool),
     /// The pointer is on this element's row.
     Hover(Option<u32>),
     /// The element kept.
@@ -125,6 +127,7 @@ impl Event {
             }),
             "keep" => Event::Keep(v["name"].as_str()?.into()),
             "workflows" => Event::Workflows,
+            "keep_journal" => Event::KeepJournal(v["on"].as_bool()?),
             "hover" => Event::Hover(node()),
             "pin" => Event::Pin(node()),
             "pick" => Event::Pick(v["on"].as_bool()?),
@@ -497,6 +500,17 @@ pub fn words() -> serde_json::Value {
         ("name_failed", l::INSPECTOR_NAME_FAILED()),
         ("name_kept", l::INSPECTOR_NAME_KEPT()),
         ("name_show", l::INSPECTOR_NAME_SHOW()),
+        ("age_ends", l::INSPECTOR_AGE_ENDS()),
+        ("age_soon", l::INSPECTOR_AGE_SOON()),
+        ("age_kept", l::INSPECTOR_AGE_KEPT()),
+        ("age_keep", l::INSPECTOR_AGE_KEEP()),
+        ("age_let", l::INSPECTOR_AGE_LET()),
+        ("days", l::TIME_DAYS()),
+        ("days_one", l::TIME_DAYS_ONE()),
+        ("hours", l::TIME_HOURS()),
+        ("hours_one", l::TIME_HOURS_ONE()),
+        ("mins", l::TIME_MINUTES()),
+        ("mins_one", l::TIME_MINUTES_ONE()),
         ("hint_xray", l::INSPECTOR_HINT_XRAY()),
         ("missed_agent", l::INSPECTOR_MISSED_AGENT()),
         ("missed_picking", l::INSPECTOR_MISSED_PICKING()),

@@ -56,6 +56,14 @@ Bookmarks and history of the other browsers on this Mac, each with an **Import**
 
 What Purowser does when an agent asks for one of these: **Ask Me**, **Allow** or **Refuse**. Agents can't change it. Each row is explained on [Approvals](../agents/approvals.md).
 
+## Agent journal
+
+| Row | What it does |
+|---|---|
+| Delete a journal after | **7 days**, **30 days**, **90 days**, **1 year** or **Never**, counted from the last thing the agent did. 30 days unless you change it |
+
+A shorter time holds for every journal, and Purowser asks first when some would be deleted at once. A longer one holds from then on: a journal that already has a date keeps it. One you [keep](../agents/inspector.md#how-long-it-is-kept) stays whatever you choose here.
+
 ## Experiments
 
 | Row | What it does |

@@ -117,6 +117,8 @@ pub struct Inspector {
     steps_due: bool,
     /// The workflow made of them, until it has a name: whose, and of which page.
     unnamed: Option<(PageId, AgentId, WorkflowSpec)>,
+    /// The pieces of work the journal has of the page shown, as the panel was told.
+    works: Option<Vec<crate::journal::Work>>,
     /// A click on the page keeps the element there and doesn't press it. Off, the page is the user's to use, but for an
     /// agent's they haven't taken over. Pointing lights an element either way.
     picking: bool,
@@ -213,6 +215,7 @@ impl BrowserWindow {
             steps: None,
             steps_due: false,
             unnamed: None,
+            works: None,
             picking: false,
             over: false,
             option_ready: false,
@@ -486,7 +489,7 @@ impl BrowserWindow {
         let before = self.inspector.as_mut().and_then(|i| {
             if i.on.as_ref().map(|on| &on.page) != id.as_ref() {
                 i.back = None;
-                i.steps = None;
+                (i.steps, i.works) = (None, None);
                 i.scene.borrow_mut().then = None;
                 *i.image.borrow_mut() = None;
                 i.panel.tell("past", &serde_json::Value::Null);
@@ -810,6 +813,7 @@ impl BrowserWindow {
 
     /// Tells the panel the steps on this page that it doesn't have yet, or not as they are now.
     fn tell_steps(&mut self) {
+        self.tell_age();
         let Some(i) = self.inspector.as_mut().filter(|i| i.panel.ready()) else {
             return;
         };
@@ -943,6 +947,50 @@ impl BrowserWindow {
         if again {
             self.read_step();
         }
+    }
+
+    // ── How long the journal has it ──
+
+    /// Tells the panel when the journal of what was done on this page is deleted, or that it is kept.
+    fn tell_age(&self) {
+        let i = self.inspector.as_ref().filter(|i| i.panel.ready());
+        let Some(on) = i.and_then(|i| i.on.as_ref()) else {
+            return;
+        };
+        let (window, page) = (self.id, on.page.clone());
+        std::thread::spawn(move || {
+            let works = crate::journal::on_page(&page);
+            in_window(window, move |w| {
+                let i = w.inspector.as_mut();
+                let Some(i) = i.filter(|i| i.on.as_ref().is_some_and(|on| on.page == page)) else {
+                    return;
+                };
+                if i.works.as_ref() == Some(&works) {
+                    return;
+                }
+                i.panel.tell(
+                    "age",
+                    &serde_json::json!({
+                        "ends": works.iter().filter_map(|w| w.ends).min(),
+                        "kept": !works.is_empty() && works.iter().all(|w| w.kept),
+                    }),
+                );
+                i.works = Some(works);
+            });
+        });
+    }
+
+    fn keep_journal(&mut self, on: bool) {
+        let Some(i) = self.inspector.as_ref() else {
+            return;
+        };
+        let works = i.works.iter().flatten().filter(|w| w.kept != on);
+        let works: Vec<i64> = works.map(|w| w.id).collect();
+        let window = self.id;
+        std::thread::spawn(move || {
+            crate::journal::keep(works, on);
+            in_window(window, |w| w.tell_age());
+        });
     }
 
     // ── What was done, to do it again ──
@@ -1102,7 +1150,7 @@ impl BrowserWindow {
         match event {
             Event::Ready => {
                 i.told.clear();
-                i.steps = None;
+                (i.steps, i.works) = (None, None);
                 if let Some(back) = &mut i.back {
                     back.told = serde_json::Value::Null;
                 }
@@ -1127,6 +1175,7 @@ impl BrowserWindow {
             Event::Make(what) => self.make_of_steps(what),
             Event::Keep(name) => self.keep_workflow(name),
             Event::Workflows => self.show_internal("purowser://workflows"),
+            Event::KeepJournal(on) => self.keep_journal(on),
             Event::Hover(node) => {
                 i.over = false;
                 i.scene.borrow_mut().hot = node;

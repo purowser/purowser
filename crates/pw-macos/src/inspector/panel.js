@@ -350,9 +350,21 @@
     return [el('div', 'did', el('b', '', counted('did', work.steps, { agent: work.agent })),
       work.asked > 0 && went(counted('did_asked', work.asked), (r) => r.asked),
       work.failed > 0 && went(counted('did_failed', work.failed), (r) => r.state === 'failed'),
-      work.took > 0 && work.took < LONG && el('span', '', w('did_took', { time: lasts(work.took) }))),
+      work.took > 0 && work.took < LONG && el('span', '', w('did_took', { time: lasts(work.took) })), aged()),
     el('p', '', w('hint_steps', { agent: work.agent })), ...(work.again ? again() : [])];
   };
+  // How long the journal of what was done here is kept, and a way to keep it for good.
+  let age = null;
+  const left = () => {
+    const minutes = Math.floor((age.ends - Date.now()) / 60000);
+    if (minutes < 1) return w('age_soon');
+    const [d, h, m] = [Math.floor(minutes / 1440), Math.floor(minutes / 60) % 24, minutes % 60];
+    const parts = [d && counted('days', d), h && counted('hours', h), !d && m && counted('mins', m)];
+    return w('age_ends', { time: parts.filter(Boolean).join(' ') });
+  };
+  const aged = () => age && (age.ends || age.kept) && el('div', 'age', el('span', '', age.kept ? w('age_kept') : left()),
+    button('go', w(age.kept ? 'age_let' : 'age_keep'), null, () => say('keep_journal', { on: !age.kept })));
+  setInterval(() => { const said = root.under.querySelector('.age span'); if (said && !age.kept) said.textContent = left(); }, 60000);
   // The steps, to be taken again: as a workflow, a test or a program.
   const MAKES = ['workflow', 'test', 'python', 'typescript'];
   const again = () => {
@@ -404,7 +416,7 @@
     if (mine) facts.splice(past.facts.filter((f) => f.how === 'warn').length, 0, what(mine));
     return stepCard(r, [...facts,
       past.note && fact('frame', fill(past.note, { time: past.at ? clock(past.at) : '' }), 'plain'),
-      el('code', 'call', el('div', '', past.call), past.head && el('div', '', past.head))]);
+      el('code', 'call', el('div', '', past.call), past.head && el('div', '', past.head)), aged()]);
   };
   // While something there is pressed it isn't replaced: the press would be lost.
   let pressing = false;
@@ -413,7 +425,9 @@
   const drawUnder = () => {
     if (pressing) return;
     if (naming) { if (root.under.firstChild !== naming) root.under.replaceChildren(naming); return; }
-    const active = root.under.contains(document.activeElement) && document.activeElement.textContent;
+    const had = root.under.contains(document.activeElement) && document.activeElement;
+    const active = had && had.textContent;
+    const inAge = had && had.closest('.age');
     const e = byRef(pinned) || byRef(hot);
     const on = pointed !== null && pointed !== chosen && row(pointed);
     const at = past && row(past.id);
@@ -425,7 +439,7 @@
             : !state || state.why || !look ? el('div', 'hint', ...steps)
               : place && pinned === null ? nothing(place) : el('div', 'hint', ...steps, ...(steps.length && made ? [] : hint())));
     // The button that had the keyboard keeps it.
-    if (active) Array.from(root.under.querySelectorAll('button')).find((b) => b.textContent === active)?.focus();
+    if (had) (inAge ? root.under.querySelector('.age button') : Array.from(root.under.querySelectorAll('button')).find((b) => b.textContent === active))?.focus();
   };
 
   // ── The strip under the page: what agents did there, step by step ──
@@ -632,7 +646,7 @@
     // Another tab, or another reason there is nothing: what was shown goes. (The steps are told on their own.)
     state: (v) => {
       state = v;
-      if (!v.same) { forget(); look = null; touched = null; parts = 1; if (!past) { hot = null; pinned = null; place = null; } }
+      if (!v.same) { forget(); age = null; look = null; touched = null; parts = 1; if (!past) { hot = null; pinned = null; place = null; } }
       if (v.picking !== undefined) picking = v.picking;
       draw();
     },
@@ -655,6 +669,8 @@
       if (!had !== !rows.length) draw(); else drawUnder();
       drawFilm(atEnd || shows);
     },
+    // How long the journal of them is kept.
+    age: (v) => { age = v; drawUnder(); },
     // What was made of the steps.
     made: (v) => { if (making) { making = false; made = Object.keys(v).length ? v : null; drawUnder(); } },
     name: (v) => { if (making) { making = false; nameIt(v); } },

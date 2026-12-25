@@ -325,6 +325,9 @@ pub enum Command {
         history: bool,
         site_data: bool,
         cache: bool,
+        /// What agents did.
+        #[serde(default)]
+        journal: bool,
         range: String,
     },
     /// File → Save Page As to `path` (a web archive), or File → Open File at `path` (no panels).

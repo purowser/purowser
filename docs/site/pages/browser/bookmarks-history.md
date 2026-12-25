@@ -33,6 +33,7 @@ Pages that agents visit are not in your history. What an agent did is in its [jo
 | Browsing history | the pages you visited, and the address field's suggestions from them |
 | Cookies and site data | what sites keep on this Mac. You are signed out of them, **and so are your agents** |
 | Cached images and files | copies kept to load pages faster |
+| Agent journal | what agents did, but not the journals you [keep](../agents/inspector.md#how-long-it-is-kept) |
 
 Open tabs, bookmarks and settings stay. To clear a single site, use [its panel](sites.md#stored-data).
 

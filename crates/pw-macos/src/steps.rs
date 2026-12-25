@@ -1479,6 +1479,20 @@ pub fn forget(page: &PageId) {
     tabs().remove(page);
 }
 
+/// The pages there are steps of.
+pub fn pages() -> Vec<PageId> {
+    tabs().keys().cloned().collect()
+}
+
+/// What was done on a page since then is forgotten, and how it looked: the user cleared it.
+pub fn clear(page: &PageId, since: SystemTime) {
+    if let Some(tab) = tabs().get_mut(page) {
+        tab.steps.retain(|s| s.at < since);
+        tab.moments.retain(|m| m.at < since);
+    }
+    told(page);
+}
+
 /// Memory is short: all but the newest pictures go, on `critical` pressure everything but the steps themselves.
 pub fn ease(critical: bool) {
     tabs().values_mut().for_each(|tab| tab.ease(critical));

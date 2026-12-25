@@ -72,7 +72,13 @@ Under the page stands what is worth knowing about the step: what lay over a butt
 
 An agent that takes several steps in a second can be further on before the page was looked at. The step then says that you see the page of another moment, and when that was.
 
-The steps and their pictures are kept in memory only. They go when the tab is closed, and the oldest pictures of a long session go first. Card numbers and codes are drawn as dots in them.
+The pictures, the lists and the answers are kept in memory only. They go when the tab is closed, and the oldest ones of a long session go first. Card numbers and codes are drawn as dots in the pictures.
+
+## How long it is kept
+
+What the agent did is also written to its journal, on this Mac: the calls and the addresses, never what it typed. The line at the top says when that journal is deleted, 30 days after the last thing in it. **Keep on this Mac** beside it keeps it until you say otherwise.
+
+A journal is one piece of work: everything the agent did, in all its tabs, until it paused for half an hour or you quit Purowser. For another time than 30 days, or none, see [Settings](../browser/settings.md#agent-journal). To delete it now, use [Clear Browsing Data](../browser/bookmarks-history.md#clear-browsing-data).
 
 ## Have it done again
 

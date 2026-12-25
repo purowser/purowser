@@ -127,6 +127,10 @@ svg { display: block; flex: none; width: 16px; height: 16px; fill: none; stroke:
 .hint { display: grid; gap: 10px; max-width: 860px; color: var(--soft) } .tips { display: flex; flex-wrap: wrap; gap: 6px 14px }
 .steps .hint { gap: 8px }
 .did { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 14px; font-size: 12px } .did b { color: var(--ink); font-size: 13px; font-weight: 600 }
+.age { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; margin-left: auto; font-size: 12px; color: var(--soft) } .age .go { margin: 0; color: var(--ink) }
+.card:has(.age) { grid-template-columns: minmax(0, 1fr) auto auto; max-width: 860px }
+.card .age { grid-area: 1 / 2; align-self: start; margin-block: -3px } .card .num.ms { grid-column: -2 }
+@container (max-width: 760px) { .card .age { grid-area: auto / 1 / auto / -1; margin: 4px 0 0 } }
 .make { display: flex; flex-wrap: wrap; gap: 8px } .make .go { margin: 0; color: var(--ink) }
 .made { color: var(--ink) }
 .naming { gap: 6px } .naming p { grid-column: 1 / -1; color: var(--soft) } .naming .no { color: var(--ink) } .naming .no:empty { display: none }

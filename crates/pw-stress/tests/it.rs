@@ -10549,6 +10549,7 @@ fn it324_clear_browsing_data() {
             history,
             site_data,
             cache,
+            journal: false,
             range: range.into(),
         });
     };
@@ -31400,6 +31401,7 @@ fn it406_a_quick_site_earns_a_shorter_wait() {
         history: true,
         site_data: false,
         cache: false,
+        journal: false,
         range: "hour".into(),
     });
     let cleared = press(&mut a, "#never");
@@ -31433,6 +31435,7 @@ fn it406_a_quick_site_earns_a_shorter_wait() {
             history: true,
             site_data: false,
             cache: false,
+            journal: false,
             range: "hour".into(),
         });
         pressing.join().unwrap();
@@ -42723,6 +42726,179 @@ fn it560_the_steps_taken_again() {
         copied(&mut app)
     );
     app.quit();
+}
+
+/// IT-562: how long the journal of what agents did is kept. The strip under the page says when it is deleted, and keeps
+/// it for good at a press. When the browser opens, what is too old is gone, and what is kept isn't. A shorter time chosen
+/// in the settings asks before it deletes what is there. Clear Browsing Data takes the journal and the steps, and leaves
+/// what is kept.
+#[test]
+#[ignore]
+fn it562_how_long_the_journal_is_kept() {
+    use serde_json::json;
+    let fx = Fixtures::start();
+    let url = fx.url("/page?title=Work");
+    let args = ["--control", &fx.url("/page?title=Human")];
+    let mut app = App::launch(&args);
+    app.wait(None, "finished", 0);
+    let agent = |app: &App, name: &str| {
+        let mut a = Agent::connect(app.profile());
+        a.ok("hello", json!({"protocol": "0.1", "token": name}));
+        a
+    };
+    // An agent at work: a page opened, and read.
+    let work = |app: &App, name: &str| {
+        let mut a = agent(app, name);
+        let p = a.ok("page.open", json!({"url": url}))["page"].clone();
+        a.ok("page.reload", json!({"page": p}));
+        (a, p)
+    };
+    let kept_of = |app: &App, name: &str| -> usize {
+        let q = agent(app, name).ok("journal.query", json!({"since": 0, "kind": "action.done"}));
+        q["entries"].as_array().unwrap().len()
+    };
+    let says = |app: &mut App, words: &str| {
+        inspector_told(app, words, |t| t["under"].as_str().unwrap().contains(words));
+    };
+    let show = |app: &mut App, p: &Value| {
+        app.call(Command::SelectTab { tab: page_tab(p) });
+        inspector_settled(app, |s| s["tab"] == page_tab(p));
+    };
+    let (_keeper, p) = work(&app, "keeper");
+    let (_other, q) = work(&app, "other");
+    app.call(Command::SelectTab { tab: page_tab(&p) });
+    inspector(&mut app, "toggle");
+    inspector_settled(&mut app, |s| s["tab"] == page_tab(&p));
+    says(&mut app, "This journal is deleted in 29 days 23 hours");
+    assert_eq!(inspector(&mut app, "press:Keep on this Mac"), "1");
+    says(&mut app, "This journal stays on this Mac");
+    // Only this one. It is said over a step gone back to as well.
+    show(&mut app, &q);
+    says(&mut app, "This journal is deleted in 29 days 23 hours");
+    inspector_at_step(&mut app, None, true);
+    says(&mut app, "This journal is deleted in 29 days 23 hours");
+
+    // A month and a day later.
+    let later = |app: App, days: u64, args: &[&str]| {
+        let profile = app.quit_keep_profile();
+        let ms = days * 86_400_000;
+        let sql = format!(
+            "update entries set ts = ts - {ms};
+             update works set first_ts = first_ts - {ms}, last_ts = last_ts - {ms}, since = since - {ms};"
+        );
+        let done = std::process::Command::new("/usr/bin/sqlite3")
+            .arg(profile.path().join("journal.db"))
+            .arg(sql)
+            .status();
+        assert!(done.unwrap().success());
+        let mut app = App::launch_in(profile, args);
+        app.wait(None, "finished", 0);
+        app
+    };
+    let app = later(app, 31, &args);
+    assert_eq!(kept_of(&app, "keeper"), 2);
+    assert_eq!(kept_of(&app, "other"), 0);
+    let q = agent(&app, "other").ok("journal.query", json!({"since": 0}));
+    assert_eq!(q["complete"], false, "{q}");
+
+    // Ten days old, and seven chosen in the settings.
+    let (_other, _) = work(&app, "other");
+    let mut app = later(app, 10, &args);
+    assert_eq!(kept_of(&app, "other"), 2);
+    app.call(Command::SettingsPage {
+        action: "open".into(),
+    });
+    let settings = tab_id(&app.active_tab());
+    let menu = "document.querySelector(\"select[data-key='journal_days']\")";
+    let chosen = |app: &mut App, want: &str| {
+        let started = Instant::now();
+        while app.eval(&format!("{menu} ? {menu}.value : ''")) != want {
+            assert!(started.elapsed() < Duration::from_secs(10), "{want}");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    };
+    let choose = |app: &mut App, days: &str| {
+        app.eval(&format!(
+            "{menu}.value = '{days}', {menu}.dispatchEvent(new Event('change')), ''"
+        ));
+    };
+    let asked = |app: &mut App| {
+        let started = Instant::now();
+        while app.call(Command::HasSheet) != true {
+            assert!(started.elapsed() < Duration::from_secs(10), "no sheet");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    };
+    chosen(&mut app, "30");
+    choose(&mut app, "7");
+    asked(&mut app);
+    app.call(Command::AnswerSheet { button: 1 });
+    std::thread::sleep(Duration::from_millis(300));
+    chosen(&mut app, "30");
+    assert_eq!(kept_of(&app, "other"), 2);
+    choose(&mut app, "7");
+    asked(&mut app);
+    app.call(Command::AnswerSheet { button: 0 });
+    chosen(&mut app, "7");
+    assert_eq!((kept_of(&app, "other"), kept_of(&app, "keeper")), (0, 2));
+    // Nothing is deleted by it: nothing is asked.
+    let choose_in_settings = |app: &mut App, days: &str| {
+        app.call(Command::SelectTab { tab: settings });
+        choose(app, days);
+        chosen(app, days);
+        assert_eq!(app.call(Command::HasSheet), false);
+    };
+    choose_in_settings(&mut app, "never");
+
+    // With that nothing is said of an end. What is cleared is gone from the strip as well.
+    let (_third, r) = work(&app, "third");
+    app.call(Command::SelectTab { tab: page_tab(&r) });
+    inspector(&mut app, "toggle");
+    inspector_settled(&mut app, |s| s["tab"] == page_tab(&r));
+    says(&mut app, "third took 2 steps here");
+    let t = inspector(&mut app, "told");
+    assert!(
+        !t["under"].as_str().unwrap().contains("This journal"),
+        "{t:#}"
+    );
+    app.call(Command::ClearData {
+        history: false,
+        site_data: false,
+        cache: false,
+        journal: true,
+        range: "hour".into(),
+    });
+    let started = Instant::now();
+    while steps_of(&mut app, page_tab(&r))["rows"] != json!([]) {
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "the steps stay"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert_eq!((kept_of(&app, "third"), kept_of(&app, "keeper")), (0, 2));
+
+    // Agents aren't let in any more: what they did goes all the same.
+    choose_in_settings(&mut app, "30");
+    let (_fourth, _) = work(&app, "fourth");
+    assert_eq!(kept_of(&app, "fourth"), 2);
+    // The browser opened again begins another journal: its pages have other numbers.
+    let app = later(app, 0, &args);
+    let (_fourth, _) = work(&app, "fourth");
+    assert_eq!(kept_of(&app, "fourth"), 4);
+    let ask = |profile: &tempfile::TempDir, sql: &str| {
+        let out = std::process::Command::new("/usr/bin/sqlite3")
+            .arg(profile.path().join("journal.db"))
+            .arg(sql)
+            .output();
+        String::from_utf8_lossy(&out.unwrap().stdout).to_string()
+    };
+    let profile = app.quit_keep_profile();
+    let of = "select count(*) from works where agent = 'fourth'";
+    assert_eq!(ask(&profile, of), "2\n");
+    let profile = later(App::launch_in(profile, &args), 400, &args[1..]).quit_keep_profile();
+    let left = "select distinct agent from entries where kind = 'action.done'";
+    assert_eq!(ask(&profile, left), "keeper\n");
 }
 
 /// IT-553: what a step shows is the page of that moment, however soon its agent goes on: its picture is the one the

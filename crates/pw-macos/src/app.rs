@@ -1352,6 +1352,18 @@ pub fn set_loop_guard(on: bool) {
     crate::internal_pages::changed("settings");
 }
 
+/// Settings → how long journals are kept: remembered, and in force at once.
+pub fn set_journal_days(age: pw_core::settings::JournalAge) {
+    with_state(|s| {
+        if s.settings.journal_days != age {
+            s.settings.journal_days = age;
+            s.settings_dirty = true;
+        }
+    });
+    crate::journal::set_days(age);
+    crate::internal_pages::changed("settings");
+}
+
 /// Settings → Share saved passwords with agents: remembered, and in force at once.
 pub fn set_share_passwords(on: bool) {
     with_state(|s| {
@@ -1788,6 +1800,11 @@ pub fn run() -> ExitCode {
     crate::search_suggest::load(profile.dir());
     crate::memory::load(profile.dir());
 
+    // With settings that can't be read nothing is deleted by its age.
+    if let Some(s) = pw_core::settings::Settings::read(profile.dir()) {
+        crate::journal::set_days(s.journal_days);
+    }
+    crate::journal::open_if_there(profile.dir());
     if crate::control::wanted_at_launch(profile.dir()) {
         crate::control::set_enabled(true, profile.dir());
     }

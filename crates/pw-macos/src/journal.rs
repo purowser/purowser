@@ -3,16 +3,21 @@
 //! batches (256 entries or 50 ms), so the main thread never waits on disk. Actions are committed before their
 //! response is sent. Typed text and field values are never stored (redacted by the caller).
 //!
-//! Limits: a size cap (default 256 MB; oldest 10% dropped past it) and an age limit (7 days). A full disk pauses
+//! What an agent did without a longer pause is one piece of work (`works`), and its journal is kept and deleted as one:
+//! some days after its last entry (`set_days`), or never, or not while the user keeps it (`keep`).
+//!
+//! Limits: a size cap (default 256 MB; the oldest 10% dropped past it, but nothing the user keeps). A full disk pauses
 //! journaling instead of failing; it resumes when writing works again.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Mutex, mpsc};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use pw_core::settings::JournalAge;
 use pw_protocol::types::{ActionId, Event, PageId};
-use rusqlite::{Connection, ErrorCode, params};
+use rusqlite::{Connection, ErrorCode, OptionalExtension, params};
 use serde_json::Value;
 
 const FILE: &str = "journal.db";
@@ -20,7 +25,14 @@ const BATCH: usize = 256;
 const FLUSH: Duration = Duration::from_millis(50);
 /// The writer's sleep while nothing is queued (a message wakes it at once).
 const IDLE_WAIT: Duration = Duration::from_secs(60);
-const MAX_AGE_MS: u64 = 7 * 24 * 3600 * 1000;
+const DAY_MS: u64 = 24 * 3600 * 1000;
+/// After a pause this long, or a day after it began, what an agent does is another piece of work. So it is once the browser
+/// was opened again: its pages have other numbers then.
+const PAUSE_MS: u64 = 30 * 60 * 1000;
+/// How often journals whose time is over are looked for while the browser is open.
+const PRUNE_EVERY_MS: u64 = 3600 * 1000;
+/// About what an entry takes beside its data.
+const ENTRY_BYTES: i64 = 64;
 const CHECK_EVERY: u32 = 64;
 const RETRY_FULL: Duration = Duration::from_secs(60);
 
@@ -40,7 +52,11 @@ enum Msg {
     /// Commit everything queued, then answer whether it was written (false: a write failed, or the disk is full
     /// and entries were dropped).
     Commit(mpsc::Sender<bool>),
+    /// Something else to do with the journal, after what was queued before it was written.
+    Do(Job),
 }
+
+type Job = Box<dyn FnOnce(&mut Connection) + Send>;
 
 /// The writer's queue. It takes memory only for what is waiting (a bounded channel would hold room for all `QUEUE`
 /// entries, about 18 MB, from the moment the journal opens).
@@ -55,6 +71,11 @@ static OVERFLOW: AtomicBool = AtomicBool::new(false);
 static PATH: Mutex<Option<PathBuf>> = Mutex::new(None);
 /// The last entry there was when the journal was opened.
 static BEFORE: AtomicU64 = AtomicU64::new(0);
+/// How many days after its last entry a journal is deleted, by the settings: `NEVER`, or `UNKNOWN` while they weren't
+/// read (nothing is deleted by its age then).
+static DAYS: AtomicU32 = AtomicU32::new(UNKNOWN);
+const NEVER: u32 = 0;
+const UNKNOWN: u32 = u32::MAX;
 /// Disk full: entries are being dropped until writing works again.
 static PAUSED: AtomicBool = AtomicBool::new(false);
 
@@ -69,6 +90,38 @@ fn now_ms() -> u64 {
 /// other pages than the ones there are now.
 pub fn before_launch() -> u64 {
     BEFORE.load(Ordering::Relaxed)
+}
+
+/// How long journals are kept from now on. One that already counts isn't given more time by it, but may get less.
+pub fn set_days(age: JournalAge) {
+    DAYS.store(days_of(age), Ordering::SeqCst);
+    if let Some(tx) = sender() {
+        let _ = tx.send(Msg::Do(Box::new(|c| prune(c, now_ms(), today()))));
+    }
+}
+
+fn days_of(age: JournalAge) -> u32 {
+    match age {
+        JournalAge::Days(n) => n.clamp(1, UNKNOWN - 1),
+        JournalAge::Never => NEVER,
+    }
+}
+
+fn today() -> u32 {
+    DAYS.load(Ordering::SeqCst)
+}
+
+/// The days a journal is promised while the settings say `today`. While they aren't known it is whatever they turn out to
+/// say.
+fn promised(today: u32) -> u32 {
+    if today == UNKNOWN { NEVER } else { today }
+}
+
+/// When a journal is deleted that counts from `since` and was promised `days`, while the settings say `today`: after the
+/// shorter of the two.
+fn ends(since: u64, days: u32, today: u32) -> Option<u64> {
+    let days = [days, today].into_iter().filter(|d| *d != NEVER).min()?;
+    (today != UNKNOWN).then(|| since.saturating_add(u64::from(days) * DAY_MS))
 }
 
 fn max_bytes() -> u64 {
@@ -93,10 +146,14 @@ fn connect(path: &Path) -> rusqlite::Result<Connection> {
     let c = Connection::open(path)?;
     // auto_vacuum only takes effect on a new database, before the first table.
     c.execute_batch(
-        "PRAGMA auto_vacuum=INCREMENTAL; PRAGMA journal_mode=WAL;
+        "PRAGMA auto_vacuum=INCREMENTAL; PRAGMA journal_mode=WAL; PRAGMA secure_delete=ON;
          CREATE TABLE IF NOT EXISTS entries(seq INTEGER PRIMARY KEY AUTOINCREMENT, ts INTEGER NOT NULL,
              agent TEXT NOT NULL, page TEXT, kind TEXT NOT NULL, action TEXT, data TEXT);
          CREATE INDEX IF NOT EXISTS entries_agent ON entries(agent, seq);
+         CREATE TABLE IF NOT EXISTS works(id INTEGER PRIMARY KEY AUTOINCREMENT, agent TEXT NOT NULL,
+             first_seq INTEGER NOT NULL, last_seq INTEGER NOT NULL, first_ts INTEGER NOT NULL, last_ts INTEGER NOT NULL,
+             since INTEGER NOT NULL, days INTEGER NOT NULL, bytes INTEGER NOT NULL, kept INTEGER NOT NULL DEFAULT 0);
+         CREATE INDEX IF NOT EXISTS works_agent ON works(agent, id);
          CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT);
          CREATE TABLE IF NOT EXISTS requests(agent TEXT NOT NULL, id TEXT NOT NULL, digest TEXT NOT NULL,
              result TEXT, ts INTEGER NOT NULL, PRIMARY KEY(agent, id));
@@ -137,6 +194,17 @@ pub fn open(profile: &Path) {
     }
 }
 
+/// Opens the journal of a profile that has one, on a thread: what is too old goes, and the user can clear it, while no
+/// agent is let in as well.
+pub fn open_if_there(profile: &Path) {
+    let profile = profile.to_owned();
+    std::thread::spawn(move || {
+        if profile.join(FILE).exists() {
+            open(&profile);
+        }
+    });
+}
+
 /// Queues an entry. Never blocks (callable from the main thread).
 pub fn record(
     agent: &str,
@@ -164,8 +232,6 @@ pub fn record(
     queue(entry);
 }
 
-/// Hands an entry to the writer. Never waits (the main thread records): past `QUEUE` waiting entries it is dropped
-/// and the loss recorded.
 /// The writer's queue as this thread sees it: in unit tests a test's own channel, so entries other tests record
 /// meanwhile (an event published) never reach it.
 fn sender() -> Option<mpsc::Sender<Msg>> {
@@ -176,6 +242,8 @@ fn sender() -> Option<mpsc::Sender<Msg>> {
     TX.lock().ok().and_then(|t| t.clone())
 }
 
+/// Hands an entry to the writer. Never waits (the main thread records): past `QUEUE` waiting entries it is dropped
+/// and the loss recorded.
 fn queue(entry: Entry) {
     let Some(tx) = sender() else {
         return;
@@ -245,8 +313,26 @@ pub fn commit() -> bool {
     tx.send(Msg::Commit(ack)).is_ok() && done.recv_timeout(Duration::from_secs(5)).unwrap_or(false)
 }
 
+/// Has the writer do something with the journal once all that is queued is written, and waits for it. Not for the main
+/// thread. `None`: there is no journal, or the writer is busy for longer than anyone would wait.
+fn on_writer<T: Send + 'static>(
+    job: impl FnOnce(&mut Connection) -> T + Send + 'static,
+) -> Option<T> {
+    let (done, answer) = mpsc::channel();
+    let job: Job = Box::new(move |c| {
+        let _ = done.send(job(c));
+    });
+    sender()?.send(Msg::Do(job)).ok()?;
+    answer.recv_timeout(Duration::from_secs(30)).ok()
+}
+
 fn writer(mut c: Connection, rx: mpsc::Receiver<Msg>) {
-    prune_age(&c);
+    if let Err(e) = adopt(&mut c) {
+        eprintln!("purowser: the journal's earlier entries have no age: {e}");
+    }
+    prune(&mut c, now_ms(), today());
+    let mut pruned = now_ms();
+    let mut jobs: Vec<Job> = Vec::new();
     let mut pending: Vec<Entry> = Vec::with_capacity(BATCH);
     let mut waiting: Vec<mpsc::Sender<bool>> = Vec::new();
     // Entries were lost since the waiting commits were asked for: they hear false.
@@ -269,11 +355,15 @@ fn writer(mut c: Connection, rx: mpsc::Receiver<Msg>) {
                 waiting.push(ack);
                 false
             }
+            Ok(Msg::Do(job)) => {
+                jobs.push(job);
+                false
+            }
             Err(mpsc::RecvTimeoutError::Timeout) => false,
             Err(mpsc::RecvTimeoutError::Disconnected) => true,
         };
         // Take whatever else is queued right now.
-        while pending.len() < BATCH {
+        while pending.len() < BATCH && jobs.is_empty() {
             match rx.try_recv() {
                 Ok(Msg::Entry(e)) => {
                     taken();
@@ -281,6 +371,7 @@ fn writer(mut c: Connection, rx: mpsc::Receiver<Msg>) {
                     pending.push(e);
                 }
                 Ok(Msg::Commit(ack)) => waiting.push(ack),
+                Ok(Msg::Do(job)) => jobs.push(job),
                 Err(_) => break,
             }
         }
@@ -293,6 +384,7 @@ fn writer(mut c: Connection, rx: mpsc::Receiver<Msg>) {
         let due = pending.len() >= BATCH
             || first.is_some_and(|t| t.elapsed() >= FLUSH)
             || !waiting.is_empty()
+            || !jobs.is_empty()
             || closed;
         if !pending.is_empty() && due {
             if full_since.is_some_and(|t| t.elapsed() < RETRY_FULL) {
@@ -312,7 +404,7 @@ fn writer(mut c: Connection, rx: mpsc::Receiver<Msg>) {
                         }
                         commits += 1;
                         if commits.is_multiple_of(CHECK_EVERY) {
-                            enforce_size(&mut c);
+                            cap(&mut c, max_bytes());
                         }
                     }
                     Err(e) if is_full(&e) => {
@@ -335,6 +427,12 @@ fn writer(mut c: Connection, rx: mpsc::Receiver<Msg>) {
                 let _ = ack.send(!lost);
             }
             lost = false;
+        }
+        jobs.drain(..).for_each(|job| job(&mut c));
+        // (By the clock: a timer stands still while the Mac sleeps.)
+        if pending.is_empty() && now_ms().abs_diff(pruned) >= PRUNE_EVERY_MS {
+            pruned = now_ms();
+            prune(&mut c, pruned, today());
         }
         if closed && pending.is_empty() {
             return;
@@ -367,6 +465,7 @@ fn write_batch(c: &mut Connection, entries: &[Entry]) -> rusqlite::Result<()> {
         let mut req = tx.prepare_cached(
             "INSERT OR REPLACE INTO requests(agent, id, digest, ts) VALUES (?1, ?2, ?3, ?4)",
         )?;
+        let mut going: HashMap<&str, Option<Piece>> = HashMap::new();
         for e in entries {
             if let Some((id, digest)) = &e.request {
                 req.execute(params![e.agent, id, digest, e.ts as i64])?;
@@ -380,50 +479,319 @@ fn write_batch(c: &mut Connection, entries: &[Entry]) -> rusqlite::Result<()> {
                 e.action,
                 e.data
             ])?;
+            if e.agent != "*" {
+                let seq = tx.last_insert_rowid();
+                let piece = match going.entry(&e.agent) {
+                    std::collections::hash_map::Entry::Occupied(o) => o.into_mut(),
+                    std::collections::hash_map::Entry::Vacant(v) => {
+                        v.insert(last(&tx, &e.agent, before_launch())?)
+                    }
+                };
+                add(&tx, piece, e, seq, promised(today()))?;
+            }
         }
     }
     tx.commit()
 }
 
-/// Past the size cap, drops the oldest 10% (and marks the gap).
-fn enforce_size(c: &mut Connection) {
-    let size: i64 = c
-        .query_row(
-            "SELECT page_count * page_size FROM pragma_page_count(), pragma_page_size()",
-            [],
-            |r| r.get(0),
-        )
-        .unwrap_or(0);
-    if (size as u64) < max_bytes() {
+/// The piece of work an agent is at.
+struct Piece {
+    id: i64,
+    first: u64,
+    last: u64,
+}
+
+/// An agent's latest piece of work, if it has entries after `after`.
+fn last(c: &Connection, agent: &str, after: u64) -> rusqlite::Result<Option<Piece>> {
+    c.prepare_cached(
+        "SELECT id, first_ts, last_ts FROM works WHERE agent = ?1 AND last_seq > ?2 ORDER BY id DESC LIMIT 1",
+    )?
+    .query_row(params![agent, after as i64], |r| {
+        Ok(Piece {
+            id: r.get(0)?,
+            first: r.get::<_, i64>(1)? as u64,
+            last: r.get::<_, i64>(2)? as u64,
+        })
+    })
+    .optional()
+}
+
+/// Takes an entry into the piece of work its agent is at, or begins the next one with it. It is promised `days`.
+fn add(
+    c: &Connection,
+    piece: &mut Option<Piece>,
+    e: &Entry,
+    seq: i64,
+    days: u32,
+) -> rusqlite::Result<()> {
+    let bytes = e.data.len() as i64 + ENTRY_BYTES;
+    let ts = e.ts as i64;
+    let goes_on = |p: &&mut Piece| {
+        e.ts.saturating_sub(p.last) < PAUSE_MS && e.ts.saturating_sub(p.first) < DAY_MS
+    };
+    if let Some(p) = piece.as_mut().filter(goes_on) {
+        p.last = e.ts;
+        c.prepare_cached(
+            "UPDATE works SET last_seq = ?2, last_ts = ?3, since = ?3, days = ?4, bytes = bytes + ?5 WHERE id = ?1",
+        )?
+        .execute(params![p.id, seq, ts, days, bytes])?;
+        return Ok(());
+    }
+    c.prepare_cached(
+        "INSERT INTO works(agent, first_seq, last_seq, first_ts, last_ts, since, days, bytes)
+         VALUES (?1, ?2, ?2, ?3, ?3, ?3, ?4, ?5)",
+    )?
+    .execute(params![e.agent, seq, ts, days, bytes])?;
+    *piece = Some(Piece {
+        id: c.last_insert_rowid(),
+        first: e.ts,
+        last: e.ts,
+    });
+    Ok(())
+}
+
+/// Entries written by a version that knew no pieces of work get theirs, with the default time.
+fn adopt(c: &mut Connection) -> rusqlite::Result<()> {
+    let days = days_of(JournalAge::default());
+    let tx = c.transaction()?;
+    {
+        let mut st = tx.prepare(
+            "SELECT agent, seq, ts, data FROM entries
+             WHERE agent <> '*' AND seq > (SELECT coalesce(max(last_seq), 0) FROM works) ORDER BY agent, seq",
+        )?;
+        let mut rows = st.query([])?;
+        let mut piece: Option<Piece> = None;
+        let mut of = String::new();
+        while let Some(r) = rows.next()? {
+            let e = Entry {
+                agent: r.get(0)?,
+                ts: r.get::<_, i64>(2)? as u64,
+                data: r.get::<_, Option<String>>(3)?.unwrap_or_default(),
+                ..marker("")
+            };
+            if e.agent != of {
+                (piece, of) = (last(&tx, &e.agent, 0)?, e.agent.clone());
+            }
+            add(&tx, &mut piece, &e, r.get(1)?, days)?;
+        }
+    }
+    tx.commit()
+}
+
+/// Past the size cap, drops the oldest 10% of what the user doesn't keep (and marks the gap).
+fn cap(c: &mut Connection, most: u64) {
+    let number = |sql: &str| c.query_row(sql, [], |r| r.get::<_, i64>(0)).unwrap_or(0);
+    let size = number("SELECT page_count * page_size FROM pragma_page_count(), pragma_page_size()");
+    let all = number("SELECT coalesce(sum(bytes), 0) FROM works").max(1);
+    let kept = number("SELECT coalesce(sum(bytes), 0) FROM works WHERE kept");
+    // What is kept has its part of the file.
+    let size = size as f64 * (all - kept) as f64 / all as f64;
+    if (size as u64) < most {
         return;
     }
-    let _ = c.execute_batch(
-        "DELETE FROM entries WHERE seq < (SELECT seq FROM entries ORDER BY seq
-             LIMIT 1 OFFSET (SELECT count(*) / 10 FROM entries));
-         PRAGMA incremental_vacuum;",
-    );
-    mark_gap(c, first_seq(c));
+    let drop = |c: &mut Connection| -> rusqlite::Result<i64> {
+        const LOOSE: &str = "FROM entries e WHERE NOT EXISTS (SELECT 1 FROM works w
+            WHERE w.kept AND w.agent = e.agent AND e.seq BETWEEN w.first_seq AND w.last_seq)";
+        let tx = c.transaction()?;
+        let tenth: i64 =
+            tx.query_row(&format!("SELECT count(*) / 10 {LOOSE}"), [], |r| r.get(0))?;
+        let until: i64 = tx.query_row(
+            &format!("SELECT e.seq {LOOSE} ORDER BY e.seq LIMIT 1 OFFSET ?1"),
+            [tenth],
+            |r| r.get(0),
+        )?;
+        tx.execute(
+            &format!("DELETE FROM entries WHERE seq IN (SELECT e.seq {LOOSE} AND e.seq < ?1)"),
+            [until],
+        )?;
+        let cut = ids(
+            &tx,
+            "SELECT id FROM works WHERE NOT kept AND first_seq < ?1",
+            until,
+        )?;
+        cut.iter().try_for_each(|id| mend(&tx, *id))?;
+        tx.commit()?;
+        Ok(until)
+    };
+    match drop(c) {
+        Ok(until) => mark_gap(c, until),
+        Err(e) => return eprintln!("purowser: the journal wasn't made smaller: {e}"),
+    }
+    let _ = c.execute_batch("PRAGMA incremental_vacuum;");
     let _ = write_batch(c, &[marker("journal.trimmed")]);
 }
 
-fn prune_age(c: &Connection) {
+fn ids(c: &Connection, sql: &str, value: i64) -> rusqlite::Result<Vec<i64>> {
+    c.prepare(sql)?
+        .query_map([value], |r| r.get(0))?
+        .collect::<Result<_, _>>()
+}
+
+/// Some entries of a piece of work are gone: it is what is left of it, or gone too.
+fn mend(c: &Connection, id: i64) -> rusqlite::Result<()> {
+    c.execute(
+        "UPDATE works SET (first_seq, last_seq, first_ts, last_ts, bytes) =
+             (SELECT coalesce(min(e.seq), 0), coalesce(max(e.seq), 0), coalesce(min(e.ts), 0), coalesce(max(e.ts), 0),
+                 coalesce(sum(length(e.data) + ?2), 0)
+              FROM entries e WHERE e.agent = works.agent AND e.seq BETWEEN works.first_seq AND works.last_seq)
+         WHERE id = ?1",
+        params![id, ENTRY_BYTES],
+    )?;
+    c.execute("DELETE FROM works WHERE id = ?1 AND bytes = 0", [id])?;
+    Ok(())
+}
+
+/// Deletes what is older than it may get at `now`, with the settings at `today`.
+fn prune(c: &mut Connection, now: u64, today: u32) {
     let _ = c.execute(
         "DELETE FROM requests WHERE ts < ?1",
-        params![now_ms().saturating_sub(REQUEST_MAX_AGE_MS) as i64],
+        params![now.saturating_sub(REQUEST_MAX_AGE_MS) as i64],
     );
-    let cutoff = now_ms().saturating_sub(MAX_AGE_MS) as i64;
-    if let Ok(n) = c.execute("DELETE FROM entries WHERE ts < ?1", params![cutoff])
-        && n > 0
-    {
-        mark_gap(c, first_seq(c));
+    let gone = match over(c, now, today) {
+        Ok(over) => take_away(c, &over, 0),
+        Err(e) => Err(e),
+    };
+    match gone {
+        Ok(0) => {}
+        Ok(_) => {
+            let _ = c.execute_batch("PRAGMA incremental_vacuum;");
+        }
+        Err(e) => eprintln!("purowser: old journals weren't deleted: {e}"),
+    }
+    // What belongs to no agent.
+    if let Some(days) = Some(today).filter(|d| ![NEVER, UNKNOWN].contains(d)) {
+        let old = now.saturating_sub(u64::from(days) * DAY_MS) as i64;
+        let _ = c.execute("DELETE FROM entries WHERE agent = '*' AND ts < ?1", [old]);
     }
 }
 
-fn first_seq(c: &Connection) -> i64 {
-    c.query_row("SELECT coalesce(min(seq), 0) FROM entries", [], |r| {
-        r.get(0)
-    })
-    .unwrap_or(0)
+/// The pieces of work whose time is over at `now`, with the settings at `today`.
+fn over(c: &Connection, now: u64, today: u32) -> rusqlite::Result<Vec<i64>> {
+    let mut st = c.prepare("SELECT id, since, days FROM works WHERE NOT kept ORDER BY id")?;
+    let mut rows = st.query([])?;
+    let mut over = Vec::new();
+    while let Some(r) = rows.next()? {
+        if ends(r.get::<_, i64>(1)? as u64, r.get(2)?, today).is_some_and(|at| at <= now) {
+            over.push(r.get(0)?);
+        }
+    }
+    Ok(over)
+}
+
+/// Deletes the entries of these pieces of work from `since` on. How many pieces that was.
+fn take_away(c: &mut Connection, works: &[i64], since: u64) -> rusqlite::Result<usize> {
+    if works.is_empty() {
+        return Ok(0);
+    }
+    let tx = c.transaction()?;
+    for id in works {
+        let (agent, first, last): (String, i64, i64) = tx.query_row(
+            "SELECT agent, first_seq, last_seq FROM works WHERE id = ?1",
+            [id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )?;
+        tx.execute(
+            "DELETE FROM entries WHERE agent = ?1 AND seq BETWEEN ?2 AND ?3 AND ts >= ?4",
+            params![agent, first, last, since as i64],
+        )?;
+        mend(&tx, *id)?;
+        gap(&tx, &gap_of(&agent), last + 1);
+    }
+    tx.commit()?;
+    Ok(works.len())
+}
+
+// ── For the user ────────────────────────────────────────────────────────────────────────────────────────────────
+
+/// A piece of an agent's work, as its journal is kept: until `ends`, or for good.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Work {
+    pub id: i64,
+    pub ends: Option<u64>,
+    pub kept: bool,
+}
+
+/// The pieces of work since this launch that `page` had a part in, the oldest first.
+pub fn on_page(page: &PageId) -> Vec<Work> {
+    let Some(c) = reader() else {
+        return Vec::new();
+    };
+    let read = || -> rusqlite::Result<Vec<Work>> {
+        c.prepare(
+            "SELECT id, since, days, kept FROM works w WHERE last_seq > ?1 AND EXISTS (SELECT 1 FROM entries e
+                 WHERE e.agent = w.agent AND e.seq BETWEEN max(w.first_seq, ?1 + 1) AND w.last_seq AND e.page = ?2)
+             ORDER BY id",
+        )?
+        .query_map(params![before_launch() as i64, page.0], |r| {
+            let since = r.get::<_, i64>(1)? as u64;
+            let (days, kept): (_, bool) = (r.get(2)?, r.get(3)?);
+            Ok(Work {
+                id: r.get(0)?,
+                ends: ends(since, days, today()).filter(|_| !kept),
+                kept,
+            })
+        })?
+        .collect()
+    };
+    read().unwrap_or_default()
+}
+
+/// Keeps these pieces of work until the user deletes them, or no longer: their time counts from now then. Whether it was
+/// written. Not for the main thread.
+pub fn keep(works: Vec<i64>, on: bool) -> bool {
+    on_writer(move |c| keep_in(c, &works, on, now_ms(), today()).is_ok()).unwrap_or(false)
+}
+
+fn keep_in(
+    c: &mut Connection,
+    works: &[i64],
+    on: bool,
+    now: u64,
+    today: u32,
+) -> rusqlite::Result<()> {
+    let tx = c.transaction()?;
+    for id in works {
+        tx.execute("UPDATE works SET kept = ?2 WHERE id = ?1", params![id, on])?;
+        if !on {
+            tx.execute(
+                "UPDATE works SET since = ?2, days = ?3 WHERE id = ?1",
+                params![id, now as i64, promised(today)],
+            )?;
+        }
+    }
+    tx.commit()
+}
+
+/// How many journals would be deleted at once if they were kept for `age`. Not for the main thread.
+pub fn over_at(age: JournalAge) -> usize {
+    on_writer(move |c| over(c, now_ms(), days_of(age)).map_or(0, |o| o.len())).unwrap_or(0)
+}
+
+/// Deletes what agents did from `since` on (in milliseconds since 1970), but not what the user keeps. Whether it is
+/// gone. Not for the main thread.
+pub fn clear(since: u64) -> bool {
+    // Without a journal there is nothing to clear.
+    sender().is_none() || on_writer(move |c| clear_in(c, since).is_ok()).unwrap_or(false)
+}
+
+fn clear_in(c: &mut Connection, since: u64) -> rusqlite::Result<()> {
+    let from = since as i64;
+    let works = ids(
+        c,
+        "SELECT id FROM works WHERE NOT kept AND last_ts >= ?1",
+        from,
+    )?;
+    take_away(c, &works, since)?;
+    c.execute("DELETE FROM entries WHERE agent = '*' AND ts >= ?1", [from])?;
+    // Out of the file as well, and out of the log beside it.
+    c.execute_batch("PRAGMA incremental_vacuum;")?;
+    let _ = c.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()));
+    Ok(())
+}
+
+fn reader() -> Option<Connection> {
+    let path = PATH.lock().ok()?.clone()?;
+    Connection::open_with_flags(&path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).ok()
 }
 
 fn last_seq(c: &Connection) -> i64 {
@@ -435,17 +803,29 @@ fn last_seq(c: &Connection) -> i64 {
 
 /// Entries were lost just before `seq`: a query from a cursor below it isn't complete.
 fn mark_gap(c: &Connection, seq: i64) {
+    gap(c, GAP, seq);
+}
+
+/// The key of the gap in everybody's entries; an agent has one of its own beside it (`gap_of`).
+const GAP: &str = "gap_below";
+
+fn gap_of(agent: &str) -> String {
+    format!("{GAP}:{agent}")
+}
+
+fn gap(c: &Connection, key: &str, seq: i64) {
     let _ = c.execute(
-        "INSERT INTO meta(key, value) VALUES ('gap_below', ?1)
-         ON CONFLICT(key) DO UPDATE SET value = max(CAST(value AS INTEGER), ?1)",
-        params![seq],
+        "INSERT INTO meta(key, value) VALUES (?1, ?2)
+         ON CONFLICT(key) DO UPDATE SET value = max(CAST(value AS INTEGER), ?2)",
+        params![key, seq],
     );
 }
 
-fn gap_below(c: &Connection) -> i64 {
+/// The last gap in what `agent` gets to read.
+fn gap_below(c: &Connection, agent: &str) -> i64 {
     c.query_row(
-        "SELECT CAST(value AS INTEGER) FROM meta WHERE key = 'gap_below'",
-        [],
+        "SELECT coalesce(max(CAST(value AS INTEGER)), 0) FROM meta WHERE key IN (?1, ?2)",
+        [GAP, &gap_of(agent)],
         |r| r.get(0),
     )
     .unwrap_or(0)
@@ -518,7 +898,7 @@ pub fn query(
     let entries: Vec<Event> = rows.collect::<Result<_, _>>().map_err(|e| e.to_string())?;
     // Incomplete while paused, or when entries after `since` were lost (size / age limits, a full disk),
     // wherever in the journal they were.
-    let dropped = (since as i64) < gap_below(&c);
+    let dropped = (since as i64) < gap_below(&c, agent);
     let complete = !(PAUSED.load(Ordering::SeqCst) || dropped);
     let next = entries.last().map(|e| e.seq).unwrap_or(since);
     Ok(Queried {
@@ -649,9 +1029,283 @@ mod tests {
         // Lost between the 6th and 7th entry; the oldest entries are all still there.
         mark_gap(&c, 7);
         mark_gap(&c, 3);
-        assert_eq!(gap_below(&c), 7, "an earlier gap doesn't hide a later one");
+        assert_eq!(
+            gap_below(&c, "a"),
+            7,
+            "an earlier gap doesn't hide a later one"
+        );
         assert_eq!(first_seq(&c), 1);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A journal of its own, in a folder that goes with it.
+    fn fresh(name: &str) -> (Folder, Connection) {
+        let dir = std::env::temp_dir().join(format!("{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let c = connect(&dir.join(FILE)).unwrap();
+        (Folder(dir), c)
+    }
+
+    struct Folder(PathBuf);
+
+    impl Drop for Folder {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn did(agent: &str, ts: u64) -> Entry {
+        Entry {
+            ts,
+            agent: agent.into(),
+            ..entry(1)
+        }
+    }
+
+    /// The pieces of work: whose, how many entries, whether kept.
+    fn pieces(c: &Connection) -> Vec<(String, i64, bool)> {
+        c.prepare(
+            "SELECT agent, (SELECT count(*) FROM entries e WHERE e.agent = w.agent
+                 AND e.seq BETWEEN w.first_seq AND w.last_seq), kept FROM works w ORDER BY id",
+        )
+        .unwrap()
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap()
+    }
+
+    fn first_seq(c: &Connection) -> i64 {
+        c.query_row("SELECT min(seq) FROM entries", [], |r| r.get(0))
+            .unwrap()
+    }
+
+    fn count(c: &Connection, agent: &str) -> i64 {
+        c.query_row(
+            "SELECT count(*) FROM entries WHERE agent = ?1",
+            [agent],
+            |r| r.get(0),
+        )
+        .unwrap()
+    }
+
+    const T: u64 = 1_800_000_000_000;
+    const MINUTE: u64 = 60_000;
+
+    fn piece(agent: &str, n: i64, kept: bool) -> (String, i64, bool) {
+        (agent.into(), n, kept)
+    }
+
+    #[test]
+    fn a_pause_or_a_day_ends_a_piece_of_work() {
+        let (_dir, mut c) = fresh("pw-journal-pieces");
+        write_batch(
+            &mut c,
+            &[did("a", T), did("b", T), did("a", T + 29 * MINUTE)],
+        )
+        .unwrap();
+        // In a later batch it is the same work still; half an hour after its last entry it is another.
+        write_batch(
+            &mut c,
+            &[did("a", T + 58 * MINUTE), marker("journal.resumed")],
+        )
+        .unwrap();
+        write_batch(&mut c, &[did("a", T + 88 * MINUTE)]).unwrap();
+        assert_eq!(
+            pieces(&c),
+            [
+                piece("a", 3, false),
+                piece("b", 1, false),
+                piece("a", 1, false)
+            ]
+        );
+        // Without a pause it goes on for a day, and no longer.
+        let all: Vec<Entry> = (0..=72).map(|i| did("c", T + i * 20 * MINUTE)).collect();
+        write_batch(&mut c, &all).unwrap();
+        assert_eq!(
+            pieces(&c)[3..],
+            [piece("c", 72, false), piece("c", 1, false)]
+        );
+    }
+
+    #[test]
+    fn the_shorter_time_holds() {
+        let day = |n: u64| Some(T + n * DAY_MS);
+        // Promised, set now: a longer setting gives a journal that counts already no more time, a shorter one less.
+        assert_eq!(ends(T, 30, 30), day(30));
+        assert_eq!(ends(T, 30, 90), day(30));
+        assert_eq!(ends(T, 30, NEVER), day(30));
+        assert_eq!(ends(T, 90, 7), day(7));
+        assert_eq!(ends(T, NEVER, 7), day(7));
+        assert_eq!(ends(T, NEVER, NEVER), None);
+        assert_eq!(ends(T, 30, UNKNOWN), None, "the settings aren't known");
+    }
+
+    #[test]
+    fn a_journal_goes_when_its_time_is_over() {
+        let (_dir, mut c) = fresh("pw-journal-age");
+        let put = |c: &mut Connection, agent: &str, days: u32| {
+            write_batch(c, &[did(agent, T), did(agent, T + MINUTE)]).unwrap();
+            c.execute(
+                "UPDATE works SET days = ?2 WHERE agent = ?1",
+                params![agent, days],
+            )
+            .unwrap();
+        };
+        put(&mut c, "month", 30);
+        put(&mut c, "kept", 30);
+        put(&mut c, "always", NEVER);
+        write_batch(&mut c, &[marker("journal.trimmed")]).unwrap();
+        c.execute("UPDATE entries SET ts = ?1 WHERE agent = '*'", [T as i64])
+            .unwrap();
+        keep_in(&mut c, &[2], true, T, 30).unwrap();
+        // It counts from the last entry.
+        prune(&mut c, T + 30 * DAY_MS, NEVER);
+        assert_eq!(pieces(&c).len(), 3);
+        prune(&mut c, T + 400 * DAY_MS, UNKNOWN);
+        assert_eq!(pieces(&c).len(), 3, "the settings aren't known");
+        prune(&mut c, T + 30 * DAY_MS + MINUTE, NEVER);
+        assert_eq!(
+            pieces(&c),
+            [piece("kept", 2, true), piece("always", 2, false)]
+        );
+        assert_eq!((count(&c, "month"), count(&c, "*")), (0, 1));
+        // Its agent alone hears that entries are missing.
+        assert_eq!(gap_below(&c, "month"), 3);
+        assert_eq!(gap_below(&c, "kept"), 0);
+        prune(&mut c, T + 7 * DAY_MS + MINUTE, 7);
+        assert_eq!(
+            pieces(&c),
+            [piece("kept", 2, true)],
+            "seven days for all, now"
+        );
+        assert_eq!(count(&c, "*"), 0);
+        // Not kept any longer: its time counts from then on, as the settings say then.
+        keep_in(&mut c, &[2], false, T + 100 * DAY_MS, 7).unwrap();
+        prune(&mut c, T + 107 * DAY_MS - 1, 30);
+        assert_eq!(pieces(&c).len(), 1);
+        prune(&mut c, T + 107 * DAY_MS, 30);
+        assert_eq!(pieces(&c), []);
+    }
+
+    /// A journal of an earlier version has entries and no pieces of work, and so does one that such a version was at
+    /// again since.
+    #[test]
+    fn entries_of_an_earlier_version_get_their_pieces() {
+        let (_dir, mut c) = fresh("pw-journal-earlier");
+        let earlier = |c: &mut Connection, entries: &[Entry]| {
+            for e in entries {
+                c.execute(
+                    "INSERT INTO entries(ts, agent, kind, data) VALUES (?1, ?2, ?3, ?4)",
+                    params![e.ts as i64, e.agent, e.kind, e.data],
+                )
+                .unwrap();
+            }
+        };
+        let all = [
+            did("a", T),
+            did("b", T),
+            did("a", T + MINUTE),
+            did("a", T + DAY_MS),
+        ];
+        earlier(&mut c, &all);
+        assert_eq!(pieces(&c), []);
+        adopt(&mut c).unwrap();
+        let theirs = [
+            piece("a", 2, false),
+            piece("a", 1, false),
+            piece("b", 1, false),
+        ];
+        assert_eq!(pieces(&c), theirs);
+        let over = over(&c, T + 30 * DAY_MS + MINUTE, NEVER).unwrap();
+        assert_eq!(over.len(), 2, "thirty days each, from its last entry");
+        // Nothing is taken twice, and what comes next goes on from there.
+        adopt(&mut c).unwrap();
+        assert_eq!(pieces(&c), theirs);
+        write_batch(&mut c, &[did("a", T + DAY_MS + MINUTE)]).unwrap();
+        assert_eq!(pieces(&c)[1], piece("a", 2, false));
+        // The earlier version again: with the same work, and with another.
+        let again = [did("a", T + DAY_MS + 2 * MINUTE), did("b", T + 2 * DAY_MS)];
+        earlier(&mut c, &again);
+        adopt(&mut c).unwrap();
+        assert_eq!(pieces(&c)[1], piece("a", 3, false));
+        assert_eq!(pieces(&c)[3..], [piece("b", 1, false)]);
+    }
+
+    #[test]
+    fn clearing_leaves_what_is_kept_and_what_was_before() {
+        let (_dir, mut c) = fresh("pw-journal-clear");
+        let from = T + 10 * MINUTE;
+        write_batch(
+            &mut c,
+            &[
+                did("a", T),
+                did("kept", from),
+                did("a", from),
+                did("new", from),
+            ],
+        )
+        .unwrap();
+        keep_in(&mut c, &[2], true, T, 30).unwrap();
+        clear_in(&mut c, from).unwrap();
+        assert_eq!(pieces(&c), [piece("a", 1, false), piece("kept", 1, true)]);
+        assert_eq!(count(&c, "a") + count(&c, "kept") + count(&c, "new"), 2);
+        assert_eq!((gap_below(&c, "a"), gap_below(&c, "kept")), (4, 0));
+        // What is left counts from where it did, and its next entry finds the end where it is now.
+        write_batch(&mut c, &[did("a", T + 35 * MINUTE)]).unwrap();
+        assert_eq!(pieces(&c).len(), 3);
+        clear_in(&mut c, 0).unwrap();
+        assert_eq!(pieces(&c), [piece("kept", 1, true)]);
+    }
+
+    /// What was cleared isn't in the files either.
+    #[test]
+    fn cleared_is_gone_from_the_disk() {
+        let (dir, mut c) = fresh("pw-journal-disk");
+        let secret = Entry {
+            data: r#"{"url":"http://somewhere.test/visited"}"#.into(),
+            ..did("a", T)
+        };
+        write_batch(&mut c, &[secret]).unwrap();
+        let held = || {
+            std::fs::read_dir(&dir.0).unwrap().any(|f| {
+                let bytes = std::fs::read(f.unwrap().path()).unwrap();
+                bytes.windows(14).any(|w| w == b"somewhere.test")
+            })
+        };
+        assert!(held());
+        clear_in(&mut c, 0).unwrap();
+        assert!(!held());
+    }
+
+    /// The size cap never takes what the user keeps, and what is kept doesn't cost the rest its room.
+    #[test]
+    fn the_size_cap_leaves_what_is_kept() {
+        let (_dir, mut c) = fresh("pw-journal-kept");
+        let of = |agent: &str, n: usize| (0..n).map(|_| did(agent, T)).collect::<Vec<_>>();
+        write_batch(&mut c, &of("kept", 10_000)).unwrap();
+        write_batch(&mut c, &of("a", 10_000)).unwrap();
+        keep_in(&mut c, &[1], true, T, 30).unwrap();
+        let size: i64 = c
+            .query_row(
+                "SELECT page_count * page_size FROM pragma_page_count(), pragma_page_size()",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        cap(&mut c, size as u64 * 6 / 10);
+        assert_eq!(count(&c, "a"), 10_000, "its own half is under the cap");
+        cap(&mut c, size as u64 * 4 / 10);
+        assert_eq!((count(&c, "kept"), count(&c, "a")), (10_000, 9_000));
+        assert_eq!(
+            pieces(&c),
+            [piece("kept", 10_000, true), piece("a", 9_000, false)]
+        );
+        assert_eq!(gap_below(&c, "a"), 11_001);
+        // Nothing but what is kept.
+        clear_in(&mut c, 0).unwrap();
+        cap(&mut c, 1);
+        assert_eq!(count(&c, "kept"), 10_000);
     }
 
     #[test]
@@ -667,16 +1321,13 @@ mod tests {
                 .unwrap()
         };
         let before = rows(&c);
-        // SAFETY of the test: only this test reads the variable.
-        unsafe { std::env::set_var("PUROWSER_JOURNAL_MAX_MB", "1") };
-        enforce_size(&mut c);
-        unsafe { std::env::remove_var("PUROWSER_JOURNAL_MAX_MB") };
+        cap(&mut c, 1_000_000);
         let after = rows(&c);
         assert!(
             after < before && after >= before * 8 / 10,
             "{before} → {after}"
         );
-        assert_eq!(gap_below(&c), first_seq(&c));
+        assert_eq!(gap_below(&c, "a"), first_seq(&c));
         let last: String = c
             .query_row(
                 "SELECT kind FROM entries ORDER BY seq DESC LIMIT 1",

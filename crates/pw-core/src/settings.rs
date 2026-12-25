@@ -194,6 +194,45 @@ pub struct Settings {
     /// The Mac may change what is typed (spelling corrected, text replacements, smart quotes and dashes), as its
     /// Keyboard settings say. Off by default: what is typed stays as typed; a file without the key means off.
     pub typing_changes: bool,
+    /// How long the journal of an agent's work is kept.
+    pub journal_days: JournalAge,
+}
+
+/// How long the journal of an agent's work is kept: that many days after the last of it, or until the user deletes it.
+/// In the file a number, or `"never"`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum JournalAge {
+    Days(u32),
+    Never,
+}
+
+impl Default for JournalAge {
+    fn default() -> Self {
+        JournalAge::Days(30)
+    }
+}
+
+impl JournalAge {
+    pub fn from_value(v: &serde_json::Value) -> Option<Self> {
+        if v == "never" {
+            return Some(JournalAge::Never);
+        }
+        let days = v.as_u64().and_then(|n| u32::try_from(n).ok());
+        days.filter(|n| *n > 0).map(JournalAge::Days)
+    }
+
+    pub fn to_value(self) -> serde_json::Value {
+        match self {
+            JournalAge::Days(n) => n.into(),
+            JournalAge::Never => "never".into(),
+        }
+    }
+}
+
+impl Serialize for JournalAge {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        self.to_value().serialize(s)
+    }
 }
 
 impl Default for Settings {
@@ -219,6 +258,7 @@ impl Default for Settings {
             language: None,
             source_wrap: true,
             typing_changes: false,
+            journal_days: JournalAge::default(),
         }
     }
 }
@@ -302,15 +342,25 @@ impl Settings {
                 .and_then(serde_json::Value::as_bool)
                 .unwrap_or(true),
             typing_changes: field(obj, "typing_changes"),
+            journal_days: obj
+                .get("journal_days")
+                .and_then(JournalAge::from_value)
+                .unwrap_or_default(),
         })
     }
 
     /// Loads `<dir>/settings.json`; a missing or unreadable file gives the defaults (never fails).
     pub fn load(dir: &Path) -> Self {
-        std::fs::read(dir.join(FILE))
-            .ok()
-            .and_then(|b| Self::from_json(&b).ok())
-            .unwrap_or_default()
+        Self::read(dir).unwrap_or_default()
+    }
+
+    /// The same, and `None` for a file that is there and can't be read: what the user chose isn't known then.
+    pub fn read(dir: &Path) -> Option<Self> {
+        match std::fs::read(dir.join(FILE)) {
+            Ok(bytes) => Self::from_json(&bytes).ok(),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(Self::default()),
+            Err(_) => None,
+        }
     }
 
     /// Atomic write (call off the main thread).
@@ -377,6 +427,7 @@ mod tests {
             language: Some("tr".into()),
             source_wrap: false,
             typing_changes: true,
+            journal_days: JournalAge::Never,
         };
         assert_eq!(Settings::from_json(&s.to_json()).unwrap(), s);
         assert!(
@@ -387,6 +438,16 @@ mod tests {
             !Settings::default().typing_changes,
             "what is typed stays as typed unless the file says otherwise"
         );
+        for (file, age) in [
+            (r#"{}"#, JournalAge::Days(30)),
+            (r#"{"journal_days":45}"#, JournalAge::Days(45)),
+            (r#"{"journal_days":"never"}"#, JournalAge::Never),
+            // Not a time: never "at once".
+            (r#"{"journal_days":0}"#, JournalAge::Days(30)),
+        ] {
+            let read = Settings::from_json(file.as_bytes()).unwrap();
+            assert_eq!(read.journal_days, age, "{file}");
+        }
         let text = String::from_utf8(s.to_json()).unwrap();
         assert!(
             text.contains("\"right\"") && text.contains("\"dark\"") && text.contains("\"green\""),

@@ -1,12 +1,14 @@
 //! Clear Browsing Data: History → Clear Browsing Data… asks what to remove (history, cookies and site data,
-//! cached files) and from when (the last hour, today, all time), then removes it from this profile. Open tabs,
-//! bookmarks and settings stay. Agents' tabs share the profile's sign-ins, so clearing cookies signs them out too;
+//! cached files, the agents' journal) and from when (the last hour, today, all time), then removes it from this
+//! profile. Open tabs, bookmarks, settings and the journals the user keeps stay. Agents' tabs share the profile's sign-ins, so clearing cookies signs them out too;
 //! the dialog says so. It starts with the least: the last hour, history and cached files.
 
 use objc2::MainThreadMarker;
 use objc2::rc::Retained;
 use objc2_app_kit::{NSAlert, NSButton, NSPopUpButton, NSView, NSWindow};
 use objc2_foundation::{NSDate, NSSet, NSString};
+
+use crate::control::steps;
 
 /// From when.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -51,6 +53,25 @@ pub struct What {
     pub history: bool,
     pub site_data: bool,
     pub cache: bool,
+    pub journal: bool,
+}
+
+/// Removes what agents did in `range` from the journal, but not from what the user keeps of it, and with it the steps
+/// and the pictures the Agent Inspector has in memory.
+fn clear_journal(since: f64) {
+    std::thread::spawn(move || {
+        let kept = |page: &_| {
+            let works = crate::journal::on_page(page);
+            !works.is_empty() && works.iter().all(|w| w.kept)
+        };
+        let mut pages = steps::pages();
+        pages.retain(|p| !kept(p));
+        if !crate::journal::clear((since * 1000.0) as u64) {
+            crate::log::log("clear data: the journal wasn't cleared");
+        }
+        let since = std::time::UNIX_EPOCH + std::time::Duration::from_secs_f64(since);
+        pages.iter().for_each(|p| steps::clear(p, since));
+    });
 }
 
 /// Removes the history of `range`: the pages last visited in it (a page visited before it too goes whole).
@@ -73,6 +94,9 @@ pub fn clear(mtm: MainThreadMarker, what: What, range: Range, done: impl FnOnce(
     let since = range.since();
     if what.history {
         clear_history(range);
+    }
+    if what.journal {
+        clear_journal(since);
     }
     let Some(store) = crate::app::with_state(|s| crate::page::PageConfig::for_profile(&s.profile))
         .map(|c| c.data_store(mtm))
@@ -119,7 +143,7 @@ pub fn ask(mtm: MainThreadMarker, window: &NSWindow) {
     alert.addButtonWithTitle(&NSString::from_str(pw_i18n::DIALOG_CANCEL()));
 
     let view = NSView::new(mtm);
-    view.setFrame(crate::ui::rect(0.0, 0.0, 300.0, 108.0));
+    view.setFrame(crate::ui::rect(0.0, 0.0, 300.0, 132.0));
     let range = NSPopUpButton::new(mtm);
     for title in [
         pw_i18n::CLEAR_DATA_HOUR(),
@@ -128,7 +152,7 @@ pub fn ask(mtm: MainThreadMarker, window: &NSWindow) {
     ] {
         range.addItemWithTitle(&NSString::from_str(title));
     }
-    range.setFrame(crate::ui::rect(0.0, 80.0, 220.0, 26.0));
+    range.setFrame(crate::ui::rect(0.0, 104.0, 220.0, 26.0));
     view.addSubview(&range);
     let checkbox = |title: &str, y: f64, on: bool| -> Retained<NSButton> {
         let b = unsafe {
@@ -140,9 +164,10 @@ pub fn ask(mtm: MainThreadMarker, window: &NSWindow) {
         b
     };
     // NSView isn't flipped: y grows upwards.
-    let history = checkbox(pw_i18n::CLEAR_DATA_HISTORY(), 54.0, true);
-    let site_data = checkbox(pw_i18n::CLEAR_DATA_SITE_DATA(), 30.0, false);
-    let cache = checkbox(pw_i18n::CLEAR_DATA_CACHE(), 6.0, true);
+    let history = checkbox(pw_i18n::CLEAR_DATA_HISTORY(), 78.0, true);
+    let site_data = checkbox(pw_i18n::CLEAR_DATA_SITE_DATA(), 54.0, false);
+    let cache = checkbox(pw_i18n::CLEAR_DATA_CACHE(), 30.0, true);
+    let journal = checkbox(pw_i18n::CLEAR_DATA_JOURNAL(), 6.0, false);
     alert.setAccessoryView(Some(&view));
 
     let block = block2::RcBlock::new(move |response: objc2_app_kit::NSModalResponse| {
@@ -153,6 +178,7 @@ pub fn ask(mtm: MainThreadMarker, window: &NSWindow) {
             history: history.state() == 1,
             site_data: site_data.state() == 1,
             cache: cache.state() == 1,
+            journal: journal.state() == 1,
         };
         let range = match range.indexOfSelectedItem() {
             1 => Range::Today,

@@ -7,7 +7,7 @@
 
 use objc2::MainThreadMarker;
 use pw_core::approvals::{Answer, Approval};
-use pw_core::settings::{Appearance, BarSize, Swatch, TabLayout};
+use pw_core::settings::{Appearance, BarSize, JournalAge, Swatch, TabLayout};
 use pw_i18n as l;
 use serde_json::{Value, json};
 
@@ -72,6 +72,12 @@ pub fn strings() -> Value {
             ("typing", l::SETTINGS_TYPING()),
             ("typing_changes", l::SETTINGS_TYPING_CHANGES()),
             ("typing_changes_hint", l::SETTINGS_TYPING_CHANGES_HINT()),
+            ("journal", l::SETTINGS_JOURNAL()),
+            ("journal_days", l::SETTINGS_JOURNAL_DAYS()),
+            ("journal_days_hint", l::SETTINGS_JOURNAL_DAYS_HINT()),
+            ("journal_never", l::SETTINGS_JOURNAL_NEVER()),
+            ("journal_year", l::SETTINGS_JOURNAL_YEAR()),
+            ("journal_n_days", l::SETTINGS_JOURNAL_N_DAYS()),
             ("bars", l::SETTINGS_BARS()),
             ("bars_hint", l::SETTINGS_BARS_HINT()),
             ("bars_compact", l::SETTINGS_BARS_COMPACT()),
@@ -194,6 +200,7 @@ pub fn state() -> Value {
         "pinch_zoom": s.pinch_zoom,
         "source_wrap": s.source_wrap,
         "typing_changes": s.typing_changes,
+        "journal_days": s.journal_days,
         "imports": imports(),
         "approvals": approvals,
     })
@@ -333,9 +340,41 @@ pub fn set(mtm: MainThreadMarker, body: &Value) -> Value {
             crate::app::set_typing_changes(mtm, b);
             applied(true)
         }
+        ("journal_days", ..) => match JournalAge::from_value(&body["value"]) {
+            Some(age) => {
+                set_journal_days(age);
+                json!({ "pending": true })
+            }
+            None => applied(false),
+        },
         ("approval", Some(v), _) => set_approval(mtm, body["name"].as_str().unwrap_or_default(), v),
         _ => applied(false),
     }
+}
+
+/// How long journals are kept. A time by which some would be deleted at once only after the browser's confirmation.
+fn set_journal_days(age: JournalAge) {
+    std::thread::spawn(move || {
+        let over = crate::journal::over_at(age);
+        dispatch2::DispatchQueue::main().exec_async(move || {
+            if over == 0 {
+                return crate::app::set_journal_days(age);
+            }
+            let n = over.to_string();
+            let title = match over {
+                1 => l::SETTINGS_JOURNAL_CONFIRM_ONE().into(),
+                _ => pw_i18n::fill(l::SETTINGS_JOURNAL_CONFIRM(), &[("n", &n)]),
+            };
+            crate::internal_pages::confirm(
+                MainThreadMarker::new().expect("main thread"),
+                &title,
+                l::SETTINGS_JOURNAL_CONFIRM_DETAIL(),
+                l::SETTINGS_JOURNAL_CONFIRM_YES(),
+                || {},
+                move || crate::app::set_journal_days(age),
+            );
+        });
+    });
 }
 
 /// An approval's answer. Allow, where it wasn't already, only after the browser's confirmation; one the daemon fixed

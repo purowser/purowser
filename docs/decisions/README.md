@@ -71,3 +71,4 @@ One record per decision. Change a decision in its record and in this table; a ne
 | [D-65](0065-paws-models-are-the-providers.md) | Paw's models are the ones the provider lists | Decided |
 | [D-66](0066-an-agents-steps.md) | An agent's steps, with the page of each | Decided |
 | [D-67](0067-doing-it-again.md) | What an agent did, as code that does it again | Decided |
+| [D-68](0068-how-long-a-journal-is-kept.md) | How long a journal is kept | Decided |

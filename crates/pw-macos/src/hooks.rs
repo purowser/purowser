@@ -1181,6 +1181,7 @@ fn handle(command: Command) -> Reply {
             history,
             site_data,
             cache,
+            journal,
             range,
         } => on_main(move |mtm| {
             let range = crate::clear_data::Range::parse(&range).ok_or("unknown range")?;
@@ -1188,6 +1189,7 @@ fn handle(command: Command) -> Reply {
                 history,
                 site_data,
                 cache,
+                journal,
             };
             crate::clear_data::clear(mtm, what, range, || {});
             Ok(Value::Null)

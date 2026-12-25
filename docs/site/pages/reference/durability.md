@@ -47,6 +47,12 @@ In the profile's folder:
 
 Agents' names and grants are readable by your account only.
 
+## How long the journal is kept
+
+Each piece of an agent's work is kept for 30 days after its last entry, or as long as the user chose in [Settings](../browser/settings.md#agent-journal), or until the user deletes it if they pressed [**Keep on this Mac**](../agents/inspector.md#how-long-it-is-kept). In `settings.json` it is `journal_days`: a number of days, or `"never"`.
+
+The journal takes up to 256 MB, or what `PUROWSER_JOURNAL_MAX_MB` says. Past that the oldest entries go first, but none that the user keeps.
+
 ## How hard the journal is written
 
 `PUROWSER_JOURNAL_SYNC` has two answers:
