@@ -125,8 +125,8 @@ impl Default for Policy {
 ///   Otherwise the user's tabs are only offered, never taken.
 /// - Critical: every eligible tab: agents' first (those worked in last), then the user's, the least harmful first (see
 ///   `saver_offer`).
-/// - Above `max_live` live agents' tabs, the least recently used of those with a timer go too. The cap never takes
-///   the user's tabs: only memory does.
+/// - Above `max_live` live agents' tabs, those with a timer go too, in the same order: left alone and only looked at,
+///   left alone, in use; of each the least recently used first. The cap never takes the user's tabs: only memory does.
 pub fn select(tabs: &[TabFacts], pressure: Pressure, policy: &Policy) -> Vec<(usize, Reason)> {
     let eligible = |t: &TabFacts| t.live && !t.active && !t.busy;
     let timed = |t: &TabFacts| t.agent && t.sleep_after.is_some();
@@ -137,9 +137,14 @@ pub fn select(tabs: &[TabFacts], pressure: Pressure, policy: &Policy) -> Vec<(us
     let mut untimed: Vec<usize> = (0..tabs.len())
         .filter(|&i| eligible(&tabs[i]) && tabs[i].agent && tabs[i].sleep_after.is_none())
         .collect();
+    // Of each, what an agent is working on goes last, and before that what it did something in.
+    let rank = |t: &TabFacts| match t.idle_secs < policy.in_use_secs {
+        true => 2,
+        false => u8::from(t.worked_in),
+    };
     for agents in [&mut first, &mut untimed] {
         agents.sort_by(|&a, &b| {
-            (tabs[a].worked_in.cmp(&tabs[b].worked_in)).then_with(|| by_idle(tabs, a, b))
+            (rank(&tabs[a]).cmp(&rank(&tabs[b]))).then_with(|| by_idle(tabs, a, b))
         });
     }
     let in_use = |t: &TabFacts| {
@@ -365,16 +370,16 @@ mod tests {
             ids(&tabs, &select(&tabs, Pressure::Normal, &policy)),
             [TabId(2)]
         );
-        // Too many live tabs: those only loaded make room, though they were looked at later.
+        // Too many live tabs: one only looked at makes room, though it was looked at later; not one in use.
         let policy = Policy {
             max_live: 1,
             ..policy
         };
-        let tabs = [worked(1, 50), agent(2, 5, Some(600))];
-        assert_eq!(
-            ids(&tabs, &select(&tabs, Pressure::Normal, &policy)),
-            [TabId(2)]
-        );
+        for (looked_at, goes) in [(70, TabId(2)), (5, TabId(1))] {
+            let tabs = [worked(1, 90), agent(2, looked_at, Some(600))];
+            let chosen = select(&tabs, Pressure::Normal, &policy);
+            assert_eq!(ids(&tabs, &chosen), [goes], "{looked_at}");
+        }
     }
 
     #[test]
