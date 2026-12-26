@@ -303,6 +303,35 @@ fn sentences_with(text: &str, want: &[String]) -> String {
     out
 }
 
+/// A line of plain text up to this long says little alone (`$406`, `6 nights`): it comes with the lines around it.
+const SHORT_LINE: usize = 60;
+
+/// The lines `found` of a plain text, a short one with the line before and the line after it: in plain text each cell
+/// and each label is a line of its own, and only its neighbours say what a price or a number is of. What stands together
+/// on the page is one piece; pieces have an empty line between them.
+fn with_neighbours(lines: &[&str], found: &[usize]) -> String {
+    let near = found.iter().flat_map(|&i| {
+        let line = lines[i].trim();
+        // (A table's row, with tabs, has its cells beside it.)
+        let alone = line.chars().count() <= SHORT_LINE && !line.contains('\t');
+        let by = usize::from(alone);
+        i.saturating_sub(by)..(i + by + 1).min(lines.len())
+    });
+    let mut out = String::new();
+    let mut last = None;
+    for i in near {
+        if last.is_some_and(|l| i <= l) {
+            continue;
+        }
+        if let Some(l) = last {
+            out.push_str(if i == l + 1 { "\n" } else { "\n\n" });
+        }
+        out.push_str(lines[i]);
+        last = Some(i);
+    }
+    out
+}
+
 /// What [`find`] found.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Found {
@@ -348,15 +377,10 @@ pub fn find(text: &str, find: &str, markdown: bool) -> Found {
                 ..Found::default()
             };
         }
-        let found: Vec<&str> = lines
-            .iter()
-            .zip(&counts)
-            .filter(|(_, c)| **c == best)
-            .map(|(l, _)| *l)
-            .collect();
+        let found: Vec<usize> = (0..lines.len()).filter(|&i| counts[i] == best).collect();
         let partial = best < want.len();
         return Found {
-            text: found.join("\n"),
+            text: with_neighbours(&lines, &found),
             parts: found.len(),
             partial,
             missing: if partial {
@@ -835,6 +859,35 @@ mod tests {
         let text = "Name\tTypes\nmultiple\temail, file\nname\tall\n";
         let f = find(text, "Multiple", false);
         assert_eq!((f.text.as_str(), f.parts), ("multiple\temail, file", 1));
+    }
+
+    #[test]
+    fn a_short_line_of_plain_text_comes_with_its_neighbours() {
+        let long = format!("A flat for $90 {}", "with a view of the sea ".repeat(4));
+        let text = format!(
+            "Homes\n\nFlat by the tower\n$406\nfor 5 nights\nRated 4.9\nRoom\n$268\n$20 off\nWas dearer\n\n\
+             Notes\n{long}\nEnd\n$1"
+        );
+        let f = find(&text, "$", false);
+        let long = long.trim_end();
+        assert_eq!(f.parts, 5);
+        assert_eq!(
+            f.text.lines().map(str::trim_end).collect::<Vec<_>>(),
+            [
+                "Flat by the tower",
+                "$406",
+                "for 5 nights",
+                "",
+                "Room",
+                "$268",
+                "$20 off",
+                "Was dearer",
+                "",
+                long,
+                "End",
+                "$1"
+            ]
+        );
     }
 
     #[test]
