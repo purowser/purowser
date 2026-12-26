@@ -15767,7 +15767,8 @@ mod tests {
     /// `contains`, `nodeType`, its texts, document, `isConnected`, `hasAttribute`, `dispatchEvent`) through the DOM's
     /// own getters (`tagOf`, `childrenOf`, `rectOf`, `textOf`, `docOf`…), never as a property: `<input name=tagName>`
     /// would make a form's `tagName` that field. Comments, the getters' own lines and writes aside; the document the
-    /// helpers read through its prototypes (`pageDoc`) is safe as it is.
+    /// helpers read through its prototypes (`pageDoc`) is safe as it is, and nothing is asked of `document` itself:
+    /// `<img name=querySelectorAll>` would answer.
     #[test]
     fn helpers_read_element_properties_through_their_own_getters() {
         const READS: &[&str] = &[
@@ -15791,6 +15792,9 @@ mod tests {
             let code = line.split(" // ").next().unwrap_or_default();
             if code.trim_start().starts_with("//") || code.contains("const childrenOf") {
                 continue;
+            }
+            if code.contains("document.") {
+                found.push(format!("control.js:{}: {}", n + 1, code.trim()));
             }
             for read in READS {
                 let mut at = 0;

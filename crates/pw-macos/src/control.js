@@ -646,7 +646,7 @@ if (!Object.hasOwn(globalThis, '__pw')) {
 
   // The dialogs shown over the page, in the viewport: a modal `<dialog>`, or an element that says it is a dialog.
   const DIALOGS = 'dialog[open], [role=dialog], [role=alertdialog], [aria-modal=true]';
-  const openDialogs = () => [...document.querySelectorAll(DIALOGS)]
+  const openDialogs = () => [...pageDoc.querySelectorAll(DIALOGS)]
     .filter((d) => {
       const r = rectOf(d);
       return r.width > 0 && r.height > 0 && r.bottom > 0 && r.right > 0 && r.top < innerHeight && r.left < innerWidth
