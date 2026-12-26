@@ -12106,7 +12106,9 @@ fn it570_the_row_beside_a_column_of_tabs_has_room() {
             });
         }
     };
+    let window = |app: &mut App| app.state()["windows"][0]["frame"].clone();
     let on_top = lights(&mut app);
+    let place = window(&mut app);
     for bookmarks in [false, true] {
         if bookmarks {
             app.call(Command::Click {
@@ -12156,18 +12158,54 @@ fn it570_the_row_beside_a_column_of_tabs_has_room() {
                 "a press on the field reaches it ({what}): {hit}"
             );
             // The first tab: on the bookmarks' line, else level with the page's top.
-            let tab = app.state()["windows"][0]["tabs"][0]["frame"].clone();
-            let tab = |i: usize| tab[i].as_f64().unwrap();
+            let first = app.state()["windows"][0]["tabs"][0].clone();
+            let tab = |i: usize| first["frame"][i].as_f64().unwrap();
             if bookmarks {
                 let line = of("content", 1) - BAR / 2.0;
                 assert_eq!(tab(1) + tab(3) / 2.0, line, "the first tab ({what})");
             } else {
                 assert_eq!(tab(1), of("content", 1), "the first tab ({what})");
             }
+            // What reaches into the title bar's height is pressed there too, and the press never moves the window:
+            // the first tab at its top edge, and the first bookmark at its own.
+            let press = |app: &mut App, x: f64, y: f64, on: &str| {
+                let hit = app.call(Command::HitTest { x, y });
+                assert_eq!(
+                    hit["moves_window"], false,
+                    "a press on {on} ({what}): {hit}"
+                );
+                hit["frame"].clone()
+            };
+            let on = press(&mut app, tab(0) + 14.0, tab(1) + 2.0, "the first tab");
+            assert_eq!(
+                (&on[2], &on[3]),
+                (&first["frame"][2], &first["frame"][3]),
+                "the tab itself ({what})"
+            );
+            app.call(Command::TabHover {
+                tab: first["id"].as_u64(),
+            });
+            assert_eq!(app.state()["windows"][0]["movable"], false, "{what}");
+            app.call(Command::TabHover { tab: None });
+            assert_eq!(app.state()["windows"][0]["movable"], true, "{what}");
+            if bookmarks {
+                let item = app.call(Command::BookmarkBarHover { index: None })[0]["frame"].clone();
+                let of_item = |i: usize| item[i].as_f64().unwrap();
+                let top = of("content", 1) - BAR + of_item(1);
+                let x = of("content", 0) + of_item(0) + 10.0;
+                let on = press(&mut app, x, top + 2.0, "the first bookmark");
+                assert_eq!(
+                    (&on[2], &on[3]),
+                    (&item[2], &item[3]),
+                    "the bookmark itself ({what})"
+                );
+            }
+            assert_eq!(window(&mut app), place, "the window stays ({what})");
             shot(&mut app, &format!("{side}-{collapsed}-{bookmarks}"));
         }
         switch(&mut app, "top", false);
         assert_eq!(lights(&mut app), on_top, "on top again");
+        assert_eq!(window(&mut app), place, "the window stays, on top again");
         shot(&mut app, &format!("top-{bookmarks}"));
     }
     // A window opened with the tabs at a side has the same row from its first layout.
@@ -12191,6 +12229,12 @@ fn it570_the_row_beside_a_column_of_tabs_has_room() {
         lights(&mut app),
         light,
         "the traffic lights of a new window"
+    );
+    let again = window(&mut app);
+    assert_eq!(
+        (&again["w"], &again["h"]),
+        (&place["w"], &place["h"]),
+        "a new window's size"
     );
     app.quit();
 }
