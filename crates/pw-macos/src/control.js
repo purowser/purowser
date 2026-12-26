@@ -3585,6 +3585,21 @@ if (!Object.hasOwn(globalThis, '__pw')) {
     'search', 'menu', 'menubar', 'toolbar', 'tablist', 'tooltip', 'status']);
   const MAX_ELEMENTS = 60000;
 
+  // Hidden until the window is scrolled to it: below the screen, with its place kept for it in the page. Not a line of a
+  // form or a notice that shows when it applies, nor what floats over the page (a menu, a tip), nor a mark in a line that
+  // shows under the pointer (a heading's `¶`).
+  const NOTICES = 'form, [role=alert], [role=status], [role=tooltip], [aria-live], [aria-hidden=true]';
+  const comesInto = (el) => {
+    const r = rectOf(el);
+    if (r.top < innerHeight || r.height < 1 || r.right <= 0 || r.left >= innerWidth || closestOf(el, NOTICES)) return false;
+    let outer = el;
+    for (let at = el; at && cs(at).visibility === 'hidden'; at = parentOf(at)) {
+      if (/^(absolute|fixed)$/.test(cs(at).position)) return false;
+      outer = at;
+    }
+    return cs(outer).display !== 'inline';
+  };
+
   // `kept`: the elements that hold the page's own content whatever they are (`wraps`).
   const leftOut = (el, kept) => {
     const tag = tagOf(el).toUpperCase();
@@ -3602,7 +3617,7 @@ if (!Object.hasOwn(globalThis, '__pw')) {
     } else {
       const st = cs(el);
       // A picture out of view is often hidden until it has loaded, and its words can be all a link says.
-      if ((st.visibility === 'hidden' && tag !== 'IMG') || ((tag === 'DIV' || tag === 'SECTION') && st.position === 'fixed')) return true;
+      if ((st.visibility === 'hidden' && tag !== 'IMG' && !comesInto(el)) || ((tag === 'DIV' || tag === 'SECTION') && st.position === 'fixed')) return true;
     }
     return false;
   };

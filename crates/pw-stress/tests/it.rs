@@ -46410,6 +46410,21 @@ fn it575_a_page_is_read_whatever_it_stands_in() {
         notice.contains("Harbour office\n(the page's main content; it shows more,"),
         "{notice}"
     );
+    let reveal = read("/wrapped?how=reveal");
+    assert!(
+        reveal.contains("## Ferries in winter\n\nOne boat a day, [at noon]("),
+        "{reveal}"
+    );
+    for out in [
+        "Not to be seen",
+        "boat is full",
+        "A tip",
+        "closed answer",
+        "later slide",
+        "¶",
+    ] {
+        assert!(!reveal.contains(out), "{out}: {reveal}");
+    }
     let menus = read("/wrapped?how=menus");
     assert!(menus.contains("Harbours Ferries"), "{menus}");
     assert!(menus.contains("whole visible text"), "{menus}");

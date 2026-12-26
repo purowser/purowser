@@ -3521,6 +3521,15 @@ window.report = () => JSON.stringify({visibility: document.visibilityState,
                     "<article>{content}{more}</article><div>{}</div>",
                     "<p>A reader's remark on the tides</p>".repeat(40)
                 ),
+                // What comes into view when it is scrolled to, and what is hidden for other reasons down there.
+                "reveal" => format!(
+                    "<main>{content}<div style=\"height:3000px\"></div><style>.wait{{visibility:hidden}}</style>\
+                     <div class=wait><h2>Ferries in winter</h2><p>One boat a day, <a href=/page>at noon</a>.</p></div>\
+                     <div><p class=wait role=alert>The boat is full</p><p class=wait style=\"position:absolute\">A tip \
+                     over the page</p><div class=wait style=\"height:0;overflow:hidden\">A closed answer</div>\
+                     <div class=wait style=\"margin-left:9000px\">A later slide</div></div>\
+                     <h2>Harbours<a class=wait href=/page>¶</a></h2></main>"
+                ),
                 "notice" => format!(
                     "<p>Harbour office</p><div style='position:fixed;top:0'>{}</div>",
                     "<p>Before you go on, tell us you are a person. </p>".repeat(14)
