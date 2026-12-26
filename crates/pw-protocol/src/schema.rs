@@ -1,5 +1,7 @@
 //! JSON Schema of the whole protocol, generated from the Rust types and committed as `schema/protocol.json`.
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use schemars::generate::{SchemaGenerator, SchemaSettings};
 use serde_json::{Map, Value, json};
 
@@ -58,6 +60,57 @@ pub fn generate() -> Value {
         "errors": errors,
         "$defs": generator.take_definitions(true),
     })
+}
+
+struct Params {
+    generator: SchemaGenerator,
+    of: Vec<(&'static str, Value)>,
+}
+
+impl Visit for Params {
+    fn visit<M: Method>(&mut self) {
+        let params = self.generator.subschema_for::<M::Params>();
+        self.of.push((M::NAME, params.into()));
+    }
+}
+
+/// The fields of each method's params, by the method's name. A method passes over a field that it doesn't have: with
+/// these, whoever writes the JSON by hand can be told of it.
+pub fn method_fields() -> BTreeMap<&'static str, BTreeSet<String>> {
+    let mut params = Params {
+        generator: SchemaSettings::draft2020_12().into_generator(),
+        of: Vec::new(),
+    };
+    methods::for_each(&mut params);
+    let defs = Value::Object(params.generator.take_definitions(true));
+    let fields_of = |schema: &Value| {
+        let mut fields = BTreeSet::new();
+        fields_in(schema, &defs, &mut fields);
+        fields
+    };
+    params
+        .of
+        .iter()
+        .map(|(name, schema)| (*name, fields_of(schema)))
+        .collect()
+}
+
+/// The names of the properties that an object of `schema` can have.
+fn fields_in(schema: &Value, defs: &Value, into: &mut BTreeSet<String>) {
+    if let Some(name) = schema["$ref"]
+        .as_str()
+        .and_then(|r| r.strip_prefix("#/$defs/"))
+    {
+        fields_in(&defs[name], defs, into);
+    }
+    if let Some(properties) = schema["properties"].as_object() {
+        into.extend(properties.keys().cloned());
+    }
+    for parts in ["allOf", "anyOf", "oneOf"] {
+        for part in schema[parts].as_array().into_iter().flatten() {
+            fields_in(part, defs, into);
+        }
+    }
 }
 
 /// Pretty JSON with a trailing newline, as committed.

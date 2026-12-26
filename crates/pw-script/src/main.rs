@@ -352,7 +352,7 @@ mod tests {
             "{seen}"
         );
         assert!(
-            seen.contains(r#"["act.click",{"page":"p1.1","target":{"ref":7},"confirm":"k"}]"#),
+            seen.contains(r#"["act.click",{"confirm":"k","page":"p1.1","target":{"ref":7}}]"#),
             "{seen}"
         );
     }
@@ -525,9 +525,9 @@ mod tests {
         out.map_err(|e| format!("{e} {seen}")).unwrap();
         for said in [
             r#"["act.press",{"page":"p1.1","key":"Enter"}]"#,
-            r#"["act.press",{"page":"p1.1","key":"7","confirm":"k1"}]"#,
+            r#"["act.press",{"confirm":"k1","page":"p1.1","key":"7"}]"#,
             r#"["act.press",{"page":"p1.1","key":"Enter","target":{"ref":200}}]"#,
-            r#"["act.press",{"page":"p1.1","key":"End","target":{"ref":200},"confirm":"k2"}]"#,
+            r#"["act.press",{"confirm":"k2","page":"p1.1","key":"End","target":{"ref":200}}]"#,
             r##"["act.press",{"page":"p1.1","key":"Tab","target":{"selector":"#q"}}]"##,
         ] {
             assert!(seen.contains(said), "{said} in {seen}");
@@ -554,5 +554,138 @@ mod tests {
         );
         assert_eq!(out.unwrap(), r#"[["now","later"],"undefined"]"#);
         assert!(seen.contains("[50,10,2000]"), "{seen}");
+    }
+
+    /// A page with a search box whose first typing finds it drawn anew. `enter` is what a press of Enter answers.
+    fn search(enter: &str) -> String {
+        format!(
+            r#"(() => {{
+            let typed = 0;
+            return {{
+                "tree.view": {{ state: "s:d1.0", nodes: [{{ ref: 9, role: "textbox", name: "Search", state: {{ visible: true }} }}] }},
+                "page.list": {{ pages: [{{ page: "p1.1", url: "https://example.com/" }}] }},
+                "act.type": () => (typed++ ? {{ state: "s:1" }} : {{ __error: "ref_stale" }}),
+                "act.press": {enter},
+            }};
+        }})()"#
+        )
+    }
+
+    #[test]
+    fn submit_presses_enter_once_when_the_text_is_in() {
+        let script = "const p = browser.page('p1.1');\n\
+                      const box = await p.find('textbox', 'Search');\n\
+                      result(await box.type('tea', { submit: true, clear: true }));";
+        let (out, seen) = run(script, &search(r#"{ state: "s:2" }"#));
+        assert_eq!(out.unwrap(), r#"{"state":"s:2"}"#);
+        // The text was typed again into the box as it is now; Enter is one press, where the keyboard is.
+        let typed = r#"["act.type",{"clear":true,"page":"p1.1","target":{"ref":9},"text":"tea"}]"#;
+        let enter = r#"["act.press",{"page":"p1.1","key":"Enter"}]"#;
+        assert_eq!(seen.matches(typed).count(), 2, "{seen}");
+        assert_eq!(seen.matches(enter).count(), 1, "{seen}");
+        assert!(seen.rfind(typed) < seen.find(enter), "{seen}");
+        // One that is held says that the text needn't be typed again.
+        let (out, seen) = run(script, &search(r#"{ __error: "needs_confirmation" }"#));
+        let why = out.unwrap_err();
+        assert!(why.contains("the text is typed already"), "{why}");
+        assert_eq!(seen.matches("act.press").count(), 1, "{seen}");
+        // Without it nothing is pressed.
+        let (_, seen) = run(
+            "await browser.page('p1.1').type('#q', 'tea', { submit: false });",
+            &search("{}"),
+        );
+        assert!(!seen.contains("act.press"), "{seen}");
+    }
+
+    #[test]
+    fn a_page_is_read_as_far_as_the_script_asked() {
+        let (out, seen) = run(
+            "const p = browser.page('p1.1');\n\
+             result([await p.read({ max_bytes: 0 }), await p.read({ max_bytes: 3, now: true })]);\n\
+             await p.read({ find: '', max_bytes: 0 });",
+            r#"{ "tree.read": p => (p.max_bytes === undefined ? { state: "s:d1.0", text: "abcdef" }
+                : { state: "s:d1.0", text: "abcdef".slice(0, p.max_bytes), blob: { bytes: 6 } }) }"#,
+        );
+        assert_eq!(out.unwrap(), r#"["abcdef","abc"]"#);
+        let all = r#"["tree.read",{"page":"p1.1","format":"text"}]"#;
+        assert_eq!(seen.matches(all).count(), 2, "{seen}");
+        assert!(seen.contains(r#"{"now":true,"page":"p1.1","format":"text","max_bytes":3}"#));
+        assert!(
+            seen.contains("read gave the first 3 of 6 bytes (max_bytes)"),
+            "{seen}"
+        );
+    }
+
+    #[test]
+    fn a_view_that_finds_nothing_says_so_once() {
+        let (out, seen) = run(
+            "const p = browser.page('p1.1');\n\
+             for (const words of ['Next', 'Next', 'Last']) await p.view({ find: words });\n\
+             await p.view('Send');\n\
+             await p.view();\n\
+             await p.findAll('text', 'Elsewhere');\n\
+             await p.click(7, 5000);",
+            r#"{ "tree.view": p => ({ state: "s:d1.0", nodes: p.find && p.find !== "Send" ? [] : [{ ref: 7, role: "button", name: "Send" }] }),
+                 "page.list": { pages: [] }, "act.click": { state: "s:1" } }"#,
+        );
+        out.unwrap();
+        for (said, times) in [
+            (r#"no element with \"Next\""#, 1),
+            (r#"no element with \"Last\""#, 1),
+            (r#"no element with"#, 2),
+            ("ignored: 5000 (options are an object", 1),
+        ] {
+            assert_eq!(seen.matches(said).count(), times, "{said}: {seen}");
+        }
+    }
+
+    /// What the page's methods send are fields that their protocol methods have: one written wrong here would only be
+    /// passed over.
+    #[test]
+    fn every_field_sent_is_one_its_method_has() {
+        let (out, seen) = run(
+            "const p = await browser.open('https://example.com/', { reuse: true });\n\
+             const used = new Set();\n\
+             const page = new Proxy(p, { get: (o, k) => {\n\
+                 used.add(k);\n\
+                 return typeof o[k] === 'function' ? o[k].bind(o) : o[k];\n\
+             } });\n\
+             for (const k of ['info', 'url', 'title', 'view', 'read', 'extract', 'back', 'forward', 'reload', 'scroll',\n\
+                 'sleepAfter', 'awake', 'screenshot', 'close']) await page[k]();\n\
+             await page.view({ find: 'Send' });\n\
+             await page.read({ find: 'Send', max_bytes: 9 });\n\
+             await page.extract('tables');\n\
+             await page.find('button', 'Send');\n\
+             await page.findAll('button');\n\
+             await page.exists('button');\n\
+             for (const k of ['click', 'dblclick', 'hover', 'focus', 'scroll']) await page[k](7);\n\
+             await page.fill(7, 'a');\n\
+             await page.type(7, 'a', { submit: true, clear: true });\n\
+             await page.press(7, 'Enter', { confirm: 'k' });\n\
+             await page.select(7, 'a');\n\
+             await page.check(7);\n\
+             await page.navigate('https://example.com/');\n\
+             await page.waitFor('a', { timeout_ms: 5, gone: true });\n\
+             await page.waitForSelector('a');\n\
+             await page.screenshot({ full: true, name: 'a.png', format: 'png', max_width: 5 });\n\
+             result(Object.getOwnPropertyNames(Page.prototype).filter(k => k !== 'constructor' && !used.has(k)));",
+            r#"new Proxy({
+                "page.open": { page: "p1.1" },
+                "page.list": { pages: [{ page: "p1.1", url: "https://example.com/", title: "Example" }] },
+                "tree.view": { state: "s:d1.0", nodes: [{ ref: 7, role: "button", name: "Send" }] },
+                "tree.read": { state: "s:d1.0", text: "Send" },
+            }, { get: (o, m) => o[m] || { state: "s:1" } })"#,
+        );
+        assert_eq!(out.unwrap(), "[]", "methods that this test doesn't call");
+        let seen: serde_json::Value = serde_json::from_str(&seen).unwrap();
+        let fields = pw_protocol::schema::method_fields();
+        let calls = seen[0].as_array().unwrap();
+        assert!(calls.len() > 30, "{calls:?}");
+        for call in calls {
+            let method = call[0].as_str().unwrap();
+            for field in call[1].as_object().unwrap().keys() {
+                assert!(fields[method].contains(field), "{method} has no {field}");
+            }
+        }
     }
 }

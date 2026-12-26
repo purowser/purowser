@@ -103,10 +103,11 @@
 
   // The elements to pick from. Plain text is listed only for its words.
   const among = async (page, role, name) =>
-    (await page.view(role === 'text' && name ? { find: name, budget_bytes: 0 } : { budget_bytes: 0 })).nodes;
+    (await viewed(page.id, role === 'text' && name ? { find: name, budget_bytes: 0 } : { budget_bytes: 0 })).nodes;
 
   // A view isn't its text: cut or searched as text, it says what it is instead of "not a function".
-  const AS_TEXT = ['slice', 'substring', 'split', 'match', 'includes', 'indexOf', 'replace', 'trim'];
+  const AS_TEXT = ['slice', 'substring', 'substr', 'split', 'match', 'matchAll', 'search', 'includes', 'indexOf',
+    'startsWith', 'endsWith', 'replace', 'replaceAll', 'trim', 'toLowerCase', 'toUpperCase'];
   const noText = view => {
     for (const k of AS_TEXT) {
       Object.defineProperty(view, k, { value: () => {
@@ -120,10 +121,7 @@
   // refused was taken for a page with nothing on it). Once for each document (the state token's first part) and reason:
   // a script that goes through addresses in one tab hears of each.
   const saidWhy = new Set();
-  const why = (page, r) => {
-    const shows = r.nodes ? r.nodes.length > 0 || !!r.delta : !r.no_text;
-    const said = r.still_loading ? `is still loading: still waiting for ${r.still_loading}`
-      : shows ? '' : r.status ? `shows nothing: the site answered with error ${r.status}` : r.no_text ? 'shows no text now' : '';
+  const say = (page, r, said) => {
     const once = `${page} ${String(r.state).split('.')[0]} ${said}`;
     if (said && !saidWhy.has(once)) {
       saidWhy.add(once);
@@ -131,19 +129,48 @@
     }
     return r;
   };
+  const why = (page, r) => {
+    const shows = r.nodes ? r.nodes.length > 0 || !!r.delta : !r.no_text;
+    return say(page, r, r.still_loading ? `is still loading: still waiting for ${r.still_loading}`
+      : shows ? '' : r.status ? `shows nothing: the site answered with error ${r.status}` : r.no_text ? 'shows no text now' : '');
+  };
+  const viewed = async (page, o) => why(page, await call('tree.view', { ...o, page }));
+
+  // What a call was given beside its own arguments goes to the browser whole, so that a name it has no field for is
+  // said in the log (`{timeout: 5000}` for `timeout_ms`) and not dropped here. Something else than `{…}` is said here.
+  const options = o => {
+    if (o && typeof o === 'object' && !Array.isArray(o)) return o;
+    if (o !== undefined && o !== null) rawLog(`ignored: ${text(o).slice(0, 80)} (options are an object, like {timeout_ms: 5000})`);
+    return {};
+  };
 
   class Page {
     constructor(id) { this.id = id; }
     info() { return call('page.list', {}).then(r => r.pages.find(p => p.page === this.id)); }
     async url() { return (await this.info()).url; }
     async title() { return (await this.info()).title; }
-    async view(options) { return noText(why(this.id, await call('tree.view', Object.assign({ page: this.id }, options || {})))); }
+    // `view()`, or `view({find: 'words'})`: the elements with those words.
+    async view(opts) {
+      const o = typeof opts === 'string' ? { find: opts } : options(opts);
+      const v = await viewed(this.id, o);
+      if (o.find && !v.nodes.length && !v.still_loading) {
+        say(this.id, v, `has no element with ${JSON.stringify(o.find)} in its name (page.read({find}) looks in its text)`);
+      }
+      return noText(v);
+    }
     // `read()`, `read('markdown')`, or `read({find: 'words', format})`: the parts with those words, as markdown by
     // default (a table's matching row stays whole; plain text splits it into cells and loses which row a cell is in).
     async read(opts) {
-      const o = typeof opts === 'string' ? (opts === 'text' || opts === 'markdown' ? { format: opts } : { find: opts }) : (opts || {});
-      const format = o.format || (o.find ? 'markdown' : 'text');
-      return why(this.id, await call('tree.read', { page: this.id, format, ...(o.find ? { find: o.find } : {}) })).text;
+      const { find, max_bytes: most, ...rest } =
+        typeof opts === 'string' ? (opts === 'text' || opts === 'markdown' ? { format: opts } : { find: opts }) : options(opts);
+      const format = rest.format || (find ? 'markdown' : 'text');
+      const r = why(this.id, await call('tree.read', {
+        ...rest, page: this.id, format, ...(find ? { find } : {}),
+        // `max_bytes: 0` is how scripts ask for all of it; to the protocol it is none of it.
+        ...(most ? { max_bytes: most } : {}),
+      }));
+      if (r.blob) say(this.id, r, `has more text: read gave the first ${most} of ${r.blob.bytes} bytes (max_bytes)`);
+      return r.text;
     }
     // Kinds as arguments or as one list (`extract('forms')`, `extract(['forms', 'tables'])`).
     extract(...kinds) {
@@ -173,40 +200,41 @@
     async exists(role, name) { return !!pick((await this.view({ budget_bytes: 0 })).nodes, role, name, false); }
     // A button that sends, posts, buys or deletes is held (`needs_confirmation`): check `e.data.preview`, then click
     // again with `{confirm: e.data.confirm}`.
-    click(t, opts) { return call('act.click', { page: this.id, target: target(t), ...(opts && opts.confirm ? { confirm: opts.confirm } : {}) }); }
-    dblclick(t, opts) { return call('act.dblclick', { page: this.id, target: target(t), ...(opts && opts.confirm ? { confirm: opts.confirm } : {}) }); }
-    hover(t) { return call('act.hover', { page: this.id, target: target(t) }); }
-    focus(t) { return call('act.focus', { page: this.id, target: target(t) }); }
-    fill(t, value) { return call('act.fill', { page: this.id, target: target(t), value }); }
-    type(t, textValue, options) {
-      return call('act.type', Object.assign({ page: this.id, target: t === null ? undefined : target(t), text: textValue }, options || {}));
+    click(t, opts) { return call('act.click', { ...options(opts), page: this.id, target: target(t) }); }
+    dblclick(t, opts) { return call('act.dblclick', { ...options(opts), page: this.id, target: target(t) }); }
+    hover(t, opts) { return call('act.hover', { ...options(opts), page: this.id, target: target(t) }); }
+    focus(t, opts) { return call('act.focus', { ...options(opts), page: this.id, target: target(t) }); }
+    fill(t, value, opts) { return call('act.fill', { ...options(opts), page: this.id, target: target(t), value }); }
+    // `{submit: true}` presses Enter after it (below).
+    type(t, textValue, opts) {
+      return call('act.type', { ...options(opts), page: this.id, target: t === null ? undefined : target(t), text: textValue });
     }
     // `press('Enter')`, or in an element: `press(t, 'Enter')`.
     press(...a) {
       const t = typeof a[1] === 'string' ? a.shift() : undefined;
       const [key, opts] = a;
       if (typeof key !== 'string') throw new TypeError("press: a key (`press('Enter')`), or an element and a key (`press(t, 'Enter')`)");
-      return call('act.press', { page: this.id, key, ...(t === undefined ? {} : { target: target(t) }), ...(opts && opts.confirm ? { confirm: opts.confirm } : {}) });
+      return call('act.press', { ...options(opts), page: this.id, key, ...(t === undefined ? {} : { target: target(t) }) });
     }
-    select(t, label) { return call('act.select', { page: this.id, target: target(t), label }); }
-    check(t, checked) { return call('act.check', { page: this.id, target: target(t), checked: checked !== false }); }
+    select(t, label, opts) { return call('act.select', { ...options(opts), page: this.id, target: target(t), label }); }
+    check(t, checked, opts) { return call('act.check', { ...options(opts), page: this.id, target: target(t), checked: checked !== false }); }
     scroll(t) { return call('act.scroll', t === undefined ? { page: this.id, dy: 600 } : { page: this.id, target: target(t) }); }
-    navigate(url) { return call('page.navigate', { page: this.id, url }); }
+    navigate(url, opts) { return call('page.navigate', { ...options(opts), page: this.id, url }); }
     back() { return call('page.back', { page: this.id }); }
     forward() { return call('page.forward', { page: this.id }); }
     reload() { return call('page.reload', { page: this.id }); }
     // `waitFor('Order confirmed')`: until the page shows the words. `waitFor(500)`: a plain wait of that many ms, at
     // most 10 s (as `sleep`); a page is better waited for by what it will show.
-    waitFor(textValue, options) {
+    waitFor(textValue, opts) {
       if (typeof textValue === 'number') {
         const ms = Math.max(0, Math.min(textValue, 10000));
         rawSleep(ms);
         return Promise.resolve({ waited_ms: ms });
       }
-      return call('wait.text', Object.assign({ page: this.id, text: textValue }, options || {}));
+      return call('wait.text', { ...options(opts), page: this.id, text: textValue });
     }
-    waitForSelector(selector, options) {
-      return call('wait.selector', Object.assign({ page: this.id, selector }, options || {}));
+    waitForSelector(selector, opts) {
+      return call('wait.selector', { ...options(opts), page: this.id, selector });
     }
     // Into a file in the agent's folder: `{path, width, height, …}`. `full`: the whole page. `name`: `.png` or `.jpg`.
     screenshot(opts) {
@@ -306,6 +334,22 @@
       }
     };
   }
+  // `type(t, text, {submit: true})`: Enter once the text is in, where the keyboard is. A press of its own, after the
+  // typing is over with: an Enter that fails or is held never has the text typed again.
+  const typed = Page.prototype.type;
+  Page.prototype.type = async function (t, textValue, opts) {
+    const { submit, ...rest } = options(opts);
+    const done = await typed.call(this, t, textValue, rest);
+    if (!submit) return done;
+    try {
+      return await this.press('Enter');
+    } catch (e) {
+      if (e instanceof PurowserError && e.kind === 'needs_confirmation') {
+        e.message += " (the text is typed already: page.press('Enter', {confirm: e.data.confirm}) sends it)";
+      }
+      throw e;
+    }
+  };
   for (const name of Object.getOwnPropertyNames(Page.prototype)) {
     if (name !== 'constructor') Page.prototype[name] = traced(Page.prototype[name]);
   }
@@ -360,8 +404,8 @@
       value: Object.freeze({
         // `{reuse: true}`: the agent's tab already on that URL comes back instead of a new one.
         open: traced(async (url, opts) => new Page((await call('page.open', {
+          ...options(opts),
           ...(url === undefined ? {} : { url }),
-          ...(opts && opts.reuse ? { reuse: true } : {}),
         })).page)),
         pages: traced(async () => (await call('page.list', {})).pages.map(p => new Page(p.page))),
         page(id) {

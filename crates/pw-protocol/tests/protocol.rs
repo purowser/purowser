@@ -364,6 +364,37 @@ fn committed_capabilities_is_current() {
     );
 }
 
+/// The names a method's params can be given in are those it reads, the ones all actions share too.
+#[test]
+fn a_methods_fields_are_those_it_reads() {
+    let fields = schema::method_fields();
+    let of = |method: &str| {
+        fields[method]
+            .iter()
+            .map(String::as_str)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        of("act.type"),
+        [
+            "clear",
+            "expect_state",
+            "page",
+            "request_id",
+            "target",
+            "text"
+        ]
+    );
+    assert_eq!(of("page.reload"), ["page"]);
+    assert_eq!(of("host.health"), [""; 0]);
+    let listed = schema::generate();
+    assert_eq!(
+        fields.len(),
+        listed["methods"].as_object().unwrap().len(),
+        "each method is there"
+    );
+}
+
 #[test]
 fn schema_lists_every_method() {
     let schema = schema::generate();

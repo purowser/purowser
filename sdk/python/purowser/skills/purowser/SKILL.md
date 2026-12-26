@@ -31,8 +31,9 @@ yours takes longer: be fast by taking fewer calls, each the shortest way to the 
 - `run_script {source}` does every step you can foresee in one call: `const page = browser.page("p1.2")` (the id
   from the answer that opened it) or `await browser.open(url, {reuse: true})`; `await page.find(role, name)` finds
   an element; `page.click`, `page.type(t, text, {submit: true})`, `page.fill`, `page.select`, `page.check`,
-  `page.press` act on it (or on a ref from `view`, or a CSS selector); `page.read({find: "<words>"})` and
-  `page.extract("tables")` read; `result(value)` gives back what you need. Await every call.
+  `page.press` act on it (or on a ref from `view`, or a CSS selector); `page.read("markdown")` (what `read` gives:
+  links, table rows), `page.read({find: "<words>"})` and `page.extract("tables")` read; `result(value)` gives back
+  what you need. Await every call.
 - Return the answer from the script, not the page: read in the script and pass only the lines that matter to
   `result`.
 - An error names the line and lists the page's elements: fix that line, don't start over.
@@ -61,7 +62,7 @@ yours takes longer: be fast by taking fewer calls, each the shortest way to the 
 ## Counting and picking
 
 - **Counting:** count from the whole list once it is all there, in the script, from the page's own text
-  (`page.read()` there is the whole page; as a tool, `read {page, max_bytes: 0}`). The parts `find` gives are
+  (`page.read()` there is all of the page's text, plain; as a tool, `read {page, max_bytes: 0}`). The parts `find` gives are
   joined and cut: they are not a count. Match a label whole: a tag `art` is not `street-art` or `artist`.
 - Text that names several people or items: take the value from the sentence that names the one asked, and check
   the name is next to the value before answering.

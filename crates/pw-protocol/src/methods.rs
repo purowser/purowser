@@ -2095,7 +2095,8 @@ pub struct ScriptRunResult {
     pub script: String,
     /// What the program passed to `result()` (null if it didn't).
     pub result: serde_json::Value,
-    /// `log()` lines, oldest first.
+    /// The script's `log()` lines and what the browser has to say of its calls (a page that shows nothing and why, a
+    /// field that a method doesn't have), oldest first.
     pub logs: Vec<String>,
     pub actions: u32,
     pub navigations: u32,

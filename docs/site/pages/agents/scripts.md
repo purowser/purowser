@@ -53,7 +53,7 @@ A target is what `find` gave, a ref number, a CSS selector, or a point of the wi
 |---|---|
 | `page.click(t)`, `page.dblclick(t)` | presses it |
 | `page.hover(t)`, `page.focus(t)` | points at it, or focuses it |
-| `page.type(t, text)` | types into it |
+| `page.type(t, text)` | types into it. With `{submit: true}` it then presses Enter |
 | `page.fill(t, value)` | sets its value |
 | `page.press(key)`, `page.press(t, key)` | presses a key, in that element |
 | `page.select(t, label)` | picks an option |
@@ -64,8 +64,10 @@ A target is what `find` gave, a ref number, a CSS selector, or a point of the wi
 
 | Call | What it does |
 |---|---|
-| `page.read(format?)` | the text, or Markdown |
-| `page.view(options?)` | the elements |
+| `page.read('markdown')` | the main content with its links and tables, as the `read` tool gives it |
+| `page.read()` | all of the page's text, plain |
+| `page.read({find})` | only the parts with those words |
+| `page.view()`, `page.view({find})` | the elements, or those with those words |
 | `page.extract(...kinds)` | tables, lists, forms and the page's own data |
 | `page.waitFor(text, {timeout_ms, gone})` | waits until the text is there, or gone. It takes as long as the page takes, no longer |
 | `page.waitForSelector(css, …)` | the same, for an element |

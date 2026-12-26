@@ -683,7 +683,8 @@ struct ScriptArgs {
     /// text, {submit: true})`, `fill(t, value)`, `select(t, label)`, `check(t, bool)`, `press(key)` or `press(t, key)`, `hover`,
     /// `scroll(t?)`, `navigate(url)`, `back()`. After a pick or click loads another page, an element from before
     /// is found again if exactly one has its role and name (or, renamed, its id); `setTimeout` waits, `waitFor` waits
-    /// only as long as the page does. Reading: `page.read()` (text), `page.read({find: words})`, `page.view({find})`,
+    /// only as long as the page does. Reading: `page.read("markdown")` (what the read tool gives: links, table rows),
+    /// `page.read()` (all the text, plain: no links, no rows), `page.read({find: words})`, `page.view({find})`,
     /// `page.extract("tables")`, `page.waitFor(text)`, `page.waitForSelector(css)`; a picture into a file of yours:
     /// `(await page.screenshot({full: true, name: "a.png"})).path`. A button that sends, posts,
     /// buys or deletes throws `e.kind == "needs_confirmation"`: check `e.data.preview`, then `click(t, {confirm:

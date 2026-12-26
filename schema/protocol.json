@@ -4809,7 +4809,7 @@
           "type": "integer"
         },
         "logs": {
-          "description": "`log()` lines, oldest first.",
+          "description": "The script's `log()` lines and what the browser has to say of its calls (a page that shows nothing and why, a\nfield that a method doesn't have), oldest first.",
           "items": {
             "type": "string"
           },

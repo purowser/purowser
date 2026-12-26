@@ -1987,7 +1987,8 @@ export interface ScriptRunResult {
   actions: number;
   duration_ms: number;
   /**
-   * `log()` lines, oldest first.
+   * The script's `log()` lines and what the browser has to say of its calls (a page that shows nothing and why, a
+   * field that a method doesn't have), oldest first.
    */
   logs: string[];
   navigations: number;

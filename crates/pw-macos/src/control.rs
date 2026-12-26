@@ -1260,6 +1260,62 @@ pub fn forget_refusals() {
 const MAX_SCRIPT_NAVIGATIONS: u32 = 500;
 const MAX_SCRIPT_LOG_BYTES: usize = 256 << 10;
 
+/// A script's log: its own lines, and what there is to say of its calls. Past its limit it says that it was cut.
+#[derive(Default)]
+struct ScriptLog {
+    lines: Vec<String>,
+    bytes: usize,
+    cut: bool,
+    /// The methods and fields said already (`passed_over`).
+    passed_over: std::collections::HashSet<(String, String)>,
+}
+
+impl ScriptLog {
+    fn push(&mut self, line: String) {
+        const CUT: &str = "… script log cut";
+        if self.cut {
+            return;
+        }
+        if self.lines.len() < 999 && self.bytes + line.len() + CUT.len() <= MAX_SCRIPT_LOG_BYTES {
+            self.bytes += line.len();
+            self.lines.push(line);
+        } else {
+            self.lines.push(CUT.to_owned());
+            self.cut = true;
+        }
+    }
+
+    /// Says which fields of a call its method doesn't have, each once: the call goes on without them, and a script that
+    /// asked for something in other words (`timeout` for `timeout_ms`) took it for done.
+    fn passed_over(&mut self, method: &str, params: &Value) {
+        use std::collections::{BTreeMap, BTreeSet};
+        static FIELDS: std::sync::LazyLock<BTreeMap<&str, BTreeSet<String>>> =
+            std::sync::LazyLock::new(pw_protocol::schema::method_fields);
+        let (Some(has), Some(params)) = (FIELDS.get(method), params.as_object()) else {
+            return;
+        };
+        let other: Vec<String> = params
+            .keys()
+            .filter(|k| !has.contains(*k))
+            .filter(|k| self.passed_over.insert((method.into(), k.to_string())))
+            .map(|k| format!("`{}`", k.chars().take(40).collect::<String>()))
+            .collect();
+        if other.is_empty() {
+            return;
+        }
+        let has: Vec<&str> = has
+            .iter()
+            .map(String::as_str)
+            .filter(|f| *f != "request_id")
+            .collect();
+        self.push(format!(
+            "{method} has no field {}: ignored (its fields: {})",
+            other.join(", "),
+            has.join(", ")
+        ));
+    }
+}
+
 #[path = "script_calls.rs"]
 mod script_calls;
 
@@ -3563,7 +3619,7 @@ impl Exec {
                 }
             });
         }
-        let (mut logs, mut actions, mut navs) = (Vec::new(), 0u32, 0u32);
+        let (mut log, mut actions, mut navs) = (ScriptLog::default(), 0u32, 0u32);
         let last_page: Arc<Mutex<Option<PageId>>> = Arc::default();
         // Of its actions those that went well: what a script that fails has done.
         let done = Arc::new(AtomicU64::new(0));
@@ -3575,7 +3631,6 @@ impl Exec {
         // one page keep their order (`Exec::execute`), and navigations take turns (`batches::turn`).
         let one_at_a_time = batches::serving() || IN_WORKFLOW.with(std::cell::Cell::get);
         let mut calls = Some(script_calls::Calls::new());
-        let (mut log_bytes, mut cut) = (0, false);
         let reply = |call: u64, r: Rpc<Value>| {
             let (result, error) = match r {
                 Ok(v) => (Some(v), None),
@@ -3610,26 +3665,13 @@ impl Exec {
                 continue;
             };
             match msg {
-                FromWorker::Log { line } => {
-                    const CUT: &str = "… script log cut";
-                    if cut {
-                        continue;
-                    }
-                    if logs.len() < 999
-                        && log_bytes + line.len() + CUT.len() <= MAX_SCRIPT_LOG_BYTES
-                    {
-                        log_bytes += line.len();
-                        logs.push(line);
-                    } else {
-                        logs.push(CUT.to_owned());
-                        cut = true;
-                    }
-                }
+                FromWorker::Log { line } => log.push(line),
                 FromWorker::Call {
                     id: call,
                     method,
                     params,
                 } => {
+                    log.passed_over(&method, &params);
                     // Counted and checked here, in the order the script made them.
                     let params = match self.script_admit(
                         &id,
@@ -3746,7 +3788,7 @@ impl Exec {
                 Ok(m::ScriptRunResult {
                     script: id,
                     result,
-                    logs,
+                    logs: log.lines,
                     actions,
                     navigations: navs,
                     duration_ms,
@@ -3771,7 +3813,7 @@ impl Exec {
                     &failed,
                 );
                 note_commit(crate::journal::commit());
-                e = e.with("script", id).with("logs", logs);
+                e = e.with("script", id).with("logs", log.lines);
                 e = e.with("actions", done.load(Ordering::Relaxed));
                 // The page as the script last left it, to see what went wrong.
                 if let Some(page) = last_page

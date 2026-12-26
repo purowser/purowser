@@ -47471,3 +47471,78 @@ fn it584_an_open_tab_is_given_for_what_it_shows() {
     );
     app.quit();
 }
+
+/// IT-585: what a script asks for is done, or named. Typing with `{submit: true}` presses Enter, held like any other
+/// where it sends; a read goes as far as it was asked to; a field that a method doesn't have is said once in the
+/// script's log, beside those it has.
+#[test]
+#[ignore]
+fn it585_what_a_script_asks_for_is_done_or_named() {
+    use serde_json::json;
+    let fx = Fixtures::start();
+    let mut app = App::launch(&["--control", &fx.url("/page?title=Human")]);
+    app.wait(None, "finished", 0);
+    let mut a = Agent::connect(app.profile());
+    a.ok("hello", json!({"protocol": "0.1", "token": "it585"}));
+    let source = "const p = await browser.open(args, { reuse: true, wait: 'load' });\n\
+                  await p.type('#q', 'green tea', { submit: true, delay: 5 });\n\
+                  const all = await p.read({ max_bytes: 0 });\n\
+                  for (let i = 0; i < 2; i++) await p.hover('#notes', { force: true });\n\
+                  result([all.includes('submitted green tea'), await p.read({ max_bytes: 4 })]);";
+    let r = a.ok(
+        "script.run",
+        json!({"source": source, "args": fx.url("/keys")}),
+    );
+    assert_eq!(r["result"][0], true, "Enter wasn't pressed: {r}");
+    assert_eq!(r["result"][1].as_str().unwrap().len(), 4, "{r}");
+    let logs = r["logs"].as_array().unwrap();
+    let said = |words: &str| {
+        logs.iter()
+            .filter(|l| l.as_str().unwrap().contains(words))
+            .count()
+    };
+    for words in [
+        "page.open has no field `wait`: ignored (its fields: light, reuse, session, sleep_after, url)",
+        "act.type has no field `delay`: ignored (its fields: clear, expect_state, page, target, text)",
+        "act.hover has no field `force`: ignored",
+        "has more text: read gave the first 4 of ",
+    ] {
+        assert_eq!(said(words), 1, "{words}: {logs:?}");
+    }
+    assert_eq!(logs.len(), 4, "{logs:?}");
+
+    // Enter in a form that sends: held with what would go out, and pressed with the key for it, the text typed once.
+    let source = "const p = await browser.open(args);\n\
+                  try {\n\
+                    await p.type('input', 'Erika', { submit: true });\n\
+                    result('not held');\n\
+                  } catch (e) {\n\
+                    if (e.kind !== 'needs_confirmation') throw e;\n\
+                    log(e.message);\n\
+                    log(e.data.preview);\n\
+                    await p.press('Enter', { confirm: e.data.confirm });\n\
+                    await p.waitFor('Trains found');\n\
+                    result('sent');\n\
+                  }";
+    let mut mcp = pw_mcp::client::Client::new(
+        pw_mcp::client::socket_from_profile(app.profile()).unwrap(),
+        "it585",
+    );
+    let said = pw_mcp::server::call_tool(
+        &mut mcp,
+        &json!({"name": "run_script", "arguments": {
+            "source": source, "args": fx.url("/search/post?button=Send")
+        }}),
+    )["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(
+        said.contains("the text is typed already: page.press('Enter', {confirm: e.data.confirm})")
+            && said.contains("“From”: Erika")
+            && said.contains("result: sent"),
+        "{said}"
+    );
+    assert_eq!(fx.requests_matching("/search/results").len(), 1);
+    app.quit();
+}
