@@ -3399,6 +3399,48 @@ window.report = () => JSON.stringify({visibility: document.visibilityState,
                    </script>"#,
             ),
         ),
+        // IT-575: a page whose content stands in what a reading leaves out. `how`: `form`, the whole page in one form;
+        // `split`, two parts behind an open dialog; `main`, a `<main>` a closed dialog left hidden from screen
+        // readers; `deep`, both of the first two; `cards`, a table over a card in the footer; `talk`, an article under many remarks; `notice`, a line
+        // under a long notice; `menus`, nothing but menus; `empty`, no words; `beside`, an article
+        // with a comment form, a closed menu out of the window and a price said twice.
+        "/wrapped" => {
+            let content = r#"<h1>Tide tables</h1><p>High water at the north pier is at 06:12 and 18:40 today, and the
+                   ferry leaves one hour after each of them.</p><p style="visibility:hidden">Not to be seen</p>"#;
+            let more = r#"<ul><li>Monday 06:12</li><li><a href="/page?title=Tuesday">Tuesday 07:01</a></li></ul>"#;
+            let dialog = r#"<header><div role=dialog aria-modal=true style="position:fixed;top:10px;background:#fff">
+                   <h2>Where to?</h2><p>Pick a harbour</p><button>OK</button></div></header>"#;
+            let how = param("how").unwrap_or_default();
+            let body = match how.as_str() {
+                "form" => format!("<a href='#c'>Skip to content</a><p><a href=/late><img alt='Late boats' src=/late.png style='visibility:hidden' width=9 height=9></a></p><p>From <span aria-hidden=true>$3</span><span>3 dollars</span></p><form action=/ id=c>{content}{more}<input></form>"),
+                "split" => format!("{dialog}<div aria-hidden=true>{content}</div><section aria-hidden=true>{more}</section>"),
+                "main" => format!("<main aria-hidden=true>{content}{more}</main>"),
+                "deep" => format!("<form action=/>{dialog}<div aria-hidden=true>{content}{more}</div></form>"),
+                "cards" => format!(
+                    r#"<div>{content}<table>{}</table></div><footer><article><h4>Our newsletter</h4><p>Once a month</p></article></footer>"#,
+                    "<tr><td>North pier</td><td>06:12</td></tr>".repeat(20)
+                ),
+                "talk" => format!(
+                    "<article>{content}{more}</article><div>{}</div>",
+                    "<p>A reader's remark on the tides</p>".repeat(40)
+                ),
+                "notice" => format!(
+                    "<p>Harbour office</p><div style='position:fixed;top:0'>{}</div>",
+                    "<p>Before you go on, tell us you are a person. </p>".repeat(14)
+                ),
+                "menus" => "<nav><a href=/a>Harbours</a> <a href=/b>Ferries</a></nav>".to_string(),
+                "empty" => "<div style='height:300px'></div>".to_string(),
+                _ => format!(
+                    r#"<div>{content}{more}<p>A ticket is <span aria-hidden=true>$12.50</span><span>12 dollars 50</span>
+                       and is sold on board, by card, on every crossing of the day from the first to the last.</p></div>
+                       <div aria-hidden=true style="position:absolute;left:-600px;width:500px">{}</div>
+                       <form action=/><h3>Leave a comment</h3><p>Your name is shown with it.</p><select>{}</select></form>"#,
+                    "<p>A closed menu's long list of places</p>".repeat(40),
+                    "<option>A harbour you sail from</option>".repeat(40)
+                ),
+            };
+            (200, page("Harbour", &body))
+        }
         // Golden page for the Markdown reading mode (IT-211).
         "/cut-titles" => (
             200,

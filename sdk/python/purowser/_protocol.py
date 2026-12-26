@@ -1088,12 +1088,17 @@ class TreeReadParams(TypedDict, total=False):
 
 class TreeReadResult(TypedDict, total=False):
     blob: Optional[BlobRef]
+    challenge: Optional[Challenge]
+    dialog: Optional[str]
     found: Optional[ReadFound]
+    no_text: bool
     outline: List[str]
+    shows: Optional[int]
     state: StateToken
     still_changing: bool
     still_loading: Optional[str]
     text: str
+    whole_text: bool
 
 
 class TreeSendsResult(TypedDict, total=False):

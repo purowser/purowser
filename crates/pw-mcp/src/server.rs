@@ -1126,7 +1126,7 @@ fn look_text(v: &Value) -> Option<String> {
     }
     if o.contains_key("text") {
         let r: m::TreeReadResult = serde_json::from_value(v.clone()).ok()?;
-        return Some(read_text(&r, None, PART_BY_READ));
+        return Some(render_read(&r, None, PART_BY_READ));
     }
     None
 }
@@ -2964,7 +2964,7 @@ const TOOLS: &[Tool] = &[
                 },
                 find: a.find.clone(),
             })?;
-            Out::ok(read_text(&r, a.find.as_deref(), PART_BY_READ))
+            Out::ok(render_read(&r, a.find.as_deref(), PART_BY_READ))
         },
     },
     Tool {
@@ -3914,7 +3914,7 @@ fn read_one(c: &mut Client, url: &str, max: u64, find: &[String]) -> Result<Stri
             find,
         })
         // The tab is closed by now: a part of the rest comes by opening it again.
-        .map(|r| read_text(&r, None, PART_BY_OPEN))
+        .map(|r| render_read(&r, None, PART_BY_OPEN))
     };
     // Whatever the reads give, a tab opened here is closed after them.
     let text = if find.is_empty() {
@@ -4587,7 +4587,7 @@ fn shown(
                 max_bytes: Some(OPEN_READ_BUDGET),
                 find: find.map(str::to_string),
             })?;
-            read_text(&r, find, PART_BY_READ)
+            render_read(&r, find, PART_BY_READ)
         }
         _ => unreachable!("checked above"),
     }))
@@ -4610,12 +4610,65 @@ const PART_BY_OPEN: &str =
 /// didn't find. `part`: how to get a part of the rest.
 fn read_text(r: &m::TreeReadResult, find: Option<&str>, part: &str) -> String {
     let mut s = read_text_of(r, find, part);
+    if let Some(c) = check_instead(r) {
+        s = format!("{}\n\n{s}", check_line(c, "stands in this page's place"));
+    } else if r.no_text && r.still_loading.is_none() {
+        s.push_str("\n(the page shows no text now: it may still be coming, or stand in pictures)");
+    }
+    if r.whole_text && find.is_none() {
+        s.push_str(
+            "\n(this is the page's whole visible text: its content couldn't be told from its menus)",
+        );
+    }
+    if let (Some(n), None) = (r.shows, find) {
+        s.push_str(&format!(
+            "\n(the page's main content; it shows more, {} of text in all: format=text has it)",
+            size(n)
+        ));
+    }
+    if let Some(name) = &r.dialog {
+        s.push_str(&format!(
+            "\n(a dialog is open over the page and isn't in this text: “{name}”; view has its elements)"
+        ));
+    }
     if let Some(what) = &r.still_loading {
         s.push_str(&still_loading(what));
     } else if r.still_changing {
         s.push_str(STILL_CHANGING);
     }
     s
+}
+
+/// A read's answer, and what the page needs of the session (`note_needs`).
+fn render_read(r: &m::TreeReadResult, find: Option<&str>, part: &str) -> String {
+    note_needs(&[], check_instead(r));
+    read_text(r, find, part)
+}
+
+/// The check that was read instead of the page: with more to read than a check says of itself, the page is there and
+/// the check is a part of it (a widget in a contact form).
+fn check_instead(r: &m::TreeReadResult) -> Option<&m::Challenge> {
+    const CHECK_SAYS: usize = 800;
+    r.challenge
+        .as_ref()
+        .filter(|_| r.found.is_none() && r.blob.is_none() && r.text.len() <= CHECK_SAYS)
+}
+
+/// A check on a page (a CAPTCHA, a one-time code), as a look says it. `at`: where it is.
+fn check_line(c: &m::Challenge, at: &str) -> String {
+    let kind = c.kind.replace('_', " ");
+    let what = match c.provider.as_deref() {
+        Some(p) => format!("a {kind} check ({p})"),
+        None => format!("a {kind} check"),
+    };
+    match &c.handler {
+        Some(h) => {
+            format!("⚠ {what} {at} is with the challenge handler `{h}`: wait until it is done")
+        }
+        None => format!(
+            "⚠ {what} {at}: don't try to solve it; ask the user (ask_user_help), or stop the task here"
+        ),
+    }
 }
 
 /// Said after a look at a page still loading: what it waits for, and that the rest is still to come.
@@ -4632,14 +4685,16 @@ fn look_now() -> bool {
 /// Said after a look at a page that was still filling itself in when the wait for it ended.
 const STILL_CHANGING: &str = "\n(the page had just loaded and was still changing: parts may still be coming; look again for them)";
 
+/// A size in bytes, as an answer says it.
+fn size(n: u64) -> String {
+    if n < 1000 {
+        format!("{n} B")
+    } else {
+        format!("{} KB", (n + 500) / 1000)
+    }
+}
+
 fn read_text_of(r: &m::TreeReadResult, find: Option<&str>, part: &str) -> String {
-    let size = |n: u64| {
-        if n < 1000 {
-            format!("{n} B")
-        } else {
-            format!("{} KB", (n + 500) / 1000)
-        }
-    };
     let cut = |r: &m::TreeReadResult| {
         r.blob
             .as_ref()
@@ -4914,18 +4969,7 @@ fn tree_words(t: &m::TreeViewResult) -> String {
         lines.push(STILL_CHANGING.trim().to_string());
     }
     if let Some(c) = &t.challenge {
-        let what = match c.provider.as_deref() {
-            Some(p) => format!("a {} check ({p})", c.kind.replace('_', " ")),
-            None => format!("a {} check", c.kind.replace('_', " ")),
-        };
-        lines.push(match &c.handler {
-            Some(h) => format!(
-                "⚠ {what} on this page is with the challenge handler `{h}`: wait until it is done"
-            ),
-            None => format!(
-                "⚠ {what} on this page: don't try to solve it; ask the user (ask_user_help), or stop the task here"
-            ),
-        });
+        lines.push(check_line(c, "on this page"));
     }
     let ctx = Ctx::for_nodes(&t.nodes);
     if !ctx.legend.is_empty() {
@@ -5282,6 +5326,39 @@ fn render_node(n: &m::Node, ctx: &Ctx, place: Option<Place>, lines: &mut Vec<Str
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What a read says beside the page's text: that the text is the whole page's, that there is none, that a dialog is
+    /// open over it, and that a check stands in the page's place; not of a check on a page that can be read.
+    #[test]
+    fn a_read_says_what_its_text_is() {
+        let said = |v: Value| {
+            let mut read = serde_json::json!({"state": "s:1", "text": "# Tides"});
+            read.as_object_mut()
+                .unwrap()
+                .extend(v.as_object().unwrap().clone());
+            read_text(&serde_json::from_value(read).unwrap(), None, PART_BY_READ)
+        };
+        let check = serde_json::json!({"page": "p1.2", "kind": "captcha", "provider": "cloudflare", "owner": "a"});
+        assert_eq!(said(serde_json::json!({})), "# Tides");
+        assert!(said(serde_json::json!({"whole_text": true})).contains("whole visible text"));
+        assert!(said(serde_json::json!({"no_text": true})).contains("shows no text now"));
+        assert!(
+            said(serde_json::json!({"shows": 4516})).contains("it shows more, 5 KB of text in all")
+        );
+        assert!(
+            said(serde_json::json!({"dialog": "Where to?"}))
+                .contains("isn't in this text: “Where to?”")
+        );
+        let instead = said(serde_json::json!({"challenge": check, "no_text": true}));
+        assert!(
+            instead.starts_with("⚠ a captcha check (cloudflare) stands in this page's place:"),
+            "{instead}"
+        );
+        assert!(!instead.contains("shows no text"), "{instead}");
+        let beside =
+            said(serde_json::json!({"challenge": check, "text": "Tide tables. ".repeat(80)}));
+        assert!(!beside.contains("captcha"), "{beside}");
+    }
 
     /// A look at a page whose next document hasn't come says so: a read (even an empty one), a whole view, and a view
     /// of changes since the last one (what an action's view is).

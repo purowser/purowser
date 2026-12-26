@@ -1350,6 +1350,23 @@ pub struct TreeReadResult {
     /// waits for. What the look shows is the document before, or nothing. Look again in a few seconds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub still_loading: Option<String>,
+    /// Markdown: the page has no main content that could be told from its menus and frames, and `text` is its whole
+    /// visible text, plain, under its title.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub whole_text: bool,
+    /// Markdown: the main content is less than a third of the text the page shows outside its menus, which is about
+    /// this many characters: the rest stands in a form or a notice, and `format: text` has it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shows: Option<u64>,
+    /// Markdown: the page shows no text (`text` has its title at most).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub no_text: bool,
+    /// Markdown: the modal dialog open over the page, by its name. It isn't in `text`; `tree.view` has its elements.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dialog: Option<String>,
+    /// A check (a CAPTCHA, a one-time code) on the page. With little text, it stands in the page's place.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub challenge: Option<Challenge>,
 }
 
 /// What `tree.read {find}` found.

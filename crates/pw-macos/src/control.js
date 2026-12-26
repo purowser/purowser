@@ -643,13 +643,14 @@ if (!Object.hasOwn(globalThis, '__pw')) {
     return hit === el;
   };
 
-  // A dialog shown over the page, in the viewport: a modal `<dialog>`, or an element that says it is a dialog.
-  const openDialog = () => [...document.querySelectorAll('dialog[open], [role=dialog], [role=alertdialog], [aria-modal=true]')]
-    .some((d) => {
+  // The dialogs shown over the page, in the viewport: a modal `<dialog>`, or an element that says it is a dialog.
+  const openDialogs = () => [...document.querySelectorAll('dialog[open], [role=dialog], [role=alertdialog], [aria-modal=true]')]
+    .filter((d) => {
       const r = rectOf(d);
       return r.width > 0 && r.height > 0 && r.bottom > 0 && r.right > 0 && r.top < innerHeight && r.left < innerWidth
         && getComputedStyle(d).visibility !== 'hidden';
     });
+  const openDialog = () => openDialogs().length > 0;
 
   // Whether something else is on top of the element at viewport point (x, y).
   const covered = (el, x, y) => {
@@ -3350,12 +3351,7 @@ if (!Object.hasOwn(globalThis, '__pw')) {
     let content = main ? deepText(main).trim().length : 0;
     // Without a main element, the whole body minus its frame (footer, menus, header, sidebars): a site's footer
     // alone isn't the content arriving (a list its script fetches comes later).
-    if (main === pageDoc.body && content) {
-      for (const r of pageDoc.body.querySelectorAll(FRAME_PARTS)) {
-        if (parentOf(r) && closestOf(parentOf(r), FRAME_PARTS)) continue;
-        content -= (innerTextOf(r) || '').trim().length;
-      }
-    }
+    if (main === pageDoc.body && content) content -= frameText();
     // For a recording: images in view that haven't loaded (what a screenshot right now would miss).
     let pending = 0;
     if (images) {
@@ -3540,11 +3536,13 @@ if (!Object.hasOwn(globalThis, '__pw')) {
     'search', 'menu', 'menubar', 'toolbar', 'tablist', 'tooltip', 'status']);
   const MAX_ELEMENTS = 60000;
 
-  const dropped = (el) => {
+  // `kept`: the elements that hold the page's own content whatever they are (`wraps`).
+  const leftOut = (el, kept) => {
     const tag = tagOf(el).toUpperCase();
-    if (DROP.has(tag)) return true;
+    const whole = kept.has(el);
+    if (DROP.has(tag) && !(whole && tag === 'FORM')) return true;
     if (DROP_ROLES.has(attrOf(el, 'role'))) return true;
-    if (el.hidden || attrOf(el, 'aria-hidden') === 'true') return true;
+    if (el.hidden || (attrOf(el, 'aria-hidden') === 'true' && !whole)) return true;
     // The page header: not an article's or a section's own, and not the one in the main content that holds its title
     // (a paper's journal, date and authors stand there).
     if (tag === 'HEADER' && !closestOf(parentOf(el), 'article,section') &&
@@ -3552,11 +3550,29 @@ if (!Object.hasOwn(globalThis, '__pw')) {
     if (!rectsOf(el).length) {
       const d = cs(el).display;
       if (d !== 'contents') return true;
-    } else if (tag === 'DIV' || tag === 'SECTION') {
+    } else {
       const st = cs(el);
-      if (st.visibility === 'hidden' || st.position === 'fixed') return true;
+      // A picture out of view is often hidden until it has loaded, and its words can be all a link says.
+      if ((st.visibility === 'hidden' && tag !== 'IMG') || ((tag === 'DIV' || tag === 'SECTION') && st.position === 'fixed')) return true;
     }
     return false;
+  };
+
+  // An element left out for being a form or `aria-hidden` that may hold the page itself: some sites put a whole page
+  // in one `<form>`, and a dialog's page behind it is `aria-hidden` while it is open (sometimes long after). Not what
+  // is out of the window's sides (a closed menu), closed up or see-through.
+  const wraps = (el) => {
+    if (tagOf(el) !== 'FORM' && (attrOf(el, 'aria-hidden') !== 'true' || INLINE.has(tagOf(el).toUpperCase()))) return false;
+    const r = rectOf(el);
+    return visible(el, r) && r.right > 0 && r.left < innerWidth;
+  };
+  // The outermost of those in `root`.
+  const wrappersIn = (root) => {
+    const out = [];
+    for (const el of qsaOf(root, 'form, [aria-hidden=true]')) {
+      if (!(out.length && containsOf(out[out.length - 1], el)) && wraps(el)) out.push(el);
+    }
+    return out;
   };
 
   const squash = (t) => t.replace(/[ \t\r\n\f]+/g, ' ');
@@ -3777,6 +3793,16 @@ if (!Object.hasOwn(globalThis, '__pw')) {
       textOf(el).trim() === textOf(only).trim() ? formulaOf(only) : null;
   };
 
+  // How much of the body's text its frame says (footer, menus, header, sidebars).
+  const frameText = () => {
+    let n = 0;
+    for (const r of pageDoc.body.querySelectorAll(FRAME_PARTS)) {
+      if (parentOf(r) && closestOf(parentOf(r), FRAME_PARTS)) continue;
+      n += (innerTextOf(r) || '').trim().length;
+    }
+    return n;
+  };
+
   // The content to read. `<main>` when the page has one. Else, among `<article>`s: the one that holds most of what
   // the articles say (an article page, its teaser cards aside); when none does (a list: every item an `<article>`, as
   // product grids, blog indexes and search results are), what holds them all. Else the body.
@@ -3796,6 +3822,12 @@ if (!Object.hasOwn(globalThis, '__pw')) {
       while (holder && !tops.every((a) => containsOf(holder, a))) holder = parentOf(holder);
       best = holder;
     }
+    // Without the page's heading, articles that say a small part of the page are cards on it (news on a front page,
+    // notes in a footer), not what it is about.
+    if (best && pageDoc.body && !qsOf(best, 'h1')) {
+      const said = (innerTextOf(best) || '').trim().length;
+      if (said * 3 < (innerTextOf(pageDoc.body) || '').trim().length - frameText()) best = null;
+    }
     // A document still being replaced may have no body yet.
     return best || pageDoc.body || pageDoc.documentElement;
   };
@@ -3810,6 +3842,8 @@ if (!Object.hasOwn(globalThis, '__pw')) {
     // Called with nothing, `{}` or `null` (a helper's empty argument).
     const opts = given || {};
     let budget = MAX_ELEMENTS;
+    let kept = new Set();
+    const dropped = (el) => leftOut(el, kept);
     // In a table's cell or a heading a formula stays in its line.
     let oneLine = false;
 
@@ -3996,7 +4030,40 @@ if (!Object.hasOwn(globalThis, '__pw')) {
 
     const root = pickRoot();
     const title = clean(pageDoc.title);
-    const body = blocks(root).join('\n\n');
+    const convert = (keep) => {
+      kept = keep;
+      budget = MAX_ELEMENTS;
+      return blocks(root).join('\n\n');
+    };
+    // How much a reading says: its links' addresses aside.
+    const says = (md) => md.replace(/\]\([^)]*\)/g, ']').length;
+    let keep = new Set(wraps(root) ? [root] : []);
+    let body = convert(keep);
+    // A form or an `aria-hidden` element is left out for what it says of itself. When more than half of what there is
+    // to read is in those, they hold the page: they are read too, and what is left out inside them is looked at the
+    // same way.
+    let tried = keep;
+    let from = [root];
+    for (let level = 0; level < 4; level++) {
+      from = from.flatMap(wrappersIn);
+      if (from.reduce((n, el) => n + textOf(el).length, 0) <= says(body)) break;
+      tried = new Set([...tried, ...from]);
+      const more = convert(tried);
+      if (says(more) <= 2 * says(body)) continue;
+      body = more;
+      keep = tried;
+    }
+    kept = keep;
+    // The dialog a site holds its page behind: it isn't part of the content, so it is named.
+    const modal = openDialogs().find((d) => attrOf(d, 'aria-modal') === 'true' || matchesOf(d, ':modal'));
+    const labelled = modal && (attrOf(modal, 'aria-labelledby') || '').split(/\s+/).map((id) => id && pageDoc.getElementById(id));
+    const dialog = modal && (clean(attrOf(modal, 'aria-label')) || clean((labelled || []).map((l) => (l ? textOf(l) : '')).join(' ')) ||
+      clean(textOf(qsOf(modal, 'h1, h2, h3, h4, [role=heading]') || {})) || clean(innerTextOf(modal))) || undefined;
+    const all = deepText().trim();
+    // Nothing is left to read of a page that shows words: those, as they stand.
+    if (!/[\p{L}\p{N}]/u.test(body)) {
+      return { text: [title && `# ${title}`, all].filter((t) => t).join('\n\n'), whole: !!all, none: !all, dialog };
+    }
     // Lead with the page title, unless the content starts with a heading or says the title a few lines further (below
     // a paper's journal and date).
     const top = body.split('\n\n', 8);
@@ -4012,7 +4079,18 @@ if (!Object.hasOwn(globalThis, '__pw')) {
     };
     const lead = titled ? [] : [title, over()].filter((l) => l).map((l) => `# ${l}`);
     const text = [...lead, body].join('\n\n');
-    return { text: text.replace(/\n{3,}/g, '\n\n') };
+    // Most of what the page shows isn't here (it stands in a form, or in a notice over it): how much there is, its
+    // menus aside.
+    const more = () => {
+      const menus = '[aria-hidden=true], ' + FRAME_PARTS;
+      let n = all.length;
+      for (const el of qsaOf(pageDoc.body, menus)) {
+        if (!closestOf(parentOf(el), menus)) n -= (innerTextOf(el) || '').trim().length;
+      }
+      return n - says(body) > 500 && n > 3 * says(body) ? n : undefined;
+    };
+    const shows = all.length > 3 * says(body) ? more() : undefined;
+    return { text: text.replace(/\n{3,}/g, '\n\n'), dialog, shows };
   };
 
   const read = () => ({ text: pageDoc.body ? deepText() : '' });
@@ -4066,11 +4144,20 @@ if (!Object.hasOwn(globalThis, '__pw')) {
     const items = [];
     const seen = new Set();
     let total = 0;
+    // What stands behind an open dialog is `aria-hidden` and still the page's.
+    const behind = openDialog();
+    const away = (el) => {
+      if (closestOf(el, '[hidden]')) return true;
+      for (let at = closestOf(el, '[aria-hidden=true]'); at; at = parentOf(at) && closestOf(parentOf(at), '[aria-hidden=true]')) {
+        if (!(behind && wraps(at))) return true;
+      }
+      return false;
+    };
     const all = pageDoc.querySelectorAll(
       'a[href], area[href], a[onclick], button, [role=button], [role=link], [role=menuitem], [role=tab], input[type=submit], input[type=button], input[type=image]'
     );
     for (const el of all) {
-      if (!rectsOf(el).length || closestOf(el, '[hidden], [aria-hidden=true]')) continue;
+      if (!rectsOf(el).length || away(el)) continue;
       const text = named(el);
       const link = matchesOf(el, 'a[href], area[href]');
       const raw = link ? (attrOf(el, 'href') || '').trim() : '';

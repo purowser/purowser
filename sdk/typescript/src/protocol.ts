@@ -2265,14 +2265,31 @@ export interface TreeReadParams {
 export interface TreeReadResult {
   blob?: BlobRef | null;
   /**
+   * A check (a CAPTCHA, a one-time code) on the page. With little text, it stands in the page's place.
+   */
+  challenge?: Challenge | null;
+  /**
+   * Markdown: the modal dialog open over the page, by its name. It isn't in `text`; `tree.view` has its elements.
+   */
+  dialog?: string | null;
+  /**
    * With `find`: what was found.
    */
   found?: ReadFound | null;
+  /**
+   * Markdown: the page shows no text (`text` has its title at most).
+   */
+  no_text?: boolean;
   /**
    * Where the rest is: the `##` / `###` headings after the cut (Markdown cut by `max_bytes`, no `find`), or the
    * page's headings when `find` found nothing. About 600 bytes at most, ending with `…` when there are more.
    */
   outline?: string[];
+  /**
+   * Markdown: the main content is less than a third of the text the page shows outside its menus, which is about
+   * this many characters: the rest stands in a form or a notice, and `format: text` has it.
+   */
+  shows?: number | null;
   state: StateToken;
   /**
    * The page had just loaded and was still changing when the look's wait (1.5 s at most) ended: parts may still
@@ -2288,6 +2305,11 @@ export interface TreeReadResult {
    * The content (with `find`: what was found), or its first `max_bytes` when `blob` is set.
    */
   text: string;
+  /**
+   * Markdown: the page has no main content that could be told from its menus and frames, and `text` is its whole
+   * visible text, plain, under its title.
+   */
+  whole_text?: boolean;
 }
 
 export interface TreeSendsResult {

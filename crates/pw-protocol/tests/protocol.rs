@@ -153,6 +153,11 @@ fn values_round_trip() {
         outline: vec!["Attributes".into(), "Methods".into()],
         still_changing: false,
         still_loading: Some("the page itself (the site hasn't answered yet)".into()),
+        whole_text: true,
+        shows: Some(4500),
+        no_text: false,
+        dialog: Some("Where to?".into()),
+        challenge: None,
     });
     round_trip(TreeReadResult {
         state: StateToken("s:4".into()),
@@ -167,6 +172,11 @@ fn values_round_trip() {
         outline: vec![],
         still_changing: true,
         still_loading: None,
+        whole_text: false,
+        shows: None,
+        no_text: true,
+        dialog: None,
+        challenge: None,
     });
     round_trip(Response::ok(Id::Number(1), Empty {}));
     round_trip(Response::err(

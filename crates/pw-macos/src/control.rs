@@ -7583,9 +7583,17 @@ fn arriving(agent: &AgentId, page: &PageId) -> bool {
 }
 
 fn tree_read(agent: &AgentId, p: m::TreeReadParams) -> Rpc<m::TreeReadResult> {
-    #[derive(serde::Deserialize)]
+    #[derive(Default, serde::Deserialize)]
     struct Read {
         text: String,
+        #[serde(default)]
+        whole: bool,
+        #[serde(default)]
+        none: bool,
+        #[serde(default)]
+        shows: Option<u64>,
+        #[serde(default)]
+        dialog: Option<String>,
     }
     let op = match p.format {
         m::ReadFormat::Text => "read",
@@ -7594,12 +7602,21 @@ fn tree_read(agent: &AgentId, p: m::TreeReadParams) -> Rpc<m::TreeReadResult> {
     let still_loading = arrival(agent, &p.page, p.now);
     let still_changing = !p.now && settle_young(agent, &p.page);
     calltrace::mark("young");
-    let mut text = match helper::<Read>(agent, &p.page, op, Value::Null) {
-        Ok(read) => read.text + &frames_text(agent, &p.page, op),
-        Err(e) if is_no_scripts(&e) => document_text(agent, &p.page)?,
+    let mut read = match helper::<Read>(agent, &p.page, op, Value::Null) {
+        Ok(mut read) => {
+            let frames = frames_text(agent, &p.page, op);
+            read.none &= frames.is_empty();
+            read.text += &frames;
+            read
+        }
+        Err(e) if is_no_scripts(&e) => Read {
+            text: document_text(agent, &p.page)?,
+            ..Read::default()
+        },
         Err(e) => return Err(e),
     };
-    let markdown = p.format == m::ReadFormat::Markdown;
+    let mut text = std::mem::take(&mut read.text);
+    let markdown = p.format == m::ReadFormat::Markdown && !read.whole;
     let mut outline = Vec::new();
     let found = match p.find.as_deref() {
         None => None,
@@ -7662,6 +7679,12 @@ fn tree_read(agent: &AgentId, p: m::TreeReadParams) -> Rpc<m::TreeReadResult> {
         outline,
         still_changing,
         still_loading,
+        whole_text: read.whole,
+        shows: read.shows,
+        no_text: read.none,
+        dialog: read.dialog,
+        // Read after the text: a check is looked for a moment after its page has loaded.
+        challenge: open_challenge(&p.page),
     })
 }
 

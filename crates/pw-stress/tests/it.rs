@@ -45878,6 +45878,103 @@ fn it573_a_tools_answer_says_when_the_page_was_read() {
     app.quit();
 }
 
+/// IT-575: a page is read whatever its content stands in. A whole page in one form, a page behind an open dialog (its
+/// parts hidden from screen readers while it is open), and a `<main>` left hidden so read as any page does; a comment
+/// form, a closed menu out of the window and a price said twice stay out. A card in the footer isn't taken for the
+/// page's article, and a line that is all there is to read under a long notice says there is more. A page of menus alone gives its visible text,
+/// an empty one says it has none, and a bot check's page says what it is.
+#[test]
+#[ignore]
+fn it575_a_page_is_read_whatever_it_stands_in() {
+    use serde_json::json;
+    let fx = Fixtures::start();
+    let mut app = App::launch(&["--control", &fx.url("/page?title=Human")]);
+    app.wait(None, "finished", 0);
+    let mut client = pw_mcp::client::Client::new(
+        pw_mcp::client::socket_from_profile(app.profile()).unwrap(),
+        "reader",
+    );
+    let mut read = |path: &str| {
+        let r = pw_mcp::server::call_tool(
+            &mut client,
+            &json!({"name": "open_page", "arguments": {"url": fx.url(path), "then": "read"}}),
+        );
+        r["content"][0]["text"].as_str().unwrap().to_string()
+    };
+    for how in ["form", "split", "main", "deep"] {
+        let text = read(&format!("/wrapped?how={how}"));
+        assert!(
+            text.contains("# Tide tables\n\nHigh water at the north pier"),
+            "{how}: {text}"
+        );
+        assert!(
+            text.contains("- Monday 06:12\n- [Tuesday 07:01]("),
+            "{how}: {text}"
+        );
+        assert!(!text.contains("Not to be seen"), "{how}: {text}");
+        assert!(!text.contains("Pick a harbour"), "{how}: {text}");
+        assert!(!text.contains("$3"), "{how}: {text}");
+        let dialog = "a dialog is open over the page and isn't in this text: “Where to?”";
+        assert_eq!(
+            text.contains(dialog),
+            ["split", "deep"].contains(&how),
+            "{how}: {text}"
+        );
+    }
+    // A picture hidden until it has loaded is what its link says.
+    assert!(read("/wrapped?how=form").contains("![Late boats]("));
+    // Paw's list of a page's links has those behind a dialog too, and none of a closed menu's.
+    let page = app
+        .tabs()
+        .iter()
+        .find(|t| t["url"].as_str().is_some_and(|u| u.contains("how=split")))
+        .and_then(|t| t["id"].as_u64())
+        .unwrap();
+    let links = app.call(Command::EvalIsolated {
+        tab: Some(page),
+        js: "return JSON.stringify(globalThis.__pw.links({}).items.map((l) => l.text))".into(),
+    });
+    assert_eq!(links, r#"["OK","Tuesday 07:01"]"#);
+    let beside = read("/wrapped?how=beside");
+    assert!(
+        beside.contains("A ticket is 12 dollars 50 and is sold"),
+        "{beside}"
+    );
+    for out in [
+        "$12.50",
+        "closed menu",
+        "Leave a comment",
+        "dialog",
+        "whole visible",
+    ] {
+        assert!(!beside.contains(out), "{out}: {beside}");
+    }
+    assert!(!beside.contains("it shows more"), "{beside}");
+    let cards = read("/wrapped?how=cards");
+    assert!(cards.contains("High water at the north pier"), "{cards}");
+    assert!(cards.contains("| North pier | 06:12 |"), "{cards}");
+    assert!(!cards.contains("newsletter"), "{cards}");
+    let talk = read("/wrapped?how=talk");
+    assert!(talk.contains("High water at the north pier"), "{talk}");
+    assert!(!talk.contains("remark"), "{talk}");
+    let notice = read("/wrapped?how=notice");
+    assert!(
+        notice.contains("Harbour office\n(the page's main content; it shows more,"),
+        "{notice}"
+    );
+    let menus = read("/wrapped?how=menus");
+    assert!(menus.contains("Harbours Ferries"), "{menus}");
+    assert!(menus.contains("whole visible text"), "{menus}");
+    let empty = read("/wrapped?how=empty");
+    assert!(empty.contains("the page shows no text now"), "{empty}");
+    assert!(!empty.contains("whole visible"), "{empty}");
+    let check = read("/challenge/interstitial");
+    assert!(
+        check.contains("⚠ a captcha check (cloudflare) stands in this page's place"),
+        "{check}"
+    );
+}
+
 /// IT-574: a script presses a key in the element it names. One that fails tells the agent where, what it had done by then,
 /// its log and the page as it left it.
 #[test]
