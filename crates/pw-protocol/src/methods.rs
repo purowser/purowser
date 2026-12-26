@@ -565,6 +565,9 @@ pub struct ForkRequestParams {
     pub timeout_ms: Option<u64>,
 }
 
+/// How long `page.ask_help` and `act.fill_secret` wait for the person when the call names no limit, and at most.
+pub const PERSON_WAIT_MS: u64 = 300_000;
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct AskHelpParams {
     pub page: PageId,

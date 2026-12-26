@@ -16,7 +16,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 import asyncio  # noqa: E402
 
-from purowser._transport import AsyncTransport, ConnectionClosed, Transport  # noqa: E402
+from purowser._transport import AsyncTransport, ConnectionClosed, Transport, answer_within  # noqa: E402
 
 
 class FakeBrowser:
@@ -117,8 +117,54 @@ class TransportTests(unittest.TestCase):
             t.call("hello", {})
 
 
+    def test_a_call_is_waited_for_as_long_as_it_may_take(self):
+        self.assertEqual(answer_within("tree.view", {"page": "p1.1"}, 150), 150)
+        self.assertEqual(answer_within("wait.text", {"timeout_ms": 10_000}, 150), 150)
+        self.assertEqual(answer_within("script.run", {"timeout_ms": 600_000}, 150), 660)
+        self.assertEqual(answer_within("page.ask_help", {"reason": "r"}, 150), 360)
+        self.assertEqual(answer_within("page.ask_help", {"timeout_ms": 20_000}, 150), 150)
+        self.assertEqual(answer_within("act.type", {"text": "x" * 2_000}, 150), 660)
+        self.assertEqual(answer_within("act.type", {"text": ""}, 150), 150)
+        form = {"fields": [{"text": "x" * 1_500}, {"checked": True}, {"text": "x" * 500}]}
+        self.assertEqual(answer_within("act.fill_form", form, 150), 660)
+        self.assertEqual(answer_within("page.list", None, 5), 5)
+
+    def test_an_answer_later_than_the_usual_wait(self):
+        fake = FakeBrowser(late)
+        t = Transport(fake.path, 0.1)
+        self.assertEqual(t.call("script.run", {"timeout_ms": 1000})["result"], "late")
+        with self.assertRaises(TimeoutError):
+            t.call("tree.view", {})
+        with self.assertRaises(TimeoutError):
+            t.call("script.run", {"timeout_ms": 1000}, 0.1)
+        t.close()
+        fake.close()
+
+
+def late(m, send):
+    time.sleep(0.4)
+    try:
+        send({"jsonrpc": "2.0", "id": m["id"], "result": "late"})
+    except OSError:
+        pass
+
+
 class AsyncTransportTests(unittest.TestCase):
     """The same behaviour from the asyncio connection."""
+
+    def test_an_answer_later_than_the_usual_wait(self):
+        fake = FakeBrowser(late)
+
+        async def run():
+            t = await AsyncTransport.open(fake.path, 0.1)
+            answer = await t.call("script.run", {"timeout_ms": 1000})
+            self.assertEqual(answer["result"], "late")
+            with self.assertRaises(TimeoutError):
+                await t.call("tree.view", {})
+            await t.close()
+
+        asyncio.run(run())
+        fake.close()
 
     def test_calls_overlap_and_each_gets_its_own_answer(self):
         def handle(m, send):

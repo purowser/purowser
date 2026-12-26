@@ -47,7 +47,9 @@ class Browser:
         """Connects to the user's browser (agent tabs next to theirs), or with ``session`` to a headless session of
         the daemon ``purowserd`` (``socket_path`` then names the daemon's socket). ``pace`` is how long this agent's
         input takes: ``"quick"`` (a practised hand; the browser's default), ``"person"``, or ``"instant"`` (nothing
-        waits: for sites of your own and for measuring)."""
+        waits: for sites of your own and for measuring). ``timeout`` is how many seconds a call may wait for its
+        answer; one that may take longer by itself (a script given more time, a person asked for help, a long text
+        typed key by key) is waited for that long."""
         if session is not None and socket_path is None:
             socket_path = os.path.join(tempfile.gettempdir(), "pw", "daemon.sock")
         if socket_path is None:

@@ -13225,6 +13225,11 @@ fn act_fill(agent: &AgentId, p: m::ActFillParams) -> Rpc<m::ActionResult> {
     )
 }
 
+/// How long a call that asks a person waits for them.
+fn person_wait(timeout_ms: Option<u64>) -> Duration {
+    Duration::from_millis(timeout_ms.map_or(m::PERSON_WAIT_MS, |ms| ms.min(m::PERSON_WAIT_MS)))
+}
+
 /// HITL secret input: the user types the value in the browser's bar, the browser fills it in. The value lives
 /// only in this function and the page; the response, the journal and the logs carry its absence.
 /// A site as the vault names it: `github.com` from `https://www.github.com/login` or `GitHub.com`.
@@ -13412,8 +13417,7 @@ fn page_ask_help(agent: &AgentId, p: m::AskHelpParams) -> Rpc<m::Empty> {
             .map_err(|_| busy())
     })?;
     steps::asks();
-    let deadline =
-        Instant::now() + Duration::from_millis(p.timeout_ms.unwrap_or(300_000).min(300_000));
+    let deadline = Instant::now() + person_wait(p.timeout_ms);
     let answer = loop {
         match rx.recv_timeout(Duration::from_millis(500)) {
             Err(mpsc::RecvTimeoutError::Timeout) if Instant::now() < deadline && is_enabled() => {
@@ -13501,8 +13505,7 @@ fn act_fill_secret(agent: &AgentId, p: m::ActFillSecretParams) -> Rpc<m::ActionR
             .map_err(|_| busy())
     })?;
     steps::asks();
-    let deadline =
-        Instant::now() + Duration::from_millis(p.timeout_ms.unwrap_or(300_000).min(300_000));
+    let deadline = Instant::now() + person_wait(p.timeout_ms);
     let answer = loop {
         match rx.recv_timeout(Duration::from_millis(500)) {
             Err(mpsc::RecvTimeoutError::Timeout) if Instant::now() < deadline && is_enabled() => {

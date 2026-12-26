@@ -41902,8 +41902,9 @@ fn it524_the_inspectors_text_is_the_agents() {
             "{what}"
         );
         let shown = t["text"].as_str().unwrap();
-        // (Which tools came on with the page is between the client and its model.)
+        // (Which tools came on with the page is between the client and its model; when it was read is the step's own.)
         let of_page = answer.split("\n(turned on for you").next().unwrap();
+        let of_page = of_page.rsplit_once("\n(read ").map_or(of_page, |(t, _)| t);
         assert_eq!(of_page.trim_end(), shown.trim_end(), "{what}");
         assert!(!answer.contains("4111 1111"), "{answer}");
     };

@@ -21,6 +21,24 @@ class ConnectionClosed(Exception):
     """The browser closed the connection (or it was closed here)."""
 
 
+# What a call may take beyond its own limit: the browser still ends what was under way and looks at the page.
+PAST_ITS_LIMIT = 60.0
+
+
+def answer_within(method: str, params: Optional[dict], patience: float) -> float:
+    """How many seconds to wait for the answer to a call: ``patience``, or longer where the call itself may take longer
+    (a script runs for ten minutes at most, a person has five to help, and a long text is typed key by key)."""
+    params = params or {}
+    if method in ("act.type", "act.fill_form"):
+        # At the pace of a person about a fifth of a second a key.
+        fields = [params] if method == "act.type" else params.get("fields") or []
+        limit = 0.3 * sum(len(f.get("text") or "") for f in fields)
+    else:
+        asks_a_person = method in ("page.ask_help", "act.fill_secret")
+        limit = (params.get("timeout_ms") or (300_000 if asks_a_person else 0)) / 1000
+    return max(patience, limit + PAST_ITS_LIMIT) if limit else patience
+
+
 class _Pending:
     __slots__ = ("event", "reply")
 
@@ -95,10 +113,11 @@ class Transport:
             with self._pending_lock:
                 self._pending.pop(request_id, None)
             raise ConnectionClosed() from e
-        if not waiting.event.wait(self.timeout if timeout is None else timeout):
+        limit = answer_within(method, params, self.timeout) if timeout is None else timeout
+        if not waiting.event.wait(limit):
             with self._pending_lock:
                 self._pending.pop(request_id, None)
-            raise TimeoutError(f"{method}: no answer in {self.timeout if timeout is None else timeout} s")
+            raise TimeoutError(f"{method}: no answer in {limit} s")
         if waiting.reply is None:
             raise ConnectionClosed()
         return waiting.reply
@@ -187,7 +206,7 @@ class AsyncTransport:
         except OSError as e:
             self._pending.pop(request_id, None)
             raise ConnectionClosed() from e
-        limit = self.timeout if timeout is None else timeout
+        limit = answer_within(method, params, self.timeout) if timeout is None else timeout
         try:
             return await asyncio.wait_for(waiting, limit)
         except asyncio.TimeoutError:

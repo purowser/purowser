@@ -7,7 +7,7 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Browser, PurowserError } from "../src/index.ts";
-import { Transport, ConnectionClosed } from "../src/transport.ts";
+import { Transport, ConnectionClosed, answerWithin } from "../src/transport.ts";
 
 function server(handle: (msg: { id: number; method: string; params: Record<string, unknown> }, sock: Socket) => void) {
   const path = join(mkdtempSync(join(tmpdir(), "pw-ts-")), "s.sock");
@@ -57,6 +57,28 @@ test("pushed events queue for the reader; errors come back as sent", async () =>
   const pushed = await t.nextPushed(500);
   assert.equal(pushed?.method, "event");
   assert.equal(await t.nextPushed(50), null);
+  t.close();
+  s.close();
+});
+
+test("a call is waited for as long as it may take", async () => {
+  assert.equal(answerWithin("tree.view", { page: "p1.1" }, 150_000), 150_000);
+  assert.equal(answerWithin("wait.text", { timeout_ms: 10_000 }, 150_000), 150_000);
+  assert.equal(answerWithin("script.run", { timeout_ms: 600_000 }, 150_000), 660_000);
+  assert.equal(answerWithin("page.ask_help", { reason: "r" }, 150_000), 360_000);
+  assert.equal(answerWithin("page.ask_help", { timeout_ms: 20_000 }, 150_000), 150_000);
+  assert.equal(answerWithin("act.type", { text: "x".repeat(2_000) }, 150_000), 660_000);
+  assert.equal(answerWithin("act.type", { text: "" }, 150_000), 150_000);
+  const fields = [{ text: "x".repeat(1_500) }, { checked: true }, { text: "x".repeat(500) }];
+  assert.equal(answerWithin("act.fill_form", { fields }, 150_000), 660_000);
+  assert.equal(answerWithin("script.run", { timeout_ms: 600_000 }, 0), 0);
+
+  const s = await server((m, sock) => {
+    setTimeout(() => sock.write(JSON.stringify({ jsonrpc: "2.0", id: m.id, result: "late" }) + "\n"), 300);
+  });
+  const t = await Transport.open(s.path, 100);
+  assert.equal((await t.call("script.run", { timeout_ms: 1000 })).result, "late");
+  await assert.rejects(t.call("tree.view", {}), /no answer in 100 ms/);
   t.close();
   s.close();
 });

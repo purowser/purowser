@@ -22,6 +22,24 @@ export interface Pushed {
   params: unknown;
 }
 
+/** What a call may take beyond its own limit: the browser still ends what was under way and looks at the page. */
+const PAST_ITS_LIMIT_MS = 60_000;
+
+/**
+ * How many milliseconds to wait for the answer to a call: `patienceMs`, or longer where the call itself may take longer
+ * (a script runs for ten minutes at most, a person has five to help, and a long text is typed key by key). 0: no limit.
+ */
+export function answerWithin(method: string, params: unknown, patienceMs: number): number {
+  const p = (params ?? {}) as { timeout_ms?: unknown; text?: unknown; fields?: { text?: unknown }[] };
+  let limit = typeof p.timeout_ms === "number" ? p.timeout_ms : 0;
+  // At the pace of a person about a fifth of a second a key.
+  const typed = (of: { text?: unknown }) => (typeof of.text === "string" ? 300 * of.text.length : 0);
+  if (method === "act.type") limit = typed(p);
+  else if (method === "act.fill_form") limit = (p.fields ?? []).reduce((sum, f) => sum + typed(f), 0);
+  else if (!limit && (method === "page.ask_help" || method === "act.fill_secret")) limit = 300_000;
+  return patienceMs > 0 && limit > 0 ? Math.max(patienceMs, limit + PAST_ITS_LIMIT_MS) : patienceMs;
+}
+
 interface Waiting {
   resolve: (r: Reply) => void;
   reject: (e: Error) => void;
@@ -96,7 +114,7 @@ export class Transport {
   }
 
   /** Sends one request; resolves with its response as sent (`result` or `error`). */
-  call(method: string, params: unknown, timeoutMs = this.timeoutMs): Promise<Reply> {
+  call(method: string, params: unknown, timeoutMs = answerWithin(method, params, this.timeoutMs)): Promise<Reply> {
     if (this.closed) return Promise.reject(new ConnectionClosed());
     const id = this.nextId++;
     return new Promise((resolve, reject) => {

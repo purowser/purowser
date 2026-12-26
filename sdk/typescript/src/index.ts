@@ -170,7 +170,10 @@ export interface ConnectOptions {
   profile?: string;
   /** The control socket's path, instead of the one the profile names. */
   socketPath?: string;
-  /** How long a call may wait for its answer, in seconds (default 150). */
+  /**
+   * How long a call may wait for its answer, in seconds (default 150). One that may take longer by itself (a script given
+   * more time, a person asked for help, a long text typed key by key) is waited for that long.
+   */
   timeout?: number;
   /** A headless session of the daemon `purowserd` instead of the user's browser. */
   session?: string;

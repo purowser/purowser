@@ -13,9 +13,33 @@ use serde_json::{Value, json};
 /// Where the browser writes its socket path, inside the profile directory.
 pub const PATH_FILE: &str = "control-socket";
 
-/// Longer than the longest server-side wait (`page.fork_request`, 120 s), so a slow answer is never mistaken
-/// for a lost connection.
+/// How long an answer may take before the connection counts as lost, for a call that sets no limit of its own: longer
+/// than any wait the browser ends by itself then.
 const READ_TIMEOUT: Duration = Duration::from_secs(150);
+
+/// What a call may take beyond its own limit: the browser still ends what was under way and looks at the page.
+const PAST_ITS_LIMIT: Duration = Duration::from_secs(60);
+
+/// How long to wait for the answer to a call. A script may run for ten minutes, a person has five to help, and a long
+/// text takes as long as its keys do: with one wait for all calls, their answers came to a client that had given up.
+fn answer_within(method: &str, params: &Value) -> Duration {
+    // Typed key by key: at the pace of a person about a fifth of a second each.
+    let typed = |of: &Value| of["text"].as_str().map_or(0, |t| t.chars().count() as u64) * 300;
+    let limit = match method {
+        "act.type" => typed(params),
+        "act.fill_form" => params["fields"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(typed)
+            .sum(),
+        "page.ask_help" | "act.fill_secret" => params["timeout_ms"]
+            .as_u64()
+            .unwrap_or(pw_protocol::methods::PERSON_WAIT_MS),
+        _ => params["timeout_ms"].as_u64().unwrap_or(0),
+    };
+    (Duration::from_millis(limit.min(3_600_000)) + PAST_ITS_LIMIT).max(READ_TIMEOUT)
+}
 
 /// `~/Library/Application Support/Purowser/default`.
 pub fn default_profile() -> Option<PathBuf> {
@@ -375,9 +399,6 @@ impl Client {
             Endpoint::Local(_) => return Ok(()),
         };
         let stream = stream.map_err(Failure::NotSent)?;
-        stream
-            .set_read_timeout(Some(READ_TIMEOUT))
-            .map_err(Failure::NotSent)?;
         self.conn = Some(BufReader::new(stream));
         if let Some(session) = session {
             // Starts the session's host if needed; afterwards this connection talks to the host.
@@ -415,8 +436,8 @@ impl Client {
         let _ = conn
             .get_ref()
             .set_read_timeout(Some(timeout.max(Duration::from_millis(1))));
+        // (The next call sets its own wait.)
         let got = conn.read_line(&mut self.partial);
-        let _ = conn.get_ref().set_read_timeout(Some(READ_TIMEOUT));
         match got {
             Ok(_) if self.partial.ends_with('\n') => {
                 serde_json::from_str(&std::mem::take(&mut self.partial)).ok()
@@ -430,6 +451,10 @@ impl Client {
         let id = self.next;
         self.next += 1;
         let conn = self.conn.as_mut().expect("connected");
+        let wait = answer_within(method, &params);
+        conn.get_ref()
+            .set_read_timeout(Some(wait))
+            .map_err(Failure::NotSent)?;
         let line = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
         writeln!(conn.get_mut(), "{line}").map_err(Failure::NotSent)?;
         // Pushed events may come first: kept for `next_push`.
@@ -482,6 +507,66 @@ impl Failure {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The client waits as long as the call may take, not the same for all.
+    #[test]
+    fn an_answer_is_waited_for_as_long_as_the_call_may_take() {
+        let secs = |method: &str, params: Value| answer_within(method, &params).as_secs();
+        assert_eq!(secs("tree.view", json!({"page": "p1.1"})), 150);
+        assert_eq!(secs("wait.text", json!({"timeout_ms": 10_000})), 150);
+        assert_eq!(secs("script.run", json!({"timeout_ms": 600_000})), 660);
+        // A person: five minutes when the call names no limit, as in the browser.
+        assert_eq!(secs("page.ask_help", json!({"reason": "r"})), 360);
+        assert_eq!(secs("page.ask_help", json!({"timeout_ms": 20_000})), 150);
+        assert_eq!(secs("act.type", json!({"text": "short"})), 150);
+        assert_eq!(secs("act.type", json!({"text": "é".repeat(2_000)})), 660);
+        let form = json!({"fields": [
+            {"text": "x".repeat(1_500)}, {"checked": true}, {"text": "x".repeat(500)}
+        ]});
+        assert_eq!(secs("act.fill_form", form), 660);
+        assert_eq!(secs("script.run", json!({"timeout_ms": u64::MAX})), 3_660);
+    }
+
+    /// An answer that comes late is read as long as its call may take, and the next call has its own wait again.
+    #[test]
+    fn the_wait_is_set_for_each_call() {
+        let dir = std::env::temp_dir().join(format!("pw-client-{}", random_hex(4)));
+        std::fs::create_dir_all(&dir).unwrap();
+        let socket = dir.join("s.sock");
+        let server = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+        let answers = std::thread::spawn(move || {
+            let (stream, _) = server.accept().unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut stream = stream;
+            // `hello` and three calls.
+            for _ in 0..4 {
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                let call: Value = serde_json::from_str(&line).unwrap();
+                let id = &call["id"];
+                writeln!(
+                    stream,
+                    "{}",
+                    json!({"jsonrpc": "2.0", "id": id, "result": {}})
+                )
+                .unwrap();
+            }
+        });
+        let mut client = Client::new(socket, "t");
+        let mut waits = Vec::new();
+        for (method, params) in [
+            ("tree.view", json!({})),
+            ("script.run", json!({"timeout_ms": 400_000})),
+            ("tree.view", json!({})),
+        ] {
+            client.call_raw(method, params).unwrap();
+            let conn = client.conn.as_ref().unwrap().get_ref();
+            waits.push(conn.read_timeout().unwrap().unwrap().as_secs());
+        }
+        assert_eq!(waits, [150, 460, 150]);
+        answers.join().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     /// A view on one connection is the base of `view {changes}` on another: the MCP server runs parallel calls
     /// on siblings.
