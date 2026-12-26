@@ -46058,7 +46058,7 @@ fn it581_the_assistant_hears_what_its_reading_leaves_out() {
 
 /// IT-577: what the page draws in its own way is seen and pressed as a person does. Within a size limit a view has
 /// what is on the screen first, not the months beside it; a check box a press goes past is set by its label; a cell under
-/// the canvas that draws it is pressed there; a kind of element is found by its name.
+/// the canvas that draws it is pressed there; a kind of element is found by its name; a field has the name of its box.
 #[test]
 #[ignore]
 fn it577_controls_drawn_by_the_page() {
@@ -46194,6 +46194,12 @@ fn it577_controls_drawn_by_the_page() {
         names(&a.ok("tree.view", json!({"page": p, "find": "textbox"}))),
         ["Tide log"]
     );
+
+    // A field whose code says "undefined" for its name has the one of the box it is in; not of a box with other fields,
+    // nor of an area of the page: which field it is, those don't say.
+    let p = a.ok("page.open", json!({"url": fx.url("/boxed")}))["page"].clone();
+    let boxed = names(&a.ok("tree.view", json!({"page": p, "budget_bytes": 0})));
+    assert_eq!(boxed, ["Years", "", "", ""]);
 }
 
 /// IT-578: keys go into an editor whose text lies over the field that takes them: by the box around it, and by the field
@@ -46558,10 +46564,19 @@ fn it575_a_page_is_read_whatever_it_stands_in() {
     let empty = read("/wrapped?how=empty");
     assert!(empty.contains("the page shows no text now"), "{empty}");
     assert!(!empty.contains("whole visible"), "{empty}");
-    let check = read("/challenge/interstitial");
+    for (path, by) in [("interstitial", "cloudflare"), ("puzzle", "aws-waf")] {
+        let check = read(&format!("/challenge/{path}"));
+        assert!(
+            check.contains(&format!(
+                "⚠ a captcha check ({by}) stands in this page's place"
+            )),
+            "{check}"
+        );
+    }
+    let ferries = read("/challenge/puzzle?hidden");
     assert!(
-        check.contains("⚠ a captcha check (cloudflare) stands in this page's place"),
-        "{check}"
+        ferries.contains("North pier") && !ferries.contains("check"),
+        "{ferries}"
     );
 }
 

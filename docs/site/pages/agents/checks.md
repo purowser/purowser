@@ -24,6 +24,7 @@ The browser looks on every load of an agent's page, and once more two seconds la
 | `captcha` | a visible box of Cloudflare, Google reCAPTCHA (not the invisible kind), hCaptcha, Arkose or DataDome | `cloudflare`, `recaptcha`, `hcaptcha`, `arkose`, `datadome` |
 | `captcha` | Cloudflare's page before the page, in any language | `cloudflare` |
 | `captcha` | PerimeterX's box (`#px-captcha`) | `perimeterx` |
+| `captcha` | AWS WAF's puzzle, in the place of a page or in a form | `aws-waf` |
 | `two_factor` | a visible field for a one-time code: marked `autocomplete="one-time-code"`, or labelled as a verification, confirmation, 2FA, SMS or one-time code | |
 
 Password fields and a card's security code don't count as one-time codes. Cloudflare's script alone doesn't count either, since ordinary pages have it too: its page is told by its challenge form, or by its links to `/cdn-cgi/challenge-platform/help` and with a `challenge` UTM source.

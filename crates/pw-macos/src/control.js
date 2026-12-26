@@ -519,18 +519,35 @@ if (!Object.hasOwn(globalThis, '__pw')) {
     return kindOf(root) === 9 || kindOf(root) === 11 ? ids.map((id) => R(root).getElementById(id)).filter(Boolean) : [];
   };
 
+  // What an attribute says: nothing where a page's code wrote a value it didn't have (`aria-label="undefined"`, on every
+  // field of a widget many sites use).
+  const saysOf = (el, attr) => {
+    const said = attrOf(el, attr);
+    return /^\s*(undefined|null|NaN|\[object Object\])\s*$/.test(said || '') ? '' : said;
+  };
+  // For a field with no name of its own: what the element around it says (a select box made of a labelled element and a text
+  // field in it), as long as that holds no other field and isn't an area of the page, whose name is for all that is in it.
+  const AREAS = 'form, main, nav, section, article, aside, header, footer, dialog, table, [role=dialog], [role=region]';
+  const boxSays = (el) => {
+    for (let box = upOf(el), i = 0; box && i < 6; box = upOf(box), i++) {
+      if (matchesOf(box, AREAS) || qsaOf(box, 'input:not([type=hidden]), select, textarea').length > 1) break;
+      const said = saysOf(box, 'aria-label');
+      if (said) return said;
+    }
+    return '';
+  };
   // `words`: what an element shows; for the rule on sends, also as its own tree has it (`plainName`).
   const nameOf = (el, words = wordsOf) => {
-    const label = attrOf(el, 'aria-label');
+    const label = saysOf(el, 'aria-label');
     if (label) return clean(label);
     const by = clean(namedIn(el, 'aria-labelledby').map((e) => words(e) || '').join(' '));
     if (by) return by;
     if (el.labels && el.labels.length) return clean([...el.labels].map((l) => words(l)).join(' '));
     const tag = tagOf(el).toLowerCase();
     if (tag === 'input' && ['button', 'submit', 'reset'].includes(el.type)) return clean(el.value);
-    const text = tag === 'input' || tag === 'select' || tag === 'textarea' ? '' : clean(words(el));
-    return text || clean(attrOf(el, 'alt') || attrOf(el, 'title') || attrOf(el, 'placeholder') ||
-      el.querySelector?.('img[alt]')?.getAttribute('alt'));
+    const field = tag === 'input' || tag === 'select' || tag === 'textarea';
+    return (field ? '' : clean(words(el))) || clean(saysOf(el, 'alt') || saysOf(el, 'title') || saysOf(el, 'placeholder') ||
+      (field ? boxSays(el) : el.querySelector?.('img[alt]')?.getAttribute('alt')));
   };
 
   // Computed style from the element's own window (it may live in a same-origin frame).
@@ -4383,6 +4400,10 @@ if (!Object.hasOwn(globalThis, '__pw')) {
       return { kind: 'captcha', provider: 'cloudflare', evidence: cf ? (cf.id || attrOf(cf, 'href') || '') : pageDoc.title };
     }
     if (pageDoc.querySelector('#px-captcha')) return { kind: 'captcha', provider: 'perimeterx', evidence: '#px-captcha' };
+    // AWS WAF's puzzle, which its script draws into a page in the place of the one asked for, or into a form.
+    if (Array.from(pageDoc.querySelectorAll('.amzn-captcha-root')).some(shown)) {
+      return { kind: 'captcha', provider: 'aws-waf', evidence: '.amzn-captcha-root' };
+    }
     for (const input of pageDoc.querySelectorAll('input')) {
       if (!shown(input) || ['hidden', 'checkbox', 'radio', 'submit', 'button'].includes(input.type)) continue;
       const labels = [

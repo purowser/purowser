@@ -458,7 +458,7 @@ export interface Challenge {
   owner: string;
   page: string;
   /**
-   * `cloudflare`, `recaptcha`, `hcaptcha`, `arkose`, `datadome` for CAPTCHAs.
+   * `cloudflare`, `recaptcha`, `hcaptcha`, `arkose`, `datadome`, `perimeterx`, `aws-waf` for CAPTCHAs.
    */
   provider?: string | null;
 }

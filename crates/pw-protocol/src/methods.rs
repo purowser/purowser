@@ -924,7 +924,7 @@ pub struct Challenge {
     pub page: PageId,
     /// `captcha` or `two_factor`.
     pub kind: String,
-    /// `cloudflare`, `recaptcha`, `hcaptcha`, `arkose`, `datadome` for CAPTCHAs.
+    /// `cloudflare`, `recaptcha`, `hcaptcha`, `arkose`, `datadome`, `perimeterx`, `aws-waf` for CAPTCHAs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provider: Option<String>,
     /// What it was recognised by (a widget's URL, a field's label).

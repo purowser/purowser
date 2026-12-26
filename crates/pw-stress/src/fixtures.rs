@@ -2713,6 +2713,31 @@ fn serve(
                    <form id=challenge-form><button type=button onclick="location.href='/page?title=Passed'">Verify</button></form>"#,
             ),
         ),
+        // IT-577: fields without a name of their own, in a box that has one: alone in it, two in one, in an area of the page.
+        "/boxed" => (
+            200,
+            page(
+                "Boxed",
+                "<tag-select aria-label=Years><div><div><input role=combobox aria-label=undefined></div><span></span></div></tag-select>\
+                 <div aria-label='Sailing dates'><input><input></div>\
+                 <section aria-label='Your harbour'><p>Home <input></p></section>",
+            ),
+        ),
+        // A puzzle that a script draws into the page standing in the place of the one asked for. `hidden`: not shown.
+        "/challenge/puzzle" => {
+            let hide = if query == "hidden" { " style=display:none" } else { "" };
+            (
+                200,
+                page(
+                    "Ferries",
+                    &format!(
+                        "<p>North pier</p><div id=box></div><script>addEventListener('load', () => {{ \
+                         box.innerHTML = '<div class=amzn-captcha-root{hide}><h1>One more step</h1><button>Begin</button></div>'; \
+                         }});</script>"
+                    ),
+                ),
+            )
+        }
         // IT-577 / IT-578: controls the page draws in its own way. Months of a calendar beside the screen, check boxes a
         // press goes past, a date grid drawn on a canvas, an editor whose text lies over the field that takes the keys.
         "/drawn" => {
