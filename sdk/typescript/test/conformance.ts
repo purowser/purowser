@@ -49,6 +49,8 @@ const shot = await a.screenshot();
 if (!Array.isArray(seen) || seen.truncated || !(seen.viewport![0] > 100)) throw new Error("view");
 if (shot.state !== seen.state || shot.media_type !== "image/jpeg" || !Buffer.isBuffer(shot)) throw new Error("screenshot");
 if (JSON.stringify(shot.viewport) !== JSON.stringify(seen.viewport)) throw new Error("viewport");
+const whole = await (await browser.open(base + "/whole")).screenshot({ full: true });
+if (!(whole.height > 2 * shot.height) || whole.cut) throw new Error("a picture of the whole page");
 if (Object.keys(seen).length !== seen.length) throw new Error("the answer shows among the elements");
 if ((await a.view({ find: "query", peek: true })).map((n) => n.name).join() !== "Query") throw new Error("view with find");
 if (!(await a.view({ budgetBytes: 200 })).truncated) throw new Error("truncated");

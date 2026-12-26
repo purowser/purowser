@@ -1848,6 +1848,13 @@ fn handle(command: Command) -> Reply {
                 .pretend_full_screen(on)?;
             Ok(Value::Null)
         }),
+        Command::PageZoom { factor } => on_main(move |mtm| {
+            let w = target_window(mtm)?;
+            w.try_borrow_mut()
+                .map_err(|_| "window busy".to_string())?
+                .zoom(Some(factor));
+            Ok(Value::Null)
+        }),
         Command::Pinch { steps, at } => on_main(move |mtm| {
             let w = target_window(mtm)?;
             let (window, view) = {

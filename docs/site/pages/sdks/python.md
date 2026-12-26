@@ -57,7 +57,7 @@ One connection carries calls side by side. Calls you await together, or make fro
 | `page.view()` | the elements to act on, each with a ref |
 | `page.find(role, name)` | one of them |
 | `page.read()` | the page's text |
-| `page.screenshot()` | a picture of the page |
+| `page.screenshot()` | a picture of what is on the screen; `full=True`: of the whole page |
 
 `view()` gives a list, and the rest of the answer is on it: `truncated` when there are more elements than these, `state`, `viewport`, `outline` and more. `screenshot()` gives `bytes` with a `state` and a `viewport` of their own.
 

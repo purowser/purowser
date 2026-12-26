@@ -1211,6 +1211,9 @@ const MAX_SCRIPT_LOG_BYTES: usize = 256 << 10;
 #[path = "script_calls.rs"]
 mod script_calls;
 
+#[path = "whole_page.rs"]
+mod whole;
+
 #[path = "look.rs"]
 pub mod look;
 
@@ -5110,6 +5113,11 @@ const WAIT_PAINTED: &str = "
 fn page_screenshot(agent: &AgentId, p: m::ScreenshotParams) -> Rpc<m::ScreenshotResult> {
     let jpeg = p.format == m::ImageFormat::Jpeg;
     let max_width = f64::from(p.max_width.unwrap_or(1280).max(64));
+    // Before the fields are covered: what came into the page on the way down is covered too.
+    let whole = match p.full {
+        true => Some(whole::Tall::of(agent, &p.page)?),
+        false => None,
+    };
     // What the user typed into a card's or a code's field is not in the picture: drawn as dots while it is taken.
     #[derive(serde::Deserialize, Default)]
     #[serde(default)]
@@ -5139,22 +5147,62 @@ fn page_screenshot(agent: &AgentId, p: m::ScreenshotParams) -> Rpc<m::Screenshot
             std::thread::sleep(Duration::from_millis(150));
         }
     }
-    let taken = shot_of(agent, &p.page, jpeg, max_width);
+    let taken = match &whole {
+        Some(tall) => tall.shot(jpeg, max_width),
+        None => shot_of(agent, &p.page, jpeg, max_width),
+    };
     if covered {
         cover(false);
     }
+    let cut = whole.as_ref().and_then(|tall| tall.cut);
+    drop(whole);
     let (shot, place) = taken?;
-    let data = objc2_foundation::NSData::with_bytes(&shot.bytes);
-    let data =
-        data.base64EncodedStringWithOptions(objc2_foundation::NSDataBase64EncodingOptions::empty());
+    let (mut data, mut path) = (String::new(), None);
+    if p.save {
+        let ending = if jpeg { "jpg" } else { "png" };
+        let dir = crate::requests::agent_assets_dir(&agent.0);
+        let name = picture_name(p.name.as_deref(), ending);
+        let saved = crate::requests::write_new(&dir, &name, &shot.bytes).map_err(|e| {
+            RpcError::new(
+                ErrorKind::InvalidRequest,
+                format!("the picture couldn't be saved in {}: {e}", dir.display()),
+            )
+        })?;
+        path = Some(saved.to_string_lossy().into_owned());
+    } else {
+        data = objc2_foundation::NSData::with_bytes(&shot.bytes)
+            .base64EncodedStringWithOptions(objc2_foundation::NSDataBase64EncodingOptions::empty())
+            .to_string();
+    }
     Ok(m::ScreenshotResult {
         media_type: if jpeg { "image/jpeg" } else { "image/png" }.into(),
         width: shot.width as u32,
         height: shot.height as u32,
-        data: data.to_string(),
+        bytes: path.is_some().then_some(shot.bytes.len() as u64),
+        data,
+        path,
+        cut,
         viewport: place.as_ref().map(|(at, _)| at.viewport),
         state: place.and_then(|(at, still)| still.then_some(at.state)),
     })
+}
+
+/// What a picture's file is called: as asked, with the ending of what is in it.
+fn picture_name(asked: Option<&str>, ending: &str) -> String {
+    let name = asked.map(str::trim).filter(|n| !n.is_empty());
+    let name = name.unwrap_or("picture");
+    let has = name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase());
+    match has.as_deref() {
+        Some("jpg" | "jpeg") if ending == "jpg" => name.to_string(),
+        Some("png") if ending == "png" => name.to_string(),
+        Some("jpg" | "jpeg" | "png" | "webp") => {
+            format!(
+                "{}.{ending}",
+                &name[..name.rfind('.').unwrap_or(name.len())]
+            )
+        }
+        _ => format!("{name}.{ending}"),
+    }
 }
 
 /// Where a page stands: its state and `[width, height, scroll_x, scroll_y]`.

@@ -4451,6 +4451,13 @@ impl BrowserWindow {
         Some(serde_json::json!({
             "x": f.origin.x, "y": f.origin.y, "w": f.size.width, "h": f.size.height, "in_content": in_content,
             "magnification": magnification,
+            "stretched": crate::webview::stretched(wv).is_some(),
+            // A picture of the page over it (`Page::stand_in`).
+            "stand_in": unsafe { wv.superview() }.is_some_and(|s| {
+                s.subviews()
+                    .iter()
+                    .any(|v| v.downcast_ref::<objc2_app_kit::NSImageView>().is_some())
+            }),
         }))
     }
 

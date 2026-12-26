@@ -16,7 +16,7 @@
 //!                                 several fields as one action, in the order given
 //!   press <page> <key>            Enter, Tab, Escape, Shift+Tab, …
 //!   wait <page> <text>            until the text is on the page
-//!   shot <page> <file.png|jpg>    screenshot of the viewport
+//!   shot <page> <file.png|jpg> [--full]   screenshot of the viewport, or of the whole page
 //!   extract <page> [kind,…]       tables, lists, forms, jsonld, meta, images as JSON (default: all but images)
 //!   images <page>                 the images shown: address, size, alt, ref
 //!   save <page> <url> [name]      download with the page's session into your folder (prints the path)
@@ -463,12 +463,12 @@ fn run(o: &Opts) -> Result<Value, String> {
             let png = file.ends_with(".png");
             let shot = call(
                 "page.screenshot",
-                json!({ "page": arg(r, 1, "page")?, "format": if png { "png" } else { "jpeg" } }),
+                json!({ "page": arg(r, 1, "page")?, "format": if png { "png" } else { "jpeg" }, "full": r.iter().any(|a| a == "--full") }),
             )?;
             let bytes = base64_decode(shot["data"].as_str().unwrap_or_default())?;
             std::fs::write(file, &bytes).map_err(|e| format!("{file}: {e}"))?;
             Ok(
-                json!({ "file": file, "bytes": bytes.len(), "width": shot["width"], "height": shot["height"], "state": shot["state"], "viewport": shot["viewport"] }),
+                json!({ "file": file, "bytes": bytes.len(), "width": shot["width"], "height": shot["height"], "state": shot["state"], "viewport": shot["viewport"], "cut": shot["cut"] }),
             )
         }
         "extract" => {

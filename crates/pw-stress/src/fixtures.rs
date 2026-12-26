@@ -1703,6 +1703,37 @@ fn serve(
                 ),
             ),
         ),
+        // A page to take whole pictures of (IT-571): a red bar that sticks, a green part as high as the window, a mark that
+        // turns blue once it has been scrolled near, a card's field in the page and in a frame of another site, a canvas,
+        // a black end; and a corner that stays where it is. `long`: longer than one picture may be; `inside`: a part of it scrolls.
+        "/whole" => {
+            let (n, p) = (
+                param("n").unwrap_or_default(),
+                param("p").unwrap_or_else(|| "plain".into()),
+            );
+            let more = if param("long").is_some() { 25_000 } else { 1_000 };
+            let body = format!(
+                r#"<style>body {{ margin: 0 }} #bar {{ position: sticky; top: 0; height: 40px; background: #f00 }}
+                   #screen {{ height: 100vh; background: #0f0 }} #more {{ height: {more}px; background: #fff }}
+                   #late, #end {{ height: 100px; background: #000 }} #late.near {{ background: #00f }} canvas {{ display: block }}
+                   #fields {{ height: 300px }} #corner {{ position: fixed; right: 0; bottom: 0; width: 40px; height: 40px; background: #f0f }}</style>
+                   <div id=bar></div><div id=screen></div><div id=more></div><div id=late></div>
+                   <div id=fields><input id=plain aria-label=Note value="{p}"> <input id=own aria-label="Card number" autocomplete=cc-number value="{n}">
+                   <iframe id=f title=Card style="width:420px;height:120px"></iframe></div>
+                   <canvas id=c width=400 height=100></canvas><div id=end></div><div id=corner></div>
+                   <script>document.getElementById('f').src = 'http://localhost:' + location.port + '/frames/card-inner?n={n}';
+                   const c = document.getElementById('c').getContext('2d'); c.fillStyle = '#0ff'; c.fillRect(0, 0, 400, 100);
+                   const late = document.getElementById('late');
+                   addEventListener('scroll', () => {{ if (late.getBoundingClientRect().top < 800) late.className = 'near'; }});</script>"#
+            );
+            let body = match param("inside") {
+                Some(_) => format!(
+                    r#"<style>html, body {{ height: 100%; overflow: hidden }}</style><div style="height:100%;overflow:auto">{body}</div>"#
+                ),
+                None => body,
+            };
+            (200, page("Whole", &body))
+        }
         "/frames/card-inner" => {
             let n = param("n").unwrap_or_default();
             (

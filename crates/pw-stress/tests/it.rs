@@ -45426,6 +45426,408 @@ fn it540_paws_answers_are_copied_as_markdown() {
     app.quit();
 }
 
+/// The colours of some points of a saved picture (`rrggbb`), read by the page the user is on.
+fn colours(app: &mut App, path: &str, points: &[(u64, u64)]) -> Vec<String> {
+    use base64::Engine as _;
+    let bytes = std::fs::read(path).unwrap();
+    let data = base64::engine::general_purpose::STANDARD.encode(bytes);
+    app.call(Command::Eval {
+        tab: None,
+        js: format!(
+            r#"(() => {{ window.read = null; const i = new Image(); i.onload = () => {{
+                const c = document.createElement('canvas'); c.width = i.naturalWidth; c.height = i.naturalHeight;
+                const d = c.getContext('2d'); d.drawImage(i, 0, 0);
+                window.read = {points:?}.map(([x, y]) => [...d.getImageData(x, y, 1, 1).data].slice(0, 3).map(v => v.toString(16).padStart(2, '0')).join('')).join(' ');
+            }}; i.src = 'data:;base64,{data}'; return ''; }})()"#,
+            points = points.iter().map(|(x, y)| [*x, *y]).collect::<Vec<_>>()
+        ),
+    });
+    app.until_eval(None, "!!window.read", "the picture is read");
+    app.eval("window.read")
+        .split(' ')
+        .map(str::to_string)
+        .collect()
+}
+
+/// IT-571: a picture of the whole page is the page as the screen has it, all the way down: a part as high as the window
+/// stays that high, a bar that sticks is there once, a corner fixed to the window's lower edge is at the end, and what
+/// loads as it comes near is loaded. It goes into the agent's folder, one name after the other. What a card's fields
+/// hold isn't in it, also far down and in a frame of another site. The page is where it was after. A page longer
+/// than a picture may be, and one of which only a part scrolls, say so. The user who looks at the page meanwhile never sees
+/// it stretched.
+#[test]
+#[ignore]
+fn it571_a_picture_of_the_whole_page() {
+    use serde_json::json;
+    let fx = Fixtures::start();
+    let mut app = App::launch(&["--control", &fx.url("/page?title=Human")]);
+    app.wait(None, "finished", 0);
+    let human = tab_id(&app.tabs()[0]);
+    let mut a = Agent::connect(app.profile());
+    a.ok("hello", json!({"protocol": "0.1", "token": "it571"}));
+    let p = a.ok(
+        "page.open",
+        json!({"url": fx.url("/whole?n=4242424242424242")}),
+    )["page"]
+        .clone();
+    a.ok(
+        "wait.selector",
+        json!({"page": p, "selector": "#theirs", "timeout_ms": 8000}),
+    );
+    let tab = app
+        .tabs()
+        .iter()
+        .find(|t| t["owner"] != "human")
+        .and_then(|t| t["id"].as_u64())
+        .unwrap();
+    a.ok("act.scroll", json!({"page": p, "dy": 300}));
+    let stands = |app: &mut App| {
+        app.call(Command::Eval {
+            tab: Some(tab),
+            js: "JSON.stringify([document.documentElement.clientWidth, innerHeight, Math.round(scrollY), document.documentElement.scrollHeight])".into(),
+        })
+        .as_str()
+        .unwrap()
+        .to_string()
+    };
+    let before = stands(&mut app);
+    let at: Vec<u64> = serde_json::from_str(&before).unwrap();
+    let (w, h, high) = (at[0], at[1], at[3]);
+    assert!(at[2] > 0, "it is scrolled: {before}");
+    assert_eq!(high, 40 + h + 1000 + 100 + 300 + 100 + 100, "{before}");
+
+    let shot = a.ok(
+        "page.screenshot",
+        json!({"page": p, "full": true, "save": true, "format": "png", "name": "whole.png", "max_width": w}),
+    );
+    assert_eq!(stands(&mut app), before, "the page is as it was");
+    assert_eq!(
+        (shot["width"].as_u64(), shot["height"].as_u64()),
+        (Some(w), Some(high)),
+        "{shot}"
+    );
+    assert_eq!(shot["viewport"][3].as_f64(), Some(at[2] as f64), "{shot}");
+    assert!(shot.get("cut").is_none() && shot["data"] == "", "{shot}");
+    let path = shot["path"].as_str().unwrap().to_string();
+    assert!(
+        path.ends_with("/assets/whole.png")
+            && std::path::Path::new(&path).starts_with(app.profile().join("agents")),
+        "{path}"
+    );
+    assert_eq!(
+        std::fs::metadata(&path).unwrap().len(),
+        shot["bytes"].as_u64().unwrap()
+    );
+    let late = 40 + h + 1000;
+    let seen = colours(
+        &mut app,
+        &path,
+        &[
+            (w / 2, 20),             // the bar
+            (w / 2, 60),             // the part as high as the window
+            (w / 2, 40 + h - 10),    // to its end
+            (w / 2, 40 + h + 10),    // and no further
+            (w / 2, late - 20),      // the bar isn't there again
+            (w - 20, h - 20),        // the corner isn't on the first screen
+            (w - 20, high - 20),     // but at the page's end
+            (w / 2, late + 50),      // what came once it was near
+            (100, late + 100 + 350), // the canvas
+            (w - 1, 60),             // to its right edge: no room of a scroll bar
+            (w - 1, high - 1),       // and its lower one
+        ],
+    );
+    assert_eq!(
+        seen,
+        [
+            "ff0000", "00ff00", "00ff00", "ffffff", "ffffff", "00ff00", "ff00ff", "0000ff",
+            "00ffff", "00ff00", "ff00ff"
+        ],
+        "{path}"
+    );
+    // The same from the page's top.
+    app.call(Command::Eval {
+        tab: Some(tab),
+        js: "scrollTo(0, 0)".into(),
+    });
+    let from_top = a.ok(
+        "page.screenshot",
+        json!({"page": p, "full": true, "save": true, "format": "png", "name": "top", "max_width": w}),
+    );
+    let top = from_top["path"].as_str().unwrap();
+    assert!(top.ends_with("/top.png"), "{top}");
+    assert_eq!(
+        colours(&mut app, top, &[(w - 20, h - 20), (w - 20, high - 20)]),
+        ["00ff00", "ff00ff"]
+    );
+    let again = a.ok(
+        "page.screenshot",
+        json!({"page": p, "save": true, "name": "whole.png"}),
+    );
+    // (It is a JPEG: the name's ending says so.)
+    assert!(
+        again["path"].as_str().unwrap().ends_with("/whole.jpg")
+            && again["height"].as_u64() < Some(high),
+        "{again}"
+    );
+    let again = a.ok(
+        "page.screenshot",
+        json!({"page": p, "save": true, "name": "whole.jpg"}),
+    );
+    assert!(
+        again["path"].as_str().unwrap().ends_with("/whole (1).jpg"),
+        "{again}"
+    );
+
+    // The numbers in the cards' fields, below the first screen, are dots.
+    let mut whole = |n: &str, plain: &str| {
+        a.ok(
+            "page.navigate",
+            json!({"page": p, "url": fx.url(&format!("/whole?n={n}&p={plain}"))}),
+        );
+        a.ok(
+            "wait.selector",
+            json!({"page": p, "selector": "#theirs", "timeout_ms": 8000}),
+        );
+        a.ok(
+            "page.screenshot",
+            json!({"page": p, "full": true, "format": "png"}),
+        )["data"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    let first = whole("4242424242424242", "plain");
+    assert!(
+        first == whole("5555555555554444", "plain"),
+        "the picture changes with the card number: it shows it"
+    );
+    assert!(
+        first != whole("5555555555554444", "words"),
+        "the comparison sees nothing"
+    );
+
+    // (The second has no scroll bar of its own beside it.)
+    let wide = app
+        .call(Command::Eval {
+            tab: Some(tab),
+            js: "innerWidth".into(),
+        })
+        .as_str()
+        .unwrap()
+        .parse::<u64>()
+        .unwrap();
+    for (what, cut, across, there) in [
+        ("long=1", "long", w, 20_000),
+        ("inside=1", "inside", wide, h),
+    ] {
+        a.ok(
+            "page.navigate",
+            json!({"page": p, "url": fx.url(&format!("/whole?{what}"))}),
+        );
+        let shot = a.ok(
+            "page.screenshot",
+            json!({"page": p, "full": true, "save": true, "max_width": across}),
+        );
+        assert_eq!(shot["cut"], cut, "{shot}");
+        assert_eq!(shot["height"].as_u64(), Some(there), "{shot}");
+    }
+
+    // An agent's tool and a script give the file's path, and say what is in it.
+    let socket = pw_mcp::client::socket_from_profile(app.profile()).unwrap();
+    let mut tools = pw_mcp::client::Client::new(socket, "it571");
+    let mut tool = |name: &str, arguments: Value| {
+        pw_mcp::server::call_tool(&mut tools, &json!({"name": name, "arguments": arguments}))["content"][0]
+            .clone()
+    };
+    let said = tool("screenshot", json!({"page": p, "full": true}));
+    let said = said["text"].as_str().unwrap();
+    assert!(
+        said.contains("/assets/picture")
+            && said.contains(".jpg (")
+            && said.contains("a part of the page scrolls"),
+        "{said}"
+    );
+    let said = tool("screenshot", json!({"page": p, "name": "seen.png"}));
+    let said = said["text"].as_str().unwrap();
+    assert!(
+        said.contains("/assets/seen.png (") && said.ends_with("the viewport"),
+        "{said}"
+    );
+    assert_eq!(tool("screenshot", json!({"page": p}))["type"], "image");
+    let source = format!(
+        "const page = browser.page({p}); await page.navigate({}); result(await page.screenshot({{full: true, name: 'script.png'}}));",
+        json!(fx.url("/whole"))
+    );
+    let said = tool("run_script", json!({"source": source}));
+    let said = said["text"].as_str().unwrap();
+    let shot = said.lines().next().unwrap().trim_start_matches("result: ");
+    let shot: Value = serde_json::from_str(shot).expect(said);
+    assert!(
+        shot["path"]
+            .as_str()
+            .unwrap()
+            .ends_with("/assets/script.png")
+            && shot["height"].as_u64() >= Some(high),
+        "{said}"
+    );
+
+    // The user looks at it: a picture of the page is over it as long as it is stretched, and it is back in its place after.
+    a.ok("page.navigate", json!({"page": p, "url": fx.url("/whole")}));
+    app.call(Command::SelectTab { tab });
+    let view = |app: &mut App| app.state()["windows"][0]["page_view"].clone();
+    let rests = view(&mut app);
+    assert_eq!(
+        (&rests["stretched"], &rests["stand_in"]),
+        (&json!(false), &json!(false)),
+        "{rests}"
+    );
+    let page = p.clone();
+    let taking = std::thread::spawn(move || {
+        a.ok(
+            "page.screenshot",
+            json!({"page": page, "full": true, "save": true}),
+        )
+    });
+    let mut stretched = 0;
+    while !taking.is_finished() {
+        let now = view(&mut app);
+        if now["stretched"] == true {
+            assert_eq!(now["stand_in"], true, "{now}");
+            assert!(now["h"].as_f64() > rests["h"].as_f64(), "{now}");
+            // The window gives the page another place meanwhile: the page has it after, not now.
+            if stretched == 0 {
+                app.call(Command::TabLayout {
+                    layout: "left".into(),
+                    collapsed: None,
+                });
+            }
+            stretched += 1;
+        }
+    }
+    let shot = taking.join().unwrap();
+    assert!(
+        shot.get("cut").is_none() && shot["height"].as_u64() >= Some(high) && stretched > 1,
+        "{shot} {stretched}"
+    );
+    let after = view(&mut app);
+    assert_eq!(
+        (&after["stretched"], &after["stand_in"]),
+        (&json!(false), &json!(false)),
+        "{after}"
+    );
+    let content = app.state()["windows"][0]["layout"]["content"].clone();
+    assert!(
+        after["w"].as_f64() < rests["w"].as_f64() && after["w"] == content[2],
+        "beside the tabs: {after} {content}"
+    );
+    app.call(Command::SelectTab { tab: human });
+    app.quit();
+}
+
+/// IT-572: a whole picture of the user's own page, lent to an agent: not while the user looks at it, as the page is
+/// scrolled for it. Zoomed in, the page has the lines in the picture that it has on the screen, and its zoom after. One the
+/// user pinched into shows a part of itself, and the agent is told.
+#[test]
+#[ignore]
+fn it572_a_whole_picture_of_the_users_page() {
+    use serde_json::json;
+    let fx = Fixtures::start();
+    let mut app = App::launch(&["--control", &fx.url("/page?title=Elsewhere")]);
+    app.wait(None, "finished", 0);
+    let elsewhere = tab_id(&app.tabs()[0]);
+    let open = |app: &mut App| {
+        app.call(Command::OpenTab {
+            url: Some(fx.url("/whole")),
+            owner: None,
+            background: Some(false),
+        });
+        app.until_eval(None, "document.title === 'Whole'", "the page");
+        tab_id(&app.active_tab())
+    };
+    let lend = |app: &mut App| {
+        let path = app.profile().to_path_buf();
+        let asks = std::thread::spawn(move || {
+            let mut a = Agent::connect(&path);
+            a.ok("hello", json!({"protocol": "0.1", "token": "helper"}));
+            a.ok(
+                "page.access_request",
+                json!({"minutes": 5, "timeout_ms": 30_000}),
+            )["page"]
+                .clone()
+        });
+        app.until("request bar", |s| {
+            s["windows"][0]["agent_bar"]
+                .as_str()
+                .is_some_and(|bar| bar.starts_with("helper asks to work in this tab"))
+        });
+        app.call(Command::Click {
+            control: "agent_bar".into(),
+        });
+        asks.join().unwrap()
+    };
+    let mut a = Agent::connect(app.profile());
+    a.ok("hello", json!({"protocol": "0.1", "token": "helper"}));
+
+    let tab = open(&mut app);
+    app.call(Command::PageZoom { factor: 1.25 });
+    let zoomed = "Math.abs(outerWidth / innerWidth - 1.25) < 0.02";
+    app.until_eval(None, zoomed, "the page is zoomed");
+    let p = lend(&mut app);
+    let stands = "JSON.stringify([innerWidth, innerHeight, scrollY, document.documentElement.scrollHeight, document.documentElement.clientWidth])";
+    let before = app.eval(stands);
+    let at: Vec<f64> = serde_json::from_str(&before).unwrap();
+    let whole = json!({"page": p, "full": true, "save": true, "format": "png"});
+    let refused = a.call("page.screenshot", whole.clone());
+    assert_eq!(refused.unwrap_err(), "paused_by_user");
+    app.call(Command::SelectTab { tab: elsewhere });
+    let shot = a.ok("page.screenshot", whole);
+    assert!(shot.get("cut").is_none(), "{shot}");
+    let is = shot["height"].as_f64().unwrap() / shot["width"].as_f64().unwrap();
+    assert!(
+        (is / (at[3] / at[4]) - 1.0).abs() < 0.01,
+        "{is}: {shot} {before}"
+    );
+    assert!(
+        (shot["viewport"][0].as_f64().unwrap() - at[4]).abs() < 1.5,
+        "{shot} {before}"
+    );
+    let end = shot["height"].as_u64().unwrap() - 10;
+    let points = [(400, 5), (400, end), (1270, 5)];
+    assert_eq!(
+        colours(&mut app, shot["path"].as_str().unwrap(), &points),
+        ["ff0000", "000000", "ff0000"],
+        "{shot}"
+    );
+    app.call(Command::SelectTab { tab });
+    app.until_eval(None, zoomed, "it is zoomed as before");
+    assert_eq!(app.eval(stands), before);
+
+    let tab = open(&mut app);
+    app.call(Command::Pinch {
+        steps: vec![0.2, 0.2, 0.2],
+        at: None,
+    });
+    app.until("the page is magnified", |s| {
+        s["windows"][0]["page_view"]["magnification"].as_f64() > Some(1.1)
+    });
+    let p = lend(&mut app);
+    app.call(Command::SelectTab { tab: elsewhere });
+    // (The pinch scrolled it.)
+    let scrolled = |app: &mut App| {
+        app.call(Command::Eval {
+            tab: Some(tab),
+            js: "String(scrollY)".into(),
+        })
+    };
+    let before = scrolled(&mut app);
+    let refused = a.call("page.screenshot", json!({"page": p, "full": true}));
+    assert_eq!(refused.unwrap_err(), "not_actionable");
+    let said = a.last_error.to_string();
+    assert!(said.contains("with a pinch"), "{said}");
+    assert_eq!(scrolled(&mut app), before, "nor is it scrolled");
+    app.quit();
+}
+
 /// IT-530: a picture of a page says what it shows. Its state and viewport are the ones a look gives as long as nothing
 /// changed; a scroll shows in the viewport; a page that changed while it was taken gives no state. Hiding a card's
 /// number for the picture is no change of the page. `pw view --peek` leaves the agent's next look as it was.

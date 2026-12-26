@@ -497,6 +497,18 @@ struct PageArgs {
 }
 
 #[derive(Deserialize, JsonSchema)]
+struct ScreenshotArgs {
+    /// Page id from `open_page` / `list_pages`.
+    page: String,
+    /// The whole page from top to bottom, not only the viewport.
+    #[serde(default)]
+    full: bool,
+    /// The file's name: a `.png` or a `.jpg`.
+    #[serde(default)]
+    name: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
 struct NavigateArgs {
     page: String,
     url: String,
@@ -672,7 +684,8 @@ struct ScriptArgs {
     /// `scroll(t?)`, `navigate(url)`, `back()`. After a pick or click loads another page, an element from before
     /// is found again if exactly one has its role and name (or, renamed, its id); `setTimeout` waits, `waitFor` waits
     /// only as long as the page does. Reading: `page.read()` (text), `page.read({find: words})`, `page.view({find})`,
-    /// `page.extract("tables")`, `page.waitFor(text)`, `page.waitForSelector(css)`. A button that sends, posts,
+    /// `page.extract("tables")`, `page.waitFor(text)`, `page.waitForSelector(css)`; a picture into a file of yours:
+    /// `(await page.screenshot({full: true, name: "a.png"})).path`. A button that sends, posts,
     /// buys or deletes throws `e.kind == "needs_confirmation"`: check `e.data.preview`, then `click(t, {confirm:
     /// e.data.confirm})`. Errors are `PurowserError` with `kind`. Pages in parallel: `Promise.all` (they load a few at a
     /// time, at a pace the site can take). Give back
@@ -2859,19 +2872,34 @@ const TOOLS: &[Tool] = &[
     Tool {
         name: "screenshot",
         description: "A picture of the page's viewport. Prefer view / read; this is for layout, images, charts, or \
-            when text isn't enough.",
-        schema: schema_of::<PageArgs>,
+            when text isn't enough. With `name` or `full` it goes into a file in your own folder \
+            (~/.purowser/agents/<you>/assets), and you get its path.",
+        schema: schema_of::<ScreenshotArgs>,
         run: |c, a| {
-            let a: PageArgs = args(a)?;
+            let a: ScreenshotArgs = args(a)?;
+            let png = a
+                .name
+                .as_deref()
+                .is_some_and(|n| n.to_ascii_lowercase().ends_with(".png"));
+            let save = a.full || a.name.is_some();
             let shot = c.call::<m::PageScreenshot>(&m::ScreenshotParams {
                 page: page(a.page),
-                format: m::ImageFormat::Jpeg,
+                format: match png {
+                    true => m::ImageFormat::Png,
+                    false => m::ImageFormat::Jpeg,
+                },
                 max_width: Some(1280),
+                full: a.full,
+                save,
+                name: a.name,
             })?;
-            Ok(Out::Image {
-                data: shot.data,
-                mime: shot.media_type,
-            })
+            match save {
+                true => Out::ok(picture_words(&shot, a.full)),
+                false => Ok(Out::Image {
+                    data: shot.data,
+                    mime: shot.media_type,
+                }),
+            }
         },
     },
     Tool {
@@ -3678,6 +3706,30 @@ pub fn answer_words(method: &str, params: &Value, result: &Value) -> Option<Stri
         _ => return None,
     };
     Some(action_line(verb, &of(result)?))
+}
+
+/// A picture that was saved.
+fn picture_words(shot: &m::ScreenshotResult, full: bool) -> String {
+    let what = match (full, shot.cut) {
+        (false, _) => "the viewport".to_string(),
+        (true, None) => "the whole page".to_string(),
+        (true, Some(m::Cut::Long)) => {
+            "its upper part; the page goes on below: scroll there and take one of each screen"
+                .into()
+        }
+        (true, Some(m::Cut::Inside)) => {
+            "what is on the screen: a part of the page scrolls, not the page; scroll that part and \
+             take one of each screen"
+                .into()
+        }
+    };
+    format!(
+        "saved {} ({} × {} pixels, {} bytes): {what}",
+        shot.path.as_deref().unwrap_or("nowhere"),
+        shot.width,
+        shot.height,
+        shot.bytes.unwrap_or(0),
+    )
 }
 
 fn filled(fields: usize) -> String {

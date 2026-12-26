@@ -205,12 +205,16 @@ class Picture(bytes):
     changed between the two. ``None`` when the page changed or scrolled while the picture was taken."""
     viewport: Optional[List[float]]
     """``[width, height, scroll_x, scroll_y]`` in CSS pixels."""
+    cut: Optional[str]
+    """Why a picture of the whole page (``full``) isn't all of it: ``long`` (the page goes on below) or ``inside`` (a part
+    of the page scrolls, not the page). ``None`` when it is."""
 
     @classmethod
     def of(cls, shot: ScreenshotResult) -> "Picture":
         self = cls(base64.b64decode(shot["data"]))
         self.media_type, self.width, self.height = shot["media_type"], shot["width"], shot["height"]
         self.state, self.viewport = shot.get("state"), shot.get("viewport")
+        self.cut = shot.get("cut")
         return self
 
 

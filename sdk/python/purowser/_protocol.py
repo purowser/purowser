@@ -927,14 +927,20 @@ class RunState(TypedDict, total=False):
 
 class ScreenshotParams(TypedDict, total=False):
     format: ImageFormat
+    full: bool
     max_width: Optional[int]
+    name: Optional[str]
     page: str
+    save: bool
 
 
 class ScreenshotResult(TypedDict, total=False):
+    bytes: Optional[int]
+    cut: Optional[Cut]
     data: str
     height: int
     media_type: str
+    path: Optional[str]
     state: Optional[StateToken]
     viewport: Optional[List[float]]
     width: int
@@ -1275,6 +1281,7 @@ BatchState = Union[Literal["queued", "running", "done", "failed", "cancelled"], 
 ClipboardKind = Literal["agent", "system"]
 CredentialField = Literal["username", "password"]
 CredentialVault = Union[Literal["own"], Literal["agents"], Literal["user"]]
+Cut = Union[Literal["long"], Literal["inside"]]
 Decision = Union["Modification", Dict[str, Any], "Mock"]
 Empty = Dict[str, Any]
 ErrorKind = Union[Literal["ref_not_found", "timeout", "engine_crashed", "limit_exceeded", "session_locked", "invalid_request"], Literal["unsupported"], Literal["forbidden"], Literal["paused_by_user"], Literal["stale_state"], Literal["ref_stale"], Literal["not_actionable"], Literal["nav_failed"], Literal["script_failed"], Literal["challenge_pending"], Literal["needs_confirmation"], Literal["unresponsive"]]

@@ -1248,6 +1248,21 @@
       ],
       "type": "object"
     },
+    "Cut": {
+      "description": "Why a picture of the whole page isn't all of it.",
+      "oneOf": [
+        {
+          "const": "long",
+          "description": "The page goes on below what is in the picture: it is longer than one may be, or grew meanwhile.",
+          "type": "string"
+        },
+        {
+          "const": "inside",
+          "description": "The page itself doesn't scroll, a part of it does: what is on the screen.",
+          "type": "string"
+        }
+      ]
+    },
     "Decision": {
       "description": "What to do with a held request.",
       "oneOf": [
@@ -4606,6 +4621,10 @@
           "$ref": "#/$defs/ImageFormat",
           "default": "jpeg"
         },
+        "full": {
+          "description": "The whole page, not only what is on the screen: the browser goes down the page once, so that what loads as it\ncomes near is there, and back. The page is laid out as on the screen; what is fixed to the window's lower edge is at\nthe page's end. At most 20,000 CSS pixels of it (`cut`). Not a tab of the user's while they look at it.",
+          "type": "boolean"
+        },
         "max_width": {
           "description": "Scale down to at most this many pixels wide (default 1280).",
           "format": "uint32",
@@ -4615,8 +4634,19 @@
             "null"
           ]
         },
+        "name": {
+          "description": "The file's name (default `picture.jpg`); the format's ending is added where it has another. One that is taken\ngets a number.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "page": {
           "type": "string"
+        },
+        "save": {
+          "description": "Into a file in the agent's own folder, as `net.save`: the result has its `path`, and no `data`.",
+          "type": "boolean"
         }
       },
       "required": [
@@ -4626,8 +4656,28 @@
     },
     "ScreenshotResult": {
       "properties": {
+        "bytes": {
+          "description": "The file's size.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "cut": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Cut"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "`full`, and not all of the page is in it."
+        },
         "data": {
-          "description": "Base64 image data (moves to a blob ref when blob storage lands).",
+          "description": "Base64 image data; empty for a picture that was saved.",
           "type": "string"
         },
         "height": {
@@ -4638,6 +4688,13 @@
         "media_type": {
           "description": "`image/jpeg` or `image/png`.",
           "type": "string"
+        },
+        "path": {
+          "description": "The file it was saved to (`save`).",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "state": {
           "anyOf": [
@@ -4651,7 +4708,7 @@
           "description": "The page's state in the picture, the same token a `tree.view` answers with: with an equal `state` and an equal\n`viewport`, nothing that can be acted on changed between the two and the page didn't scroll. Left out when\nthe page changed or scrolled while the picture was taken."
         },
         "viewport": {
-          "description": "`[width, height, scroll_x, scroll_y]` in CSS pixels as the picture was taken (`width` / `viewport[0]` is the\npicture's scale). Left out where the page can't be asked.",
+          "description": "`[width, height, scroll_x, scroll_y]` in CSS pixels as the picture was taken (`width` / `viewport[0]` is the\npicture's scale). The whole page (`full`) begins at its top, wherever it was scrolled to. Left out where the page\ncan't be asked.",
           "items": {
             "format": "double",
             "type": "number"

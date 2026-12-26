@@ -154,6 +154,11 @@
     waitForSelector(selector, options) {
       return call('wait.selector', Object.assign({ page: this.id, selector }, options || {}));
     }
+    // Into a file in the agent's folder: `{path, width, height, …}`. `full`: the whole page. `name`: `.png` or `.jpg`.
+    screenshot(opts) {
+      const o = opts || {};
+      return call('page.screenshot', { page: this.id, save: true, format: /\.png$/i.test(o.name || '') ? 'png' : 'jpeg', ...o });
+    }
     close() { return call('page.close', { page: this.id }); }
     // Seconds without a call before the tab sleeps; null: never on a timer.
     sleepAfter(secs) { return call('page.sleep_after', { page: this.id, secs: secs === undefined ? null : secs }); }

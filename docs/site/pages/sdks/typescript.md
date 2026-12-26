@@ -38,7 +38,7 @@ One connection carries calls side by side. `Promise.all` of several calls runs t
 | `page.view()` | the elements to act on, each with a ref |
 | `page.find(role, name)` | one of them |
 | `page.read()` | the page's text |
-| `page.screenshot()` | a picture of the page |
+| `page.screenshot()` | a picture of what is on the screen; `{ full: true }`: of the whole page |
 
 `view()` gives an array, and the rest of the answer is on it: `truncated` when there are more elements than these, `state`, `viewport`, `outline` and more. `screenshot()` gives a `Buffer` with a `state` and a `viewport` of its own.
 

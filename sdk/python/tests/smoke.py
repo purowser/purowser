@@ -24,6 +24,10 @@ with Browser(agent="py-smoke", profile=profile) as browser:
     assert page.read(markdown=True).startswith("# Keys")
     shot = page.screenshot()
     assert shot[:2] == b"\xff\xd8" and shot.media_type == "image/jpeg" and shot.width > 100
+    tall = browser.open(base + "/whole")
+    whole = tall.screenshot(full=True)
+    tall.close()
+    assert whole.height > 2 * shot.height and whole.cut is None, (whole.height, shot.height, whole.cut)
     # The elements are a list with the rest of the answer on it; a picture says what it is one of.
     seen = page.view()
     assert isinstance(seen, list) and seen.viewport[0] > 100 and not seen.truncated, seen.answer

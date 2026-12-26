@@ -602,6 +602,28 @@ pub struct ScreenshotParams {
     /// Scale down to at most this many pixels wide (default 1280).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_width: Option<u32>,
+    /// The whole page, not only what is on the screen: the browser goes down the page once, so that what loads as it
+    /// comes near is there, and back. The page is laid out as on the screen; what is fixed to the window's lower edge is at
+    /// the page's end. At most 20,000 CSS pixels of it (`cut`). Not a tab of the user's while they look at it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub full: bool,
+    /// Into a file in the agent's own folder, as `net.save`: the result has its `path`, and no `data`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub save: bool,
+    /// The file's name (default `picture.jpg`); the format's ending is added where it has another. One that is taken
+    /// gets a number.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+}
+
+/// Why a picture of the whole page isn't all of it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Cut {
+    /// The page goes on below what is in the picture: it is longer than one may be, or grew meanwhile.
+    Long,
+    /// The page itself doesn't scroll, a part of it does: what is on the screen.
+    Inside,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -610,15 +632,25 @@ pub struct ScreenshotResult {
     pub media_type: String,
     pub width: u32,
     pub height: u32,
-    /// Base64 image data (moves to a blob ref when blob storage lands).
+    /// Base64 image data; empty for a picture that was saved.
     pub data: String,
+    /// The file it was saved to (`save`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    /// The file's size.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bytes: Option<u64>,
+    /// `full`, and not all of the page is in it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cut: Option<Cut>,
     /// The page's state in the picture, the same token a `tree.view` answers with: with an equal `state` and an equal
     /// `viewport`, nothing that can be acted on changed between the two and the page didn't scroll. Left out when
     /// the page changed or scrolled while the picture was taken.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub state: Option<StateToken>,
     /// `[width, height, scroll_x, scroll_y]` in CSS pixels as the picture was taken (`width` / `viewport[0]` is the
-    /// picture's scale). Left out where the page can't be asked.
+    /// picture's scale). The whole page (`full`) begins at its top, wherever it was scrolled to. Left out where the page
+    /// can't be asked.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub viewport: Option<[f64; 4]>,
 }

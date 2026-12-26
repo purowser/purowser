@@ -539,6 +539,11 @@ export interface Cursor {
 }
 
 /**
+ * Why a picture of the whole page isn't all of it.
+ */
+export type Cut = "long" | "inside";
+
+/**
  * What to do with a held request.
  */
 export type Decision = Modification | { type: "drop" } | Mock;
@@ -1889,15 +1894,38 @@ export interface RunState {
 export interface ScreenshotParams {
   format?: ImageFormat;
   /**
+   * The whole page, not only what is on the screen: the browser goes down the page once, so that what loads as it
+   * comes near is there, and back. The page is laid out as on the screen; what is fixed to the window's lower edge is at
+   * the page's end. At most 20,000 CSS pixels of it (`cut`). Not a tab of the user's while they look at it.
+   */
+  full?: boolean;
+  /**
    * Scale down to at most this many pixels wide (default 1280).
    */
   max_width?: number | null;
+  /**
+   * The file's name (default `picture.jpg`); the format's ending is added where it has another. One that is taken
+   * gets a number.
+   */
+  name?: string | null;
   page: string;
+  /**
+   * Into a file in the agent's own folder, as `net.save`: the result has its `path`, and no `data`.
+   */
+  save?: boolean;
 }
 
 export interface ScreenshotResult {
   /**
-   * Base64 image data (moves to a blob ref when blob storage lands).
+   * The file's size.
+   */
+  bytes?: number | null;
+  /**
+   * `full`, and not all of the page is in it.
+   */
+  cut?: Cut | null;
+  /**
+   * Base64 image data; empty for a picture that was saved.
    */
   data: string;
   height: number;
@@ -1906,6 +1934,10 @@ export interface ScreenshotResult {
    */
   media_type: string;
   /**
+   * The file it was saved to (`save`).
+   */
+  path?: string | null;
+  /**
    * The page's state in the picture, the same token a `tree.view` answers with: with an equal `state` and an equal
    * `viewport`, nothing that can be acted on changed between the two and the page didn't scroll. Left out when
    * the page changed or scrolled while the picture was taken.
@@ -1913,7 +1945,8 @@ export interface ScreenshotResult {
   state?: StateToken | null;
   /**
    * `[width, height, scroll_x, scroll_y]` in CSS pixels as the picture was taken (`width` / `viewport[0]` is the
-   * picture's scale). Left out where the page can't be asked.
+   * picture's scale). The whole page (`full`) begins at its top, wherever it was scrolled to. Left out where the page
+   * can't be asked.
    */
   viewport?: number[] | null;
   width: number;

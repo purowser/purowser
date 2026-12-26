@@ -517,9 +517,11 @@ class AsyncPage:
     async def wait_for_selector(self, selector: str, gone: bool = False, timeout: float = 10) -> int:
         return (await self._call("wait.selector", selector=selector, gone=gone, timeout_ms=int(timeout * 1000)))["waited_ms"]
 
-    async def screenshot(self, png: bool = False, max_width: Optional[int] = None) -> Picture:
-        """The viewport as JPEG (or PNG) bytes, with the ``state`` and the ``viewport`` it shows on them."""
-        return Picture.of(await self._call("page.screenshot", format="png" if png else "jpeg", max_width=max_width))
+    async def screenshot(self, png: bool = False, max_width: Optional[int] = None, full: bool = False) -> Picture:
+        """The viewport as JPEG (or PNG) bytes, with the ``state`` and the ``viewport`` it shows on them. ``full``: the
+        whole page, which the browser goes down once for it; ``cut`` says when it isn't all of the page."""
+        return Picture.of(await self._call("page.screenshot", format="png" if png else "jpeg", max_width=max_width,
+                                           full=full or None))
 
     # ── acting ───────────────────────────────────────────────────────────────────────────────────────────────
 

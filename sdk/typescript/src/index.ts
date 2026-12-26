@@ -536,9 +536,12 @@ export class Page {
     return (await this.browser.call("wait.selector", { page: this.id, selector, gone: options.gone ?? false, timeout_ms: (options.timeout ?? 10) * 1000 })).waited_ms;
   }
 
-  /** The visible viewport as an image (JPEG, or PNG), with the `state` and the `viewport` it shows on it. */
-  async screenshot(options: { png?: boolean; maxWidth?: number } = {}): Promise<Picture> {
-    const { data, ...rest } = await this.browser.call("page.screenshot", clean({ page: this.id, format: options.png ? "png" : "jpeg", max_width: options.maxWidth }) as P.ScreenshotParams);
+  /**
+   * The visible viewport as an image (JPEG, or PNG), with the `state` and the `viewport` it shows on it. `full`: the whole
+   * page, which the browser goes down once for it; `cut` says when it isn't all of the page.
+   */
+  async screenshot(options: { png?: boolean; maxWidth?: number; full?: boolean } = {}): Promise<Picture> {
+    const { data, ...rest } = await this.browser.call("page.screenshot", clean({ page: this.id, format: options.png ? "png" : "jpeg", max_width: options.maxWidth, full: options.full }) as P.ScreenshotParams);
     return beside(Buffer.from(data, "base64"), rest);
   }
 

@@ -2494,12 +2494,12 @@ impl Page {
         said.get()
     }
 
-    /// The site whose `block` policy last stopped this page's navigation, taken (said once to the agent).
     /// The document shown was reached by posting a form: loading it again sends the form again.
     pub fn reached_by_post(&self) -> bool {
         self.delegate.ivars().posted.get()
     }
 
+    /// The site whose `block` policy last stopped this page's navigation, taken (said once to the agent).
     pub fn take_blocked(&self) -> Option<String> {
         self.delegate.ivars().blocked.borrow_mut().take()
     }
@@ -2524,7 +2524,8 @@ impl Page {
         };
     }
 
-    /// Has WebKit paint the visible viewport, at most `max_width` pixels wide. `done` gets the image, or `None` if it
+    /// Has WebKit paint the visible viewport, or the whole page while its view is stretched to it (`webview::stretch`), at
+    /// most `max_width` pixels wide. `done` gets the image, or `None` if it
     /// couldn't. The page paints it itself, in turn with the scripts it is sent.
     fn paint(
         &self,
@@ -2533,8 +2534,13 @@ impl Page {
     ) {
         let mtm = self.webview.mtm();
         let config = unsafe { objc2_web_kit::WKSnapshotConfiguration::new(mtm) };
+        let mut part = self.webview.bounds();
+        if let Some(page) = crate::webview::stretched(&self.webview) {
+            part.size = page;
+            unsafe { config.setRect(part) };
+        }
         if let Some(w) = max_width {
-            let points = self.webview.bounds().size.width;
+            let points = part.size.width;
             // The width is in points; a Retina screen doubles the pixels, so ask for half.
             let scale = self
                 .webview
@@ -2635,6 +2641,38 @@ impl Page {
         for (frame, _, after) in covers {
             run(*frame, after);
         }
+    }
+
+    /// What the page's view shows, stretched to the whole page (`webview::stretch`) or not, at most `max_width` pixels
+    /// wide, to be encoded on another thread.
+    pub fn painted(
+        &self,
+        max_width: f64,
+        done: impl FnOnce(Option<crate::picture::Picture>) + 'static,
+    ) {
+        self.paint(Some(max_width), move |image| {
+            done(image.and_then(crate::picture::Picture::of));
+        });
+    }
+
+    /// The page as it shows, laid over it so that the user doesn't see it stretched. It is there until it is removed.
+    pub fn stand_in(&self, done: impl FnOnce(Option<Retained<objc2_app_kit::NSView>>) + 'static) {
+        let view = self.webview.clone();
+        self.paint(None, move |image| {
+            let over = image.and_then(|image| {
+                let under = unsafe { view.superview() }?;
+                let over = objc2_app_kit::NSImageView::imageViewWithImage(image, view.mtm());
+                over.setImageScaling(objc2_app_kit::NSImageScaling::ScaleAxesIndependently);
+                over.setFrame(view.frame());
+                under.addSubview_positioned_relativeTo(
+                    &over,
+                    objc2_app_kit::NSWindowOrderingMode::Above,
+                    Some(&view),
+                );
+                Some(Retained::into_super(Retained::into_super(over)))
+            });
+            done(over);
+        });
     }
 
     /// The WebContent process id (SPI `_webProcessIdentifier`). Used only by the memory guard and

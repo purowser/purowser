@@ -895,8 +895,11 @@ Parameters:
 | Name | Type | Required | Description |
 |---|---|---|---|
 | `format` | `ImageFormat` |  |  |
+| `full` | boolean |  | The whole page, not only what is on the screen: the browser goes down the page once, so that what loads as it comes near is there, and back. The page is laid out as on the screen; what is fixed to the window's lower edge is at the page's end. At most 20,000 CSS pixels of it (`cut`). Not a tab of the user's while they look at it. |
 | `max_width` | integer |  | Scale down to at most this many pixels wide (default 1280). |
+| `name` | string |  | The file's name (default `picture.jpg`); the format's ending is added where it has another. One that is taken gets a number. |
 | `page` | string | yes |  |
+| `save` | boolean |  | Into a file in the agent's own folder, as `net.save`: the result has its `path`, and no `data`. |
 
 Result: `ScreenshotResult`
 

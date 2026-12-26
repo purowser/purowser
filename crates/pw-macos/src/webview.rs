@@ -9,11 +9,11 @@ use std::cell::Cell;
 
 use objc2::rc::{Retained, Weak};
 use objc2::runtime::Sel;
-use objc2::{MainThreadMarker, MainThreadOnly, Message, define_class, msg_send, sel};
+use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, Message, define_class, msg_send, sel};
 use objc2_app_kit::{
     NSApplication, NSEvent, NSMenu, NSMenuItem, NSUserInterfaceItemIdentification,
 };
-use objc2_foundation::{NSRect, NSString};
+use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
 use objc2_web_kit::{WKWebView, WKWebViewConfiguration};
 
 thread_local! {
@@ -67,6 +67,92 @@ pub fn take_background_popup(opener: &WKWebView) -> bool {
     take(&NEXT_POPUP_IN_BACKGROUND, opener)
 }
 
+/// A view made as tall as its page for a picture of the whole of it (`stretch`).
+pub struct Stretch {
+    on: Cell<bool>,
+    /// Where it goes back to: where it was, or where the window has put it since.
+    place: Cell<NSRect>,
+    zoom: Cell<f64>,
+    /// The page in it, without its scroll bar's room.
+    part: Cell<NSSize>,
+}
+
+/// WebKit's `_WKLayoutMode`: the page is as wide and high as its view, or as `_setFixedLayoutSize:` says.
+const LAYOUT_OF_VIEW: usize = 0;
+const LAYOUT_FIXED: usize = 1;
+
+/// Makes the view as tall as `height` of the page's pixels, the page laid out as it is: `100vh`, what is fixed and what sticks
+/// stay as the screen has them (with the view alone made taller, `100vh` is the whole page's height). `bar`: how much of
+/// its width a scroll bar has, where those have a place of their own; the page keeps the width it has beside it. False where
+/// WebKit has no entries for it, and the view is as it was. Its upper edge stays, and it goes on below the window.
+///
+/// A zoomed page is as wide in it as it is on the screen in its own pixels, at its actual size: zoomed, WebKit lays a page
+/// out wider than it is told to.
+pub fn stretch(webview: &WKWebView, height: f64, bar: f64) -> bool {
+    let Some(view) = webview.downcast_ref::<PwWebView>() else {
+        return false;
+    };
+    let there = [sel!(_setFixedLayoutSize:), sel!(_setLayoutMode:)]
+        .iter()
+        .all(|s| unsafe { msg_send![view, respondsToSelector: *s] });
+    if !there {
+        return false;
+    }
+    let stretch = view.ivars();
+    let (place, zoom) = match stretch.on.get() {
+        true => (stretch.place.get(), stretch.zoom.get()),
+        false => (view.frame(), unsafe { view.pageZoom() }),
+    };
+    let mut page = NSSize::new(place.size.width - bar, place.size.height);
+    let mut tall = NSRect::new(place.origin, NSSize::new(place.size.width, height));
+    if zoom != 1.0 {
+        page = NSSize::new(
+            (place.size.width / zoom - bar).round(),
+            (place.size.height / zoom).round(),
+        );
+        tall.size.width = page.width + (bar * zoom).ceil() + 1.0;
+    }
+    if !stretch.on.get() {
+        stretch.place.set(place);
+        stretch.zoom.set(zoom);
+        if zoom != 1.0 {
+            unsafe { view.setPageZoom(1.0) };
+        }
+        let _: () = unsafe { msg_send![view, _setFixedLayoutSize: page] };
+        let _: () = unsafe { msg_send![view, _setLayoutMode: LAYOUT_FIXED] };
+    }
+    let flipped = unsafe { view.superview() }.is_some_and(|s| s.isFlipped());
+    if !flipped {
+        tall.origin.y += place.size.height - height;
+    }
+    stretch.on.set(false);
+    view.setFrame(tall);
+    stretch.on.set(true);
+    stretch.part.set(NSSize::new(page.width, height));
+    true
+}
+
+/// Back to its place, its page to the view's size and its zoom.
+pub fn unstretch(webview: &WKWebView) {
+    let Some(view) = webview.downcast_ref::<PwWebView>() else {
+        return;
+    };
+    let stretch = view.ivars();
+    if stretch.on.replace(false) {
+        let _: () = unsafe { msg_send![view, _setLayoutMode: LAYOUT_OF_VIEW] };
+        if stretch.zoom.get() != 1.0 {
+            unsafe { view.setPageZoom(stretch.zoom.get()) };
+        }
+        view.setFrame(stretch.place.get());
+    }
+}
+
+/// How much of a stretched view is the page; `None` for one that isn't.
+pub fn stretched(webview: &WKWebView) -> Option<NSSize> {
+    let stretch = webview.downcast_ref::<PwWebView>()?.ivars();
+    stretch.on.get().then(|| stretch.part.get())
+}
+
 const OPEN_LINK: &str = "WKMenuItemIdentifierOpenLink";
 const OPEN_LINK_NEW_WINDOW: &str = "WKMenuItemIdentifierOpenLinkInNewWindow";
 const SEARCH_WEB: &str = "WKMenuItemIdentifierSearchWeb";
@@ -89,9 +175,43 @@ define_class!(
     #[unsafe(super(WKWebView, objc2_app_kit::NSView, objc2_app_kit::NSResponder, objc2_foundation::NSObject))]
     #[thread_kind = MainThreadOnly]
     #[name = "PWWebView"]
+    #[ivars = Stretch]
     pub struct PwWebView;
 
     impl PwWebView {
+        /// While it is stretched, a place it is given is kept for after.
+        #[unsafe(method(setFrameSize:))]
+        fn set_frame_size(&self, size: NSSize) {
+            let stretch = self.ivars();
+            if stretch.on.get() {
+                let mut place = stretch.place.get();
+                place.size = size;
+                stretch.place.set(place);
+            } else {
+                let _: () = unsafe { msg_send![super(self), setFrameSize: size] };
+            }
+        }
+
+        #[unsafe(method(setFrameOrigin:))]
+        fn set_frame_origin(&self, origin: NSPoint) {
+            let stretch = self.ivars();
+            if stretch.on.get() {
+                let mut place = stretch.place.get();
+                place.origin = origin;
+                stretch.place.set(place);
+            } else {
+                let _: () = unsafe { msg_send![super(self), setFrameOrigin: origin] };
+            }
+        }
+
+        /// (Its size now isn't the one to reckon from.)
+        #[unsafe(method(resizeWithOldSuperviewSize:))]
+        fn resize_with_old_superview_size(&self, old: NSSize) {
+            if !self.ivars().on.get() {
+                let _: () = unsafe { msg_send![super(self), resizeWithOldSuperviewSize: old] };
+            }
+        }
+
         /// WebKit hands a page's drag to the system here; an agent's drag is kept and run by the browser
         /// (`native_drag`): the system's would follow the user's real pointer.
         #[allow(deprecated)]
@@ -365,9 +485,14 @@ fn choose(menu: &NSMenu, title: &str) {
 }
 
 pub fn new(mtm: MainThreadMarker, config: &WKWebViewConfiguration) -> Retained<WKWebView> {
-    let this = PwWebView::alloc(mtm);
+    let this = PwWebView::alloc(mtm).set_ivars(Stretch {
+        on: Cell::new(false),
+        place: Cell::new(NSRect::ZERO),
+        zoom: Cell::new(1.0),
+        part: Cell::new(NSSize::ZERO),
+    });
     let this: Retained<PwWebView> =
-        unsafe { msg_send![this, initWithFrame: NSRect::ZERO, configuration: config] };
+        unsafe { msg_send![super(this), initWithFrame: NSRect::ZERO, configuration: config] };
     Retained::into_super(this)
 }
 

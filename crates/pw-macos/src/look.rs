@@ -134,6 +134,10 @@ pub(super) fn open_page(page: &PageId) -> Rpc<Page2> {
             RpcError::new(ErrorKind::NotActionable, INTERNAL_PAGE).with("reason", "internal_page")
         );
     }
+    // As tall as its page for a moment, for an agent's picture of the whole of it: not how it stands.
+    if crate::webview::stretched(live.webview()).is_some() {
+        return Err(busy());
+    }
     if let Some(url) = live.url()
         && let Some((site, entry, _)) = crate::site_policy::for_url(&url)
         && entry.policy == pw_core::site_policies::Policy::Block

@@ -41,13 +41,29 @@ impl Picture {
     }
 
     pub fn pixels(&self) -> usize {
-        CGImage::width(Some(&self.0)) * CGImage::height(Some(&self.0))
+        self.width() * self.height()
+    }
+
+    pub fn width(&self) -> usize {
+        CGImage::width(Some(&self.0))
+    }
+
+    pub fn height(&self) -> usize {
+        CGImage::height(Some(&self.0))
     }
 
     /// It as JPEG, `quality` from 0 to 1. Not on the main thread: some milliseconds of work.
     pub fn jpeg(&self, quality: f64) -> Option<Vec<u8>> {
+        self.encoded("public.jpeg", quality)
+    }
+
+    pub fn png(&self) -> Option<Vec<u8>> {
+        self.encoded("public.png", 1.0)
+    }
+
+    fn encoded(&self, kind: &str, quality: f64) -> Option<Vec<u8>> {
         let data = NSMutableData::new();
-        let kind = NSString::from_str("public.jpeg");
+        let kind = NSString::from_str(kind);
         // SAFETY: strings, numbers, data and dictionaries of Foundation are Core Foundation's too; what is created here is
         // released here.
         unsafe {

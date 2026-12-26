@@ -379,6 +379,22 @@ pub fn unique_path(dir: &Path, name: &str) -> PathBuf {
         .expect("an unused name")
 }
 
+/// Writes a new file into `dir` (made where there is none), `name` as `unique_path` has it.
+pub fn write_new(dir: &Path, name: &str, bytes: &[u8]) -> std::io::Result<PathBuf> {
+    use std::io::Write;
+    std::fs::create_dir_all(dir)?; // io-ok: on the thread of the agent's connection
+    loop {
+        let path = unique_path(dir, name);
+        // io-ok: on the thread of the agent's connection
+        match std::fs::File::create_new(&path) {
+            Ok(mut file) => return file.write_all(bytes).map(|()| path),
+            // Taken since: two of an agent's calls at once.
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(e),
+        }
+    }
+}
+
 /// Strips path separators and leading dots so a server-suggested name can't escape the downloads directory.
 pub fn sanitize(name: &str) -> String {
     let cleaned: String = name
