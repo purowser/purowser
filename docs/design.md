@@ -68,7 +68,7 @@ assistant's composer, and the tab strip (the active tab shows where the arrow ke
 | `toolbar_height` | 40 (roomy: 46) |
 | `content_inset` | 8 |
 | `content_radius` | 10 |
-| `traffic_light_space` | 78 |
+| `traffic_light_space` | 78 (85 in the title band beside a column of tabs) |
 | `tab_height` | 28 (a row of a tab column) |
 | `tab_joined` | 31 (roomy: 34): a top tab, standing on the sheet |
 | `tab_shoulder` / `tab_foot` | 10 / 8: the active top tab's upper corners, and the curve its lower corners make into the sheet |
@@ -77,7 +77,8 @@ assistant's composer, and the tab strip (the active tab shows where the arrow ke
 | `tab_gap` | 4 |
 | `icon_button` | 28 × 28, radius 6 |
 | `address_height` | 30 (roomy: 34), a capsule: its ends' radius is half its height |
-| `title_band` | 38: the system's title bar, where the traffic lights are |
+| `title_band` | 52: beside a column of tabs, the system's tall title bar, where the traffic lights are |
+| `bookmarks_bar` | 32 |
 | `progress_height` | 2 |
 
 ## Colors (all derived from system semantic colors)
@@ -143,10 +144,10 @@ numbers). Nothing else changes: the buttons, the symbols and the text keep their
 bars. A change is in force at once in every window (it snaps), and `settings.json` keeps it (`"bars": "roomy"`; a
 file without the key means compact).
 
-Beside a column of tabs the toolbar is in the title band, which can't grow: its height is the system's title bar,
-where the traffic lights sit. So the column's layout keeps the compact sizes whatever the setting, and the row in
-Settings waits (dimmed) while the tabs are on a side, as Collapse does while they are on top. The choice is kept for
-when the tabs are on top again.
+Beside a column of tabs the toolbar is in the title band, whose height is the system's title bar, where the traffic
+lights sit. So the column's layout keeps the compact sizes whatever the setting, and the row in Settings waits (dimmed)
+while the tabs are on a side, as Collapse does while they are on top. The choice is kept for when the tabs are on top
+again.
 
 ## Tab hover card
 264 pt wide, under the tab and aligned to its leading edge (6 pt gap), on the `panel` surface with a 0.5 pt `border`,
@@ -330,9 +331,12 @@ again each second; hidden, nothing is read. All of Purowser's use is on its own 
   animation, no hover-expand, no drag-resize.
 - The column is the widest top tab plus the content inset on each side: `TAB_MAX + 2 × CONTENT_INSET` = 236 pt.
   A row is a top tab's height (`TAB_HEIGHT`) with the same gap, and "+" follows the last row.
-- The toolbar moves into the title band (`TITLE_BAND` tall) beside the column, at the compact sizes. With the column on the right it starts
-  after the traffic lights (`TRAFFIC_LIGHTS`). The page starts right under the band, so a column saves the tab row's
-  height and costs its width.
+- The toolbar moves into the title band beside the column, at the compact sizes. The band is the system's tall title
+  bar (`TITLE_BAND` = 52 pt: the window's toolbar style is Unified, on top it is UnifiedCompact), so the field, the
+  buttons and the traffic lights share its middle line, with 11 pt above and below the field. With the column on the
+  right the toolbar starts after the traffic lights (`TRAFFIC_LIGHTS_BAND`). The page starts right under the band.
+- The bookmarks bar starts 8 pt up in the band, so its icons are 11 pt under the field too. The column's first tab is
+  on the bookmarks' line; without the bar it is level with the page's top.
 - The column scrolls with the wheel when it doesn't fit; a newly active tab is scrolled into view. ↑/↓ switch tabs
   when the column has focus. The hover card opens beside the tab, on the page's side.
 - View → Collapse Tab Column: a pinned top tab's width plus the inset each side (`TAB_PINNED + 2 × CONTENT_INSET` =

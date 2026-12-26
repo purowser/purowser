@@ -1003,8 +1003,17 @@ fn handle(command: Command) -> Reply {
                         r.size.height,
                     ]
                 });
+            // Where the last one ends.
+            let lights_end = w
+                .ns_window()
+                .standardWindowButton(objc2_app_kit::NSWindowButton::ZoomButton)
+                .map(|b| {
+                    let r = b.convertRect_toView(b.bounds(), None);
+                    r.origin.x + r.size.width
+                });
             Ok(json!({
                 "lights": lights,
+                "lights_end": lights_end,
                 "class": hit.class().name().to_string_lossy(),
                 "moves_window": hit.mouseDownCanMoveWindow(),
                 "chain": chain,

@@ -11915,7 +11915,8 @@ fn it555_the_page_shown_has_the_keyboard() {
 #[test]
 #[ignore]
 fn it309_side_tabs() {
-    const ROW: f64 = 38.0; // the tab row / title band
+    const ROW: f64 = 38.0; // the tab row
+    const BAND: f64 = 52.0; // the title band beside a column
     const COLUMN: f64 = 236.0; // the widest tab plus the inset each side
     const INSET: f64 = 8.0;
     let fx = Fixtures::start();
@@ -11972,14 +11973,14 @@ fn it309_side_tabs() {
         "the column, full height: {left}"
     );
     assert!(
-        num(&left["address"], 1) < ROW,
+        num(&left["address"], 1) + num(&left["address"], 3) < BAND,
         "the field in the title band: {left}"
     );
     assert!(num(&left["address"], 0) > COLUMN, "{left}");
     assert_eq!(num(&left["content"], 0), COLUMN, "{left}");
     assert_eq!(
         num(&left["content"], 1),
-        ROW,
+        BAND,
         "the page right under the band: {left}"
     );
     assert_eq!(active(&mut app), before, "the active tab stays");
@@ -12071,6 +12072,125 @@ fn it309_side_tabs() {
     assert_eq!(
         (&layout["tabs"], &layout["collapsed"]),
         (&"left".into(), &true.into())
+    );
+    app.quit();
+}
+
+/// IT-570: beside a column of tabs the toolbar's row has room: the address field, the buttons and the traffic lights
+/// share one middle line, and under the field there is as much space as above it, down to the page or, with the
+/// bookmarks bar, down to its icons. Back on top the traffic lights are where they were.
+#[test]
+#[ignore]
+fn it570_the_row_beside_a_column_of_tabs_has_room() {
+    const BAR: f64 = 32.0; // the bookmarks bar
+    const BAR_ICON: f64 = 16.0;
+    let fx = Fixtures::start();
+    let mut app = launch_with_page(&fx, "A");
+    let lights = |app: &mut App| -> Vec<f64> {
+        let hit = app.call(Command::HitTest { x: 600.0, y: 19.0 });
+        serde_json::from_value(hit["lights"].clone()).unwrap()
+    };
+    let switch = |app: &mut App, to: &str, collapsed: bool| {
+        app.call(Command::TabLayout {
+            layout: to.into(),
+            collapsed: Some(collapsed),
+        });
+        app.until(&format!("tabs {to}"), |s| {
+            s["windows"][0]["layout"]["tabs"] == to
+        });
+    };
+    let shot = |app: &mut App, name: &str| {
+        if let Some(dir) = std::env::var_os("PW_SHOTS").map(std::path::PathBuf::from) {
+            app.call(Command::Screenshot {
+                path: dir.join(format!("side-{name}.png")).display().to_string(),
+            });
+        }
+    };
+    let on_top = lights(&mut app);
+    for bookmarks in [false, true] {
+        if bookmarks {
+            app.call(Command::Click {
+                control: "bookmark_star".into(),
+            });
+            app.until("the bookmarks bar", |s| {
+                s["windows"][0]["chrome"]["bookmarks_bar"] == true
+            });
+        }
+        for (side, collapsed) in [("left", false), ("left", true), ("right", false)] {
+            switch(&mut app, side, collapsed);
+            let what = format!("{side}, collapsed {collapsed}, bookmarks {bookmarks}");
+            let layout = app.state()["windows"][0]["layout"].clone();
+            let of = |name: &str, i: usize| layout[name][i].as_f64().unwrap();
+            let middle = of("address", 1) + of("address", 3) / 2.0;
+            let light = lights(&mut app);
+            assert!(
+                (light[1] + light[3] / 2.0 - middle).abs() <= 0.5,
+                "the traffic lights on the field's middle line ({what}): {light:?} {layout}"
+            );
+            // Three buttons before the field, each 28 pt and 2 more, then 6: the first one starts clear of the lights.
+            let end = app.call(Command::HitTest { x: 600.0, y: 19.0 })["lights_end"]
+                .as_f64()
+                .unwrap();
+            let start = of("address", 0) - 3.0 * 30.0 - 6.0;
+            assert!(
+                start - end >= 5.0,
+                "the buttons clear of the traffic lights ({what}): {start}, {end}"
+            );
+            let above = of("address", 1);
+            let below = of("content", 1) - of("address", 1) - of("address", 3)
+                + if bookmarks {
+                    (BAR - BAR_ICON) / 2.0 - BAR
+                } else {
+                    0.0
+                };
+            assert!(above >= 8.0, "room above the field ({what}): {layout}");
+            assert_eq!(above, below, "as much under it ({what}): {layout}");
+            // The row takes its own presses: nothing of the system's title bar lies over the field.
+            let hit = app.call(Command::HitTest {
+                x: of("address", 0) + of("address", 2) / 2.0,
+                y: middle,
+            });
+            assert!(
+                !hit["class"].as_str().unwrap().contains("Toolbar")
+                    && !hit["chain"].to_string().contains("Toolbar"),
+                "a press on the field reaches it ({what}): {hit}"
+            );
+            // The first tab: on the bookmarks' line, else level with the page's top.
+            let tab = app.state()["windows"][0]["tabs"][0]["frame"].clone();
+            let tab = |i: usize| tab[i].as_f64().unwrap();
+            if bookmarks {
+                let line = of("content", 1) - BAR / 2.0;
+                assert_eq!(tab(1) + tab(3) / 2.0, line, "the first tab ({what})");
+            } else {
+                assert_eq!(tab(1), of("content", 1), "the first tab ({what})");
+            }
+            shot(&mut app, &format!("{side}-{collapsed}-{bookmarks}"));
+        }
+        switch(&mut app, "top", false);
+        assert_eq!(lights(&mut app), on_top, "on top again");
+        shot(&mut app, &format!("top-{bookmarks}"));
+    }
+    // A window opened with the tabs at a side has the same row from its first layout.
+    switch(&mut app, "left", false);
+    let first = app.state()["windows"][0]["layout"].clone();
+    let light = lights(&mut app);
+    app.call(Command::MenuAction {
+        selector: "newWindow:".into(),
+    });
+    let st = app.until("a second window", |s| {
+        s["windows"].as_array().is_some_and(|w| w.len() == 2)
+    });
+    for w in st["windows"].as_array().unwrap() {
+        assert_eq!(w["layout"]["address"][1], first["address"][1], "{st}");
+        assert_eq!(w["layout"]["content"][1], first["content"][1], "{st}");
+    }
+    let mut app = App::launch_in(app.quit_keep_profile(), &[&fx.url("/page?title=Again")]);
+    app.wait(None, "finished", 0);
+    assert_eq!(app.state()["windows"][0]["layout"]["tabs"], "left");
+    assert_eq!(
+        lights(&mut app),
+        light,
+        "the traffic lights of a new window"
     );
     app.quit();
 }
@@ -40650,10 +40770,10 @@ fn it517_the_bars_are_compact_unless_roomy_is_chosen() {
         let field = &st["windows"][0]["layout"]["address"];
         assert_eq!(
             (&field[1], &field[3]),
-            (&4.0.into(), &30.0.into()),
+            (&11.0.into(), &30.0.into()),
             "{side}: {field}"
         );
-        assert_eq!(st["windows"][0]["layout"]["content"][1], 38.0, "{side}");
+        assert_eq!(st["windows"][0]["layout"]["content"][1], 52.0, "{side}");
         app.until_eval(None, &format!("{waits} === true"), "the control waits");
         assert_eq!(on_page(&mut app, chosen), "roomy", "the choice is kept");
     }

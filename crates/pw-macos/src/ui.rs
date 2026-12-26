@@ -45,9 +45,9 @@ pub mod metrics {
         tab_joined: 34.0,
         address_height: 34.0,
     };
-    /// The title band: the system's title bar, where the traffic lights are. Beside a column of tabs the toolbar is
-    /// in it, at the compact sizes whatever the setting: the band can't grow.
-    pub const TITLE_BAND: f64 = COMPACT.tab_row;
+    /// The title band beside a column of tabs: the system's tall title bar (its height with a unified toolbar), so
+    /// the traffic lights are centred in it. The toolbar is in it, at the compact sizes whatever the setting.
+    pub const TITLE_BAND: f64 = 52.0;
 
     thread_local! {
         /// The user's setting; set when the settings are read and when it changes.
@@ -69,7 +69,10 @@ pub mod metrics {
 
     pub const CONTENT_INSET: f64 = 8.0;
     pub const CONTENT_RADIUS: f64 = 10.0;
+    /// The room the traffic lights take from the window's left edge, in the tab row and in the title band (the tall
+    /// title bar sets them further in).
     pub const TRAFFIC_LIGHTS: f64 = 78.0;
+    pub const TRAFFIC_LIGHTS_BAND: f64 = 85.0;
     pub const TAB_HEIGHT: f64 = 28.0;
     /// The active top tab's upper corners, and the curve its lower corners make into the sheet.
     pub const TAB_SHOULDER: f64 = 10.0;
@@ -82,7 +85,7 @@ pub mod metrics {
     pub const TAB_GAP: f64 = 4.0;
     pub const ICON_BUTTON: f64 = 28.0;
     pub const PROGRESS: f64 = 2.0;
-    pub const BOOKMARKS_BAR: f64 = 28.0;
+    pub const BOOKMARKS_BAR: f64 = 32.0;
 }
 
 /// Colors derive from system semantic colors and are resolved at draw time, so light/dark mode just works.

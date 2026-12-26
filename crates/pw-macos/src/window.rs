@@ -840,6 +840,7 @@ impl BrowserWindow {
             let side = side_of(layout);
             band.setHidden(side.is_none());
             strip.set_vertical(side.is_some(), rail);
+            fit_title_bar(&window, side);
 
             let sheet = PwView::new(mtm);
             sheet.set_passthrough(true);
@@ -7604,6 +7605,7 @@ impl BrowserWindow {
         self.rail = rail;
         self.band.setHidden(side.is_none());
         self.strip.set_vertical(side.is_some(), rail);
+        fit_title_bar(&self.window, side);
         self.layout();
     }
 
@@ -7978,11 +7980,22 @@ impl BrowserWindow {
         // No sheet beside a column of tabs: the page is a card of its own.
         self.sheet.setHidden(true);
         ui::round_corners(&self.content, false);
+        let band_h = metrics::TITLE_BAND;
+        // The bookmarks bar reaches into the band: its icons are as far under the field as the window's edge is above
+        // it. The first tab is on its line; without it, level with the page's top.
+        let (under, first_tab) = if self.bookmarks_bar.isHidden() {
+            (band_h, band_h)
+        } else {
+            let under = band_h - (metrics::BOOKMARKS_BAR - BAR_ICON) / 2.0;
+            (
+                under,
+                under + (metrics::BOOKMARKS_BAR - metrics::TAB_HEIGHT) / 2.0,
+            )
+        };
         self.strip.view.setFrame(ui::rect(column_x, 0.0, column, h));
-        self.strip.set_leading(metrics::TRAFFIC_LIGHTS);
+        self.strip.set_column_top(first_tab);
 
         // The toolbar, in the title band.
-        let band_h = metrics::TITLE_BAND;
         self.band.setFrame(ui::rect(area_x, 0.0, area_w, band_h));
         let bh = metrics::ICON_BUTTON;
         let by = (band_h - bh) / 2.0;
@@ -7990,7 +8003,7 @@ impl BrowserWindow {
         let mut x = if full_screen {
             area_x + metrics::CONTENT_INSET
         } else {
-            (area_x + metrics::CONTENT_INSET).max(metrics::TRAFFIC_LIGHTS)
+            (area_x + metrics::CONTENT_INSET).max(metrics::TRAFFIC_LIGHTS_BAND)
         };
         for b in [&self.back, &self.forward, &self.reload] {
             b.setFrame(ui::rect(x, by, bh, bh));
@@ -8001,7 +8014,7 @@ impl BrowserWindow {
         let ay = (band_h - ah) / 2.0;
         self.place_toolbar_end(x + 6.0, right_edge, by, ay, ah);
 
-        let mut cy = band_h;
+        let mut cy = under;
         if !self.bookmarks_bar.isHidden() {
             let bar_h = metrics::BOOKMARKS_BAR;
             let bar_w = area_w - 2.0 * metrics::CONTENT_INSET;
@@ -8432,25 +8445,28 @@ const BAR_MOST: usize = 256;
 /// The most other bookmarks their menu lists (the bookmarks page has them all).
 const OTHER_MOST: usize = 300;
 
-/// A bookmarks bar item's image: the site's icon at 16 pt, or a globe until it is known.
+/// The size of an icon on the bookmarks bar.
+const BAR_ICON: f64 = 16.0;
+
+/// A bookmarks bar item's image: the site's icon, or a globe until it is known.
 fn bar_icon(url: &str) -> Retained<objc2_app_kit::NSImage> {
     let icon = crate::favicon::key(url)
         .and_then(|k| crate::favicon::get(&k))
         .map(|i| objc2_foundation::NSCopying::copy(&*i))
         .or_else(|| ui::symbol("globe", ""))
         .unwrap_or_default();
-    icon.setSize(NSSize::new(16.0, 16.0));
+    icon.setSize(NSSize::new(BAR_ICON, BAR_ICON));
     // Room after the icon: a button puts its title right against its image. The padded image draws the icon on
     // demand (no bitmap of its own); a template symbol stays a template, so it still takes the button's tint.
     let template = icon.isTemplate();
     let block = RcBlock::new(
         move |_rect: objc2_foundation::NSRect| -> objc2::runtime::Bool {
-            icon.drawInRect(ui::rect(0.0, 0.0, 16.0, 16.0));
+            icon.drawInRect(ui::rect(0.0, 0.0, BAR_ICON, BAR_ICON));
             objc2::runtime::Bool::YES
         },
     );
     let padded = objc2_app_kit::NSImage::imageWithSize_flipped_drawingHandler(
-        NSSize::new(16.0 + BAR_ICON_GAP, 16.0),
+        NSSize::new(BAR_ICON + BAR_ICON_GAP, BAR_ICON),
         false,
         &block,
     );
@@ -8585,6 +8601,15 @@ fn make_window(mtm: MainThreadMarker) -> Retained<NSWindow> {
     effect.setState(NSVisualEffectState::FollowsWindowActiveState);
     window.setContentView(Some(&effect));
     window
+}
+
+/// The title bar as tall as the row the traffic lights are in, so they are centred in it: the tab row, or the title
+/// band beside a column of tabs.
+fn fit_title_bar(window: &NSWindow, side: Option<TabSide>) {
+    window.setToolbarStyle(match side {
+        None => NSWindowToolbarStyle::UnifiedCompact,
+        Some(_) => NSWindowToolbarStyle::Unified,
+    });
 }
 
 /// Hides the empty toolbar's own view, keeping the height it gives the title bar. Since macOS 26 that view is a sheet

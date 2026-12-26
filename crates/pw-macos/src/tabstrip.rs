@@ -142,6 +142,8 @@ pub struct TabStrip {
     items: RefCell<HashMap<TabId, Item>>,
     order: RefCell<Vec<TabId>>,
     leading: Cell<f64>,
+    /// Where a column's first tab starts, under the title band.
+    column_top: Cell<f64>,
     /// Horizontal scroll of the tabs when they don't fit.
     scroll: Cell<f64>,
     /// Strip layouts so far (test hooks: a change that moves no tab must not lay the strip out).
@@ -212,6 +214,7 @@ impl TabStrip {
             items: RefCell::new(HashMap::new()),
             order: RefCell::new(Vec::new()),
             leading: Cell::new(metrics::TRAFFIC_LIGHTS),
+            column_top: Cell::new(metrics::TITLE_BAND),
             scroll: Cell::new(0.0),
             layouts: Cell::new(0),
             user_input,
@@ -527,6 +530,12 @@ impl TabStrip {
     /// Space reserved for the traffic lights (0 + inset in full screen).
     pub fn set_leading(&self, leading: f64) {
         self.leading.set(leading);
+        self.layout();
+    }
+
+    /// Side tabs: where the first one starts, level with what is under the toolbar beside it.
+    pub fn set_column_top(&self, top: f64) {
+        self.column_top.set(top);
         self.layout();
     }
 
@@ -1287,7 +1296,7 @@ impl TabStrip {
         let order = self.order.borrow();
         let items = self.items.borrow();
         let inset = metrics::CONTENT_INSET;
-        let top = metrics::TITLE_BAND;
+        let top = self.column_top.get();
         let width = b.size.width - 2.0 * inset;
         let step = metrics::TAB_HEIGHT + metrics::TAB_GAP;
         let plus = metrics::ICON_BUTTON;
@@ -1387,7 +1396,7 @@ impl TabStrip {
     /// A point in the strip's view, along its axis in layout space.
     fn to_layout(&self, x: f64, y: f64) -> f64 {
         if self.vertical.get() {
-            y - metrics::TITLE_BAND + self.scroll.get()
+            y - self.column_top.get() + self.scroll.get()
         } else {
             x - self.leading.get() + self.scroll.get()
         }
