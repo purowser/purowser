@@ -5023,6 +5023,9 @@ fn tree_words(t: &m::TreeViewResult) -> String {
         }
         render_node(n, &ctx, place, &mut lines);
     }
+    if t.nodes.is_empty() && !t.truncated {
+        lines.push("(no elements)".into());
+    }
     if !t.notes.is_empty() {
         lines.push("your notes for this page:".into());
         lines.extend(t.notes.iter().map(|n| format!("  {}", note_line(n))));

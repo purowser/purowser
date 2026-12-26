@@ -45936,6 +45936,8 @@ fn it576_a_check_is_said_of_its_own_page_only() {
     let guests = json!({"page": page, "url": fx.url("/challenge/signup?press"), "then": "view"});
     let guests = say("navigate", guests);
     assert!(!guests.contains("check"), "{guests}");
+    // After the looks that follow a load (the last is 2.3 s after it).
+    std::thread::sleep(Duration::from_secs(3));
     let js = "document.querySelector('button').click()".to_string();
     app.call(Command::Eval { tab: Some(tab), js });
     let until = Instant::now() + Duration::from_secs(5);
@@ -46322,6 +46324,11 @@ fn it580_a_script_waits_for_what_its_action_brings() {
     ] {
         assert!(both.contains(part), "{part}: {both}");
     }
+    let none = run(
+        drawn.clone(),
+        "result(await p.view({find: 'no such words'}));",
+    );
+    assert!(none.contains("(no elements)"), "{none}");
     let text = run(drawn.clone(), "result((await p.view()).slice(0, 100));");
     assert!(
         text.contains("slice: a view is an object, its elements are in .nodes"),
