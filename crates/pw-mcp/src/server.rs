@@ -1782,13 +1782,27 @@ const TOOLS: &[Tool] = &[
                     "`find` goes with then=read or then=view (or no `then`)",
                 ));
             }
-            let info = c.call::<m::PageOpen>(&m::PageOpenParams {
+            let mut info = c.call::<m::PageOpen>(&m::PageOpenParams {
                 session: None,
                 url: Some(a.url),
                 reuse: !a.new,
                 sleep_after: a.sleep_after,
                 light: false,
             })?;
+            // One that sleeps wakes before it is described: the look that woke it came after a line that called it
+            // asleep.
+            if info.reused && info.asleep && a.then.as_deref() != Some("none") {
+                c.call::<m::PageAwake>(&m::PageRef {
+                    page: info.page.clone(),
+                })?;
+                let pages = c.call::<m::PageList>(&m::PageListParams::default())?.pages;
+                if let Some(now) = pages.into_iter().find(|p| p.page == info.page) {
+                    info = m::PageInfo {
+                        reused: true,
+                        ..now
+                    };
+                }
+            }
             let head = if info.reused {
                 format!("already open: {}", page_line(&info))
             } else {
@@ -2943,7 +2957,7 @@ const TOOLS: &[Tool] = &[
             };
             // A part of the page: not the base of the next `changes`.
             Out::ok(if tree.nodes.is_empty() {
-                none_with(words)
+                none_with(words, &tree)
             } else {
                 format!("elements with “{words}”:\n{}", render_tree(&tree))
             })
@@ -4107,7 +4121,13 @@ fn appeared(c: &mut Client, page_id: &str) -> String {
             Ok(Some(v)) => {
                 format!("\nthe page changed a lot ({n} elements new or changed); it is now:\n{v}")
             }
-            _ => format!("\nthe page changed a lot ({n} elements new or changed): look with view"),
+            Err(e) => format!(
+                "\nthe page changed a lot ({n} elements new or changed): look with view ({})",
+                e.message
+            ),
+            Ok(None) => {
+                format!("\nthe page changed a lot ({n} elements new or changed): look with view")
+            }
         };
     }
     note_needs(&changed, tree.challenge.as_ref());
@@ -4583,7 +4603,7 @@ fn shown(
             })?;
             match find {
                 // As the `view` tool says it: only the elements with the words, and no "last view" (it isn't one).
-                Some(words) if tree.nodes.is_empty() => none_with(words),
+                Some(words) if tree.nodes.is_empty() => none_with(words, &tree),
                 Some(words) => format!("elements with “{words}”:\n{}", render_tree(&tree)),
                 None => {
                     c.set_last_view(page_id, tree.state.clone());
@@ -4626,7 +4646,11 @@ fn read_text(r: &m::TreeReadResult, find: Option<&str>, part: &str) -> String {
     if let Some(c) = &r.challenge {
         s = format!("{}\n\n{s}", check_line(c, "stands in this page's place"));
     } else if r.no_text && r.still_loading.is_none() {
-        s.push_str("\n(the page shows no text now: it may still be coming, or stand in pictures)");
+        s.push_str(&match r.status {
+            Some(status) => format!("\n(the page shows no text: {})", answered(status)),
+            None => "\n(the page shows no text now: it may still be coming, or stand in pictures)"
+                .into(),
+        });
     }
     if r.whole_text && find.is_none() {
         s.push_str(
@@ -4678,6 +4702,16 @@ fn check_line(c: &m::Challenge, at: &str) -> String {
 /// Said after a look at a page still loading: what it waits for, and that the rest is still to come.
 fn still_loading(what: &str) -> String {
     format!("\n(the page is still loading: still waiting for {what}; look again in a few seconds)")
+}
+
+/// What an error a page came with says of it, where the page itself shows nothing.
+fn answered(status: u16) -> String {
+    match status {
+        429 | 503 => {
+            format!("the site refused it with error {status}; slow down before asking again")
+        }
+        _ => format!("the site answered with error {status}"),
+    }
 }
 
 /// `PUROWSER_MCP_LOOK_NOW=1`: every view and read (the `then` of actions too) looks at once, without waiting for a
@@ -4940,7 +4974,7 @@ pub fn render_tree(t: &m::TreeViewResult) -> String {
 /// session hears of it (`render_tree` notes what the page needs).
 pub fn view_words(t: &m::TreeViewResult, find: Option<&str>) -> String {
     match find {
-        Some(words) if t.nodes.is_empty() => none_with(words),
+        Some(words) if t.nodes.is_empty() => none_with(words, t),
         Some(words) => format!("elements with “{words}”:\n{}", tree_words(t)),
         None => tree_words(t),
     }
@@ -4951,11 +4985,19 @@ pub fn read_words(r: &m::TreeReadResult, find: Option<&str>) -> String {
     read_text(r, find, PART_BY_READ)
 }
 
-/// What a look for elements with `words` says when there are none.
-fn none_with(words: &str) -> String {
-    format!(
+/// What a look for elements with `words` says when there are none, with what may stand in their way: a page that is
+/// still loading, a check in its place.
+fn none_with(words: &str, t: &m::TreeViewResult) -> String {
+    let mut s = format!(
         "no element has “{words}” in its name or heading (read with find looks in the page's text)"
-    )
+    );
+    if let Some(what) = &t.still_loading {
+        s.push_str(&still_loading(what));
+    }
+    if let Some(c) = &t.challenge {
+        s.push_str(&format!("\n{}", check_line(c, "on this page")));
+    }
+    s
 }
 
 fn tree_words(t: &m::TreeViewResult) -> String {
@@ -5024,7 +5066,10 @@ fn tree_words(t: &m::TreeViewResult) -> String {
         render_node(n, &ctx, place, &mut lines);
     }
     if t.nodes.is_empty() && !t.truncated {
-        lines.push("(no elements)".into());
+        lines.push(match t.status {
+            Some(status) => format!("(no elements: {})", answered(status)),
+            None => "(no elements)".into(),
+        });
     }
     if !t.notes.is_empty() {
         lines.push("your notes for this page:".into());

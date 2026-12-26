@@ -2278,7 +2278,7 @@ export interface TreeReadResult {
    */
   found?: ReadFound | null;
   /**
-   * Markdown: the page shows no text (`text` has its title at most).
+   * The page shows no text (`text` has its title at most).
    */
   no_text?: boolean;
   /**
@@ -2293,13 +2293,18 @@ export interface TreeReadResult {
   shows?: number | null;
   state: StateToken;
   /**
+   * The HTTP status the site answered the page with, when that is an error (400 and above).
+   */
+  status?: number | null;
+  /**
    * The page had just loaded and was still changing when the look's wait (1.5 s at most) ended: parts may still
    * be filling in; look again for them (or give the site a `ready` note).
    */
   still_changing?: boolean;
   /**
-   * The page's next document hadn't arrived when the look ended (the look waited for it 10 s at most): what it
-   * waits for. What the look shows is the document before, or nothing. Look again in a few seconds.
+   * What the page was still waiting for when the look ended (it waited 10 s at most): its next document (what the
+   * look shows is then the one before, or nothing), its content to show, or, for a `find` without a match, the rest
+   * of its files. Look again in a few seconds.
    */
   still_loading?: string | null;
   /**
@@ -2393,13 +2398,18 @@ export interface TreeViewResult {
   outline?: string[];
   state: StateToken;
   /**
+   * The HTTP status the site answered the page with, when that is an error (400 and above).
+   */
+  status?: number | null;
+  /**
    * The page had just loaded and was still changing when the look's wait (1.5 s at most) ended: parts may still
    * be filling in; look again for them (or give the site a `ready` note).
    */
   still_changing?: boolean;
   /**
-   * The page's next document hadn't arrived when the look ended (the look waited for it 10 s at most): what it
-   * waits for. What the look shows is the document before, or nothing. Look again in a few seconds.
+   * What the page was still waiting for when the look ended (it waited 10 s at most): its next document (what the
+   * look shows is then the one before, or nothing), its content to show, or, for a `find` without a match, the rest
+   * of its files. Look again in a few seconds.
    */
   still_loading?: string | null;
   truncated: boolean;

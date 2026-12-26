@@ -44004,8 +44004,12 @@ fn it562_how_long_the_journal_is_kept() {
     app.call(Command::SelectTab { tab: page_tab(&r) });
     inspector(&mut app, "toggle");
     inspector_settled(&mut app, |s| s["tab"] == page_tab(&r));
-    says(&mut app, "third took 2 steps here");
-    let t = inspector(&mut app, "told");
+    let t = inspector_told(&mut app, "its steps", |t| {
+        t["side"]
+            .as_str()
+            .unwrap()
+            .contains("third took 2 steps here")
+    });
     assert!(
         !t["under"].as_str().unwrap().contains("This journal"),
         "{t:#}"
@@ -45650,7 +45654,7 @@ fn it571_a_picture_of_the_whole_page() {
     let said = tool("screenshot", json!({"page": p, "name": "seen.png"}));
     let said = said["text"].as_str().unwrap();
     assert!(
-        said.contains("/assets/seen.png (") && said.ends_with("the viewport"),
+        said.contains("/assets/seen.png (") && said.contains("the viewport\n(read "),
         "{said}"
     );
     assert_eq!(tool("screenshot", json!({"page": p}))["type"], "image");
@@ -46996,4 +47000,474 @@ impl<'a> Paw<'a> {
             "document.querySelector('.compose .send').dataset.state === 'send' && document.querySelectorAll('.talk .answer').length === {answers}"
         ));
     }
+}
+
+/// IT-582: a load that takes its time to fail (a name that takes ten seconds not to resolve) is `nav_failed` as one
+/// that fails at once is, not an empty page; a tab sent to an address that never came still shows the page before it,
+/// and isn't given for that address. The next look at it, or action in it, says so once. A page that came and went on
+/// by itself to one that didn't is there, unless it shows nothing.
+#[test]
+#[ignore]
+fn it582_a_load_that_fails_late_says_so() {
+    use serde_json::json;
+    let fx = Fixtures::start();
+    let mut app = App::launch_env(
+        &["--control", &fx.url("/page?title=Human")],
+        &[
+            ("PUROWSER_LOAD_GRACE_MS", "200"),
+            ("PUROWSER_READY_MAX_MS", "3000"),
+        ],
+    );
+    app.wait(None, "finished", 0);
+    let mut a = Agent::connect(app.profile());
+    a.ok("hello", json!({"protocol": "0.1", "token": "it582"}));
+    let count = |a: &mut Agent| {
+        a.ok("page.list", json!({}))["pages"]
+            .as_array()
+            .unwrap()
+            .len()
+    };
+    let read = |a: &mut Agent, page: &Value| {
+        a.call_raw("tree.read", json!({"page": page}))
+            .map(|r| r["text"].as_str().unwrap_or_default().to_string())
+    };
+    // Each connection is held 250 ms and dropped, and the network layer asks four times: past the load's own wait, and
+    // well within the wait for the page to be ready.
+    let slow = fx.url("/hold?ms=250");
+    let before = count(&mut a);
+    let r = a.call_raw("page.open", json!({"url": slow}));
+    assert_eq!(r.err().as_deref(), Some("nav_failed"), "{}", a.last_error);
+    assert!(
+        a.last_error["message"]
+            .as_str()
+            .unwrap()
+            .starts_with("the page didn't load: "),
+        "{}",
+        a.last_error
+    );
+    assert_eq!(count(&mut a), before, "the failed page stayed open");
+    // Sent there from a page it has: told so, and the page stays, still found by its own address…
+    let kept_url = fx.url("/page?title=Erika");
+    let kept = a.ok("page.open", json!({"url": kept_url}))["page"].clone();
+    let r = a.call_raw("page.navigate", json!({"page": kept, "url": slow}));
+    assert_eq!(r.err().as_deref(), Some("nav_failed"), "{}", a.last_error);
+    // (Told already: a look shows what is there.)
+    assert!(read(&mut a, &kept).unwrap().contains("Erika"));
+    let same = a.ok("page.open", json!({"url": kept_url, "reuse": true}));
+    assert_eq!((&same["page"], &same["reused"]), (&kept, &json!(true)));
+    // … and not by the one that never came: another page's content was given for it.
+    let r = a.call_raw("page.open", json!({"url": slow, "reuse": true}));
+    assert_eq!(r.clone().err().as_deref(), Some("nav_failed"), "{r:?}");
+
+    // One that is still on its way when its wait ends is handed over so; the look that waits for it says what came of
+    // it, once, and the next one shows the page the tab still has.
+    let slower = fx.url("/hold?ms=1500");
+    let nav = a.ok("page.navigate", json!({"page": kept, "url": slower}));
+    assert_eq!(nav["readiness"]["ready"], false, "{nav}");
+    assert_eq!(read(&mut a, &kept).unwrap_err(), "nav_failed");
+    let said = a.last_error["message"].as_str().unwrap().to_string();
+    assert!(
+        said.starts_with("the page didn't load: ") && said.contains("still shows the page before"),
+        "{said}"
+    );
+    assert_eq!(a.last_error["data"]["url"], json!(slower));
+    assert!(read(&mut a, &kept).unwrap().contains("Erika"));
+    let again = a.ok("page.open", json!({"url": kept_url, "reuse": true}));
+    assert_eq!(again["page"], kept);
+    // (Nor is it given for the one it was on its way to.)
+    let anew = a.ok("page.open", json!({"url": slower, "reuse": true}));
+    assert_ne!(anew["page"], kept, "{anew}");
+    a.ok("page.close", json!({"page": anew["page"]}));
+
+    // The same behind a press on a link: a wait for the page doesn't run out its time…
+    let leads = a.ok("page.open", json!({"url": fx.url("/leads?ms=250")}))["page"].clone();
+    let link = json!({"page": leads, "target": {"selector": "a"}, "expect_state": null});
+    a.ok("act.click", link.clone());
+    let t = Instant::now();
+    let r = a.call_raw(
+        "wait.text",
+        json!({"page": leads, "text": "never", "timeout_ms": 30_000}),
+    );
+    assert_eq!(r.err().as_deref(), Some("nav_failed"), "{}", a.last_error);
+    assert!(t.elapsed() < Duration::from_secs(15), "{:?}", t.elapsed());
+    assert!(read(&mut a, &leads).unwrap().contains("The page before"));
+    // … and nothing is done on the page before it as if it were the new one, until that was said.
+    a.ok("act.click", link.clone());
+    app.until("the load to fail", |s| {
+        s["windows"][0]["tabs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["url"].as_str().unwrap_or("").contains("/leads") && t["overlay"] == "error")
+    });
+    let hover = json!({"page": leads, "target": {"selector": "a"}});
+    let r = a.call_raw("act.hover", hover.clone());
+    assert_eq!(r.err().as_deref(), Some("nav_failed"), "{}", a.last_error);
+    a.ok("act.hover", hover.clone());
+    // The page it shows, opened by its address: that is there, and the failure is no news about it.
+    a.ok("act.click", link.clone());
+    let failed_again = |s: &Value| {
+        s["windows"][0]["tabs"].as_array().unwrap().iter().any(|t| {
+            t["url"].as_str().unwrap_or("").contains("/leads")
+                && t["overlay"] == "error"
+                && t["loading"] == false
+        })
+    };
+    std::thread::sleep(Duration::from_millis(300));
+    app.until("the load to fail again", failed_again);
+    let same = a.ok(
+        "page.open",
+        json!({"url": fx.url("/leads?ms=250"), "reuse": true}),
+    );
+    assert_eq!((&same["page"], &same["reused"]), (&leads, &json!(true)));
+    a.ok("act.hover", hover);
+    // Through the tools: the press, or the look after it, says what became of it.
+    let mut mcp = pw_mcp::client::Client::new(
+        pw_mcp::client::socket_from_profile(app.profile()).unwrap(),
+        "it582",
+    );
+    let mut tool = |name: &str, args: Value| {
+        pw_mcp::server::call_tool(&mut mcp, &json!({"name": name, "arguments": args}))["content"][0]
+            ["text"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    tool("view", json!({"page": leads}));
+    let pressed = tool("click", json!({"page": leads, "selector": "a"}));
+    std::thread::sleep(Duration::from_millis(1500));
+    let looked = tool("read", json!({"page": leads}));
+    assert!(
+        pressed.contains("the page didn't load: ") || looked.contains("the page didn't load: "),
+        "{pressed}\n---\n{looked}"
+    );
+
+    // A page that came and then went on by itself to one that didn't is a page: opened, loaded again, looked at…
+    let on = a.ok(
+        "page.open",
+        json!({"url": fx.url("/goes-on?to=%2Fhold%3Fms%3D250")}),
+    );
+    assert_eq!(on["title"], "Goes on", "{on}");
+    a.ok("page.reload", json!({"page": on["page"]}));
+    let failed = |s: &Value| {
+        s["windows"][0]["tabs"].as_array().unwrap().iter().any(|t| {
+            t["url"].as_str().unwrap_or("").contains("/goes-on") && t["overlay"] == "error"
+        })
+    };
+    app.until("its own way on to fail", failed);
+    assert!(
+        read(&mut a, &on["page"])
+            .unwrap()
+            .contains("Here for a while")
+    );
+    // (No element on it, but it isn't empty.)
+    let view = a.ok("tree.view", json!({"page": on["page"]}));
+    assert_eq!(view["nodes"], json!([]), "{view}");
+    a.ok("page.close", json!({"page": on["page"]}));
+    // … but one that shows nothing says what became of it, each time.
+    let on = a.ok(
+        "page.open",
+        json!({"url": fx.url("/goes-on?empty=1&to=%2Fhold%3Fms%3D250")}),
+    )["page"]
+        .clone();
+    app.until("its own way on to fail", failed);
+    for method in ["tree.read", "tree.view", "tree.read"] {
+        let r = a.call_raw(method, json!({"page": on}));
+        assert_eq!(r.err().as_deref(), Some("nav_failed"), "{method}");
+        let said = a.last_error["message"].as_str().unwrap();
+        assert!(
+            said.starts_with("the page shows nothing, and the one it went on to didn't load: "),
+            "{said}"
+        );
+    }
+    app.quit();
+}
+
+/// IT-583: a look that finds nothing says why: the page still loads (it is waited for), or the site refused it. An
+/// error whose answer can't be shown is a failed load, not a file for the downloads.
+#[test]
+#[ignore]
+fn it583_an_empty_page_says_why() {
+    use serde_json::json;
+    let fx = Fixtures::start();
+    let mut app = App::launch_env(
+        &["--control", &fx.url("/page?title=Human")],
+        // (In Turkish: what an agent is told stays English.)
+        &[
+            ("PUROWSER_READY_MAX_MS", "1500"),
+            ("PUROWSER_UI_LANG", "tr"),
+        ],
+    );
+    app.wait(None, "finished", 0);
+    let mut a = Agent::connect(app.profile());
+    a.ok("hello", json!({"protocol": "0.1", "token": "it583"}));
+    // 429 and an empty file: nothing came, and nothing is saved.
+    let r = a.call_raw(
+        "page.open",
+        json!({"url": fx.url("/refuses?status=429&type=application/octet-stream")}),
+    );
+    assert_eq!(r.err().as_deref(), Some("nav_failed"), "{}", a.last_error);
+    assert_eq!(
+        a.last_error["message"],
+        "the page didn't load: the site answered 429, with nothing to show"
+    );
+    let r = a.call_raw(
+        "page.open",
+        json!({"url": fx.url("/refuses?status=404&type=application/zip")}),
+    );
+    assert_eq!(r.err().as_deref(), Some("nav_failed"), "{}", a.last_error);
+    std::thread::sleep(Duration::from_millis(500));
+    let saved: Vec<_> = std::fs::read_dir(app.profile().join("downloads"))
+        .map(|d| d.flatten().map(|e| e.path()).collect())
+        .unwrap_or_default();
+    assert!(saved.is_empty(), "{saved:?}");
+    // The page a tab still shows then isn't the one that was refused.
+    let kept = a.ok("page.open", json!({"url": fx.url("/page?title=Erika")}))["page"].clone();
+    let r = a.call_raw(
+        "page.navigate",
+        json!({"page": kept, "url": fx.url("/refuses?status=429&type=application/zip")}),
+    );
+    assert_eq!(r.err().as_deref(), Some("nav_failed"), "{}", a.last_error);
+    let stays = a.ok("page.list", json!({}))["pages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["page"] == kept)
+        .cloned()
+        .unwrap();
+    assert_eq!(stays["title"], "Erika", "{stays}");
+    assert!(stays["status"].is_null(), "{stays}");
+    let r = a.ok("tree.read", json!({"page": kept}));
+    assert!(r["status"].is_null(), "{r}");
+    let told = events_of(&mut a, 0, &kept, "page.error");
+    assert_eq!(
+        told[0]["data"]["message"], "the site answered 429, with nothing to show",
+        "{told:?}"
+    );
+    // The user's own tab says it too, in place of a stray file.
+    app.call(Command::Navigate {
+        text: fx.url("/refuses?status=404&type=application/zip"),
+    });
+    app.until("the error over the user's tab", |s| {
+        s["windows"][0]["tabs"][0]["overlay"] == "error"
+    });
+    // A file that is one still comes (its address is the only thing the page has).
+    a.ok("page.open", json!({"url": fx.url("/download")}));
+
+    // Refused with an empty page: the look has the status, in Markdown and as plain text, and the view too.
+    let refused = a.ok("page.open", json!({"url": fx.url("/refuses?status=429")}))["page"].clone();
+    for format in ["markdown", "text"] {
+        let r = a.ok("tree.read", json!({"page": refused, "format": format}));
+        assert_eq!(
+            (&r["no_text"], &r["status"]),
+            (&json!(true), &json!(429)),
+            "{r}"
+        );
+    }
+    assert_eq!(
+        a.ok("tree.view", json!({"page": refused}))["status"],
+        json!(429)
+    );
+    // A page still loading that shows nothing yet is waited for: by a read, and by a view.
+    for method in ["tree.read", "tree.view"] {
+        let t = Instant::now();
+        let p = a.ok(
+            "page.open",
+            json!({"url": fx.url(&format!("/paint/late?img=6000&for={method}"))}),
+        )["page"]
+            .clone();
+        assert!(t.elapsed() < Duration::from_secs(6), "{:?}", t.elapsed());
+        let now = a.ok(method, json!({"page": p, "now": true}));
+        assert_eq!(now["still_loading"], "its content to show", "{now}");
+        let r = a.ok(method, json!({"page": p}));
+        assert!(r["still_loading"].is_null(), "{r}");
+        assert!(r.to_string().contains("Order one"), "{r}");
+    }
+
+    // The tools' words, and a script's log.
+    let mut mcp = pw_mcp::client::Client::new(
+        pw_mcp::client::socket_from_profile(app.profile()).unwrap(),
+        "it583",
+    );
+    let mut tool = |name: &str, args: Value| {
+        pw_mcp::server::call_tool(&mut mcp, &json!({"name": name, "arguments": args}))["content"][0]
+            ["text"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    let said = tool("read", json!({"page": refused}));
+    assert!(
+        said.contains("the page shows no text: the site refused it with error 429"),
+        "{said}"
+    );
+    let said = tool("view", json!({"page": refused}));
+    assert!(
+        said.contains("(no elements: the site refused it with error 429"),
+        "{said}"
+    );
+    let ran = tool(
+        "run_script",
+        json!({"source": format!(
+            "const p = browser.page({refused}); await p.read(); result([await p.read(), (await p.view()).nodes.length]);"
+        )}),
+    );
+    let refusals = |s: &str| {
+        s.matches("shows nothing: the site answered with error 4")
+            .count()
+    };
+    assert!(ran.contains(r#"["",0]"#) && refusals(&ran) == 1, "{ran}");
+    // One tab taken through addresses: said of each.
+    let ran = tool(
+        "run_script",
+        json!({"args": [fx.url("/refuses?status=404"), fx.url("/refuses?status=410")], "source":
+            "const p = await browser.open(args[0]); await p.read(); await p.navigate(args[1]); await p.read(); \
+             await p.navigate(args[0]); await p.read(); result(1);"}),
+    );
+    assert_eq!(refusals(&ran), 3, "{ran}");
+    app.quit();
+}
+
+/// IT-584: `page.open {reuse}` gives a tab back for the address it shows or was sent to, and only while it shows where
+/// that led: a view of an app named by the fragment is a page of its own (`#/orders/7`) or is gone to in the tab
+/// (`#sent` on one at `#inbox`), and a tab that has gone elsewhere since isn't it any more.
+#[test]
+#[ignore]
+fn it584_an_open_tab_is_given_for_what_it_shows() {
+    use serde_json::json;
+    let fx = Fixtures::start();
+    let mut app = App::launch_env(
+        &["--control", &fx.url("/views?lent#one")],
+        &[("PUROWSER_SLEEP_CHECK_MS", "200")],
+    );
+    app.wait(None, "finished", 0);
+    let mut a = Agent::connect(app.profile());
+    a.ok("hello", json!({"protocol": "0.1", "token": "it584"}));
+    // The user's own tab, lent to the agent.
+    let asks = {
+        let mut a = Agent::connect(app.profile());
+        std::thread::spawn(move || {
+            a.ok("hello", json!({"protocol": "0.1", "token": "it584"}));
+            let ask = json!({"minutes": 5, "timeout_ms": 30_000});
+            a.ok("page.access_request", ask)["page"].clone()
+        })
+    };
+    app.until("request bar", |s| {
+        s["windows"][0]["agent_bar"]
+            .as_str()
+            .is_some_and(|bar| bar.contains("asks to work in this tab"))
+    });
+    app.call(Command::Click {
+        control: "agent_bar".into(),
+    });
+    let lent = asks.join().unwrap();
+    let mut open = |path: &str| {
+        let info = a.ok("page.open", json!({"url": fx.url(path), "reuse": true}));
+        let text = a.ok("tree.read", json!({"page": info["page"], "format": "text"}))["text"]
+            .as_str()
+            .unwrap()
+            .trim()
+            .to_string();
+        (
+            info["page"].as_str().unwrap().to_string(),
+            info["reused"] == true,
+            text,
+        )
+    };
+    let (orders, reused, text) = open("/views#/orders");
+    assert!(!reused && text.contains("view /orders"), "{text}");
+    // Another route: another page.
+    let (seventh, reused, text) = open("/views#/orders/7");
+    assert!(!reused && text.contains("view /orders/7"), "{text}");
+    assert_ne!(orders, seventh);
+    let (again, reused, text) = open("/views#/orders");
+    assert!(reused && text.contains("view /orders"), "{text}");
+    assert_eq!(again, orders);
+    // A state in it, and an older way to write a route.
+    assert!(!open("/views#tab=2").1 && !open("/views#!inbox").1);
+    // Plain words: the tab goes there, without loading the app again.
+    let (mail, reused, text) = open("/views#inbox");
+    assert!(!reused && text.contains("view inbox"), "{text}");
+    let loads = fx.requests_matching("/views").len();
+    let (sent, reused, text) = open("/views#sent");
+    assert!(reused && text.contains("view sent"), "{text}");
+    assert_eq!(sent, mail);
+    // The address alone: the tab as it is.
+    let (plain, reused, text) = open("/views");
+    assert!(reused && text.contains("view sent"), "{text}");
+    assert_eq!(plain, mail);
+    assert_eq!(fx.requests_matching("/views").len(), loads);
+
+    // A page that goes on by itself a while after it came: the tab still stands for the address it was sent to…
+    let goes = "/goes-on?ms=1500&to=%2Fviews%3Fled";
+    let (led, _, _) = open(goes);
+    app.until("the page to go on", |s| {
+        s.to_string().contains("/views?led")
+    });
+    let (same, reused, text) = open(goes);
+    assert!(reused && text.contains("view start"), "{text}");
+    assert_eq!(same, led);
+    // … until something is done in it that takes it elsewhere.
+    let mut b = Agent::connect(app.profile());
+    b.ok("hello", json!({"protocol": "0.1", "token": "it584"}));
+    b.ok(
+        "act.click",
+        json!({"page": led, "target": {"selector": "a"}, "expect_state": null}),
+    );
+    app.until("the link", |s| s.to_string().contains("title=Away"));
+    let (other, reused, _) = open(goes);
+    assert!(!reused);
+    assert_ne!(other, led);
+
+    // Of two tabs, the one that is there already.
+    let inbox = b.ok("page.open", json!({"url": fx.url("/views#inbox")}))["page"].clone();
+    let (there, reused, _) = open("/views#inbox");
+    assert!(reused);
+    assert_eq!(json!(there), inbox);
+    let (there, _, _) = open("/views#sent");
+    assert_eq!(there, mail);
+    // The user's own tab comes back for what it shows, and isn't sent anywhere.
+    let (theirs, reused, _) = open("/views?lent#one");
+    assert!(reused);
+    assert_eq!(json!(theirs), lent);
+    let (other, reused, text) = open("/views?lent#two");
+    assert!(!reused && text.contains("view two"), "{text}");
+    assert_ne!(json!(other), lent);
+    // … nor while they look at another one of theirs.
+    b.ok("page.close", json!({"page": other}));
+    app.call(Command::OpenTab {
+        url: Some(fx.url("/page?title=Elsewhere")),
+        owner: None,
+        background: None,
+    });
+    let (own, reused, text) = open("/views?lent#three");
+    assert!(!reused && text.contains("view three"), "{text}");
+    assert_ne!(json!(own), lent);
+    let at = app.call(Command::Eval {
+        tab: Some(page_tab(&lent)),
+        js: "location.hash".into(),
+    });
+    assert_eq!(at, "#one", "the user's tab");
+
+    // One that sleeps is awake when it is given back, and is described so.
+    b.ok("page.sleep_after", json!({"page": orders, "secs": 1}));
+    until_asleep(&mut b, &json!(orders), Duration::from_secs(10));
+    let mut mcp = pw_mcp::client::Client::new(
+        pw_mcp::client::socket_from_profile(app.profile()).unwrap(),
+        "it584",
+    );
+    let said = pw_mcp::server::call_tool(
+        &mut mcp,
+        &json!({"name": "open_page", "arguments": {"url": fx.url("/views#/orders")}}),
+    )["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(
+        said.contains(&format!("already open: page {orders} — Views — "))
+            && said.contains("was asleep and woke")
+            && !said.contains("(asleep"),
+        "{said}"
+    );
+    app.quit();
 }

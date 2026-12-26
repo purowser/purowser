@@ -5919,7 +5919,7 @@
           "description": "With `find`: what was found."
         },
         "no_text": {
-          "description": "Markdown: the page shows no text (`text` has its title at most).",
+          "description": "The page shows no text (`text` has its title at most).",
           "type": "boolean"
         },
         "outline": {
@@ -5941,12 +5941,22 @@
         "state": {
           "$ref": "#/$defs/StateToken"
         },
+        "status": {
+          "description": "The HTTP status the site answered the page with, when that is an error (400 and above).",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
         "still_changing": {
           "description": "The page had just loaded and was still changing when the look's wait (1.5 s at most) ended: parts may still\nbe filling in; look again for them (or give the site a `ready` note).",
           "type": "boolean"
         },
         "still_loading": {
-          "description": "The page's next document hadn't arrived when the look ended (the look waited for it 10 s at most): what it\nwaits for. What the look shows is the document before, or nothing. Look again in a few seconds.",
+          "description": "What the page was still waiting for when the look ended (it waited 10 s at most): its next document (what the\nlook shows is then the one before, or nothing), its content to show, or, for a `find` without a match, the rest\nof its files. Look again in a few seconds.",
           "type": [
             "string",
             "null"
@@ -6101,12 +6111,22 @@
         "state": {
           "$ref": "#/$defs/StateToken"
         },
+        "status": {
+          "description": "The HTTP status the site answered the page with, when that is an error (400 and above).",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
         "still_changing": {
           "description": "The page had just loaded and was still changing when the look's wait (1.5 s at most) ended: parts may still\nbe filling in; look again for them (or give the site a `ready` note).",
           "type": "boolean"
         },
         "still_loading": {
-          "description": "The page's next document hadn't arrived when the look ended (the look waited for it 10 s at most): what it\nwaits for. What the look shows is the document before, or nothing. Look again in a few seconds.",
+          "description": "What the page was still waiting for when the look ended (it waited 10 s at most): its next document (what the\nlook shows is then the one before, or nothing), its content to show, or, for a `find` without a match, the rest\nof its files. Look again in a few seconds.",
           "type": [
             "string",
             "null"

@@ -229,6 +229,7 @@ newtab.search_placeholder = Search or enter address
 
 page.error.title = Can't open this page
 page.error.retry = Try Again
+page.error.answered = The site answered with error {status} and nothing to show.
 page.crashed.title = This page stopped working
 page.crashed.message = The page's process ended unexpectedly. Reloading usually fixes it.
 page.crashed.reload = Reload Page

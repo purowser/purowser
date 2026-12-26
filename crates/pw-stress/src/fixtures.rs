@@ -162,6 +162,63 @@ fn serve(
         ));
         return;
     }
+    // Connections held for `ms`, then ended with no answer, every one of them (IT-582): a load that takes its time to
+    // fail, as one of a name that doesn't resolve does.
+    if path == "/hold" {
+        let ms = form_fields(query)
+            .get("ms")
+            .and_then(|m| m.parse().ok())
+            .unwrap_or(400);
+        std::thread::sleep(std::time::Duration::from_millis(ms));
+        return;
+    }
+    // A refusal with nothing in it, not even what it would be (IT-583): `status`, and `type` for one that says.
+    if path == "/refuses" {
+        let of = form_fields(query);
+        let status = of
+            .get("status")
+            .and_then(|s| s.parse::<u16>().ok())
+            .unwrap_or(429);
+        let kind = of
+            .get("type")
+            .map(|t| format!("Content-Type: {t}\r\n"))
+            .unwrap_or_default();
+        let mut stream = stream;
+        let _ = stream.write_all(
+            format!(
+                "HTTP/1.1 {status} {}\r\n{kind}Retry-After: 7\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                reason(status)
+            )
+            .as_bytes(),
+        );
+        return;
+    }
+    // A document whose head comes at once and whose body `ms` later (IT-583): it has a title and nothing to read yet.
+    if path == "/streams" {
+        let ms = form_fields(query)
+            .get("ms")
+            .and_then(|m| m.parse().ok())
+            .unwrap_or(2500);
+        let mut stream = stream;
+        // (Past what WebKit gathers before it shows a document's start.)
+        let head = format!(
+            "<!doctype html><html><head><title>Streams</title><meta name=pad content=\"{}\"></head><body>",
+            "x".repeat(4096)
+        );
+        let _ = stream.write_all(
+            format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nCache-Control: no-store\r\n\
+                 Connection: close\r\n\r\n{head}"
+            )
+            .as_bytes(),
+        );
+        let _ = stream.flush();
+        std::thread::sleep(std::time::Duration::from_millis(ms));
+        let _ = stream.write_all(
+            b"<main><h1>Orders</h1><p>The list came after its title.</p><a href=\"/page?title=One\">Order one</a></main></body></html>",
+        );
+        return;
+    }
     // A site's files for machines (`site_files`).
     let machine: Option<(&str, &[u8])> = match path {
         "/llms.txt" => Some(("text/plain", b"# Fixture docs\n\n- [A page](/page?title=Doc)\n")),
@@ -4136,16 +4193,60 @@ window.report = () => JSON.stringify({visibility: document.visibilityState,
                 ),
             )
         }
-        // Paints nothing until a second after load (IT-267).
+        // Paints nothing until a second after load (IT-267). `img`: an image that takes that long to come, and holds the
+        // load (IT-583).
         "/paint/late" => (
             200,
             page(
                 "Late paint",
-                "<style>body{visibility:hidden}</style>\
-                 <div style=\"height:200px;background:#1a7f37\"></div>\
-                 <p>Shown a second after load: a screenshot taken before then waits for it.</p>\
-                 <script>addEventListener('load', () => setTimeout(() => \
-                 document.body.style.visibility = 'visible', 1000))</script>",
+                &format!(
+                    "<style>body{{visibility:hidden}}</style>\
+                     <div style=\"height:200px;background:#1a7f37\"></div>{}\
+                     <p>Shown a second after load: a screenshot taken before then waits for it.</p>\
+                     <script>addEventListener('load', () => setTimeout(() => \
+                     document.body.style.visibility = 'visible', {}))</script>",
+                    param("img").map_or(String::new(), |ms| format!(
+                        "<img src=\"/slow?ms={ms}\"><a href=\"/page?title=One\">Order one</a>"
+                    )),
+                    if param("img").is_some() { 0 } else { 1000 }
+                ),
+            ),
+        ),
+        // An app whose views are its address's fragment, plain words (`#inbox`) or a path (`#/orders/7`) (IT-584).
+        "/views" => (
+            200,
+            page(
+                "Views",
+                "<main><h1 id=view></h1><a href=\"/page?title=Away\">Away</a></main><script>\
+                 const show = () => { document.getElementById('view').textContent = \
+                   'view ' + (decodeURIComponent(location.hash.slice(1)) || 'start'); };\
+                 addEventListener('hashchange', show); show();</script>",
+            ),
+        ),
+        // A page that goes on by itself, `ms` after it loaded, to the address in `to`; `empty`: it shows nothing
+        // (IT-582, IT-584).
+        "/goes-on" => (
+            200,
+            page(
+                "Goes on",
+                &format!(
+                    "{}<script>addEventListener('load', () => \
+                     setTimeout(() => location.replace(decodeURIComponent('{}')), {}))</script>",
+                    param("empty").map_or("<main><p>Here for a while.</p></main>", |_| ""),
+                    param("to").unwrap_or_default(),
+                    param("ms").and_then(|m| m.parse::<u64>().ok()).unwrap_or(0)
+                ),
+            ),
+        ),
+        // A link that leads nowhere (`/hold`), on a page that says what it is (IT-582).
+        "/leads" => (
+            200,
+            page(
+                "Leads",
+                &format!(
+                    "<main><p>The page before.</p><a href=\"/hold?ms={}\">Onward</a></main>",
+                    param("ms").unwrap_or_else(|| "250".into())
+                ),
             ),
         ),
         "/paint/blank" => (200, page("Blank", "")),
@@ -5080,18 +5181,22 @@ fn wfpp_route(path: &str, query: &str) -> Vec<u8> {
     }
 }
 
+fn reason(status: u16) -> &'static str {
+    match status {
+        200 => "OK",
+        429 => "Too Many Requests",
+        503 => "Service Unavailable",
+        _ => "Error",
+    }
+}
+
 /// A response with extra headers (`Retry-After`).
 fn with_headers(status: u16, content_type: &str, body: &[u8], headers: &[(&str, &str)]) -> Vec<u8> {
     let extra: String = headers
         .iter()
         .map(|(k, v)| format!("{k}: {v}\r\n"))
         .collect();
-    let reason = match status {
-        200 => "OK",
-        429 => "Too Many Requests",
-        503 => "Service Unavailable",
-        _ => "Error",
-    };
+    let reason = reason(status);
     let mut r = format!(
         "HTTP/1.1 {status} {reason}\r\nContent-Type: {content_type}\r\n{extra}Content-Length: {}\r\nConnection: close\r\n\r\n",
         body.len()

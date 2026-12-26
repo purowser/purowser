@@ -116,18 +116,34 @@
     return view;
   };
 
+  // A look that shows nothing says why, in the script's log: the text itself is the script's (`""` of a page that
+  // refused was taken for a page with nothing on it). Once for each document (the state token's first part) and reason:
+  // a script that goes through addresses in one tab hears of each.
+  const saidWhy = new Set();
+  const why = (page, r) => {
+    const shows = r.nodes ? r.nodes.length > 0 || !!r.delta : !r.no_text;
+    const said = r.still_loading ? `is still loading: still waiting for ${r.still_loading}`
+      : shows ? '' : r.status ? `shows nothing: the site answered with error ${r.status}` : r.no_text ? 'shows no text now' : '';
+    const once = `${page} ${String(r.state).split('.')[0]} ${said}`;
+    if (said && !saidWhy.has(once)) {
+      saidWhy.add(once);
+      rawLog(`page ${page} ${said}`);
+    }
+    return r;
+  };
+
   class Page {
     constructor(id) { this.id = id; }
     info() { return call('page.list', {}).then(r => r.pages.find(p => p.page === this.id)); }
     async url() { return (await this.info()).url; }
     async title() { return (await this.info()).title; }
-    async view(options) { return noText(await call('tree.view', Object.assign({ page: this.id }, options || {}))); }
+    async view(options) { return noText(why(this.id, await call('tree.view', Object.assign({ page: this.id }, options || {})))); }
     // `read()`, `read('markdown')`, or `read({find: 'words', format})`: the parts with those words, as markdown by
     // default (a table's matching row stays whole; plain text splits it into cells and loses which row a cell is in).
     async read(opts) {
       const o = typeof opts === 'string' ? (opts === 'text' || opts === 'markdown' ? { format: opts } : { find: opts }) : (opts || {});
       const format = o.format || (o.find ? 'markdown' : 'text');
-      return (await call('tree.read', { page: this.id, format, ...(o.find ? { find: o.find } : {}) })).text;
+      return why(this.id, await call('tree.read', { page: this.id, format, ...(o.find ? { find: o.find } : {}) })).text;
     }
     // Kinds as arguments or as one list (`extract('forms')`, `extract(['forms', 'tables'])`).
     extract(...kinds) {

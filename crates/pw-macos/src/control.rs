@@ -978,6 +978,7 @@ pub fn log_timing_overrides() {
     ];
     if cfg!(feature = "test-hooks") {
         keys.extend([
+            "PUROWSER_LOAD_GRACE_MS",
             "PUROWSER_PARSED_GRACE_MS",
             "PUROWSER_READY_RECORD_MS",
             "PUROWSER_RUN_INTERVAL_MS",
@@ -1000,13 +1001,23 @@ pub fn log_timing_overrides() {
 
 /// `PARSED_GRACE`, or what a measurement asks for (`PUROWSER_PARSED_GRACE_MS`, test builds:).
 fn parsed_grace() -> Duration {
-    static GRACE: std::sync::LazyLock<Duration> = std::sync::LazyLock::new(|| {
-        cfg!(feature = "test-hooks")
-            .then(|| std::env::var("PUROWSER_PARSED_GRACE_MS").ok()?.parse().ok())
-            .flatten()
-            .map_or(PARSED_GRACE, Duration::from_millis)
-    });
+    static GRACE: std::sync::LazyLock<Duration> =
+        std::sync::LazyLock::new(|| in_tests("PUROWSER_PARSED_GRACE_MS").unwrap_or(PARSED_GRACE));
     *GRACE
+}
+
+/// `LOAD_GRACE`, or a test's (`PUROWSER_LOAD_GRACE_MS`, test builds:).
+fn load_grace() -> Duration {
+    static GRACE: std::sync::LazyLock<Duration> =
+        std::sync::LazyLock::new(|| in_tests("PUROWSER_LOAD_GRACE_MS").unwrap_or(LOAD_GRACE));
+    *GRACE
+}
+
+/// `timing_override`, in test builds only.
+fn in_tests(key: &str) -> Option<Duration> {
+    cfg!(feature = "test-hooks")
+        .then(|| timing_override(key))
+        .flatten()
 }
 const NAV_TIMEOUT: Duration = Duration::from_secs(30);
 /// Longest wait for the page to report a key / text stroke handled before sending the next anyway.
@@ -4156,11 +4167,28 @@ fn page_open(agent: &AgentId, p: m::PageOpenParams) -> Rpc<m::PageInfo> {
     };
     if p.reuse
         && let Some(u) = &url
-        && let Some(page) = tab_at(agent, u)?
+        && let Some(tab) = tab_at(agent, u)?.filter(|t| {
+            // Not taken from under a call that runs on it (another part opened at the same time).
+            !other_part(&t.url, u)
+                || call_activity(&t.page).is_some() && not_taken_over(agent, &t.page).is_ok()
+        })
     {
+        let page = tab.page;
         if sleep_after.is_some() {
             set_sleep_after(agent, &page, sleep_after)?;
         }
+        if other_part(&tab.url, u) {
+            let _going = InCall::start(page.clone());
+            before_call(agent, m::PageNavigate::NAME, &page)?;
+            load_url(agent, &page, u)?;
+            settle_load(agent, &page, u)?;
+        }
+        // It shows what was asked for: a load that failed before is no news about that.
+        let (a, pg) = (agent.clone(), page.clone());
+        let _ = on_main(move |_| {
+            live_page(&a, &pg)?.0.failure_told();
+            Ok(())
+        });
         let mut info = page_info(agent, &page)?;
         info.reused = true;
         return Ok(info);
@@ -4191,8 +4219,9 @@ fn page_open(agent: &AgentId, p: m::PageOpenParams) -> Rpc<m::PageInfo> {
         Ok((info, opening))
     })?;
     steps::opened(&info.page, requested.as_deref().unwrap_or_default());
+    // From the start: the same address opened again meanwhile (another call of the agent's) gets this tab.
     if let Some(u) = &requested {
-        sent_to(agent, &info.page, u);
+        sent_to(agent, &info, u, None);
     }
     if sleep_after.is_some() {
         set_sleep_after(agent, &info.page, sleep_after)?;
@@ -4223,6 +4252,9 @@ fn page_open(agent: &AgentId, p: m::PageOpenParams) -> Rpc<m::PageInfo> {
         found.info().map_err(|_| busy())
     })?;
     info.readiness = readiness;
+    if let Some(u) = &requested {
+        sent_to(agent, &info, u, info.readiness.as_ref());
+    }
     Ok(info)
 }
 
@@ -4501,15 +4533,17 @@ fn wakes(name: &str) -> bool {
 /// Before a call of `agent` on `page`: the page's sleep timer starts again, and a sleeping page wakes when the
 /// call needs it (then waits until it loaded again). Whether it woke. A page the agent may not use is left for
 /// the call to refuse. A page that didn't come back (its load failed before anything came) is `nav_failed`: the
-/// call would act on an empty page. Not for a call that takes the page somewhere itself.
+/// call would act on an empty page. Not for a call that takes the page somewhere itself. The same for an action on a
+/// page whose last load failed and wasn't told (`lost_load`): it would be done on the page before it.
 fn before_call(agent: &AgentId, name: &str, page: &PageId) -> Rpc<bool> {
     let wake = wakes(name);
     let (a, pg) = (agent.clone(), page.clone());
     let since = Instant::now();
     let (keeps, acts) = (steps::keeps(), is_action(name));
-    let (theirs, woke, on) = on_main(move |_| {
+    let in_page = name.starts_with("act.");
+    let (theirs, woke, on, failed) = on_main(move |_| {
         let Ok(found) = owned(&a, &pg) else {
-            return Ok((false, false, None));
+            return Ok((false, false, None, false));
         };
         found.touch().map_err(|_| busy())?;
         if keeps {
@@ -4517,15 +4551,32 @@ fn before_call(agent: &AgentId, name: &str, page: &PageId) -> Rpc<bool> {
         }
         let on = found.url().ok().filter(|_| acts);
         if !wake {
-            return Ok((true, false, on));
+            return Ok((true, false, on, false));
         }
-        Ok((true, found.wake("call").map_err(|_| busy())?, on))
+        let page = live_page(&a, &pg).ok().filter(|_| acts);
+        let failed = page
+            .as_ref()
+            .is_some_and(|page| in_page && page.0.load_failure().is_some());
+        if let Some(page) = page.filter(|_| !failed) {
+            page.0.acted();
+        }
+        Ok((true, found.wake("call").map_err(|_| busy())?, on, failed))
     })
-    .unwrap_or((false, false, None));
+    .unwrap_or((false, false, None, false));
+    let lost = if failed {
+        lost_load(agent, page, Asks::BeforeActing, false)
+    } else {
+        Ok(())
+    };
+    // From here on what the tab shows may be the action's doing, not where its address led.
+    if let Some(url) = &on {
+        led_to(&agent.0, page, url);
+    }
     ACTION_ON.with(|o| *o.borrow_mut() = on);
     if theirs {
         steps::begins(page);
     }
+    lost?;
     if woke {
         // The call itself reports a page that doesn't come back in time.
         let loaded = wait_loaded(agent, page, NAV_TIMEOUT);
@@ -4540,6 +4591,17 @@ fn before_call(agent: &AgentId, name: &str, page: &PageId) -> Rpc<bool> {
             still_asleep(agent, page, since)?;
         }
         let _ = loaded.and_then(|_| wait_ready(agent, page));
+        // One that took its time to fail did so meanwhile.
+        if !goes_elsewhere {
+            still_asleep(agent, page, since)?;
+        }
+        if in_page {
+            let (a, pg) = (agent.clone(), page.clone());
+            let _ = on_main(move |_| {
+                live_page(&a, &pg)?.0.acted();
+                Ok(())
+            });
+        }
     }
     Ok(woke)
 }
@@ -4566,26 +4628,105 @@ fn still_asleep(agent: &AgentId, page: &PageId, since: Instant) -> Rpc<()> {
 fn failed_since(agent: &AgentId, page: &PageId, since: Instant, what: &str) -> Rpc<()> {
     let (a, pg) = (agent.clone(), page.clone());
     let failure = on_main(move |_| {
-        Ok(live_page(&a, &pg)?
-            .0
-            .load_failure()
-            .filter(|f| f.at >= since))
+        let page = live_page(&a, &pg)?.0;
+        // One that came, and then went on by itself to a page that didn't, is there.
+        let came = page.committed_at().is_some_and(|t| t >= since);
+        let failure = page.load_failure().filter(|f| f.at >= since && !came);
+        if failure.is_some() {
+            page.failure_told();
+        }
+        Ok(failure)
     })?;
     match failure {
-        Some(f) => {
-            let why = f
-                .url
-                .as_deref()
-                .and_then(|url| unreachable(url, since))
-                .and_then(said_plainly)
-                .unwrap_or(f.message);
-            Err(RpcError::new(
-                ErrorKind::NavFailed,
-                format!("{what}: {why}"),
-            ))
-        }
+        Some(f) => Err(RpcError::new(
+            ErrorKind::NavFailed,
+            format!("{what}: {}", why_failed(f, since)),
+        )),
         None => Ok(()),
     }
+}
+
+/// Why a load that failed at or after `since` did, in the proxy's words where it has more to say than WebKit.
+fn why_failed(f: crate::page::LoadFailure, since: Instant) -> String {
+    f.url
+        .as_deref()
+        .and_then(|url| unreachable(url, since))
+        .and_then(said_plainly)
+        .unwrap_or(f.message)
+}
+
+/// When a call asks after a load of its page that failed (`lost_load`).
+#[derive(Clone, Copy, PartialEq)]
+enum Asks {
+    /// It is about to act.
+    BeforeActing,
+    /// It is about to look.
+    BeforeLooking,
+    /// It looked, and found nothing.
+    FoundNothing,
+}
+
+/// `nav_failed` with the reason when the load `page` was last sent on failed and its agent hasn't heard of it: a
+/// navigation handed over before its document came, or one a press set off. The tab still shows the page before it
+/// then, which was read, and acted on, as if it were the one asked for. Told once: the next call has the page that is
+/// there.
+///
+/// Nothing of a page that came, and then went on by itself to one that didn't: it is what was asked for. Only where a
+/// look finds nothing on it is that the reason, each time; as it is where no document ever came to the tab.
+///
+/// A look of the caller's own (`peek`) isn't an answer: it neither fails for the page before nor counts as told.
+fn lost_load(agent: &AgentId, page: &PageId, asks: Asks, peek: bool) -> Rpc<()> {
+    let (a, pg) = (agent.clone(), page.clone());
+    let lost = on_main(move |_| {
+        let page = live_page(&a, &pg)?.0;
+        let Some(failure) = page.load_failure() else {
+            return Ok(None);
+        };
+        let shown = page
+            .url()
+            .is_some_and(|u| !u.is_empty() && u != "about:blank");
+        let known = if page.is_on_its_own() {
+            asks != Asks::FoundNothing
+        } else {
+            failure.told
+        };
+        if shown && (peek || known) {
+            if asks == Asks::BeforeActing {
+                page.acted();
+            }
+            return Ok(None);
+        }
+        page.failure_told();
+        Ok(Some((failure, shown)))
+    })?;
+    let Some((failure, shown)) = lost else {
+        return Ok(());
+    };
+    let url = failure.url.clone();
+    let since = failure.at.checked_sub(NAV_TIMEOUT).unwrap_or(failure.at);
+    let why = why_failed(failure, since);
+    let e = RpcError::new(
+        ErrorKind::NavFailed,
+        match (shown, asks) {
+            (false, _) => format!("the page didn't load: {why}"),
+            (true, Asks::FoundNothing) => {
+                format!("the page shows nothing, and the one it went on to didn't load: {why}")
+            }
+            (true, _) => format!(
+                "the page didn't load: {why} (the tab still shows the page before it: look again for that)"
+            ),
+        },
+    );
+    Err(match url {
+        Some(url) => e.with("url", url),
+        None => e,
+    })
+}
+
+/// Whether the page's last load failed before its document came.
+fn load_failed(agent: &AgentId, page: &PageId) -> bool {
+    let (a, p) = (agent.clone(), page.clone());
+    on_main(move |_| Ok(live_page(&a, &p)?.0.load_failure().is_some())).unwrap_or(false)
 }
 
 /// Why the profile's proxy couldn't reach `url`'s site at or after `since`, with the site's name. Every load of a
@@ -4652,6 +4793,7 @@ fn page_awake(agent: &AgentId, p: m::PageRef) -> Rpc<m::PageAwakeResult> {
         wait_loaded(agent, &p.page, NAV_TIMEOUT)?;
         still_asleep(agent, &p.page, since)?;
         wait_ready(agent, &p.page)?;
+        still_asleep(agent, &p.page, since)?;
     }
     Ok(m::PageAwakeResult {
         woke,
@@ -4659,34 +4801,116 @@ fn page_awake(agent: &AgentId, p: m::PageRef) -> Rpc<m::PageAwakeResult> {
     })
 }
 
-/// The URL each agent tab was last opened or sent to (it may show another after redirects: x.com/messages →
-/// x.com/i/chat): `page.open` `reuse` matches both.
-static SENT_TO: std::sync::LazyLock<Mutex<HashMap<(String, PageId), String>>> =
+/// Where an agent's tab was last opened or sent to.
+struct Sent {
+    /// The address asked for (`same_page`).
+    asked: String,
+    /// Where it led: a site redirects (x.com/messages → x.com/i/chat), often by its own scripts a while after its
+    /// page came. `None` while nobody has done anything in the tab since: whatever it shows is where it led.
+    led_to: Option<String>,
+}
+
+/// `page.open` `reuse` gives a tab back for the address it was sent to as well as for the one it shows, while it
+/// still shows where that led. An address is here once its page came: a tab whose load failed still shows the page
+/// before it, and was given for the address that never came.
+static SENT_TO: std::sync::LazyLock<Mutex<HashMap<(String, PageId), Sent>>> =
     std::sync::LazyLock::new(Default::default);
 
-fn sent_to(agent: &AgentId, page: &PageId, url: &str) {
-    SENT_TO
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .insert((agent.0.clone(), page.clone()), same_page(url).to_string());
+/// `page` was sent to `url` and shows where that led (`readiness`: how its load ended). Not kept when the page itself
+/// is still to come: what comes of it isn't known.
+fn sent_to(agent: &AgentId, info: &m::PageInfo, url: &str, readiness: Option<&m::Readiness>) {
+    let key = (agent.0.clone(), info.page.clone());
+    let mut sent = SENT_TO.lock().unwrap_or_else(|e| e.into_inner());
+    if readiness.is_some_and(|r| r.waiting_for.as_deref() == Some(PAGE_ITSELF)) {
+        sent.remove(&key);
+        return;
+    }
+    // In a tab of the user's own they may go elsewhere at any time.
+    let theirs = info.owner == pw_protocol::types::Owner::Human;
+    sent.insert(
+        key,
+        Sent {
+            asked: same_page(url),
+            led_to: theirs.then(|| same_page(&info.url)),
+        },
+    );
 }
 
-/// A URL without its fragment and trailing slash: what counts as the same page.
-fn same_page(url: &str) -> &str {
-    url.split('#').next().unwrap_or(url).trim_end_matches('/')
+/// Something is about to be done in `page` (its agent's action, the user taking it over), which shows `url`: that is
+/// where the address it was sent to led.
+fn led_to(agent: &str, page: &PageId, url: &str) {
+    let mut sent = SENT_TO.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(s) = sent.get_mut(&(agent.to_string(), page.clone())) {
+        s.led_to.get_or_insert_with(|| same_page(url));
+    }
 }
 
-/// One of the agent's tabs that shows `url`, or was opened or sent to it.
-fn tab_at(agent: &AgentId, url: &str) -> Rpc<Option<PageId>> {
-    let want = same_page(url).to_string();
+/// The user took `page` over from its agent: what it shows from now on is their doing.
+pub fn taken_over(agent: &str, page: &PageId, url: &str) {
+    led_to(agent, page, url);
+}
+
+/// What counts as the same page: a URL without its trailing slash and without the part of the document its fragment
+/// names. A fragment that is an address or a state of its own (`#/orders/7`, `#!inbox`, `#tab=2`) is what the page
+/// shows, and stays.
+fn same_page(url: &str) -> String {
+    let (page, part) = url.split_once('#').unwrap_or((url, ""));
+    let page = page.trim_end_matches('/');
+    match view_in(part) {
+        "" => page.to_string(),
+        view => format!("{page}#{view}"),
+    }
+}
+
+/// The view a fragment names (`/orders/7` of `#/orders/7/`); empty for a part of the document (`#install`), and for
+/// an app's first one (`#/`, `#!/`).
+fn view_in(fragment: &str) -> &str {
+    let of = plain_part(fragment);
+    if of.contains(['/', '!', '=', '?', '&']) && of.contains(char::is_alphanumeric) {
+        of.trim_end_matches('/')
+    } else {
+        ""
+    }
+}
+
+/// Whether `asked` is another part of the page at `shown` than the tab is at: it is sent there. An app's views can be
+/// plain words (`#inbox`, `#sent`), and the tab given for the one would show the other.
+fn other_part(shown: &str, asked: &str) -> bool {
+    let part = |url| str::split_once(url, '#').map_or("", |(_, of)| plain_part(of));
+    let to = part(asked);
+    view_in(to).is_empty()
+        && to.contains(char::is_alphanumeric)
+        && to != part(shown)
+        && same_page(asked) == same_page(shown)
+}
+
+/// A fragment without the browser's own directive in it (`:~:text=…`, words to scroll to).
+fn plain_part(fragment: &str) -> &str {
+    fragment.split(":~:").next().unwrap_or_default()
+}
+
+/// One of the agent's tabs that shows `url`, or was opened or sent to it and shows where that led: one that is at the
+/// very part of the page asked for before one to send there. A tab of the user's own isn't sent anywhere.
+fn tab_at(agent: &AgentId, url: &str) -> Rpc<Option<m::PageInfo>> {
+    let want = same_page(url);
     let pages = page_list(agent)?.pages;
     let sent = SENT_TO.lock().unwrap_or_else(|e| e.into_inner());
+    let there = |p: &m::PageInfo| {
+        let shows = same_page(&p.url);
+        shows == want
+            || sent
+                .get(&(agent.0.clone(), p.page.clone()))
+                .is_some_and(|s| {
+                    s.asked == want && s.led_to.as_ref().is_none_or(|led| *led == shows)
+                })
+    };
     Ok(pages
         .into_iter()
-        .find(|p| {
-            same_page(&p.url) == want || sent.get(&(agent.0.clone(), p.page.clone())) == Some(&want)
-        })
-        .map(|p| p.page))
+        .filter(there)
+        .map(|p| (other_part(&p.url, url), p))
+        .filter(|(sent_on, p)| !sent_on || p.owner != pw_protocol::types::Owner::Human)
+        .min_by_key(|(sent_on, _)| *sent_on)
+        .map(|(_, p)| p))
 }
 
 fn page_info(agent: &AgentId, page: &PageId) -> Rpc<m::PageInfo> {
@@ -4751,7 +4975,6 @@ fn page_navigate(agent: &AgentId, p: m::PageNavigateParams) -> Rpc<m::NavResult>
     not_taken_over(agent, &p.page)?;
     check_state(agent, &p.page, p.meta.expect_state.as_ref())?;
     let url = agent_url(&p.url)?;
-    sent_to(agent, &p.page, &url);
     // As an address typed in: the page leaves the keyboard to the field while it goes, and its new document gets it
     // once ready.
     let (a, pg) = (agent.clone(), p.page.clone());
@@ -4763,6 +4986,7 @@ fn page_navigate(agent: &AgentId, p: m::PageNavigateParams) -> Rpc<m::NavResult>
     load_url(agent, &p.page, &url)?;
     let readiness = settle_load(agent, &p.page, &url)?;
     let info = page_info(agent, &p.page)?;
+    sent_to(agent, &info, &url, Some(&readiness));
     Ok(m::NavResult {
         url: info.url,
         status: info.status,
@@ -4792,7 +5016,9 @@ const RELOADS_AFTER_REFUSAL: u32 = 2;
 /// status and `refused` saying so.
 ///
 /// A load that fails before its document comes (no such host, the connection lost) is `nav_failed`, with WebKit's
-/// reason, not an empty page handed over: asked for once more first when the network may have hiccuped.
+/// reason, not an empty page handed over: asked for once more first when the network may have hiccuped. One that takes
+/// its time to fail (a name that takes ten seconds not to resolve) fails while the page is waited for: looked for again
+/// after that.
 fn settle_load(agent: &AgentId, page: &PageId, url: &str) -> Rpc<m::Readiness> {
     let mut reloads = 0;
     // When the page was asked for. Asked again, it still counts from here: a page refused three times in a row
@@ -4801,42 +5027,48 @@ fn settle_load(agent: &AgentId, page: &PageId, url: &str) -> Rpc<m::Readiness> {
     // When this load was asked for (a failure before it is another load's), and whether a failed one was again.
     let mut since = asked;
     let mut retried = false;
-    loop {
-        wait_loaded(agent, page, NAV_TIMEOUT)?;
-        if let Some(failure) = dropped_load(agent, page, url, since)? {
-            let upstream = unreachable(url, since);
-            // Only what WebKit called a network failure: a load that went without a word (a scheme handed
-            // elsewhere) isn't asked for twice. Nor one whose site has no such name or refused the connection:
-            // asking again gets the same answer.
-            if !retried
-                && !upstream.as_ref().is_some_and(|(_, why)| {
-                    matches!(
-                        why,
-                        pw_net::Unreachable::Name | pw_net::Unreachable::Refused
-                    )
-                })
-                && failure
-                    .as_ref()
-                    .is_some_and(|f| f.url_error && NETWORK_HICCUPS.contains(&f.code))
-            {
-                retried = true;
-                since = Instant::now();
-                load_url(agent, page, url)?;
-                continue;
-            }
-            let why = upstream.and_then(said_plainly).unwrap_or_else(|| {
+    let didnt_load = |failure: Option<crate::page::LoadFailure>, since| {
+        let why = unreachable(url, since)
+            .and_then(said_plainly)
+            .unwrap_or_else(|| {
                 failure.map_or_else(
                     || "it stopped before anything came".to_string(),
                     |f| f.message,
                 )
             });
-            return Err(RpcError::new(
-                ErrorKind::NavFailed,
-                format!("the page didn't load: {why}"),
-            )
-            .with("url", url));
+        RpcError::new(ErrorKind::NavFailed, format!("the page didn't load: {why}")).with("url", url)
+    };
+    loop {
+        wait_loaded(agent, page, NAV_TIMEOUT)?;
+        let mut dropped = dropped_load(agent, page, url, since)?;
+        // Only what WebKit called a network failure: a load that went without a word (a scheme handed elsewhere)
+        // isn't asked for twice. Nor one whose site has no such name or refused the connection: asking again gets
+        // the same answer.
+        if !retried
+            && let Some(Some(failure)) = &dropped
+            && failure.url_error
+            && NETWORK_HICCUPS.contains(&failure.code)
+            && !unreachable(url, since).is_some_and(|(_, why)| {
+                matches!(
+                    why,
+                    pw_net::Unreachable::Name | pw_net::Unreachable::Refused
+                )
+            })
+        {
+            retried = true;
+            since = Instant::now();
+            load_url(agent, page, url)?;
+            continue;
         }
-        let readiness = wait_ready(agent, page)?;
+        let mut readiness = None;
+        if dropped.is_none() {
+            readiness = Some(wait_ready(agent, page)?);
+            dropped = dropped_load(agent, page, url, since)?;
+        }
+        let handed_over = |readiness: Option<m::Readiness>| match (dropped, readiness) {
+            (None, Some(readiness)) => Ok(readiness),
+            (failure, _) => Err(didnt_load(failure.flatten(), since)),
+        };
         let (a, pg) = (agent.clone(), page.clone());
         let refusal = on_main(move |_| {
             let page = live_page(&a, &pg)?;
@@ -4852,13 +5084,13 @@ fn settle_load(agent: &AgentId, page: &PageId, url: &str) -> Rpc<m::Readiness> {
             })
         })?;
         let Some(retry_after) = refusal else {
-            return Ok(readiness);
+            return handed_over(readiness);
         };
         let origin = batches::origin_of(url);
         batches::slow_down(&origin, retry_after, asked);
         let in_script = CURRENT_SCRIPT.with(|s| s.borrow().is_some());
         if !in_script || reloads == RELOADS_AFTER_REFUSAL {
-            return Ok(readiness);
+            return handed_over(readiness);
         }
         reloads += 1;
         // Its turn at the origin's new pace, after the wait it asked for.
@@ -4878,7 +5110,8 @@ fn settle_load(agent: &AgentId, page: &PageId, url: &str) -> Rpc<m::Readiness> {
 const NETWORK_HICCUPS: [isize; 5] = [-1001, -1003, -1004, -1005, -1009];
 
 /// After a load of `url` asked for at `since` stopped: `Some` when nothing came, with WebKit's failure if it told one.
-/// A load that went without a word leaves the page with no address, or on a blank one (a port WebKit won't use).
+/// A load that went without a word leaves the page with no address, or on a blank one (a port WebKit won't use). A page
+/// that came and then went on by itself to one that didn't is a page.
 fn dropped_load(
     agent: &AgentId,
     page: &PageId,
@@ -4893,12 +5126,14 @@ fn dropped_load(
         if page.0.downloaded_at().is_some_and(|t| t >= since) {
             return Ok(None);
         }
-        let failure = page.0.load_failure().filter(|f| f.at >= since);
+        let came = page.0.committed_at().is_some_and(|t| t >= since);
+        let failure = page.0.load_failure().filter(|f| f.at >= since && !came);
         let nowhere = page
             .0
             .url()
             .is_none_or(|u| u.is_empty() || (u == "about:blank" && !blank_asked));
         Ok(if failure.is_some() || nowhere {
+            page.0.failure_told();
             Some(failure)
         } else {
             None
@@ -5097,6 +5332,7 @@ fn history_nav(agent: &AgentId, page: &PageId, step: &'static str) -> Rpc<m::Nav
     // The page keeps what it showed.
     failed_since(agent, page, since, "the page didn't load")?;
     let readiness = wait_ready(agent, page)?;
+    failed_since(agent, page, since, "the page didn't load")?;
     let info = page_info(agent, page)?;
     Ok(m::NavResult {
         url: info.url,
@@ -5137,6 +5373,7 @@ fn restart_page(agent: &AgentId, page: &PageId) -> Rpc<m::NavResult> {
     wait_loaded(agent, page, NAV_TIMEOUT)?;
     failed_since(agent, page, since, "the page didn't load")?;
     let readiness = wait_ready(agent, page)?;
+    failed_since(agent, page, since, "the page didn't load")?;
     let info = page_info(agent, page)?;
     Ok(m::NavResult {
         url: info.url,
@@ -5426,6 +5663,8 @@ fn wait_until(
                 "the script was cancelled",
             ));
         }
+        // The page it was to show on didn't come: no time brings it.
+        lost_load(agent, page, Asks::BeforeLooking, false)?;
         if start.elapsed() >= timeout || !is_enabled() {
             return Err(RpcError::new(
                 ErrorKind::Timeout,
@@ -5471,7 +5710,7 @@ fn wait_loaded(agent: &AgentId, page: &PageId, timeout: Duration) -> Rpc<()> {
         // (`parsed`). Asking the page instead waits behind its own scripts: on an ad-heavy page they keep its main
         // thread busy for seconds, and the answer used to come after the timeout. The question stays for a WebKit
         // that doesn't say, kept short.
-        if start.elapsed() > LOAD_GRACE
+        if start.elapsed() > load_grace()
             && (parsed
                 || isolated_for(
                     agent,
@@ -7462,10 +7701,32 @@ fn tree_view(agent: &AgentId, p: m::TreeViewParams) -> Rpc<m::TreeViewResult> {
         (None, true) => json!({ "budget": budget, "keys": true }),
         (None, false) => json!(budget),
     };
-    let still_loading = arrival(agent, &p.page, p.now);
+    let mut still_loading = arrival(agent, &p.page, p.now);
+    lost_load(agent, &p.page, Asks::BeforeLooking, p.peek)?;
     let still_changing = !p.now && settle_young(agent, &p.page);
     calltrace::mark("young");
-    let mut view: m::TreeViewResult = helper(agent, &p.page, "view", arg)?;
+    let mut view: m::TreeViewResult = loop {
+        let view: m::TreeViewResult = helper(agent, &p.page, "view", arg.clone())?;
+        if !view.nodes.is_empty() || still_loading.is_some() || !is_loading(agent, &p.page) {
+            break view;
+        }
+        let (shows, coming) = (shows_text(agent, &p.page), is_coming(agent, &p.page));
+        if shows || p.now || !coming {
+            still_loading = match shows {
+                false => Some(PAGE_CONTENT.to_string()),
+                true => Some(PAGE_REST.to_string()).filter(|_| coming && p.find.is_some()),
+            };
+            break view;
+        }
+        std::thread::sleep(LOOK_AGAIN);
+    };
+    if view.nodes.is_empty()
+        && p.find.is_none()
+        && load_failed(agent, &p.page)
+        && !shows_text(agent, &p.page)
+    {
+        lost_load(agent, &p.page, Asks::FoundNothing, p.peek)?;
+    }
     calltrace::mark("view");
     view_into_frames(
         agent,
@@ -7478,6 +7739,7 @@ fn tree_view(agent: &AgentId, p: m::TreeViewParams) -> Rpc<m::TreeViewResult> {
     calltrace::mark("frames");
     view.still_changing = still_changing;
     view.still_loading = still_loading;
+    view.status = error_status(agent, &p.page);
     view.notes = crate::notes::list(&agent.0, Some(&page_info(agent, &p.page)?.url));
     // A check may have come with a press, not with a load: it stands in a frame of another site.
     let framed = view.nodes.iter().any(|n| n.role == "frame");
@@ -7596,6 +7858,7 @@ pub fn forget_page(agent: &str, page: &PageId) {
 }
 
 fn tree_extract(agent: &AgentId, p: m::TreeExtractParams) -> Rpc<m::TreeExtractResult> {
+    lost_load(agent, &p.page, Asks::BeforeLooking, false)?;
     let max = p.max_items.unwrap_or(50).clamp(1, 500);
     let arg = json!({ "kinds": p.kinds, "target": p.target.as_ref().map(target_json), "max": max });
     let mut r: m::TreeExtractResult = helper(agent, &p.page, "extract", arg)?;
@@ -7610,6 +7873,46 @@ const ARRIVAL_WAIT: Duration = Duration::from_secs(10);
 
 /// What a page whose next document hasn't come yet is waiting for.
 const PAGE_ITSELF: &str = "the page itself (the site hasn't answered yet)";
+/// What a page is waiting for that is still loading and shows nothing: a document that came with its title first, one
+/// hidden until its styles or scripts are in.
+const PAGE_CONTENT: &str = "its content to show";
+/// The same of a page that shows something, but not what was looked for.
+const PAGE_REST: &str = "the rest of its files";
+/// How often a look at a page that is still loading and shows nothing looks again (while it `is_coming`).
+const LOOK_AGAIN: Duration = Duration::from_millis(200);
+
+/// Whether the page shows any text at all, its menus too.
+fn shows_text(agent: &AgentId, page: &PageId) -> bool {
+    #[derive(serde::Deserialize)]
+    struct Shown {
+        text: String,
+    }
+    helper::<Shown>(agent, page, "read", Value::Null).is_ok_and(|s| !s.text.trim().is_empty())
+}
+
+/// Whether more of the page's document may be on its way: it is still loading, and came less than `ARRIVAL_WAIT` ago.
+/// A page with endless files (ads, trackers) never finishes: what an older one doesn't show isn't waited for.
+fn is_coming(agent: &AgentId, page: &PageId) -> bool {
+    let (a, p) = (agent.clone(), page.clone());
+    on_main(move |_| {
+        let page = live_page(&a, &p)?.0;
+        Ok(page.is_loading()
+            && page
+                .committed_at()
+                .is_some_and(|t| t.elapsed() < ARRIVAL_WAIT))
+    })
+    .unwrap_or(false)
+}
+
+/// The status the site answered the page with, when that is an error (400 and above).
+fn error_status(agent: &AgentId, page: &PageId) -> Option<u16> {
+    let (a, p) = (agent.clone(), page.clone());
+    on_main(move |_| Ok(live_page(&a, &p)?.0.came_with()))
+        .ok()
+        .flatten()
+        .map(|(status, _)| status)
+        .filter(|s| *s >= 400)
+}
 
 /// What a page with a dialog open is waiting for: the readiness wait ends on it (a dialog waits for an answer, not
 /// for time).
@@ -7658,22 +7961,39 @@ fn tree_read(agent: &AgentId, p: m::TreeReadParams) -> Rpc<m::TreeReadResult> {
         m::ReadFormat::Text => "read",
         m::ReadFormat::Markdown => "markdown",
     };
-    let still_loading = arrival(agent, &p.page, p.now);
+    let mut still_loading = arrival(agent, &p.page, p.now);
+    lost_load(agent, &p.page, Asks::BeforeLooking, p.peek)?;
     let still_changing = !p.now && settle_young(agent, &p.page);
     calltrace::mark("young");
-    let mut read = match helper::<Read>(agent, &p.page, op, Value::Null) {
-        Ok(mut read) => {
-            let frames = frames_text(agent, &p.page, op);
-            read.none &= frames.is_empty();
-            read.text += &frames;
-            read
+    let mut read = loop {
+        let mut read = match helper::<Read>(agent, &p.page, op, Value::Null) {
+            Ok(mut read) => {
+                let frames = frames_text(agent, &p.page, op);
+                read.none &= frames.is_empty();
+                read.text += &frames;
+                read
+            }
+            Err(e) if is_no_scripts(&e) => Read {
+                text: document_text(agent, &p.page)?,
+                ..Read::default()
+            },
+            Err(e) => return Err(e),
+        };
+        read.none |= read.text.trim().is_empty();
+        // A page still loading that shows nothing yet has it on the way: "no text" sent its reader off to look again,
+        // or elsewhere.
+        if !read.none || still_loading.is_some() || !is_loading(agent, &p.page) {
+            break read;
         }
-        Err(e) if is_no_scripts(&e) => Read {
-            text: document_text(agent, &p.page)?,
-            ..Read::default()
-        },
-        Err(e) => return Err(e),
+        if p.now || !is_coming(agent, &p.page) {
+            still_loading = Some(PAGE_CONTENT.to_string());
+            break read;
+        }
+        std::thread::sleep(LOOK_AGAIN);
     };
+    if read.none {
+        lost_load(agent, &p.page, Asks::FoundNothing, p.peek)?;
+    }
     let mut text = std::mem::take(&mut read.text);
     // All the page shows, its menus too: with more than a check says of itself, the page is there and the check is a
     // part of it (a widget under a sign-up form).
@@ -7708,6 +8028,12 @@ fn tree_read(agent: &AgentId, p: m::TreeReadParams) -> Rpc<m::TreeReadResult> {
             })
         }
     };
+    if still_loading.is_none()
+        && found.as_ref().is_some_and(|f| f.parts == 0)
+        && is_coming(agent, &p.page)
+    {
+        still_loading = Some(PAGE_REST.to_string());
+    }
     let bytes = text.len() as u64;
     let blob = match p.max_bytes {
         Some(max) if bytes > max => {
@@ -7744,6 +8070,7 @@ fn tree_read(agent: &AgentId, p: m::TreeReadParams) -> Rpc<m::TreeReadResult> {
         whole_text: read.whole,
         shows: read.shows,
         no_text: read.none,
+        status: error_status(agent, &p.page),
         dialog: read.dialog,
         // Looked for after the text: the check may be what came.
         challenge: check_alone
@@ -15117,6 +15444,57 @@ mod tests {
         // The pointer's button goes down in one function, which takes the leave.
         let press = ["crate::pointer::", "step("].concat();
         assert_eq!(source.matches(&press).count(), 1);
+    }
+
+    /// A part of a document is that document; a view an app names in its fragment is a page of its own.
+    #[test]
+    fn a_page_is_told_by_its_address_and_the_view_in_its_fragment() {
+        use super::{other_part, same_page};
+        for (a, b) in [
+            ("https://a.example/", "https://a.example"),
+            ("https://a.example/docs/#install", "https://a.example/docs"),
+            (
+                "https://a.example/docs#install",
+                "https://a.example/docs#usage",
+            ),
+            ("https://a.example/#/", "https://a.example/"),
+            ("https://a.example/#!/", "https://a.example/"),
+            ("https://a.example/#/orders/", "https://a.example/#/orders"),
+            (
+                "https://a.example/p#:~:text=a/b=c",
+                "https://a.example/p#install",
+            ),
+        ] {
+            assert_eq!(same_page(a), same_page(b), "{a} and {b}");
+        }
+        for (a, b) in [
+            ("https://a.example/#/orders", "https://a.example/"),
+            ("https://a.example/#/orders/7", "https://a.example/#/orders"),
+            ("https://a.example/#!inbox", "https://a.example/#!sent"),
+            ("https://a.example/#tab=2", "https://a.example/#tab=3"),
+            ("https://a.example/#a?q=1", "https://a.example/#a?q=2"),
+            ("https://a.example/a", "https://a.example/b"),
+            ("https://a.example/?q=1", "https://a.example/?q=2"),
+        ] {
+            assert_ne!(same_page(a), same_page(b), "{a} and {b}");
+        }
+        // Gone to in the tab: other plain words after the `#`.
+        let inbox = "https://a.example/mail#inbox";
+        assert!(other_part(inbox, "https://a.example/mail#sent"));
+        assert!(other_part(
+            "https://a.example/mail",
+            "https://a.example/mail/#sent"
+        ));
+        for asked in [
+            inbox,
+            "https://a.example/mail",
+            "https://a.example/mail#",
+            "https://a.example/mail#:~:text=words",
+            "https://a.example/mail#/sent",
+            "https://a.example/other#sent",
+        ] {
+            assert!(!other_part(inbox, asked), "{asked}");
+        }
     }
 
     /// The helpers read what a form's field can stand in for (an element's `tagName`, `children`, rectangles, root,

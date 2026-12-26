@@ -224,6 +224,7 @@ newtab.search_placeholder = Arayın veya adres girin
 
 page.error.title = Bu sayfa açılamıyor
 page.error.retry = Yeniden Dene
+page.error.answered = Site {status} hatası verdi, gösterilecek bir şey göndermedi.
 page.crashed.title = Bu sayfa çalışmayı durdurdu
 page.crashed.message = Sayfanın işlemi beklenmedik biçimde sona erdi. Yeniden yüklemek genellikle düzeltir.
 page.crashed.reload = Sayfayı Yeniden Yükle

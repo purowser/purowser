@@ -352,6 +352,8 @@ pub enum PageEvent {
         code: isize,
         message: String,
         url: Option<String>,
+        /// The site did answer: with this error status, and nothing that can be shown.
+        answered: Option<u16>,
     },
     /// The navigation was cancelled (stop, or replaced by another navigation). Not an error.
     Cancelled,
@@ -483,6 +485,10 @@ pub struct DelegateIvars {
     /// The main frame's last navigation failed before its document came (`didFailProvisionalNavigation`, not a
     /// cancel): when, WebKit's error code, and its message. Gone when the next navigation starts or commits.
     failed: RefCell<Option<LoadFailure>>,
+    /// When a document of the main frame last came (`didCommitNavigation`).
+    committed: std::cell::Cell<Option<std::time::Instant>>,
+    /// When something was last done in the page: its agent's action, the user taking it over.
+    acted: std::cell::Cell<Option<std::time::Instant>>,
     /// When a navigation of the main frame last became a download.
     downloaded: std::cell::Cell<Option<std::time::Instant>>,
     /// An agent's page: its navigations follow the user's site policies (D-49).
@@ -508,6 +514,8 @@ pub struct LoadFailure {
     pub message: String,
     /// The address that failed, as WebKit names it.
     pub url: Option<String>,
+    /// The page's agent has been told of it.
+    pub told: bool,
 }
 
 /// A page's content-bringing requests since its document committed.
@@ -965,12 +973,40 @@ define_class!(
             let attachment = http
                 .and_then(|r| r.valueForHTTPHeaderField(&NSString::from_str("Content-Disposition")))
                 .is_some_and(|v| v.to_string().to_ascii_lowercase().starts_with("attachment"));
-            let policy = if attachment || !unsafe { response.canShowMIMEType() } {
+            let as_file = attachment || !unsafe { response.canShowMIMEType() };
+            // An error isn't the file that was asked for, whatever its type says: a site that refuses with an answer
+            // that can't be shown (429 and an empty `application/octet-stream`) put a stray file among the downloads,
+            // and left its page empty without a word.
+            let error = self.ivars().response.get().filter(|(status, _)| {
+                as_file && *status >= 400 && unsafe { response.isForMainFrame() }
+            });
+            if let Some((status, _)) = error {
+                let url = unsafe { response.response() }
+                    .URL()
+                    .and_then(|u| u.absoluteString())
+                    .map(|u| u.to_string());
+                let message = format!("the site answered {status}, with nothing to show");
+                self.ivars().failed.replace(Some(LoadFailure {
+                    at: std::time::Instant::now(),
+                    code: status as isize,
+                    url_error: false,
+                    message: message.clone(),
+                    url: url.clone(),
+                    told: false,
+                }));
+                (self.ivars().sink)(PageEvent::Failed {
+                    code: status as isize,
+                    message,
+                    url,
+                    answered: Some(status),
+                });
+                return handler.call((WKNavigationResponsePolicy::Cancel,));
+            }
+            handler.call((if as_file {
                 WKNavigationResponsePolicy::Download
             } else {
                 WKNavigationResponsePolicy::Allow
-            };
-            handler.call((policy,));
+            },));
         }
 
         #[unsafe(method(webView:navigationResponse:didBecomeDownload:))]
@@ -1012,6 +1048,7 @@ define_class!(
             self.ivars().arriving.set(false);
             self.ivars().parsed.set(false);
             self.ivars().failed.replace(None);
+            self.ivars().committed.set(Some(std::time::Instant::now()));
             // The link the pointer was over went with the old document.
             if self.ivars().hovered.borrow_mut().take().is_some() {
                 (self.ivars().sink)(PageEvent::LinkHovered(None));
@@ -1367,6 +1404,8 @@ impl PageDelegate {
             loads: RefCell::default(),
             hovered: RefCell::new(None),
             failed: RefCell::new(None),
+            committed: std::cell::Cell::new(None),
+            acted: std::cell::Cell::new(None),
             downloaded: std::cell::Cell::new(None),
             agent: std::cell::Cell::new(false),
             blocked: RefCell::new(None),
@@ -1420,6 +1459,7 @@ impl PageDelegate {
                 code,
                 message: message.clone(),
                 url: url.clone(),
+                answered: None,
             });
             Some(LoadFailure {
                 at: std::time::Instant::now(),
@@ -1427,6 +1467,7 @@ impl PageDelegate {
                 url_error: domain == "NSURLErrorDomain",
                 message,
                 url,
+                told: false,
             })
         }
     }
@@ -1778,6 +1819,35 @@ impl Page {
         self.delegate.ivars().failed.borrow().clone()
     }
 
+    /// The page's agent was told of the load's failure.
+    pub fn failure_told(&self) {
+        if let Some(f) = self.delegate.ivars().failed.borrow_mut().as_mut() {
+            f.told = true;
+        }
+    }
+
+    /// When a document of the main frame last came (`None`: none has, in this web view).
+    pub fn committed_at(&self) -> Option<std::time::Instant> {
+        self.delegate.ivars().committed.get()
+    }
+
+    /// Something is about to be done in the page (its agent's action, the user taking it over).
+    pub fn acted(&self) {
+        self.delegate
+            .ivars()
+            .acted
+            .set(Some(std::time::Instant::now()));
+    }
+
+    /// Nothing was done in the page since its document came: where it goes from there is its own doing.
+    pub fn is_on_its_own(&self) -> bool {
+        let ivars = self.delegate.ivars();
+        ivars
+            .committed
+            .get()
+            .is_some_and(|came| ivars.acted.get().is_none_or(|acted| acted < came))
+    }
+
     /// When a navigation of the main frame last became a download.
     pub fn downloaded_at(&self) -> Option<std::time::Instant> {
         self.delegate.ivars().downloaded.get()
@@ -1791,6 +1861,13 @@ impl Page {
             .response
             .get()
             .filter(|_| !self.is_only_asked_for())
+    }
+
+    /// `response`, when it is the answer the document shown came with. Not once a load failed: the answer, if one came,
+    /// was to that load (429 and nothing to show, over a page that is fine).
+    pub fn came_with(&self) -> Option<(u16, Option<u32>)> {
+        self.response()
+            .filter(|_| self.delegate.ivars().failed.borrow().is_none())
     }
 
     /// For the test hooks: the pointer is over `link` (or over none), as WebKit's hit test tells it

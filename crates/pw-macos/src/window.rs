@@ -3321,7 +3321,12 @@ impl BrowserWindow {
             PageEvent::Cancelled => {
                 entry.loading = false;
             }
-            PageEvent::Failed { code, message, url } => {
+            PageEvent::Failed {
+                code,
+                message,
+                url,
+                answered,
+            } => {
                 entry.loading = false;
                 // The game took the page's place, at its address (no connection): no error screen over it.
                 if entry
@@ -3331,6 +3336,13 @@ impl BrowserWindow {
                 {
                     return self.refresh_all();
                 }
+                // The event's own words are the protocol's; these are the user's.
+                let message = answered.map_or(message, |status| {
+                    pw_i18n::fill(
+                        pw_i18n::PAGE_ERROR_ANSWERED(),
+                        &[("status", &status.to_string())],
+                    )
+                });
                 let message = match url {
                     Some(url) => format!("{message}\n{url}"),
                     None => message,
@@ -6201,6 +6213,13 @@ impl BrowserWindow {
         }
         entry.taken_over = taken;
         entry.record(if taken { "taken_over" } else { "given_back" });
+        if taken {
+            if let Some(page) = &entry.page {
+                page.acted();
+            }
+            let page = crate::control::page_id(self.id, tab);
+            crate::control::taken_over(&agent, &page, &self.tab_url(tab));
+        }
         self.hint_until = None;
         // Given back: what the agent asked for is done.
         if !taken {
@@ -8363,7 +8382,9 @@ fn agent_event(event: &PageEvent) -> Option<(&'static str, serde_json::Value)> {
         ),
         PageEvent::Committed => ("page.commit", serde_json::Value::Null),
         PageEvent::Finished => ("page.load", serde_json::Value::Null),
-        PageEvent::Failed { code, message, url } => (
+        PageEvent::Failed {
+            code, message, url, ..
+        } => (
             "page.error",
             json!({ "code": code, "message": message, "url": url }),
         ),

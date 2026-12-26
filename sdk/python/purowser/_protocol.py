@@ -1095,6 +1095,7 @@ class TreeReadResult(TypedDict, total=False):
     outline: List[str]
     shows: Optional[int]
     state: StateToken
+    status: Optional[int]
     still_changing: bool
     still_loading: Optional[str]
     text: str
@@ -1125,6 +1126,7 @@ class TreeViewResult(TypedDict, total=False):
     notes: List[Note]
     outline: List[str]
     state: StateToken
+    status: Optional[int]
     still_changing: bool
     still_loading: Optional[str]
     truncated: bool

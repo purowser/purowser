@@ -84,6 +84,7 @@ fn values_round_trip() {
         }],
         still_changing: true,
         still_loading: None,
+        status: Some(404),
         notes: vec![],
         delta: None,
         challenge: Some(purowser_protocol::methods::Challenge {
@@ -156,6 +157,7 @@ fn values_round_trip() {
         whole_text: true,
         shows: Some(4500),
         no_text: false,
+        status: None,
         dialog: Some("Where to?".into()),
         challenge: None,
     });
@@ -175,6 +177,7 @@ fn values_round_trip() {
         whole_text: false,
         shows: None,
         no_text: true,
+        status: Some(429),
         dialog: None,
         challenge: None,
     });

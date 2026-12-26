@@ -225,6 +225,7 @@ newtab.search_placeholder = Busca o escribe una dirección
 
 page.error.title = No se puede abrir esta página
 page.error.retry = Reintentar
+page.error.answered = El sitio respondió con el error {status} y nada que mostrar.
 page.crashed.title = Esta página dejó de funcionar
 page.crashed.message = El proceso de la página terminó de forma inesperada. Recargarla suele solucionarlo.
 page.crashed.reload = Recargar página

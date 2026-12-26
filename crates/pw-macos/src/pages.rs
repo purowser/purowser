@@ -246,7 +246,7 @@ impl PageRef {
     pub fn info(&self) -> Result<m::PageInfo, Busy> {
         self.read(|w, t| {
             let page = w.page_of(t);
-            let response = page.as_ref().and_then(|p| p.response());
+            let response = page.as_ref().and_then(|p| p.came_with());
             m::PageInfo {
                 page: self.id.clone(),
                 owner: match w.tab_owner(t) {

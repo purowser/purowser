@@ -868,10 +868,14 @@ pub struct TreeViewResult {
     /// be filling in; look again for them (or give the site a `ready` note).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub still_changing: bool,
-    /// The page's next document hadn't arrived when the look ended (the look waited for it 10 s at most): what it
-    /// waits for. What the look shows is the document before, or nothing. Look again in a few seconds.
+    /// What the page was still waiting for when the look ended (it waited 10 s at most): its next document (what the
+    /// look shows is then the one before, or nothing), its content to show, or, for a `find` without a match, the rest
+    /// of its files. Look again in a few seconds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub still_loading: Option<String>,
+    /// The HTTP status the site answered the page with, when that is an error (400 and above).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<u16>,
     /// The caller's notes that match this page (so it doesn't have to ask).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub notes: Vec<crate::notes::Note>,
@@ -1346,10 +1350,14 @@ pub struct TreeReadResult {
     /// be filling in; look again for them (or give the site a `ready` note).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub still_changing: bool,
-    /// The page's next document hadn't arrived when the look ended (the look waited for it 10 s at most): what it
-    /// waits for. What the look shows is the document before, or nothing. Look again in a few seconds.
+    /// What the page was still waiting for when the look ended (it waited 10 s at most): its next document (what the
+    /// look shows is then the one before, or nothing), its content to show, or, for a `find` without a match, the rest
+    /// of its files. Look again in a few seconds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub still_loading: Option<String>,
+    /// The HTTP status the site answered the page with, when that is an error (400 and above).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<u16>,
     /// Markdown: the page has no main content that could be told from its menus and frames, and `text` is its whole
     /// visible text, plain, under its title.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -1358,7 +1366,7 @@ pub struct TreeReadResult {
     /// this many characters: the rest stands in a form or a notice, and `format: text` has it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shows: Option<u64>,
-    /// Markdown: the page shows no text (`text` has its title at most).
+    /// The page shows no text (`text` has its title at most).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub no_text: bool,
     /// Markdown: the modal dialog open over the page, by its name. It isn't in `text`; `tree.view` has its elements.
