@@ -2779,6 +2779,25 @@ if (location.search === '?ticks') { said.textContent = 'High water at the north 
             )
         }
         "/search/results" => (200, page("Results", "<h1>Trains found</h1>")),
+        // IT-589: a list the page draws anew ("Redraw", or "Leave one" of its two rows), with links and buttons alike in name.
+        "/redraws" => {
+            let picks: String = (1..=30)
+                .map(|i| format!("<button id=pick-{i}>Pick {i}</button> "))
+                .collect();
+            (
+                200,
+                page(
+                    "Redraws",
+                    &format!(
+                        "<p id=did>did:</p><button onclick='draw()'>Redraw</button> <button onclick=\"draw(['one'])\">Leave one</button>\
+                         <div id=list></div><p>{picks}</p><script>\
+                         const draw = (of = ['one', 'two']) => {{ list.innerHTML = of.map((n) => `<p><a href='#/${{n}}'>Portal</a> \
+                         <button onclick=\"did.append(' ${{n}}')\">Show</button></p>`).join('') + \
+                         `<button onclick=\"did.append(' next')\">Next</button>`; }}; draw();</script>"
+                    ),
+                ),
+            )
+        }
         // IT-580: suggestions that come a while after the typing.
         "/suggests" => (
             200,

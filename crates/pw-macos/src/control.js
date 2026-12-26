@@ -1502,12 +1502,14 @@ if (!Object.hasOwn(globalThis, '__pw')) {
       const order = nodes.map((n, i) => i).filter((i) => !nodes[i]._item)
         .sort((a, b) => (!!nodes[a]._extra - !!nodes[b]._extra) || distance(nodes[a]) - distance(nodes[b])
           || (over ? !!nodes[a].state.obscured - !!nodes[b].state.obscured : 0));
+      // (An element's key isn't for a model to read, so it takes no room from the rest.)
+      const sizeOf = (n) => JSON.stringify(n).length - (n.key ? JSON.stringify(n.key).length + 7 : 0);
       const keep = new Set();
       let bytes = 0;
       for (const i of order) {
         const item = nodes[i].within === undefined ? undefined : at.get(nodes[i].within);
         const with_item = item !== undefined && !keep.has(item);
-        const size = JSON.stringify(nodes[i]).length + (with_item ? JSON.stringify(nodes[item]).length : 0);
+        const size = sizeOf(nodes[i]) + (with_item ? sizeOf(nodes[item]) : 0);
         if (bytes + size > budget) break;
         bytes += size;
         keep.add(i);

@@ -88,6 +88,7 @@
 
   // A node from find() / findAll() acts by itself (`(await page.find('button', 'Send')).click()`), as models expect;
   // the methods aren't enumerable, so the node still prints and serializes as the view gave it.
+  const found = new WeakSet(); // those of find()
   const NODE_ACTIONS = ['click', 'dblclick', 'hover', 'focus', 'fill', 'type', 'press', 'select', 'check', 'scroll'];
   function acting(page, node) {
     if (!node || typeof node !== 'object') return node;
@@ -136,7 +137,49 @@
       : r.document ? `has no elements: it is ${r.document}, not a web page (page.read() gives its text)`
       : r.no_text ? 'shows no text now' : '');
   };
-  const viewed = async (page, o) => why(page, await call('tree.view', { ...o, page }));
+  // What each element a script saw was: its role, name, address and key (the id or form name the markup gives it), and the
+  // site. For finding it again once the page has changed (`act` below). Kept from every view it takes, the last ones when
+  // they are many.
+  const known = new Map(); // page id → { doc, origin, whole, refs: ref → what it was }
+  const REMEMBERED = 20000;
+  // The scheme and host (the engine has no `URL`).
+  const originOf = u => { const m = /^([a-z][a-z0-9+.-]*:\/\/[^/?#]*)/i.exec(String(u || '')); return m ? m[1].toLowerCase() : ''; };
+  const originNow = async page => {
+    try { return originOf((await call('page.list', {})).pages.find(p => p.page === page).url); } catch (_) { return ''; }
+  };
+  const remember = async (page, v, whole) => {
+    // (The state token's first part is the document's: asked where it is once for each.)
+    const doc = String(v.state).split('.')[0];
+    let of = known.get(page);
+    if (!of || of.doc !== doc) {
+      const origin = await originNow(page);
+      if (!of || of.origin !== origin) known.set(page, of = { origin, refs: new Map() });
+      of.doc = doc;
+    }
+    of.whole = of.whole || whole;
+    // `only`: nothing else on the page was like it. A part of a page doesn't tell.
+    const like = n => JSON.stringify([n.role, n.name, n.key]);
+    const alike = new Map();
+    if (whole) for (const n of v.nodes) alike.set(like(n), (alike.get(like(n)) || 0) + 1);
+    for (const n of v.nodes) {
+      const ref = Number(n.ref);
+      const before = of.refs.get(ref);
+      const only = whole ? alike.get(like(n)) === 1 : !!before && before.only && before.name === n.name;
+      of.refs.delete(ref);
+      of.refs.set(ref, { role: n.role, name: n.name, url: n.url, key: n.key, only });
+    }
+    for (const ref of of.refs.keys()) {
+      if (of.refs.size <= REMEMBERED) break;
+      of.refs.delete(ref);
+    }
+  };
+  // (What changed `since` a view comes as that, without keys.)
+  const viewed = async (page, o) => {
+    const v = why(page, await call('tree.view', { ...o, ...(o.since ? {} : { keys: true }), page }));
+    if (!v.delta) await remember(page, v, !o.find && !v.truncated);
+    if (!o.keys) for (const n of v.nodes) delete n.key;
+    return v;
+  };
 
   // What a call was given beside its own arguments goes to the browser whole, so that a name it has no field for is
   // said in the log (`{timeout: 5000}` for `timeout_ms`) and not dropped here. Something else than `{…}` is said here.
@@ -194,6 +237,7 @@
         const there = named.length ? `; ${role} names here: ${named.join(', ')}` : '';
         throw new PurowserError({ message: `no ${role || 'element'}${name === undefined ? '' : ` named "${name}"`} on the page${there}`, data: { kind: 'ref_not_found' } });
       }
+      found.add(node);
       return acting(this, node);
     }
     async findAll(role, name) {
@@ -264,38 +308,33 @@
       throw e;
     }
   };
-  // An action on an element from before the page changed (a pick that loaded another page) is done on the same
-  // element on the page as it is now, once, and the log says so; when it can't be told for sure, the action fails as
-  // before. A node from find() is found as find() finds it. A bare ref is known by what it was when the script first
-  // acted on that page by ref (its role, name and key: the id or form name the markup gives it), and is taken again
+  // An action on an element from before the page changed (a pick that loaded another page, a list drawn anew) is done on
+  // the same element on the page as it is now, once, and the log says so; when it can't be told for sure, the action
+  // fails as before. A node from find() is found as find() finds it. Any other (a ref, a node of a view) is known by what
+  // it was when the script last saw it, or, for a ref it was given, when it first acted on that page, and is taken again
   // only on the same site, and only when exactly one element there now matches:
-  // - the same role and name, and the same key when it had one;
+  // - the same role and name, and the same key when it had one (of several, the one with the same address);
   // - or, when the name changed (a list whose label counts its rows), the same role and key, shown. Not for a click
   //   (a press may send or buy, so it acts only on what is surely the same thing).
+  // One that wasn't the only one of its kind when it was seen is taken by its address alone: of a list's many "Delete"
+  // buttons the one that is left may be another row's.
   // A selector is taken as given.
-  const known = new Map(); // page id → { origin, refs: ref → what it was }
-  // The scheme and host (the engine has no `URL`).
-  const originOf = u => { const m = /^([a-z][a-z0-9+.-]*:\/\/[^/?#]*)/i.exec(String(u || '')); return m ? m[1].toLowerCase() : ''; };
   const look = page => page.view({ budget_bytes: 0, keys: true, peek: true }).then(v => v.nodes, () => []);
   const PRESSES = new Set(['click', 'dblclick', 'press']);
-  const bareRef = t => {
-    if (t && typeof t === 'object' && t.role) return undefined;
+  const refOf = t => {
+    if (found.has(t)) return undefined;
     try { return target(t).ref; } catch (_) { return undefined; }
   };
   for (const name of NODE_ACTIONS) {
     const act = Page.prototype[name];
     Page.prototype[name] = async function (t, ...rest) {
       if (name === 'press' && typeof rest[0] !== 'string') return act.call(this, t, ...rest);
-      const ref = bareRef(t);
-      if (ref !== undefined && !known.has(this.id)) {
-        // Before anything this script does can take the page elsewhere.
-        const nodes = await look(this);
-        let origin = '';
-        try { origin = originOf(await this.url()); } catch (_) { /* the action says what is wrong */ }
-        known.set(this.id, {
-          origin,
-          refs: new Map(nodes.map(n => [Number(n.ref), { role: n.role, name: n.name, key: n.key }])),
-        });
+      const ref = refOf(t);
+      if (ref !== undefined && !(known.get(this.id) || {}).whole) {
+        // Before anything this script does can take the page elsewhere; once, whatever comes of it.
+        await look(this);
+        if (!known.has(this.id)) known.set(this.id, { origin: '', refs: new Map() });
+        known.get(this.id).whole = true;
       }
       try {
         const done = await act.call(this, t, ...rest);
@@ -308,20 +347,19 @@
         if (!(e instanceof PurowserError) || e.kind !== 'ref_stale') throw e;
         let fresh;
         let how = '';
-        if (t && typeof t === 'object' && t.role) {
+        if (found.has(t)) {
           fresh = pick(await look(this), t.role, t.name, false);
         } else {
           const page = ref !== undefined && known.get(this.id);
           const was = page && page.refs.get(ref);
-          if (!was) throw e;
-          let here = '';
-          try { here = originOf(await this.url()); } catch (_) { /* below */ }
-          if (!page.origin || here !== page.origin) throw e;
+          if (!was || !page.origin || await originNow(this.id) !== page.origin) throw e;
           const nodes = await look(this);
-          const same = nodes.filter(n => n.role === was.role && n.name === was.name && (!was.key || n.key === was.key));
+          let same = nodes.filter(n => n.role === was.role && n.name === was.name && (!was.key || n.key === was.key));
+          if (!was.only && !was.url) throw e;
+          if (was.url && (!was.only || same.length > 1)) same = same.filter(n => n.url === was.url);
           if (same.length === 1) {
             fresh = same[0];
-          } else if (same.length === 0 && was.key && !PRESSES.has(name)) {
+          } else if (same.length === 0 && was.only && was.key && !PRESSES.has(name)) {
             const keyed = nodes.filter(n => n.role === was.role && n.key === was.key && n.state && n.state.visible);
             if (keyed.length === 1) {
               fresh = keyed[0];

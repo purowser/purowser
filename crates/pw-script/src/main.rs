@@ -293,7 +293,17 @@ mod tests {
     /// (a JS object: method → result, or a function of the call's params giving it; `{ __error: kind }` fails the
     /// call). The script's result (or its error message), and `[calls, sleeps, timeout waits, log lines]` as JSON.
     fn run(script: &str, answers: &str) -> (Result<String, String>, String) {
+        run_within(script, answers, 0)
+    }
+
+    /// The same with `memory_mb` for the script (0: all it takes).
+    fn run_within(
+        script: &str,
+        answers: &str,
+        memory_mb: usize,
+    ) -> (Result<String, String>, String) {
         let rt = Runtime::new().unwrap();
+        rt.set_memory_limit(memory_mb * 1024 * 1024);
         let ctx = Context::full(&rt).unwrap();
         ctx.with(|ctx| {
             ctx.eval::<(), _>(format!(
@@ -334,6 +344,115 @@ mod tests {
         "act.click": { state: "s:1" },
         "wait.text": { waited_ms: 1 },
     }"#;
+
+    /// Of several alike the one that is left may be another row's: it is pressed only when its address says that it is the one
+    /// seen. One that was alone of its kind is found again.
+    #[test]
+    fn one_of_several_alike_is_not_taken_for_the_one_that_is_left() {
+        // The page is drawn anew after the first view: rows two and three are gone, and the refs with them.
+        let press = |script: &str| {
+            let (out, seen) = run(
+                &format!("const p = browser.page('p1.1');\n{script}"),
+                r#"(() => {
+                    const row = (ref, n) => [
+                        { ref, role: "button", name: "Delete" },
+                        { ref: ref + 1, role: "link", name: "Open", url: `https://example.com/${n}` },
+                    ];
+                    const views = [
+                        [...row(1, 1), ...row(3, 2), ...row(5, 3), { ref: 9, role: "button", name: "Next" }],
+                        [...row(11, 1), { ref: 19, role: "button", name: "Next" }],
+                    ];
+                    let drawn = 0;
+                    globalThis.redraw = () => { drawn = 1; };
+                    return {
+                        "page.list": { pages: [{ page: "p1.1", url: "https://example.com/" }] },
+                        "tree.view": p => ({
+                            state: `s:doc.${drawn}`,
+                            nodes: views[drawn].filter(n => !p.find || n.name === p.find || n.ref === Number(p.find)).map(n => ({ ...n })),
+                        }),
+                        "act.click": p => (p.target.ref < 10 ? { __error: "ref_stale" } : { state: "s:1" }),
+                    };
+                })()"#,
+            );
+            let pressed: Vec<String> = seen
+                .match_indices(r#"["act.click",{"page":"p1.1","target":{"ref":1"#)
+                .map(|(at, m)| seen[at + m.len()..].split('}').next().unwrap().into())
+                // (The first view's own ref 1.)
+                .filter(|r: &String| !r.is_empty())
+                .collect();
+            (out.map_err(|_| ()).err().is_some(), pressed)
+        };
+        for (what, script, pressed) in [
+            (
+                "the only one",
+                "const v = await p.view(); redraw(); await p.click(v.nodes[6]);",
+                Some("9"),
+            ),
+            (
+                "a row's button",
+                "const v = await p.view(); redraw(); await p.click(v.nodes[2]);",
+                None,
+            ),
+            (
+                "the first row's too",
+                "const v = await p.view(); redraw(); await p.click(v.nodes[0].ref);",
+                None,
+            ),
+            (
+                "one by findAll",
+                "const v = await p.findAll('button', 'Delete'); redraw(); await v[1].click();",
+                None,
+            ),
+            (
+                "a link by its address",
+                "const v = await p.view(); redraw(); await p.click(v.nodes[1]);",
+                Some("2"),
+            ),
+            (
+                "a link that is gone",
+                "const v = await p.view(); redraw(); await p.click(v.nodes[3]);",
+                None,
+            ),
+            (
+                "seen in a part of the page alone",
+                "const v = await p.view({find: '3'}); redraw(); await p.click(v.nodes[0]);",
+                None,
+            ),
+            (
+                "seen among some, then by a part of the page",
+                "await p.view(); const v = await p.view({find: 'Next'}); redraw(); await p.click(v.nodes[0]);",
+                Some("9"),
+            ),
+        ] {
+            let (failed, got) = press(script);
+            assert_eq!(got.first().map(String::as_str), pressed, "{what}");
+            assert_eq!(failed, pressed.is_none(), "{what}");
+        }
+    }
+
+    /// What a script remembers of the elements it saw is bounded: one that goes through hundreds of pages in a tab, each with
+    /// a thousand links, keeps to a script's memory.
+    #[test]
+    fn a_script_that_views_many_pages_keeps_to_its_memory() {
+        let (out, _) = run_within(
+            "const p = browser.page('p1.1'); let seen = 0;\n\
+             for (let i = 0; i < 300; i++) seen += (await p.view({budget_bytes: 0})).nodes.length;\n\
+             result(seen);",
+            r#"{
+                "page.list": { pages: [{ page: "p1.1", url: "https://example.com/", title: "Example" }] },
+                "tree.view": () => {
+                    globalThis.__calls = [];
+                    const n = globalThis.__n = (globalThis.__n || 0) + 1;
+                    return { state: `s:doc${n}.1.1`, nodes: Array.from({ length: 1000 }, (_, i) => ({
+                        ref: n * 1000 + i, role: "link", name: `The title of story number ${n * 1000 + i}`,
+                        url: `https://example.com/stories/${n * 1000 + i}`,
+                    })) };
+                },
+            }"#,
+            64,
+        );
+        assert_eq!(out.unwrap(), "300000");
+    }
 
     #[test]
     fn a_found_node_acts_by_itself_and_still_prints_as_the_view_gave_it() {

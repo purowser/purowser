@@ -7842,6 +7842,8 @@ fn tree_view(agent: &AgentId, p: m::TreeViewParams) -> Rpc<m::TreeViewResult> {
     if find.is_some() {
         return Ok(view);
     }
+    // (An element's key is for the one who asked for it: no part of the base, and nothing a delta names.)
+    let keys: Vec<Option<String>> = view.nodes.iter_mut().map(|n| n.key.take()).collect();
     let key = (agent.0.clone(), p.page.clone());
     let mut last = LAST_VIEW.lock().unwrap_or_else(|e| e.into_inner());
     // A delta only within one document: another one's elements are all new (its refs are), so it would list them
@@ -7871,6 +7873,10 @@ fn tree_view(agent: &AgentId, p: m::TreeViewParams) -> Rpc<m::TreeViewResult> {
     if let Some(delta) = delta {
         view.nodes.clear();
         view.delta = Some(delta);
+    } else {
+        for (n, key) in view.nodes.iter_mut().zip(keys) {
+            n.key = key;
+        }
     }
     Ok(view)
 }

@@ -48007,3 +48007,100 @@ fn it588_an_xml_file_is_read_as_its_entries() {
     comes_as_a_whole(&mut app, &mut a, &fx, document);
     app.quit();
 }
+
+/// IT-589: a script acts on what its own views showed, also when the page has drawn it anew since: the "Next" of a list in a loop, a
+/// link told from another of its name by its address. Of two buttons alike none is pressed, and nothing on another site.
+/// What it remembers by costs a view nothing: it shows the same elements, and what changed since is as before.
+#[test]
+#[ignore]
+fn it589_a_script_remembers_what_its_views_showed() {
+    use serde_json::json;
+    let fx = Fixtures::start();
+    let app = App::launch(&["--control", "about:blank"]);
+    let mut a = Agent::connect(app.profile());
+    a.ok("hello", json!({"protocol": "0.1", "token": "it589"}));
+    let page = a.ok("page.open", json!({"url": fx.url("/redraws")}))["page"].clone();
+    let mut run = |source: &str| {
+        let source = format!(
+            "const p = browser.page(args.page);\n\
+             const redraw = async () => p.click(await p.find('button', 'Redraw'));\n\
+             const seen = async (name) => (await p.view({{budget_bytes: 0}})).nodes.filter((n) => n.name === name);\n{source}"
+        );
+        let other = fx.url("/redraws").replace("127.0.0.1", "localhost");
+        a.call(
+            "script.run",
+            json!({"source": source, "args": {"page": page, "other": other}}),
+        )
+        .map_err(|_| a.last_error.to_string())
+    };
+    let r = run(
+        "for (let i = 0; i < 3; i++) { const [next] = await seen('Next'); await redraw(); await p.click(next.ref); }\n\
+         const [, two] = await seen('Portal'); await redraw(); await p.click(two);\n\
+         result([await p.read(), await p.url()]);",
+    )
+    .unwrap();
+    assert!(
+        r["result"][0]
+            .as_str()
+            .unwrap()
+            .contains("did: next next next"),
+        "{r}"
+    );
+    assert!(r["result"][1].as_str().unwrap().ends_with("#/two"), "{r}");
+    assert!(
+        r["logs"]
+            .to_string()
+            .contains("acted on the button \\\"Next\\\" there now"),
+        "{r}"
+    );
+    // Two alike: none is sure to be the one it saw, whether it comes from a view or from findAll. Nor is the one that is
+    // left when the other's row is gone; a link's address tells.
+    for (alike, then) in [
+        ("seen('Show')", "Redraw"),
+        ("p.findAll('button', 'Show')", "Redraw"),
+        ("seen('Show')", "Leave one"),
+        ("p.findAll('button', 'Show')", "Leave one"),
+        ("seen('Portal')", "Leave one"),
+    ] {
+        let e = run(&format!(
+            "await redraw(); const [, two] = await {alike};\n\
+             await p.click(await p.find('button', '{then}')); await p.click(two);"
+        ))
+        .unwrap_err();
+        assert!(e.contains("changed since"), "{alike}, {then}: {e}");
+    }
+    // Another site with a button of that name isn't the page it saw.
+    let e = run(
+        "const [next] = await seen('Next'); await p.navigate(args.other); await p.click(next.ref);",
+    )
+    .unwrap_err();
+    assert!(
+        e.contains("before it changed") || e.contains("changed since"),
+        "{e}"
+    );
+    let r = run("result(await p.read());").unwrap();
+    assert!(r["result"].as_str().unwrap().contains("did:\n"), "{r}");
+
+    // The nodes are as a view gives them; with their keys when the script asks for them.
+    let r = run(
+        "const keyed = async (o) => (await p.view(o)).nodes.filter((n) => n.key).length;\n\
+         result([await keyed(), await keyed({keys: true}), (await p.view()).state]);",
+    )
+    .unwrap();
+    assert_eq!(r["result"][0], 0, "{r}");
+    assert!(r["result"][1].as_u64().unwrap() >= 30, "{r}");
+    let since = a.ok("tree.view", json!({"page": page, "since": r["result"][2]}));
+    assert_eq!(since["delta"], json!({}), "{since}");
+    let mut refs = |keys: bool, budget: u32| {
+        let v = a.ok(
+            "tree.view",
+            json!({"page": page, "budget_bytes": budget, "keys": keys, "peek": true}),
+        );
+        assert_eq!(v["truncated"], true, "{v}");
+        v["nodes"].as_array().unwrap().len()
+    };
+    for budget in (1500..5500).step_by(500) {
+        assert_eq!(refs(false, budget), refs(true, budget), "{budget}");
+    }
+    app.quit();
+}
