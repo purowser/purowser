@@ -755,7 +755,12 @@ pub fn page_for_assistant(
         return done(Err(INTERNAL_PAGE.to_string()));
     }
     let read = match want {
-        Want::Page => "{ text: globalThis.__pw.markdown({ absolute: true }).text }".to_string(),
+        // With the check on the page only where there is little else: it stands in the page's place then (`tree_read`).
+        Want::Page => format!(
+            "(() => {{ const r = globalThis.__pw.markdown({{ absolute: true }}); \
+             const alone = Math.max(r.text.length, r.all) <= {CHECK_SAYS}; \
+             return {{ ...r, check: alone ? (globalThis.__pw.challenge() || {{}}).kind : undefined }}; }})()"
+        ),
         Want::Links(query) => format!(
             "{{ links: globalThis.__pw.links({{ query: {} }}) }}",
             serde_json::json!(query)
@@ -771,6 +776,7 @@ pub fn page_for_assistant(
          const sensitive = !!Document.prototype.querySelector.call(document, 'input[type=password], input[autocomplete^=\"cc-\"], input[autocomplete=\"one-time-code\"]');\n\
          return JSON.stringify(Object.assign({read}, {{ sensitive }}));"
     );
+    let whole = matches!(want, Want::Page);
     page.call_isolated(&body, move |result| {
         done(result.and_then(|json| {
             let v: Value = from_js(&json).map_err(|e| e.to_string())?;
@@ -789,6 +795,9 @@ pub fn page_for_assistant(
                 }
                 text.truncate(end);
             }
+            if whole {
+                text.push_str(&beside_the_reading(&v));
+            }
             Ok(PageForAssistant {
                 text,
                 sensitive: v["sensitive"] == true,
@@ -796,6 +805,38 @@ pub fn page_for_assistant(
             })
         }))
     });
+}
+
+/// The most a page says that is nothing but a check (a CAPTCHA, a one-time code), in characters.
+const CHECK_SAYS: usize = 800;
+
+/// What the assistant is told of a page beside its text: that a check stands in its place, that it shows no text, that
+/// it shows much more, that a dialog is open over it.
+fn beside_the_reading(v: &Value) -> String {
+    let mut said = Vec::new();
+    if let Some(kind) = v["check"].as_str() {
+        said.push(format!(
+            "a {} check stands in this page's place: only the user can pass it, in the page",
+            kind.replace('_', " ")
+        ));
+    } else if v["none"] == true {
+        said.push(
+            "the page shows no text now: it may still be coming, or stand in pictures".into(),
+        );
+    }
+    if let Some(n) = v["shows"].as_u64() {
+        said.push(format!(
+            "this is the page's main content; it shows more, {n} characters of text in all: page.find in run_code and \
+             page_links reach the rest"
+        ));
+    }
+    if let Some(name) = v["dialog"].as_str() {
+        let name = crate::net::mask_text(name.to_string());
+        said.push(format!(
+            "a dialog is open over the page and isn't in this text: “{name}”"
+        ));
+    }
+    said.iter().map(|s| format!("\n\n({s})")).collect()
 }
 
 /// What a selector found (`page_query.js`) as JSON for the model's code: words and attribute values masked as the
@@ -3939,9 +3980,10 @@ fn is_document_went(e: &RpcError) -> bool {
 }
 
 /// Helper questions that only read the page: asked again of a new document that came while they were asked.
-const READ_ONLY_OPS: [&str; 35] = [
+const READ_ONLY_OPS: [&str; 36] = [
     "locate",
     "locateMarked",
+    "locateToType",
     "selectedIs",
     "keyCounts",
     "focused",
@@ -5969,6 +6011,7 @@ thread_local! {
 const FRAME_OPS: &[&str] = &[
     "locate",
     "locateMarked",
+    "locateToType",
     "under",
     "focused",
     "keyCounts",
@@ -6727,6 +6770,16 @@ struct Found {
     evidence: String,
 }
 
+/// The check on the page now. One found earlier that nobody works on is looked for again, since the page may have gone
+/// on (a check that cleared, another page in the same tab) before the look that follows a load; `look` looks for one
+/// that wasn't found yet too.
+fn challenge_now(agent: &AgentId, page: &PageId, look: bool) -> Option<m::Challenge> {
+    if open_challenge(page).map_or(look, |c| c.handler.is_none()) {
+        look_for_challenge(agent, page, "page");
+    }
+    open_challenge(page)
+}
+
 /// The user gave back a tab they were asked to help in: a check without a handler that is gone now ends, by them.
 fn recheck_challenge(agent: &AgentId, page: &PageId) {
     if open_challenge(page).is_some_and(|c| c.handler.is_none()) {
@@ -6905,7 +6958,9 @@ fn helper_value<T: DeserializeOwned>(op: &str, text: String) -> Rpc<T> {
         let words = match (reason, kind) {
             // For the agent: the helper's name for what it was doing says nothing to it.
             (None, ErrorKind::RefNotFound | ErrorKind::RefStale) => kind_text(kind).to_string(),
-            _ => format!("{op}: {}", reason.unwrap_or(kind_text(kind))),
+            // (What lies over it is the page's words: in `over`, not in the message, which the journal keeps.)
+            (Some(reason), _) => reason.to_string(),
+            (None, _) => format!("{op}: {}", kind_text(kind)),
         };
         let mut e = RpcError::new(kind, words);
         for detail in ["reason", "over"] {
@@ -7424,7 +7479,7 @@ fn tree_view(agent: &AgentId, p: m::TreeViewParams) -> Rpc<m::TreeViewResult> {
     view.still_changing = still_changing;
     view.still_loading = still_loading;
     view.notes = crate::notes::list(&agent.0, Some(&page_info(agent, &p.page)?.url));
-    view.challenge = open_challenge(&p.page);
+    view.challenge = challenge_now(agent, &p.page, false);
     attach_note_refs(agent, &p.page, &mut view);
     // A part of the page: no delta, and not the base of the next one.
     if p.find.is_some() {
@@ -7594,6 +7649,8 @@ fn tree_read(agent: &AgentId, p: m::TreeReadParams) -> Rpc<m::TreeReadResult> {
         shows: Option<u64>,
         #[serde(default)]
         dialog: Option<String>,
+        #[serde(default)]
+        all: usize,
     }
     let op = match p.format {
         m::ReadFormat::Text => "read",
@@ -7616,6 +7673,9 @@ fn tree_read(agent: &AgentId, p: m::TreeReadParams) -> Rpc<m::TreeReadResult> {
         Err(e) => return Err(e),
     };
     let mut text = std::mem::take(&mut read.text);
+    // All the page shows, its menus too: with more than a check says of itself, the page is there and the check is a
+    // part of it (a widget under a sign-up form).
+    let check_alone = text.len().max(read.all) <= CHECK_SAYS;
     let markdown = p.format == m::ReadFormat::Markdown && !read.whole;
     let mut outline = Vec::new();
     let found = match p.find.as_deref() {
@@ -7683,8 +7743,10 @@ fn tree_read(agent: &AgentId, p: m::TreeReadParams) -> Rpc<m::TreeReadResult> {
         shows: read.shows,
         no_text: read.none,
         dialog: read.dialog,
-        // Read after the text: a check is looked for a moment after its page has loaded.
-        challenge: open_challenge(&p.page),
+        // Looked for after the text: the check may be what came.
+        challenge: check_alone
+            .then(|| challenge_now(agent, &p.page, true))
+            .flatten(),
     })
 }
 
@@ -11676,7 +11738,17 @@ impl Via {
         };
         let sign_in =
             f.sign_in && !names_a_send && !pw_protocol::sends::heading_goes_out(&self.heading);
-        f.post && !sign_in
+        // A search: the button pressed (for Enter, every one the form has) only looks something up.
+        let looks_up = match pressed {
+            Some(b) => pw_protocol::sends::looks_up(&b.name),
+            None => {
+                !f.buttons.is_empty()
+                    && f.buttons
+                        .iter()
+                        .all(|b| pw_protocol::sends::looks_up(&b.name))
+            }
+        } && !pw_protocol::sends::heading_goes_out(&self.heading);
+        f.post && !sign_in && !looks_up
     }
 
     /// The form goes to an address that acts, or carries a choice that names an action (a list's "Move to Trash"
@@ -11878,6 +11950,8 @@ fn judged(agent: &AgentId, page: &PageId, what: MaySend, acting: bool) -> Rpc<Op
             true => enter && n.node.0 == via.node,
         })
         .filter(|n| !option(n) || n.state.checked == Some(true))
+        // A link in the form holds nothing that goes.
+        .filter(|n| n.role != "link")
         .copied()
         .collect();
     let shown: Vec<String> = in_form
@@ -14325,7 +14399,7 @@ fn type_strokes(
     let _typing = AgentTyping::start(agent, page);
     let mut resolved = None;
     if let Some(target) = target {
-        let at = located(agent, page, "locate", target)?;
+        let at = located(agent, page, "locateToType", target)?;
         // Already where the keys go (typed into last): a person goes on typing. A second click would move the caret,
         // onto a box's first line or into the middle of its text.
         let node = if helper::<Filled>(agent, page, "focused", Value::Null)?.node == at.node {

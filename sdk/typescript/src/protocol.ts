@@ -2265,7 +2265,8 @@ export interface TreeReadParams {
 export interface TreeReadResult {
   blob?: BlobRef | null;
   /**
-   * A check (a CAPTCHA, a one-time code) on the page. With little text, it stands in the page's place.
+   * The check (a CAPTCHA, a one-time code) that stands in the page's place. Not one on a page that can be read (a
+   * widget under a form): `tree.view` has those.
    */
   challenge?: Challenge | null;
   /**

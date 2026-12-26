@@ -41,13 +41,13 @@ Top-level `await` works. Besides JavaScript's own names, a script sees only the 
 
 | Call | What it does |
 |---|---|
-| `page.find(role, name?)` | the first element with that role whose name equals `name`, else the first whose name holds it, whatever the case. Throws `ref_not_found` if there is none |
+| `page.find(role, name?)` | the first element with that role whose name equals `name`, else the first whose name holds it, whatever the case. Just after an action it waits up to 1.5 seconds for one to come. Throws `ref_not_found` if there is none |
 | `page.findAll(role, name?)` | all of them |
 | `page.exists(role, name?)` | whether there is one |
 
 ## Acting
 
-A target is what `find` gave, a ref number, or a CSS selector.
+A target is what `find` gave, a ref number, a CSS selector, or a point of the window (`{x, y}`).
 
 | Call | What it does |
 |---|---|
@@ -85,7 +85,7 @@ A target is what `find` gave, a ref number, or a CSS selector.
 | Name | What it does |
 |---|---|
 | `args` | what the caller gave the script |
-| `result(value)` | what the call returns, as JSON |
+| `result(value)` | what the call returns, as JSON. Called more than once: a list of all the values |
 | `log(...values)` | lines that come back in `logs` |
 | `assert(condition, message?)` | throws if the condition is false |
 | `sleep(ms)` | a plain wait, at most 10 seconds: a site's `Retry-After`. For the page, use `waitFor` |

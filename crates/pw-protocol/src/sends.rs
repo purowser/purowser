@@ -263,6 +263,19 @@ const WITH: &[(&str, &[&str])] = &[
     ("make", &["public"]),
 ];
 
+/// Words a button that looks something up begins with ([`looks_up`]).
+#[rustfmt::skip]
+const LOOKS_UP: &[&str] = &[
+    "search", "find", "ara", "bul", "suchen", "suche", "finden", "rechercher", "recherche", "chercher", "trouver",
+    "buscar", "encontrar", "pesquisar", "procurar", "cerca", "ricerca", "trova", "zoeken", "zoek", "vind",
+];
+
+/// And what makes one of those a change after all ("Find & replace").
+#[rustfmt::skip]
+const REPLACES: &[&str] = &[
+    "replace", "degistir", "ersetzen", "remplacer", "reemplazar", "substituir", "sostituisci", "vervangen",
+];
+
 /// Words that only agree ("OK", "Yes", "Continue"): they hold where what they agree to is named beside them
 /// ([`agrees`]).
 #[rustfmt::skip]
@@ -349,6 +362,16 @@ pub fn goes_out(role: &str, name: &str) -> bool {
 /// A choice that acts as it is made (no form with a button of its own around it): whether its name is a command.
 pub fn choice_goes_out(name: &str) -> bool {
     says_send(name)
+}
+
+/// Whether a button looks something up ("Search", "Find trains"): one or two words, the first of them that verb. The
+/// form it sends may post, as many search forms do, and nothing comes of it that would have to be taken back.
+pub fn looks_up(name: &str) -> bool {
+    let w = words(name);
+    matches!(w.len(), 1 | 2)
+        && LOOKS_UP.contains(&w[0].as_str())
+        && !w.iter().any(|x| REPLACES.contains(&x.as_str()))
+        && !says_send(name)
 }
 
 /// Whether a name only agrees ("OK", "Yes", "Continue"): held where what it agrees to goes out
@@ -483,6 +506,38 @@ pub fn confirm_key(page: &str, button: u32, fields: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A button that only looks something up, in the languages the words above are in; not one that also changes, sends or
+    /// says more than what it looks for.
+    #[test]
+    fn a_search_button_is_known() {
+        for name in [
+            "Search",
+            "SEARCH  ",
+            "Find trains",
+            "Ara",
+            "Suchen",
+            "Rechercher",
+            "Buscar vuelos",
+            "Cerca",
+            "Zoeken",
+        ] {
+            assert!(looks_up(name), "{name}");
+        }
+        for name in [
+            "",
+            "Go",
+            "Find & replace",
+            "Search and buy",
+            "Buy search",
+            "Find and replace all",
+            "Research",
+            "Find Delete",
+            "Bul ve değiştir",
+        ] {
+            assert!(!looks_up(name), "{name}");
+        }
+    }
 
     #[test]
     fn send_words() {

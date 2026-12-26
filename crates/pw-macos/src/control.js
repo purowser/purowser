@@ -644,7 +644,8 @@ if (!Object.hasOwn(globalThis, '__pw')) {
   };
 
   // The dialogs shown over the page, in the viewport: a modal `<dialog>`, or an element that says it is a dialog.
-  const openDialogs = () => [...document.querySelectorAll('dialog[open], [role=dialog], [role=alertdialog], [aria-modal=true]')]
+  const DIALOGS = 'dialog[open], [role=dialog], [role=alertdialog], [aria-modal=true]';
+  const openDialogs = () => [...document.querySelectorAll(DIALOGS)]
     .filter((d) => {
       const r = rectOf(d);
       return r.width > 0 && r.height > 0 && r.bottom > 0 && r.right > 0 && r.top < innerHeight && r.left < innerWidth
@@ -656,7 +657,17 @@ if (!Object.hasOwn(globalThis, '__pw')) {
   const covered = (el, x, y) => {
     // Inside a shadow root, the document's hit test returns the host; ask the element's own root.
     const hit = hitRoot(rootOf(el)).elementFromPoint(x, y);
-    return !!hit && !holds(el, hit) && !holds(hit, el);
+    return !!hit && !holds(el, hit) && !holds(hit, el) && !draws(hit, el);
+  };
+  // A canvas that says what it is, over an element beside it (the cells of a date grid): it draws what the element
+  // says, for those who see it, and takes the press for it. (A canvas over the whole page draws nothing of it.)
+  const draws = (hit, el) => {
+    if (tagOf(hit) !== 'CANVAS' || !(attrOf(hit, 'role') || attrOf(hit, 'aria-label'))) return false;
+    const box = upOf(hit);
+    if (!box || box === pageDoc.body || !holds(box, el)) return false;
+    const c = rectOf(hit);
+    const r = rectOf(el);
+    return r.left >= c.left - 1 && r.top >= c.top - 1 && r.right <= c.right + 1 && r.bottom <= c.bottom + 1;
   };
 
   // Elements that read where in them they were pressed: a press on another point of one is another press.
@@ -935,7 +946,11 @@ if (!Object.hasOwn(globalThis, '__pw')) {
       box: [Math.round(top.left), Math.round(top.top), Math.round(r.width), Math.round(r.height)],
       ops: uploadVia.has(el) && !f.ops.includes('upload') ? [...f.ops, 'upload'] : f.ops,
     };
-    if (n.state.in_viewport) n.state.obscured = covered(el, r.left + r.width / 2, r.top + r.height / 2);
+    if (n.state.in_viewport) {
+      const at = labelInstead(el);
+      const p = at ? rectOf(at) : r;
+      n.state.obscured = covered(at || el, p.left + p.width / 2, p.top + p.height / 2);
+    }
     if (f.url) n.url = f.url;
     if (f.within !== undefined) n.within = f.within;
     if (el.type === 'checkbox' || el.type === 'radio') n.state.checked = !!el.checked;
@@ -1324,10 +1339,14 @@ if (!Object.hasOwn(globalThis, '__pw')) {
   };
 
   const distance = (n) => {
-    const [, y, , h] = n.box;
+    const [x, y, w, h] = n.box;
     // A hidden element (no box, at 0,0) is not near the screen: it is kept last, not first.
     if (!n.state.visible) return Infinity;
-    return n.state.in_viewport ? 0 : y < 0 ? -(y + h) : y - innerHeight;
+    if (n.state.in_viewport) return 0;
+    // How far past the screen's edges it lies, sideways too: the later months of a calendar and the later cards of a
+    // strip stand beside the screen, and never come before what is on it.
+    const past = (at, size, room) => (at + size <= 0 ? -(at + size) : at >= room ? at - room : 0);
+    return 1 + past(x, w, innerWidth) + past(y, h, innerHeight);
   };
 
   // Dashes and quotes as one of each, for comparing (`same_marks` in `pw_core::page_text`): `7–15` finds `7-15`.
@@ -1404,6 +1423,13 @@ if (!Object.hasOwn(globalThis, '__pw')) {
         return want.every((w) => t.includes(w));
       };
       const hit = new Set(nodes.filter((n) => !n._item && has(n)).map((n) => n.ref));
+      let words = null;
+      if (!hit.size && !(words = textHits(want, new Set())).length) {
+        // Nothing says it: a kind of element, or the one with the keys, may be meant (`textbox`, `focused`).
+        const kind = (n) => want.every((w) => n.role === w || (w === 'focused' && n.state.focused) ||
+          lowMarks(n.name || '').includes(w));
+        for (const n of nodes) if (!n._item && kind(n)) hit.add(n.ref);
+      }
       const items = new Set(nodes.filter((n) => hit.has(n.ref) && n.within !== undefined).map((n) => n.within));
       // When a few items have the words (in an element or in their own text), each comes whole, its other buttons
       // and links too (a row's "Save" beside the title that matched), so acting on it needs no second look. Many
@@ -1423,7 +1449,7 @@ if (!Object.hasOwn(globalThis, '__pw')) {
       });
       // And the page's text with the words, where no control has them.
       const listed = new Set(nodes.map((n) => n.ref));
-      for (const n of textHits(want, listed)) if (!listed.has(n.ref)) nodes.push(n);
+      for (const n of words || textHits(want, listed)) if (!listed.has(n.ref)) nodes.push(n);
     }
     // Within a budget, the nodes nearest the viewport, by their serialized size; without one, all of them.
     let kept = nodes;
@@ -1622,10 +1648,17 @@ if (!Object.hasOwn(globalThis, '__pw')) {
   // what the new one is known by (`drawnAnew`). Until the action's first look at what came of it (`activitySince`): what
   // the page took out by then is the page's to forget.
   let placed = null;
-  // A check box or radio button the page hides and draws in its own way inside its label (see-through, no pointer
-  // events): a person presses the label. The label that shows, or null.
+  // A check box or radio button the page hides and draws in its own way inside its label (see-through, or one that a
+  // press goes past: no pointer events, the drawn box over it): a person presses the label. The label that shows, or
+  // null.
   const labelInstead = (el) => {
-    if (!matchesOf(el, 'input[type=checkbox], input[type=radio]') || visible(el, rectOf(el))) return null;
+    if (!matchesOf(el, 'input[type=checkbox], input[type=radio]')) return null;
+    const r = rectOf(el);
+    if (visible(el, r) && cs(el).pointerEvents !== 'none') {
+      // (Nothing is hit outside the viewport: asked again once it is in view.)
+      const hit = hitRoot(rootOf(el)).elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+      if (!hit || holds(el, hit)) return null;
+    }
     return [...(el.labels || [])].find((l) => visible(l, rectOf(l))) || null;
   };
 
@@ -1639,7 +1672,7 @@ if (!Object.hasOwn(globalThis, '__pw')) {
     }
     // Where to act: the element, or the label in its place; what was asked for keeps its ref and its own state.
     const asked = f.el;
-    const el = labelInstead(asked) || asked;
+    let el = labelInstead(asked) || asked;
     // What it is comes along with a no, too: the journal names what couldn't be acted on.
     const no = (reason, over) => ({ error: 'not_actionable', reason, over, desc: descOf(asked) });
     let r = rectOf(el);
@@ -1650,6 +1683,7 @@ if (!Object.hasOwn(globalThis, '__pw')) {
       const bring = target.wheel ? bringPlan(el, r) : null;
       if (bring) return { bring };
       el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
+      el = labelInstead(asked) || asked;
       r = rectOf(el);
     }
     if (!visible(el, r)) return no('invisible');
@@ -1660,7 +1694,11 @@ if (!Object.hasOwn(globalThis, '__pw')) {
     let x = shows ? (part.left + part.right) / 2 : r.left + r.width / 2;
     let y = shows ? (part.top + part.bottom) / 2 : r.top + r.height / 2;
     const over = shows ? overAt(el, x, y) : null;
-    if (!shows || over) return no('covered', over ? over.by : undefined);
+    // Keys for a field that has them already: they go there whatever is drawn over it (an editor lays its text over the
+    // field that takes the keys), unless that is a dialog the field isn't in.
+    const typing = !!target.keys && activeElement() === asked && !!over &&
+      closestOf(els.get(over.ref).deref(), DIALOGS) === closestOf(asked, DIALOGS);
+    if (!shows || (over && !typing)) return no('covered', over ? over.by : undefined);
     // A hand doesn't land on the exact middle every time: with `target.hand` (two numbers in 0..1), a few pixels
     // off it (at most six, and a quarter of the element's size), where that point is the element's own. Not where
     // the place of a press is its meaning: an element that reads it (a slider, a picture, a canvas) gets the
@@ -1853,6 +1891,8 @@ if (!Object.hasOwn(globalThis, '__pw')) {
     return { why: el && el !== pageDoc.body ? popsUp(el) : null };
   };
 
+  // `locate` for where the keys are to go (`act.type`, `act.press`).
+  const locateToType = (target) => locate({ ...target, keys: true });
   // `locate` for a mouse action, with the settle baseline (`activityMark`) taken in the same call.
   const locateMarked = (target) => {
     const at = locate(target);
@@ -2094,7 +2134,10 @@ if (!Object.hasOwn(globalThis, '__pw')) {
     const weak = els.get(ref);
     const old = weak && weak.deref();
     const el = activeElement();
-    if (!old || (connectedOf(old) && visible(old, rectOf(old))) || !el || !editable(el)) return { ref: 0 };
+    if (!old || !el || !editable(el)) return { ref: 0 };
+    // The box around it was asked for (an editor's): its press put the caret in the field inside.
+    if (el !== old && connectedOf(old) && holds(old, el)) return { ref: refOf(el) };
+    if (connectedOf(old) && visible(old, rectOf(old))) return { ref: 0 };
     const kind = (e) => {
       const t = tagOf(e) === 'INPUT' ? (e.type || '').toLowerCase() : 'text';
       return t === 'search' ? 'text' : t;
@@ -3280,6 +3323,8 @@ if (!Object.hasOwn(globalThis, '__pw')) {
     '[role=complementary]';
   // A busy-looking element saying this much is content that came in, whatever its class says.
   const STALE_MARKER_CHARS = 200;
+  const ICON = 48;
+  const PLACEHOLDER = '[class*="skeleton" i], [class*="shimmer" i], [data-testid*="skeleton" i]';
   // A marker nobody can see says nothing is loading: a bar for the site's requests left in the page faded out, a
   // spinner kept see-through until it is needed (its own opacity or that of something around it, through shadow
   // roots), and what is clipped to a dot for screen readers alone (a select box's announcer is an empty
@@ -3322,6 +3367,10 @@ if (!Object.hasOwn(globalThis, '__pw')) {
       if (!matchesOf(el, LISTS) && attrOf(el, 'role') !== 'progressbar' && !attrOf(el, 'aria-busy')) {
         const said = (innerTextOf(el) || '').trim();
         if (said.length >= STALE_MARKER_CHARS) continue;
+        // Nor is the grey dot of a logo that never came, which stands still and stays for good. (A spinner may be a
+        // picture that moves by itself.)
+        const r = rectOf(el);
+        if (r.width <= ICON && r.height <= ICON && matchesOf(el, PLACEHOLDER) && !animates(el)) continue;
         if (said && matchesOf(el, 'a[href], button, [role=tab], [role=link], [role=button]')) continue;
       }
       if (matchesOf(el, LISTS)) {
@@ -4062,7 +4111,7 @@ if (!Object.hasOwn(globalThis, '__pw')) {
     const all = deepText().trim();
     // Nothing is left to read of a page that shows words: those, as they stand.
     if (!/[\p{L}\p{N}]/u.test(body)) {
-      return { text: [title && `# ${title}`, all].filter((t) => t).join('\n\n'), whole: !!all, none: !all, dialog };
+      return { text: [title && `# ${title}`, all].filter((t) => t).join('\n\n'), whole: !!all, none: !all, dialog, all: all.length };
     }
     // Lead with the page title, unless the content starts with a heading or says the title a few lines further (below
     // a paper's journal and date).
@@ -4090,7 +4139,7 @@ if (!Object.hasOwn(globalThis, '__pw')) {
       return n - says(body) > 500 && n > 3 * says(body) ? n : undefined;
     };
     const shows = all.length > 3 * says(body) ? more() : undefined;
-    return { text: text.replace(/\n{3,}/g, '\n\n'), dialog, shows };
+    return { text: text.replace(/\n{3,}/g, '\n\n'), dialog, shows, all: all.length };
   };
 
   const read = () => ({ text: pageDoc.body ? deepText() : '' });
@@ -4409,5 +4458,5 @@ if (!Object.hasOwn(globalThis, '__pw')) {
 
   // How many of the elements it gave refs to this document still keeps an entry for.
   const refsKept = () => ({ kept: els.size, roots: roots.length });
-  globalThis.__pw = { trial, marks, sendsOf, whatAt, tell, bring, mainHeading, secretsCover, pressWatchEnd, sendGuardArm, sendGuardEnd, refsKept, frameBox, frameHost, frameSelf, pointerSeen, refsFrom, contentSince, uploadPlan, setFiles, heldFiles, extract, noteTarget, noteRefs, drag, hasText, activityMark, activitySince, quietness, describe, sendsVia, stepFacts, exists, selectorRef, frameElements, markdown, links, keyCounts, view, locate, locateMarked, focusPopsUp, hover, pointerOver, under, aim, aimed, dragPlan, dragTold, gapless, wheelPlan, wheelLeft, wheelFinish, selectPlan, selectShown, listPick, selectedIs, fill, read, state, focused, standIn, keysMayOverlap, selectContents, place, scroll, scrollMark, focus, checkedOf, select, imageOf, fileOf, pasteFile, readiness, challenge, record };
+  globalThis.__pw = { trial, marks, sendsOf, whatAt, tell, bring, mainHeading, secretsCover, pressWatchEnd, sendGuardArm, sendGuardEnd, refsKept, frameBox, frameHost, frameSelf, pointerSeen, refsFrom, contentSince, uploadPlan, setFiles, heldFiles, extract, noteTarget, noteRefs, drag, hasText, activityMark, activitySince, quietness, describe, sendsVia, stepFacts, exists, selectorRef, frameElements, markdown, links, keyCounts, view, locate, locateMarked, locateToType, focusPopsUp, hover, pointerOver, under, aim, aimed, dragPlan, dragTold, gapless, wheelPlan, wheelLeft, wheelFinish, selectPlan, selectShown, listPick, selectedIs, fill, read, state, focused, standIn, keysMayOverlap, selectContents, place, scroll, scrollMark, focus, checkedOf, select, imageOf, fileOf, pasteFile, readiness, challenge, record };
 }

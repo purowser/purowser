@@ -5898,7 +5898,7 @@
               "type": "null"
             }
           ],
-          "description": "A check (a CAPTCHA, a one-time code) on the page. With little text, it stands in the page's place."
+          "description": "The check (a CAPTCHA, a one-time code) that stands in the page's place. Not one on a page that can be read (a\nwidget under a form): `tree.view` has those."
         },
         "dialog": {
           "description": "Markdown: the modal dialog open over the page, by its name. It isn't in `text`; `tree.view` has its elements.",

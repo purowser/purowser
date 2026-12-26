@@ -30,15 +30,20 @@
 
   class PurowserError extends Error {
     constructor(error) {
-      super(error.message);
+      // What lies over an element that can't be pressed is said apart from the message.
+      const over = error.data && error.data.over;
+      super(over ? `${error.message} (over it: ${over})` : error.message);
       this.name = 'PurowserError';
       this.kind = (error.data && error.data.kind) || 'invalid_request';
       this.data = error.data || {};
     }
   }
 
+  // When the script last did something on a page (its id → the time).
+  const acted = new Map();
   async function call(method, params) {
     const reply = JSON.parse(await rawCall(method, JSON.stringify(params === undefined ? {} : params)));
+    if (/^act\.|^page\.(navigate|back|forward|reload)$/.test(method) && params) acted.set(params.page, Date.now());
     if (reply.error) throw new PurowserError(reply.error);
     return reply.result;
   }
@@ -76,7 +81,9 @@
       if (ref) return { ref: Number(ref[1]) };
       throw new TypeError(`target: ref ${JSON.stringify(t.ref)} is no ref number (a view's [27] is ref 27)`);
     }
-    throw new TypeError('target: a node from find(), a ref number, or a CSS selector');
+    // A point of the viewport, for what has no element of its own (a chart).
+    if (t && Number.isFinite(t.x) && Number.isFinite(t.y)) return { point: [t.x, t.y] };
+    throw new TypeError(`target: a node from find(), a ref number, a CSS selector, or a point {x, y}; this is ${t === null || t === undefined ? t : text(t).slice(0, 80)}`);
   }
 
   // A node from find() / findAll() acts by itself (`(await page.find('button', 'Send')).click()`), as models expect;
@@ -89,6 +96,14 @@
     }
     return node;
   }
+
+  // How long after an action `find` still waits for an element that isn't there, in ms.
+  const COMES_WITHIN = 1500;
+  const PICTURE = ['full', 'name', 'format', 'max_width', 'save'];
+
+  // The elements to pick from. Plain text is listed only for its words.
+  const among = async (page, role, name) =>
+    (await page.view(role === 'text' && name ? { find: name, budget_bytes: 0 } : { budget_bytes: 0 })).nodes;
 
   class Page {
     constructor(id) { this.id = id; }
@@ -109,8 +124,14 @@
       return call('tree.extract', { page: this.id, kinds: k.length ? k : undefined });
     }
     async find(role, name) {
-      const nodes = (await this.view({ budget_bytes: 0 })).nodes;
-      const node = pick(nodes, role, name, false);
+      let nodes = await among(this, role, name);
+      let node = pick(nodes, role, name, false);
+      // What an action brings (the suggestions under a field, a dialog) may still be on its way.
+      while (!node && Date.now() < (acted.get(this.id) || 0) + COMES_WITHIN) {
+        await rawWait(100);
+        nodes = await among(this, role, name);
+        node = pick(nodes, role, name, false);
+      }
       if (!node) {
         // What there is of that role: the next try uses one of these names, not another guess.
         const named = role ? pick(nodes, role, undefined, true).map(n => JSON.stringify(n.name)).slice(0, 8) : [];
@@ -120,7 +141,7 @@
       return acting(this, node);
     }
     async findAll(role, name) {
-      return pick((await this.view({ budget_bytes: 0 })).nodes, role, name, true).map(n => acting(this, n));
+      return pick(await among(this, role, name), role, name, true).map(n => acting(this, n));
     }
     async exists(role, name) { return !!pick((await this.view({ budget_bytes: 0 })).nodes, role, name, false); }
     // A button that sends, posts, buys or deletes is held (`needs_confirmation`): check `e.data.preview`, then click
@@ -163,6 +184,8 @@
     // Into a file in the agent's folder: `{path, width, height, …}`. `full`: the whole page. `name`: `.png` or `.jpg`.
     screenshot(opts) {
       const o = opts || {};
+      const none = Object.keys(o).find(k => !PICTURE.includes(k));
+      if (none) throw new TypeError(`screenshot: no option \`${none}\` (${PICTURE.slice(0, 4).join(', ')}); a picture is as wide as the window`);
       return call('page.screenshot', { page: this.id, save: true, format: /\.png$/i.test(o.name || '') ? 'png' : 'jpeg', ...o });
     }
     close() { return call('page.close', { page: this.id }); }
@@ -301,7 +324,8 @@
     return call(method, params);
   }
 
-  let resultValue = null;
+  // What the script gave: `result()` called more than once gives every value, in order.
+  const results = [];
   Object.defineProperties(globalThis, {
     Page: { value: Page },
     PurowserError: { value: PurowserError },
@@ -330,13 +354,13 @@
     result: {
       value: v => {
         if (typeof v === 'function') String(v); // `page.url` without its await: says how to read it
-        resultValue = v === undefined ? null : v;
+        results.push(v === undefined ? null : v);
       },
     },
     // A plain wait, at most 10 s (a site's `Retry-After`); for the page, wait with `waitFor`.
     sleep: { value: ms => { rawSleep(Number(ms) || 0); } },
     setTimeout: { value: setTimeoutFn },
     clearTimeout: { value: clearTimeoutFn },
-    __pw_result: { value: () => JSON.stringify(resultValue) },
+    __pw_result: { value: () => JSON.stringify(results.length > 1 ? results : results.length ? results[0] : null) },
   });
 })();

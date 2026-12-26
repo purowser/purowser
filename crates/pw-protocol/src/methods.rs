@@ -1364,7 +1364,8 @@ pub struct TreeReadResult {
     /// Markdown: the modal dialog open over the page, by its name. It isn't in `text`; `tree.view` has its elements.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dialog: Option<String>,
-    /// A check (a CAPTCHA, a one-time code) on the page. With little text, it stands in the page's place.
+    /// The check (a CAPTCHA, a one-time code) that stands in the page's place. Not one on a page that can be read (a
+    /// widget under a form): `tree.view` has those.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub challenge: Option<Challenge>,
 }

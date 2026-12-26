@@ -1108,6 +1108,19 @@ fn script_words(r: &m::ScriptRunResult) -> String {
 fn script_result_text(v: &Value) -> String {
     match v {
         Value::String(s) => s.clone(),
+        // Several texts (or looks) as texts too: inside JSON every line break would be escaped.
+        Value::Array(a)
+            if a.len() > 1
+                && a.iter().any(|x| {
+                    x.as_str().is_some_and(|s| s.contains('\n')) || look_text(x).is_some()
+                }) =>
+        {
+            let parts = a
+                .iter()
+                .enumerate()
+                .map(|(i, x)| format!("— {} of {} —\n{}", i + 1, a.len(), script_result_text(x)));
+            parts.collect::<Vec<_>>().join("\n\n")
+        }
         _ => look_text(v).unwrap_or_else(|| {
             serde_json::to_string(&with_looks_written(v.clone())).unwrap_or_default()
         }),
@@ -4610,7 +4623,7 @@ const PART_BY_OPEN: &str =
 /// didn't find. `part`: how to get a part of the rest.
 fn read_text(r: &m::TreeReadResult, find: Option<&str>, part: &str) -> String {
     let mut s = read_text_of(r, find, part);
-    if let Some(c) = check_instead(r) {
+    if let Some(c) = &r.challenge {
         s = format!("{}\n\n{s}", check_line(c, "stands in this page's place"));
     } else if r.no_text && r.still_loading.is_none() {
         s.push_str("\n(the page shows no text now: it may still be coming, or stand in pictures)");
@@ -4641,17 +4654,8 @@ fn read_text(r: &m::TreeReadResult, find: Option<&str>, part: &str) -> String {
 
 /// A read's answer, and what the page needs of the session (`note_needs`).
 fn render_read(r: &m::TreeReadResult, find: Option<&str>, part: &str) -> String {
-    note_needs(&[], check_instead(r));
+    note_needs(&[], r.challenge.as_ref());
     read_text(r, find, part)
-}
-
-/// The check that was read instead of the page: with more to read than a check says of itself, the page is there and
-/// the check is a part of it (a widget in a contact form).
-fn check_instead(r: &m::TreeReadResult) -> Option<&m::Challenge> {
-    const CHECK_SAYS: usize = 800;
-    r.challenge
-        .as_ref()
-        .filter(|_| r.found.is_none() && r.blob.is_none() && r.text.len() <= CHECK_SAYS)
 }
 
 /// A check on a page (a CAPTCHA, a one-time code), as a look says it. `at`: where it is.
@@ -4971,7 +4975,10 @@ fn tree_words(t: &m::TreeViewResult) -> String {
     if let Some(c) = &t.challenge {
         lines.push(check_line(c, "on this page"));
     }
-    let ctx = Ctx::for_nodes(&t.nodes);
+    let ctx = Ctx {
+        tall: t.viewport[1],
+        ..Ctx::for_nodes(&t.nodes)
+    };
     if !ctx.legend.is_empty() {
         let mut keys: Vec<(&String, &String)> = ctx.legend.iter().collect();
         keys.sort_by(|a, b| a.1.len().cmp(&b.1.len()).then(a.1.cmp(b.1)));
@@ -4983,11 +4990,12 @@ fn tree_words(t: &m::TreeViewResult) -> String {
     }
     // Grouped by where they are on the page (a line when that changes) when that is shorter than
     // flagging each node that is off screen.
+    let tall = t.viewport[1];
     let off = t.nodes.iter().filter(|n| !n.state.in_viewport).count();
     let changes = 1 + t
         .nodes
         .windows(2)
-        .filter(|w| place_of(&w[0]) != place_of(&w[1]))
+        .filter(|w| place_of(&w[0], tall) != place_of(&w[1], tall))
         .count();
     let group = off > 0 && off * " (offscreen)".len() > changes * Place::On.line().len();
     let mut place = None;
@@ -4995,9 +5003,10 @@ fn tree_words(t: &m::TreeViewResult) -> String {
     let gaps: std::collections::HashMap<u32, u32> =
         t.gaps.iter().map(|g| (g.before.0, g.left_out)).collect();
     for n in &t.nodes {
-        if group && Some(place_of(n)) != place {
-            place = Some(place_of(n));
-            lines.push(place_of(n).line().into());
+        let at = place_of(n, tall);
+        if group && Some(at) != place {
+            place = Some(at);
+            lines.push(at.line().into());
             // The section heading again under the new group.
             heading = None;
         }
@@ -5111,11 +5120,13 @@ fn render_delta(t: &m::TreeViewResult, d: &pw_protocol::delta::TreeDelta) -> Str
     lines.join("\n")
 }
 
-/// Where a node is: above the screen, on it, or below it.
+/// Where a node is: above the screen, on it, beside it (the later months of a calendar, a strip's later cards), or
+/// below it.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Place {
     Above,
     On,
+    Beside,
     Below,
 }
 
@@ -5124,15 +5135,20 @@ impl Place {
         match self {
             Place::Above => "— above the screen —",
             Place::On => "— on screen —",
+            Place::Beside => "— beside the screen —",
             Place::Below => "— below the screen —",
         }
     }
 }
 
-fn place_of(n: &m::Node) -> Place {
+/// `tall`: the height of the viewport.
+fn place_of(n: &m::Node, tall: f64) -> Place {
+    let [_, y, _, h] = n.bounds;
     if n.state.in_viewport {
         Place::On
-    } else if n.bounds[1] < 0.0 {
+    } else if y + h > 0.0 && y < tall {
+        Place::Beside
+    } else if y < 0.0 {
         Place::Above
     } else {
         Place::Below
@@ -5149,6 +5165,8 @@ struct Ctx {
     /// Items that hold one element and say nothing of their own (no name past it, nothing to do on them): their
     /// line and the element's "in" tell nothing (a list of links, one per item), so both are left out.
     lone_items: std::collections::HashSet<u32>,
+    /// The height of the viewport, for where an element is ([`place_of`]).
+    tall: f64,
 }
 
 impl Ctx {
@@ -5215,6 +5233,7 @@ impl Ctx {
                 .map(|(i, d)| (d.to_owned(), format!("d{}", i + 1)))
                 .collect(),
             named_by_kids,
+            tall: 0.0,
         }
     }
 }
@@ -5285,8 +5304,8 @@ fn render_node(n: &m::Node, ctx: &Ctx, place: Option<Place>, lines: &mut Vec<Str
     }
     // Within a group of lines (`place`) only a node elsewhere says where it is.
     match place {
-        Some(p) if p != place_of(n) && st.in_viewport => flags.push("on screen"),
-        Some(p) if p != place_of(n) => flags.push("offscreen"),
+        Some(p) if p != place_of(n, ctx.tall) && st.in_viewport => flags.push("on screen"),
+        Some(p) if p != place_of(n, ctx.tall) => flags.push("offscreen"),
         None if !st.in_viewport => flags.push("offscreen"),
         _ => {}
     }
@@ -5328,7 +5347,7 @@ mod tests {
     use super::*;
 
     /// What a read says beside the page's text: that the text is the whole page's, that there is none, that a dialog is
-    /// open over it, and that a check stands in the page's place; not of a check on a page that can be read.
+    /// open over it, and that a check stands in the page's place.
     #[test]
     fn a_read_says_what_its_text_is() {
         let said = |v: Value| {
@@ -5355,9 +5374,6 @@ mod tests {
             "{instead}"
         );
         assert!(!instead.contains("shows no text"), "{instead}");
-        let beside =
-            said(serde_json::json!({"challenge": check, "text": "Tide tables. ".repeat(80)}));
-        assert!(!beside.contains("captcha"), "{beside}");
     }
 
     /// A look at a page whose next document hasn't come says so: a read (even an empty one), a whole view, and a view
@@ -5458,6 +5474,10 @@ mod tests {
             "{\"text\":\"x\"}"
         );
         assert_eq!(script_result_text(&json!([1, 2])), "[1,2]");
+        assert_eq!(
+            script_result_text(&json!(["p1.2", "two\nlines"])),
+            "— 1 of 2 —\np1.2\n\n— 2 of 2 —\ntwo\nlines"
+        );
     }
 
     #[test]

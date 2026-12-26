@@ -2618,6 +2618,103 @@ fn serve(
                    <form id=challenge-form><button type=button onclick="location.href='/page?title=Passed'">Verify</button></form>"#,
             ),
         ),
+        // IT-577 / IT-578: controls the page draws in its own way. Months of a calendar beside the screen, check boxes a
+        // press goes past, a date grid drawn on a canvas, an editor whose text lies over the field that takes the keys.
+        "/drawn" => {
+            let month = |m: u32| {
+                let days = (1..=31).map(|d| format!("<button aria-label=\"{m}/{d}\">{d}</button>"));
+                format!(
+                    "<div style=\"flex:none;width:560px;margin-right:80px\">{}</div>",
+                    days.collect::<String>()
+                )
+            };
+            let more = r#"<style>
+.own{position:relative;display:block;width:300px;height:30px}
+.own input{position:absolute;left:8px;top:8px;width:12px;height:12px;margin:0}
+.own label{display:block;margin-left:60px}
+.own i{position:absolute;left:0;top:0;width:30px;height:30px;background:#ddd}
+#grid,#editor{position:relative;width:400px;height:120px}
+#grid *{position:absolute}
+#lines{position:absolute;inset:0;background:#fff;z-index:2;white-space:pre}
+#editor textarea{position:absolute;left:10px;top:10px;width:1px;height:18px;border:0;padding:0}
+</style>
+<span class="logo-skeleton" style="display:inline-block;width:12px;height:12px;background:#ccc"></span>
+<span class=own tabindex=0><input type=checkbox id=fibre checked style="pointer-events:none"><label for=fibre>Fibre</label></span>
+<span class=own><input type=checkbox id=cable checked><i></i><label for=cable>Cable</label></span>
+<div id=grid><div role=button aria-label="135 euros, 31 December" style="left:40px;top:40px;width:100px;height:40px"></div>
+<canvas role=grid aria-label="Date grid" tabindex=0 width=400 height=120 style="left:0;top:0"></canvas></div>
+<p id=said>nothing</p>
+<div style="position:relative;width:200px;height:30px"><button>Under confetti</button><canvas width=200 height=30 style="position:absolute;left:0;top:0"></canvas></div>
+<div id=editor><textarea aria-label="Tide log"></textarea><div id=lines></div></div>
+<span class=own style="margin-top:2000px"><input type=checkbox id=deep checked><i></i><label for=deep>Deep</label></span>
+<script>
+document.querySelector('canvas').onclick = (e) => { said.textContent = 'cell at ' + e.offsetX + ',' + e.offsetY; };
+const keys = document.querySelector('textarea');
+editor.onmousedown = (e) => { e.preventDefault(); keys.focus(); };
+keys.oninput = () => { lines.textContent = keys.value; };
+const over = () => { const d = document.createElement('div'); d.setAttribute('role', 'dialog');
+  d.setAttribute('aria-label', 'Harbour news'); d.style = 'position:fixed;inset:0;background:#eee;z-index:9';
+  d.textContent = 'Harbour news'; document.body.append(d); };
+if (location.search === '?over') over();
+if (location.search === '?ticks') { said.textContent = 'High water at the north pier. '.repeat(40);
+  const days = [...document.querySelectorAll('button')]; let k = 0;
+  setInterval(() => { days[k++ % days.length].textContent = k; }, 50); }
+</script>"#;
+            let months: String = (1..=8).map(month).collect();
+            let body = format!(
+                "<div style=\"overflow:hidden\"><div style=\"display:flex;width:6000px\">{months}</div></div>{more}"
+            );
+            (200, page("Drawn", &body))
+        }
+        // IT-579: a search that posts, and one whose button says something else.
+        "/search/post" => {
+            let button = param("button").unwrap_or_else(|| "Search".into());
+            let button = button.replace("%20", " ").replace("%26", "&");
+            (
+                200,
+                page(
+                    "Trains",
+                    &format!(
+                        "<form method=post action=/search/results><label>From <input name=from></label><a href=/page>Choose \
+                         from the map</a><button>{}</button></form>",
+                        html_escape(&button)
+                    ),
+                ),
+            )
+        }
+        "/search/results" => (200, page("Results", "<h1>Trains found</h1>")),
+        // IT-580: suggestions that come a while after the typing.
+        "/suggests" => (
+            200,
+            page(
+                "Suggests",
+                "<input aria-label=Harbour oninput=\"setTimeout(() => { found.innerHTML = '<div role=option>North \
+                 pier</div>' }, 700)\"><div id=found role=listbox></div>",
+            ),
+        ),
+        // IT-576: a sign-up form with a CAPTCHA's widget under it (the frame is this server's, by an address like one's).
+        // `?short`: little to read beside a long menu.
+        "/challenge/signup" if query == "short" => (
+            200,
+            page(
+                "Write to us",
+                &format!(
+                    "<nav>{}</nav><main><h1>Write to us</h1><p>We answer within a day.</p>\
+                     <div class=cf-turnstile style=\"width:300px;height:65px\"></div></main>",
+                    "<a href=/page>Harbours of the north coast</a> ".repeat(60)
+                ),
+            ),
+        ),
+        "/challenge/signup" => (
+            200,
+            page(
+                "Sign up",
+                &format!(
+                    r#"<form action=/>{}<div class=cf-turnstile style="width:300px;height:65px"></div><button>Join</button></form>"#,
+                    "<p><label>Your harbour, its country and the boats you sail there <input></label></p>".repeat(20)
+                ),
+            ),
+        ),
         // IT-373: a checkout with card fields and a one-time code beside an ordinary one.
         "/checkout" => (
             200,

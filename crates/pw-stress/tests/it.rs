@@ -45878,6 +45878,454 @@ fn it573_a_tools_answer_says_when_the_page_was_read() {
     app.quit();
 }
 
+/// IT-576: a read says that a bot check stands in the page's place only while it does: not of the next page in the same
+/// tab, however soon that is read, and not of a page that has a check under its form.
+#[test]
+#[ignore]
+fn it576_a_check_is_said_of_its_own_page_only() {
+    use serde_json::json;
+    let fx = Fixtures::start();
+    let mut app = App::launch(&["--control", &fx.url("/page?title=Human")]);
+    app.wait(None, "finished", 0);
+    let mut client = pw_mcp::client::Client::new(
+        pw_mcp::client::socket_from_profile(app.profile()).unwrap(),
+        "checker",
+    );
+    let mut say = |tool: &str, args: Value| {
+        let r = pw_mcp::server::call_tool(&mut client, &json!({"name": tool, "arguments": args}));
+        r["content"][0]["text"].as_str().unwrap().to_string()
+    };
+    let check = "a captcha check (cloudflare)";
+    for _ in 0..5 {
+        let there = say(
+            "open_page",
+            json!({"url": fx.url("/challenge/interstitial"), "then": "read"}),
+        );
+        assert!(there.contains(check), "{there}");
+        let page = there.split_whitespace().nth(1).unwrap().to_string();
+        for then in ["read", "view"] {
+            say(
+                "navigate",
+                json!({"page": page, "url": fx.url("/challenge/interstitial"), "then": then}),
+            );
+            let next = say(
+                "navigate",
+                json!({"page": page, "url": fx.url("/page?title=Short"), "then": then}),
+            );
+            assert!(!next.contains(check), "{then}: {next}");
+        }
+        say("close_page", json!({"page": page}));
+    }
+    let form = say(
+        "open_page",
+        json!({"url": fx.url("/challenge/signup"), "then": "read"}),
+    );
+    assert!(form.contains("Your harbour, its country"), "{form}");
+    let page = form.split_whitespace().nth(1).unwrap().to_string();
+    let until = Instant::now() + Duration::from_secs(5);
+    while !say("view", json!({"page": page})).contains(check) {
+        assert!(Instant::now() < until, "the view names the form's check");
+    }
+    assert!(!say("read", json!({"page": page})).contains(check));
+    // It clears where it stands, with no other page loaded.
+    let tab = page.rsplit('.').next().unwrap().parse().unwrap();
+    let js = "document.querySelector('.cf-turnstile').remove()".to_string();
+    app.call(Command::Eval { tab: Some(tab), js });
+    assert!(!say("view", json!({"page": page})).contains(check));
+    // Little to read, and yet the page is there around its check.
+    let short = json!({"page": page, "url": fx.url("/challenge/signup?short"), "then": "read"});
+    let short = say("navigate", short);
+    assert!(short.contains("We answer within a day"), "{short}");
+    assert!(!short.contains(check), "{short}");
+}
+
+/// IT-581: the assistant hears of a page what isn't in its text: a dialog over it, a check in its place. Nothing is said
+/// of a page that was read whole.
+#[test]
+#[ignore]
+fn it581_the_assistant_hears_what_its_reading_leaves_out() {
+    let fx = Fixtures::start();
+    let mut app = App::launch_env(
+        &[&fx.url("/wrapped?how=split")],
+        &[("PUROWSER_ASSISTANT", "1")],
+    );
+    app.wait(None, "finished", 0);
+    app.call(Command::Click {
+        control: "assistant".into(),
+    });
+    app.until("the panel's page is ready", |s| {
+        s["windows"][0]["assistant"]["ready"] == true
+    });
+    let ask = |app: &mut App, js: &str| -> String {
+        let said = app.call(Command::AssistantCall { js: js.into() });
+        said.as_str().unwrap_or_default().to_string()
+    };
+    ask(
+        &mut app,
+        "document.querySelector('.empty .permit [data-choice=once]').click(); return 'allowed';",
+    );
+    let read = "return (await (await fetch('tool/read_page', { method: 'POST' })).json()).text;";
+    let tab = tab_id(&app.active_tab());
+    for (path, says) in [
+        ("/wrapped?how=split", "a dialog is open over the page"),
+        ("/challenge/interstitial", "a captcha check stands in"),
+        ("/wrapped?how=main", ""),
+    ] {
+        let go = format!("location.href = '{}'; 1", fx.url(path));
+        app.call(Command::Eval {
+            tab: Some(tab),
+            js: go,
+        });
+        let there = format!(
+            "(location.pathname + location.search) === '{path}' && document.readyState === 'complete'"
+        );
+        app.until_eval(Some(tab), &there, path);
+        let text = ask(&mut app, read);
+        assert!(text.len() > 20, "{path}: {text}");
+        match says {
+            "" => assert!(!text.contains("\n\n("), "{path}: {text}"),
+            _ => assert!(text.contains(says), "{path}: {text}"),
+        }
+    }
+}
+
+/// IT-577: what the page draws in its own way is seen and pressed as a person does. Within a size limit a view has
+/// what is on the screen first, not the months beside it; a check box a press goes past is set by its label; a cell under
+/// the canvas that draws it is pressed there; a kind of element is found by its name.
+#[test]
+#[ignore]
+fn it577_controls_drawn_by_the_page() {
+    use serde_json::json;
+    let fx = Fixtures::start();
+    let mut app = App::launch(&["--control", &fx.url("/page?title=Human")]);
+    app.wait(None, "finished", 0);
+    let mut a = Agent::connect(app.profile());
+    a.ok("hello", json!({"protocol": "0.1", "token": "drawn"}));
+    let p = a.ok("page.open", json!({"url": fx.url("/drawn")}))["page"].clone();
+    // A logo that never came keeps its grey dot: a page that goes on changing (prices) is ready with it.
+    let ticks = a.ok(
+        "page.open",
+        json!({"url": fx.url("/drawn?ticks"), "new": true}),
+    );
+    assert_eq!(ticks["readiness"]["ready"], true, "{ticks}");
+    a.ok("page.close", json!({"page": ticks["page"]}));
+    let names = |v: &Value| -> Vec<String> {
+        let nodes = v["nodes"].as_array().unwrap().iter();
+        nodes
+            .map(|n| n["name"].as_str().unwrap_or("").to_string())
+            .collect()
+    };
+    let some = names(&a.ok("tree.view", json!({"page": p, "budget_bytes": 15000})));
+    for day in ["1/1", "1/31", "2/1", "2/31"] {
+        assert!(some.iter().any(|n| n == day), "{day}: {some:?}");
+    }
+    assert!(!some.iter().any(|n| n.starts_with("8/")), "{some:?}");
+
+    // What stands beside the screen is said to be there, not under it.
+    let mut client = pw_mcp::client::Client::new(
+        pw_mcp::client::socket_from_profile(app.profile()).unwrap(),
+        "drawn",
+    );
+    let mut tool = |name: &str, arguments: Value| {
+        let call = json!({"name": name, "arguments": arguments});
+        let r = pw_mcp::server::call_tool(&mut client, &call);
+        r["content"][0]["text"].as_str().unwrap().to_string()
+    };
+    let opened = tool("open_page", json!({"url": fx.url("/drawn")}));
+    let page = opened
+        .split_whitespace()
+        .find(|w| w.starts_with('p') && w.contains('.'))
+        .unwrap();
+    let seen = tool("view", json!({"page": page, "budget_bytes": 0}));
+    let beside = seen.split("— beside the screen —").nth(1).unwrap_or("");
+    assert!(beside.contains("\"8/31\""), "{seen}");
+
+    let all = a.ok("tree.view", json!({"page": p, "budget_bytes": 0}));
+    let node = |name: &str, role: &str| -> Value {
+        let nodes = all["nodes"].as_array().unwrap().iter();
+        nodes
+            .clone()
+            .find(|n| n["name"] == name && n["role"] == role)
+            .unwrap_or_else(|| panic!("{name}: {all}"))
+            .clone()
+    };
+    for (name, id) in [("Fibre", "fibre"), ("Cable", "cable"), ("Deep", "deep")] {
+        let b = node(name, "checkbox");
+        assert_ne!(b["state"]["obscured"], true, "{b}");
+        a.ok(
+            "act.check",
+            json!({"page": p, "target": {"ref": b["ref"]}, "checked": false}),
+        );
+        a.ok("act.click", json!({"page": p, "target": {"ref": b["ref"]}}));
+        a.ok(
+            "act.check",
+            json!({"page": p, "target": {"ref": b["ref"]}, "checked": false}),
+        );
+        let now = a.ok("tree.view", json!({"page": p, "find": id}));
+        assert_eq!(
+            now["nodes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|n| n["role"] == "checkbox")
+                .unwrap()["state"]["checked"],
+            false,
+            "{now}"
+        );
+    }
+
+    let cell = node("135 euros, 31 December", "button");
+    assert_eq!(cell["state"]["obscured"], false, "{cell}");
+    // In one step, without the wheel a person turns to it.
+    let mut quick = Agent::connect(app.profile());
+    quick.ok(
+        "hello",
+        json!({"protocol": "0.1", "token": "quick", "pace": "instant"}),
+    );
+    let q = quick.ok("page.open", json!({"url": fx.url("/drawn")}))["page"].clone();
+    quick.ok(
+        "act.check",
+        json!({"page": q, "target": {"selector": "#deep"}, "checked": false}),
+    );
+
+    // A canvas that doesn't say what it is lies over what it covers.
+    let under = node("Under confetti", "button");
+    assert_eq!(under["state"]["obscured"], true, "{under}");
+    a.ok(
+        "act.click",
+        json!({"page": p, "target": {"ref": cell["ref"]}}),
+    );
+    let said = a.ok("tree.read", json!({"page": p}))["text"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let at: Vec<f64> = said
+        .split("cell at ")
+        .nth(1)
+        .unwrap_or_else(|| panic!("{said}"))
+        .split_whitespace()
+        .next()
+        .unwrap()
+        .split(',')
+        .map(|n| n.parse().unwrap())
+        .collect();
+    assert!(
+        (40.0..=140.0).contains(&at[0]) && (40.0..=80.0).contains(&at[1]),
+        "{at:?}"
+    );
+
+    let boxes = names(&a.ok("tree.view", json!({"page": p, "find": "checkboxes"})));
+    assert!(
+        boxes.is_empty() || boxes == ["Fibre", "Cable", "Deep"],
+        "{boxes:?}"
+    );
+    assert_eq!(
+        names(&a.ok("tree.view", json!({"page": p, "find": "checkbox"}))),
+        ["Fibre", "Cable", "Deep"]
+    );
+    assert_eq!(
+        names(&a.ok("tree.view", json!({"page": p, "find": "textbox"}))),
+        ["Tide log"]
+    );
+}
+
+/// IT-578: keys go into an editor whose text lies over the field that takes them: by the box around it, and by the field
+/// itself once it has the keys. Not into a field a dialog has come over, which is named.
+#[test]
+#[ignore]
+fn it578_keys_go_into_a_field_drawn_over() {
+    use serde_json::json;
+    let fx = Fixtures::start();
+    let mut app = App::launch(&["--control", &fx.url("/page?title=Human")]);
+    app.wait(None, "finished", 0);
+    let mut a = Agent::connect(app.profile());
+    a.ok("hello", json!({"protocol": "0.1", "token": "drawn"}));
+    let o = a.ok("page.open", json!({"url": fx.url("/drawn")}));
+    let p = o["page"].clone();
+    let tab: u64 = p
+        .as_str()
+        .unwrap()
+        .rsplit('.')
+        .next()
+        .unwrap()
+        .parse()
+        .unwrap();
+    let field =
+        a.ok("tree.view", json!({"page": p, "find": "Tide log"}))["nodes"][0]["ref"].clone();
+    let written = |app: &mut App| {
+        app.call(Command::Eval {
+            tab: Some(tab),
+            js: "lines.textContent".into(),
+        })
+    };
+    a.ok(
+        "act.type",
+        json!({"page": p, "target": {"selector": "#editor"}, "text": "High "}),
+    );
+    assert_eq!(written(&mut app), "High ");
+    a.ok(
+        "act.type",
+        json!({"page": p, "target": {"ref": field}, "text": "water"}),
+    );
+    assert_eq!(written(&mut app), "High water");
+    a.ok(
+        "act.press",
+        json!({"page": p, "target": {"ref": field}, "key": "Backspace"}),
+    );
+    assert_eq!(written(&mut app), "High wate");
+
+    app.call(Command::Eval {
+        tab: Some(tab),
+        js: "over()".into(),
+    });
+    let no = a.call(
+        "act.type",
+        json!({"page": p, "target": {"ref": field}, "text": "r"}),
+    );
+    assert_eq!(no, Err("not_actionable".into()));
+    // What is over it is the page's words: beside the message, which the journal keeps.
+    assert_eq!(a.last_error["message"], "covered", "{}", a.last_error);
+    assert!(
+        a.last_error["data"]["over"]
+            .to_string()
+            .contains("Harbour news"),
+        "{}",
+        a.last_error
+    );
+    assert!(
+        !a.last_error.to_string().contains("locate"),
+        "{}",
+        a.last_error
+    );
+    assert_eq!(written(&mut app), "High wate");
+}
+
+/// IT-579: a search form that posts is sent like any search, by its button and by Enter; one whose button says something
+/// else is held, and what is shown of it leaves its links out.
+#[test]
+#[ignore]
+fn it579_a_search_that_posts_is_not_held() {
+    use serde_json::json;
+    let fx = Fixtures::start();
+    let mut app = App::launch(&["--control", &fx.url("/page?title=Human")]);
+    app.wait(None, "finished", 0);
+    let mut a = Agent::connect(app.profile());
+    a.ok("hello", json!({"protocol": "0.1", "token": "drawn"}));
+    for (button, held) in [
+        ("Search", false),
+        ("Find trains", false),
+        ("Go on", true),
+        ("Find and replace", true),
+        ("Find%20%26%20replace", true),
+    ] {
+        for enter in [false, true] {
+            let url = fx.url(&format!(
+                "/search/post?button={}",
+                button.replace(' ', "%20")
+            ));
+            let p = a.ok("page.open", json!({"url": url, "new": true}))["page"].clone();
+            a.ok(
+                "act.fill",
+                json!({"page": p, "target": {"selector": "input"}, "value": "North pier"}),
+            );
+            let r = if enter {
+                a.call_raw(
+                    "act.press",
+                    json!({"page": p, "target": {"selector": "input"}, "key": "Enter"}),
+                )
+            } else {
+                a.call_raw(
+                    "act.click",
+                    json!({"page": p, "target": {"selector": "button"}}),
+                )
+            };
+            if held {
+                assert_eq!(r, Err("needs_confirmation".into()), "{button} {enter}");
+                assert!(
+                    a.last_error.to_string().contains("North pier"),
+                    "{}",
+                    a.last_error
+                );
+                assert!(
+                    !a.last_error.to_string().contains("from the map"),
+                    "{}",
+                    a.last_error
+                );
+            } else {
+                assert!(r.is_ok(), "{button} {enter}: {r:?} {}", a.last_error);
+                a.ok("wait.text", json!({"page": p, "text": "Trains found"}));
+            }
+            a.ok("page.close", json!({"page": p}));
+        }
+    }
+}
+
+/// IT-580: a script finds what its action brings a moment later, presses a point, gets every value it gives, and hears
+/// what a target or an option is that isn't one.
+#[test]
+#[ignore]
+fn it580_a_script_waits_for_what_its_action_brings() {
+    use serde_json::json;
+    let fx = Fixtures::start();
+    let mut app = App::launch(&["--control", &fx.url("/page?title=Human")]);
+    app.wait(None, "finished", 0);
+    let mut client = pw_mcp::client::Client::new(
+        pw_mcp::client::socket_from_profile(app.profile()).unwrap(),
+        "scripts",
+    );
+    let mut run = |url: String, source: &str| {
+        let source = format!("const p = await browser.open('{url}'); {source}");
+        let r = pw_mcp::server::call_tool(
+            &mut client,
+            &json!({"name": "run_script", "arguments": {"source": source}}),
+        );
+        r["content"][0]["text"].as_str().unwrap().to_string()
+    };
+    let suggests = fx.url("/suggests");
+    let found = run(
+        suggests.clone(),
+        "await p.type('input', 'n'); result((await p.find('option')).name);",
+    );
+    assert!(found.contains("result: North pier"), "{found}");
+    // Nothing done, nothing to wait for.
+    let none = run(
+        suggests,
+        "const t = Date.now(); try { await p.find('button'); } catch (e) {} result(Date.now() - t < 1000);",
+    );
+    assert!(none.contains("result: true"), "{none}");
+
+    let drawn = fx.url("/drawn");
+    let point = run(
+        drawn.clone(),
+        "const c = (await p.view({find: '135 euros'})).nodes[0].box; await p.click({x: c[0] + 20, y: c[1] + 20}); result((await p.findAll('text', 'cell at'))[0].name);",
+    );
+    assert!(point.contains("cell at 60,60"), "{point}");
+    let both = run(
+        drawn.clone(),
+        "result('first'); result(await p.view({find: 'Fibre'})); result('third\\nline');",
+    );
+    for part in [
+        "— 1 of 3 —\nfirst",
+        "— 2 of 3 —",
+        "checkbox \"Fibre\"",
+        "— 3 of 3 —\nthird\nline",
+    ] {
+        assert!(both.contains(part), "{part}: {both}");
+    }
+    let what = run(
+        drawn.clone(),
+        "await p.click((await p.findAll('listitem'))[0]);",
+    );
+    assert!(what.contains("this is undefined"), "{what}");
+    let over = run(fx.url("/drawn?over"), "await p.click('#editor');");
+    assert!(
+        over.contains("covered (over it: ") && over.contains("Harbour news"),
+        "{over}"
+    );
+    let option = run(drawn, "await p.screenshot({viewport: {width: 1440}});");
+    assert!(option.contains("no option `viewport`"), "{option}");
+}
+
 /// IT-575: a page is read whatever its content stands in. A whole page in one form, a page behind an open dialog (its
 /// parts hidden from screen readers while it is open), and a `<main>` left hidden so read as any page does; a comment
 /// form, a closed menu out of the window and a price said twice stay out. A card in the footer isn't taken for the
