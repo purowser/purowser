@@ -48787,6 +48787,13 @@ fn it595_words_in_pieces_are_found() {
     assert_eq!(v["nodes"].as_array().map_or(0, Vec::len), 1, "{v}");
     assert_eq!(v["nodes"][0]["name"], "The harbourmaster");
 
+    // The tooltip on the cell a button fills is the button's too; one of a wide box around it isn't.
+    let v = a.ok("tree.view", json!({"page": p, "find": "4 hours"}));
+    assert_eq!(v["nodes"][0]["name"], "4h", "{v}");
+    assert_eq!(v["nodes"][0]["description"], "4 hours");
+    let v = a.ok("tree.view", json!({"page": p, "find": "8h"}));
+    assert_eq!(v["nodes"][0]["description"], Value::Null, "{v}");
+
     for (text, says) in [("Exponential Moving", true), ("Nowhere", false)] {
         let wait = json!({"page": p, "text": text, "timeout_ms": 300});
         assert!(a.call_raw("wait.text", wait).is_err());
@@ -48811,4 +48818,41 @@ fn it595_words_in_pieces_are_found() {
     assert!(a.call_raw("act.click", under).is_err());
     let why = a.last_error.to_string();
     assert!(why.contains("a frame “localhost"), "{why}");
+}
+
+/// IT-596: a page that doesn't come in the time a load is waited for names the tab that goes on loading it.
+#[test]
+#[ignore]
+fn it596_a_load_out_of_time_names_its_tab() {
+    use serde_json::json;
+    let fx = Fixtures::start();
+    let mut app = App::launch_env(
+        &["--control", &fx.url("/page?title=Human")],
+        &[
+            ("PUROWSER_NAV_TIMEOUT_MS", "1000"),
+            ("PUROWSER_LOAD_GRACE_MS", "200"),
+        ],
+    );
+    app.wait(None, "finished", 0);
+    let mut a = Agent::connect(app.profile());
+    a.ok("hello", json!({"protocol": "0.1", "token": "it596"}));
+    let url = fx.url("/streams?ms=3000");
+    let r = a.call_raw("page.open", json!({"url": url}));
+    assert_eq!(r.err().as_deref(), Some("timeout"), "{}", a.last_error);
+    let why = a.last_error.clone();
+    let page = why["data"]["page"].clone();
+    let says = format!(
+        "the page hasn't come after 1 s; {} goes on loading",
+        page.as_str().unwrap()
+    );
+    assert!(why["message"].as_str().unwrap().starts_with(&says), "{why}");
+    // It comes in that tab.
+    let text = json!({"page": page, "text": "The list came", "timeout_ms": 8000});
+    a.ok("wait.text", text);
+    let listed = a.ok("page.list", json!({}));
+    let there = listed["pages"].as_array().unwrap();
+    assert!(
+        there.iter().any(|p| p["page"] == page && p["url"] == url),
+        "{listed}"
+    );
 }

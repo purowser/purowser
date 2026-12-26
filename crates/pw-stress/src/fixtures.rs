@@ -205,7 +205,9 @@ fn serve(
                  </style><input type=search value='exponential moving'>\
                  <div data-n=one><span>{} average</span></div>\
                  <div data-n=two><span>{} ribbon</span></div>\
-                 <div><div>Harbour</div><div>master</div><p>The harbourmaster</p></div><p id=out>none</p><button id=under>Under</button>\
+                 <div><div>Harbour</div><div>master</div><p>The harbourmaster</p></div><p id=out>none</p>\
+                 <div title='4 hours' style='width:90px'><p style='margin:0'><button style='width:70px'>4h</button></p></div>\
+                 <div title='Intervals' style='width:600px'><button>8h</button></div><button id=under>Under</button>\
                  <iframe src='http://localhost:{port}/page?title=Over'></iframe><script>\
                  document.addEventListener('click',(e)=>{{const r=e.target.closest('[data-n]');if(r)out.textContent=r.dataset.n}})</script>",
                 marked("Exponential moving", "i"),

@@ -1028,6 +1028,7 @@ pub fn log_timing_overrides() {
     if cfg!(feature = "test-hooks") {
         keys.extend([
             "PUROWSER_LOAD_GRACE_MS",
+            "PUROWSER_NAV_TIMEOUT_MS",
             "PUROWSER_PARSED_GRACE_MS",
             "PUROWSER_READY_RECORD_MS",
             "PUROWSER_RUN_INTERVAL_MS",
@@ -1068,7 +1069,10 @@ fn in_tests(key: &str) -> Option<Duration> {
         .then(|| timing_override(key))
         .flatten()
 }
-const NAV_TIMEOUT: Duration = Duration::from_secs(30);
+/// The longest wait for a page's document (`PUROWSER_NAV_TIMEOUT_MS` in tests).
+fn nav_timeout() -> Duration {
+    in_tests("PUROWSER_NAV_TIMEOUT_MS").unwrap_or(Duration::from_secs(30))
+}
 /// Longest wait for the page to report a key / text stroke handled before sending the next anyway.
 const KEY_ACK: Duration = Duration::from_millis(1000);
 /// A key event this late against its plan moves the rest of the plan with it (a stall), rather than the rest coming
@@ -4697,7 +4701,7 @@ fn before_call(agent: &AgentId, name: &str, page: &PageId) -> Rpc<bool> {
     lost?;
     if woke {
         // The call itself reports a page that doesn't come back in time.
-        let loaded = wait_loaded(agent, page, NAV_TIMEOUT);
+        let loaded = wait_loaded(agent, page, nav_timeout());
         let goes_elsewhere = [
             m::PageNavigate::NAME,
             m::PageBack::NAME,
@@ -4825,7 +4829,7 @@ fn lost_load(agent: &AgentId, page: &PageId, asks: Asks, peek: bool) -> Rpc<()> 
         return Ok(());
     };
     let url = failure.url.clone();
-    let since = failure.at.checked_sub(NAV_TIMEOUT).unwrap_or(failure.at);
+    let since = failure.at.checked_sub(nav_timeout()).unwrap_or(failure.at);
     let why = why_failed(failure, since);
     let e = RpcError::new(
         ErrorKind::NavFailed,
@@ -4912,7 +4916,7 @@ fn page_awake(agent: &AgentId, p: m::PageRef) -> Rpc<m::PageAwakeResult> {
     let since = Instant::now();
     let woke = on_main(move |_| owned(&a, &pg)?.wake("awake").map_err(|_| busy()))?;
     if woke {
-        wait_loaded(agent, &p.page, NAV_TIMEOUT)?;
+        wait_loaded(agent, &p.page, nav_timeout())?;
         still_asleep(agent, &p.page, since)?;
         wait_ready(agent, &p.page)?;
         still_asleep(agent, &p.page, since)?;
@@ -5172,7 +5176,7 @@ fn settle_load(agent: &AgentId, page: &PageId, url: &str) -> Rpc<m::Readiness> {
         RpcError::new(ErrorKind::NavFailed, format!("the page didn't load: {why}")).with("url", url)
     };
     loop {
-        wait_loaded(agent, page, NAV_TIMEOUT)?;
+        wait_loaded(agent, page, nav_timeout())?;
         let mut dropped = dropped_load(agent, page, url, since)?;
         // Only what WebKit called a network failure: a load that went without a word (a scheme handed elsewhere)
         // isn't asked for twice. Nor one whose site has no such name or refused the connection: asking again gets
@@ -5326,7 +5330,7 @@ fn user_request(
         }
         other => other?,
     };
-    wait_loaded(agent, &page, NAV_TIMEOUT)?;
+    wait_loaded(agent, &page, nav_timeout())?;
     page_info(agent, &page)
 }
 
@@ -5476,7 +5480,7 @@ fn history_nav(agent: &AgentId, page: &PageId, step: &'static str) -> Rpc<m::Nav
         }
         Ok(())
     })?;
-    wait_loaded(agent, page, NAV_TIMEOUT)?;
+    wait_loaded(agent, page, nav_timeout())?;
     // The page keeps what it showed.
     failed_since(agent, page, since, "the page didn't load")?;
     let readiness = wait_ready(agent, page)?;
@@ -5518,7 +5522,7 @@ fn restart_page(agent: &AgentId, page: &PageId) -> Rpc<m::NavResult> {
         live_page(&a, &pg)?.0.load_url(&url);
         Ok(())
     })?;
-    wait_loaded(agent, page, NAV_TIMEOUT)?;
+    wait_loaded(agent, page, nav_timeout())?;
     failed_since(agent, page, since, "the page didn't load")?;
     let readiness = wait_ready(agent, page)?;
     failed_since(agent, page, since, "the page didn't load")?;
@@ -5877,13 +5881,16 @@ fn wait_loaded(agent: &AgentId, page: &PageId, timeout: Duration) -> Rpc<()> {
             return Ok(());
         }
         if start.elapsed() > timeout {
+            // The tab is there and goes on waiting: an agent that isn't told opens the address again beside it.
             return Err(RpcError::new(
                 ErrorKind::Timeout,
                 format!(
-                    "the page's document was not usable within {} s",
-                    timeout.as_secs()
+                    "the page hasn't come after {} s; {} goes on loading: look at it later, or close it",
+                    timeout.as_secs_f32().round(),
+                    page.0
                 ),
-            ));
+            )
+            .with("page", page.0.clone()));
         }
         std::thread::sleep(Duration::from_millis(25));
     }
@@ -9462,7 +9469,7 @@ fn settle(
         })?;
         let new_document = mark.doc != 0 && last_doc != mark.doc;
         let _ = if loading {
-            wait_loaded(agent, page, NAV_TIMEOUT).and_then(|_| wait_ready(agent, page))
+            wait_loaded(agent, page, nav_timeout()).and_then(|_| wait_ready(agent, page))
         } else if new_document {
             wait_ready(agent, page)
         } else {

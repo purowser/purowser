@@ -898,9 +898,19 @@ if (!Object.hasOwn(globalThis, '__pw')) {
     return clean(label) || (attrOf(f, 'role') === 'search' ? 'search' : 'form');
   };
 
+  // The tooltip of the cell a control fills ("4 hours" around the button "4h"): the pointer on the control shows it.
+  const cellTitle = (el) => {
+    for (let up = upOf(el), n = 0; up && n < 2; up = upOf(up), n++) {
+      const t = attrOf(up, 'title');
+      if (!t) continue;
+      const [own, cell] = [rectOf(el), rectOf(up)];
+      return cell.width * cell.height <= 2 * own.width * own.height ? t : '';
+    }
+    return '';
+  };
   const description = (el) => {
     const t = namedIn(el, 'aria-describedby').map((e) => wordsOf(e) || '').join(' ');
-    return clean(t || attrOf(el, 'aria-description') || attrOf(el, 'title')) || undefined;
+    return clean(t || attrOf(el, 'aria-description') || attrOf(el, 'title') || cellTitle(el)) || undefined;
   };
 
   // Where a link goes: `#fragment` on the same page, a path on the page's own site, else the full URL; none for `#`

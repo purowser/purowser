@@ -17,6 +17,9 @@ These are also called *speculative workflows*. The workflow is a draft, made on 
 | Your browser | the app takes the same flag |
 | The protocol | `features: ["speculative_workflows"]` in `hello` |
 
+!!! note "Not in Paw yet"
+    [Paw](../paw/meet-paw.md), the built-in assistant, can't start background runs for now, with the flag or without it: there is no way yet to ask you before such a run sends or buys something. Paw can learn and run ordinary [workflows](workflows.md) in Agent mode.
+
 Without it, nothing tells a client that this exists. The MCP server doesn't list the tools, `pw` doesn't know the commands, and the four methods answer `unsupported`.
 
 ## Start one
