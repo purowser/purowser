@@ -448,6 +448,16 @@ class FieldBeyond(TypedDict, total=False):
     role: str
 
 
+class FileSaveParams(TypedDict, total=False):
+    name: str
+    text: str
+
+
+class FileSaveResult(TypedDict, total=False):
+    bytes: int
+    path: str
+
+
 class ForkRequestParams(TypedDict, total=False):
     timeout_ms: Optional[int]
 
@@ -1352,6 +1362,7 @@ METHODS: Dict[str, Dict[str, str]] = {
     "events.poll": {"params": "EventsPollParams", "result": "EventsPollResult", "doc": "Events from the caller's pages after `since`; waits up to `timeout_ms` for the first one (long poll)."},
     "events.subscribe": {"params": "EventsSubscribeParams", "result": "EventsSubscribeResult", "doc": "Pushes the caller's events on this connection as they happen (`event` notifications) until `events.unsubscribe` or the connection closes. A subscriber that falls behind never slows the browser: it gets `events.lagged` and catches up from the journal."},
     "events.unsubscribe": {"params": "SubscriptionRef", "result": "Empty", "doc": ""},
+    "file.save": {"params": "FileSaveParams", "result": "FileSaveResult", "doc": "Writes text into a new file in the caller's own folder: what a script has collected needn't go through its answer (`browser.save` in a script)."},
     "hello": {"params": "HelloParams", "result": "HelloResult", "doc": "Version and capability negotiation; must be the first call on a connection."},
     "host.health": {"params": "Empty", "result": "HostHealthResult", "doc": "How the engine host is doing: main-thread stalls, memory, uptime."},
     "journal.export": {"params": "JournalExportParams", "result": "JournalExportResult", "doc": "What the caller did on one of its pages, as a test that does it again: a script for `script.run` or a pytest test. Elements are found by role and name, typed text is a parameter."},

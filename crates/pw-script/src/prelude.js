@@ -486,6 +486,13 @@
           if (typeof id !== 'string') throw new TypeError('browser.page(id): a page id string like "p1.2" (from browser.open or browser.pages)');
           return new Page(id);
         },
+        // What the script collected, into a new file in the agent's folder: `{path, bytes}`. Text as it is, anything else
+        // as JSON.
+        save: traced(async (name, value) => {
+          const text = typeof value === 'string' ? value : JSON.stringify(value);
+          if (typeof name !== 'string' || text === undefined) throw new TypeError("save: a file's name and what goes into it (`browser.save('rows.csv', text)`)");
+          return call('file.save', { name, text: text.toWellFormed() });
+        }),
         call: traced(protocolCall),
       }),
     },

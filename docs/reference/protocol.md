@@ -416,6 +416,21 @@ Parameters:
 
 Result: `Empty`
 
+### file
+
+#### `file.save`
+
+Writes text into a new file in the caller's own folder: what a script has collected needn't go through its answer (`browser.save` in a script).
+
+Parameters:
+
+| Name | Type | Required | Description |
+|---|---|---|---|
+| `name` | string | yes | The file's name. Path separators are replaced; a taken name gets ` (1)`. |
+| `text` | string | yes | What goes into it (UTF-8), at most 16 MB. |
+
+Result: `FileSaveResult`
+
 ### hello
 
 #### `hello`

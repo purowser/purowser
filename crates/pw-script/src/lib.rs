@@ -12,7 +12,10 @@ use serde_json::Value;
 pub const WORKER: &str = "purowser-script";
 
 /// A line on either worker pipe, independent of the script's JavaScript heap.
-pub const MESSAGE_BYTES: u64 = 16 << 20;
+pub const MESSAGE_BYTES: u64 = 17 << 20;
+
+/// What a script gives a call, or its result, at most, as JSON: a line over `MESSAGE_BYTES` would end the script.
+pub const GIVEN_BYTES: usize = 16 << 20;
 
 /// Host → worker.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

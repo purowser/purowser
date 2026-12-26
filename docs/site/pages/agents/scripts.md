@@ -35,6 +35,7 @@ Top-level `await` works. Besides JavaScript's own names, a script sees only the 
 | `browser.open(url?, {reuse?})` | opens a page in a background tab. With `reuse: true`, a tab the agent already has on that address |
 | `browser.pages()` | the agent's pages |
 | `browser.page(id)` | the page with that id |
+| `browser.save(name, value)` | writes a file of the agent's: [What a script collects](#what-a-script-collects-in-a-file) |
 | `browser.call(method, params)` | any protocol method. The ones bound to a connection or a session (`hello`, `session.*`, `events.subscribe`, `script.*`) fail with `forbidden` |
 
 ## Finding
@@ -80,6 +81,7 @@ A target is what `find` gave, a ref number, a CSS selector, or a point of the wi
 |---|---|
 | `page.navigate(url)`, `back()`, `forward()`, `reload()` | goes there |
 | `page.url()`, `page.title()` | says where it is |
+| `page.screenshot({full, name})` | a picture as a file in the agent's folder: `{path, width, height, …}`. With `full` it is the whole page. A name ends in `.png` or `.jpg` |
 | `page.close()` | closes the tab |
 | `page.sleepAfter(secs)` | when the tab sleeps without calls. `null`: never |
 | `page.awake()` | wakes it now |
@@ -96,6 +98,17 @@ A target is what `find` gave, a ref number, a CSS selector, or a point of the wi
 | `setTimeout(fn, ms, ...args)`, `clearTimeout(id)` | runs `fn` later, while the script goes on |
 
 There is no `setInterval`. A loop that waits says what it waits for, with `waitFor`.
+
+## What a script collects, in a file
+
+A long list or a whole text doesn't have to go through the answer, and so through a model. `browser.save(name, value)` writes it into a new file in the agent's own folder and gives back `{path, bytes}`:
+
+```js
+const text = await page.read('markdown');
+result(await browser.save('report.md', text));
+```
+
+Text is written as it is, anything else as JSON. A name that is taken gets a number: `report (1).md`. One file takes at most 16 MB: more goes into several. A script can write nowhere else.
 
 ## Steps that send are held first
 

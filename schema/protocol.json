@@ -2236,6 +2236,41 @@
       ],
       "type": "object"
     },
+    "FileSaveParams": {
+      "properties": {
+        "name": {
+          "description": "The file's name. Path separators are replaced; a taken name gets ` (1)`.",
+          "type": "string"
+        },
+        "text": {
+          "description": "What goes into it (UTF-8), at most 16 MB.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "text"
+      ],
+      "type": "object"
+    },
+    "FileSaveResult": {
+      "properties": {
+        "bytes": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "path": {
+          "description": "Absolute path of the file, in the caller's folder (`~/.purowser/agents/<agent>/assets/`).",
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "bytes"
+      ],
+      "type": "object"
+    },
     "ForkRequestParams": {
       "properties": {
         "timeout_ms": {
@@ -7084,6 +7119,15 @@
       },
       "result": {
         "$ref": "#/$defs/Empty"
+      }
+    },
+    "file.save": {
+      "doc": "Writes text into a new file in the caller's own folder: what a script has collected needn't go through its answer (`browser.save` in a script).",
+      "params": {
+        "$ref": "#/$defs/FileSaveParams"
+      },
+      "result": {
+        "$ref": "#/$defs/FileSaveResult"
       }
     },
     "hello": {

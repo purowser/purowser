@@ -140,6 +140,18 @@ fn main() {
     send(&outcome);
 }
 
+/// Why `json` can't go to the browser: there is too much of it.
+fn too_much(what: &str, json: &str) -> Option<String> {
+    let mb = |bytes: usize| bytes.div_ceil(1 << 20);
+    (json.len() > pw_script::GIVEN_BYTES).then(|| {
+        format!(
+            "{what} was given {} MB, and it takes at most {}: give it in parts",
+            mb(json.len()),
+            mb(pw_script::GIVEN_BYTES)
+        )
+    })
+}
+
 async fn run(
     source: String,
     args: serde_json::Value,
@@ -176,6 +188,10 @@ async fn run(
                 Function::new(ctx.clone(), Async(move |method: String, params: String| {
                     let (pending, next_id) = (pending.clone(), next_id.clone());
                     async move {
+                        if let Some(why) = too_much(&method, &params) {
+                            let error = serde_json::json!({ "message": why, "data": { "kind": "limit_exceeded" } });
+                            return serde_json::json!({ "error": error }).to_string();
+                        }
                         let id = next_id.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                         let (tx, rx) = oneshot::channel();
                         pending.lock().unwrap().insert(id, tx);
@@ -239,8 +255,11 @@ async fn run(
             _ = tokio::time::sleep_until(deadline.into()) => return failed("the script ran out of time"),
         };
         match outcome {
-            Ok(json) => FromWorker::Done {
-                result: from_js(&json).unwrap_or_default(),
+            Ok(json) => match too_much("result", &json) {
+                Some(why) => failed(format!("{why}, or into a file (`browser.save`)")),
+                None => FromWorker::Done {
+                    result: from_js(&json).unwrap_or_default(),
+                },
             },
             Err(CaughtError::Exception(e)) => {
                 let stack = e.stack();
@@ -806,6 +825,30 @@ mod tests {
         }
     }
 
+    #[test]
+    fn what_a_script_collected_goes_into_a_file() {
+        let (out, seen) = run(
+            "result(await browser.save('rows.csv', 'a,b\\n1,2'));\n\
+             await browser.save('rows.json', [{ a: 1 }, null]);\n\
+             await browser.save('half', 'x\\ud83d');",
+            r#"{ "file.save": p => ({ path: "/f/" + p.name, bytes: p.text.length }) }"#,
+        );
+        assert_eq!(out.unwrap(), r#"{"path":"/f/rows.csv","bytes":7}"#);
+        for said in [
+            r#"["file.save",{"name":"rows.csv","text":"a,b\n1,2"}]"#,
+            r#"["file.save",{"name":"rows.json","text":"[{\"a\":1},null]"}]"#,
+            "[\"file.save\",{\"name\":\"half\",\"text\":\"x\u{fffd}\"}]",
+        ] {
+            assert!(seen.contains(said), "{said} in {seen}");
+        }
+        for wrong in ["browser.save('rows.csv')", "browser.save(['a'], 'b')"] {
+            let (out, seen) = run(&format!("await {wrong};"), "{}");
+            let why = out.unwrap_err();
+            assert!(why.contains("a file's name and what goes into it"), "{why}");
+            assert!(!seen.contains("file.save"), "{seen}");
+        }
+    }
+
     /// What the page's methods send are fields that their protocol methods have: one written wrong here would only be
     /// passed over.
     #[test]
@@ -835,6 +878,7 @@ mod tests {
              await page.waitFor('a', { timeout_ms: 5, gone: true });\n\
              await page.waitForSelector('a');\n\
              await page.screenshot({ full: true, name: 'a.png', format: 'png', max_width: 5 });\n\
+             await browser.save('a.md', 'a');\n\
              result(Object.getOwnPropertyNames(Page.prototype).filter(k => k !== 'constructor' && !used.has(k)));",
             r#"new Proxy({
                 "page.open": { page: "p1.1" },

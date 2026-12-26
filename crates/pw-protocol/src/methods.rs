@@ -250,6 +250,9 @@ methods! {
     /// Downloads a URL with one of the caller's pages' session (its cookies, no CORS) into the caller's own
     /// folder, for `act.upload` or to hand on: an image found on a page, a document.
     NetSave = "net.save" (NetSaveParams) -> NetSaveResult;
+    /// Writes text into a new file in the caller's own folder: what a script has collected needn't go through its
+    /// answer (`browser.save` in a script).
+    FileSave = "file.save" (FileSaveParams) -> FileSaveResult;
     /// Reloads one of the caller's pages and records its traffic again: the session then knows the page's cookies
     /// and tokens again (after a restart). For a host the proxy only tunnels, the requests are read from inside the
     /// browser (needs `contents` on), and the page stays watched afterwards (`net.watch`).
@@ -1958,6 +1961,21 @@ pub struct NetSaveResult {
     /// The type the server gave.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub mime: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct FileSaveParams {
+    /// The file's name. Path separators are replaced; a taken name gets ` (1)`.
+    pub name: String,
+    /// What goes into it (UTF-8), at most 16 MB.
+    pub text: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct FileSaveResult {
+    /// Absolute path of the file, in the caller's folder (`~/.purowser/agents/<agent>/assets/`).
+    pub path: String,
+    pub bytes: u64,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

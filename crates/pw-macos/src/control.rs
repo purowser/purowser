@@ -3167,6 +3167,7 @@ impl Exec {
             n if n == m::NetSend::NAME => out(net_send(&agent, params(p)?)?),
             n if n == m::NetFetch::NAME => out(net_fetch(&agent, params(p)?)?),
             n if n == m::NetSave::NAME => out(net_save(&agent, params(p)?)?),
+            n if n == m::FileSave::NAME => out(file_save(&agent, params(p)?)?),
             n if n == m::NetCapture::NAME => out(net_capture(&agent, params(p)?)?),
             n if n == m::WorkflowSave::NAME => out(workflow_save(&agent, params(p)?)?),
             n if n == m::WorkflowLearn::NAME => out(workflow_learn(&agent, params(p)?)?),
@@ -5561,15 +5562,8 @@ fn page_screenshot(agent: &AgentId, p: m::ScreenshotParams) -> Rpc<m::Screenshot
     let (mut data, mut path) = (String::new(), None);
     if p.save {
         let ending = if jpeg { "jpg" } else { "png" };
-        let dir = crate::requests::agent_assets_dir(&agent.0);
         let name = picture_name(p.name.as_deref(), ending);
-        let saved = crate::requests::write_new(&dir, &name, &shot.bytes).map_err(|e| {
-            RpcError::new(
-                ErrorKind::InvalidRequest,
-                format!("the picture couldn't be saved in {}: {e}", dir.display()),
-            )
-        })?;
-        path = Some(saved.to_string_lossy().into_owned());
+        path = Some(write_file(agent, &name, &shot.bytes)?);
     } else {
         data = objc2_foundation::NSData::with_bytes(&shot.bytes)
             .base64EncodedStringWithOptions(objc2_foundation::NSDataBase64EncodingOptions::empty())
@@ -6472,8 +6466,8 @@ fn not_in_frames_yet() -> RpcError {
 /// D-49: what a method does to a site, for the user's site policies.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum SiteClass {
-    /// No page and no site: the connection, sessions, the journal, saved workflows, notes, sign-ins, closing or
-    /// resting its own tab.
+    /// No page and no site: the connection, sessions, the journal, saved workflows, notes, a file of its own, sign-ins,
+    /// closing or resting its own tab.
     Free,
     /// Goes to an address (`url`), or loads its tab's page again or another of its history.
     Open,
@@ -6518,6 +6512,7 @@ fn site_class(method: &str) -> Option<SiteClass> {
         | "notes.add"
         | "notes.update"
         | "notes.delete"
+        | "file.save"
         | "net.list"
         | "net.get"
         | "net.config"
@@ -10045,6 +10040,36 @@ fn net_save(agent: &AgentId, p: m::NetSaveParams) -> Rpc<m::NetSaveResult> {
         path: saved.path.to_string_lossy().into_owned(),
         bytes: saved.bytes,
         mime: saved.mime,
+    })
+}
+
+/// A new file in the agent's folder: its path.
+fn write_file(agent: &AgentId, name: &str, bytes: &[u8]) -> Rpc<String> {
+    let dir = crate::requests::agent_assets_dir(&agent.0);
+    match crate::requests::write_new(&dir, name, bytes) {
+        Ok(path) => Ok(path.to_string_lossy().into_owned()),
+        Err(e) => Err(RpcError::new(
+            ErrorKind::InvalidRequest,
+            format!("the file couldn't be saved in {}: {e}", dir.display()),
+        )),
+    }
+}
+
+fn file_save(agent: &AgentId, p: m::FileSaveParams) -> Rpc<m::FileSaveResult> {
+    // (What a script can give a call.)
+    const MOST: usize = pw_script::GIVEN_BYTES;
+    if p.text.len() > MOST {
+        return Err(RpcError::new(
+            ErrorKind::LimitExceeded,
+            format!(
+                "{} bytes: a file takes at most {MOST}; write it in parts",
+                p.text.len()
+            ),
+        ));
+    }
+    Ok(m::FileSaveResult {
+        path: write_file(agent, &p.name, p.text.as_bytes())?,
+        bytes: p.text.len() as u64,
     })
 }
 

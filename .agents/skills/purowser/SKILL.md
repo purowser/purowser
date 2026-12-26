@@ -36,7 +36,8 @@ yours takes longer: be fast by taking fewer calls, each the shortest way to the 
   links, table rows), `page.read({find: "<words>"})` and `page.extract("tables")` read; `result(value)` gives back
   what you need. Await every call.
 - Return the answer from the script, not the page: read in the script and pass only the lines that matter to
-  `result`.
+  `result`. What you need whole (many rows, a long text) goes into a file of yours:
+  `result(await browser.save("rows.csv", text))` gives its path, for your other tools to work on.
 - An error names the line and lists the page's elements: fix that line, don't start over.
 - An action answers with what changed, or with the new page when one loaded. Don't look again to see it. Refs
   belong to the page they came from: after a page change, act on the new answer's refs.

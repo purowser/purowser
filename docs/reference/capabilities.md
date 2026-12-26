@@ -82,6 +82,7 @@ Generated from the conformance runs (`docs/reference/capabilities/<platform>.jso
 | `net.send` | yes |
 | `net.fetch` | yes |
 | `net.save` | yes |
+| `file.save` | — |
 | `net.capture` | yes |
 | `net.watch` | yes |
 | `workflow.save` | yes |

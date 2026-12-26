@@ -935,6 +935,25 @@ export interface FieldBeyond {
   role: string;
 }
 
+export interface FileSaveParams {
+  /**
+   * The file's name. Path separators are replaced; a taken name gets ` (1)`.
+   */
+  name: string;
+  /**
+   * What goes into it (UTF-8), at most 16 MB.
+   */
+  text: string;
+}
+
+export interface FileSaveResult {
+  bytes: number;
+  /**
+   * Absolute path of the file, in the caller's folder (`~/.purowser/agents/<agent>/assets/`).
+   */
+  path: string;
+}
+
 export interface ForkRequestParams {
   /**
    * How long to wait for the user (default and max 120 000).
@@ -2821,6 +2840,10 @@ export interface Methods {
    */
   "events.subscribe": { params: EventsSubscribeParams; result: EventsSubscribeResult };
   "events.unsubscribe": { params: SubscriptionRef; result: Empty };
+  /**
+   * Writes text into a new file in the caller's own folder: what a script has collected needn't go through its answer (`browser.save` in a script).
+   */
+  "file.save": { params: FileSaveParams; result: FileSaveResult };
   /**
    * Version and capability negotiation; must be the first call on a connection.
    */

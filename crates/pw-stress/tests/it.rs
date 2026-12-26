@@ -48283,3 +48283,71 @@ fn it590_a_downloaded_file_is_said_with_its_place() {
     );
     app.quit();
 }
+
+/// IT-591: what a script collected goes into a file of the agent's own: text as it is, other values as JSON. A taken name
+/// gets a number, a name with a path in it stays in the agent's folder, and what is too much is refused.
+#[test]
+#[ignore]
+fn it591_a_script_saves_what_it_collected() {
+    use serde_json::json;
+    let fx = Fixtures::start();
+    let mut app = App::launch(&["--control", &fx.url("/page?title=Human")]);
+    app.wait(None, "finished", 0);
+    let mut a = Agent::connect(app.profile());
+    a.ok("hello", json!({"protocol": "0.1", "token": "it591"}));
+    let source = "const p = await browser.open(args);\n\
+                  const text = await p.read({ format: 'markdown', max_bytes: 0 });\n\
+                  const saved = [];\n\
+                  for (const name of ['owls.md', 'owls.md', '../../owls.md']) saved.push(await browser.save(name, text));\n\
+                  saved.push(await browser.save('rows.json', [{ tea: '\u{8336}', cups: 2 }]));\n\
+                  let over = '';\n\
+                  try { await browser.save('big.txt', 'x'.repeat(18 << 20)); } catch (e) { over = e.kind; }\n\
+                  saved.push(await browser.save('long.txt', '\u{e9}'.repeat(7 << 20)));\n\
+                  result({ saved, over, text });";
+    let r = a.ok(
+        "script.run",
+        json!({"source": source, "args": fx.url("/article"), "memory_mb": 256}),
+    )["result"]
+        .clone();
+    assert_eq!(r["over"], "limit_exceeded", "{r}");
+    let text = r["text"].as_str().unwrap();
+    assert!(text.contains("Owls at night"), "{text}");
+    let folder = app.profile().join("agents/it591/assets");
+    let saved = r["saved"].as_array().unwrap();
+    let mut names = Vec::new();
+    assert_eq!(saved[4]["bytes"], 14 << 20, "{r}");
+    for (i, file) in saved.iter().take(4).enumerate() {
+        let path = std::path::Path::new(file["path"].as_str().unwrap());
+        assert_eq!(path.parent(), Some(&*folder), "{file}");
+        let written = std::fs::read_to_string(path).unwrap();
+        let expected = if i < 3 {
+            text
+        } else {
+            "[{\"tea\":\"\u{8336}\",\"cups\":2}]"
+        };
+        assert_eq!(written, expected, "{file}");
+        assert_eq!(file["bytes"], written.len(), "{file}");
+        names.push(path.file_name().unwrap().to_str().unwrap().to_owned());
+    }
+    assert_eq!(
+        (&*names[0], &*names[1], &*names[3]),
+        ("owls.md", "owls (1).md", "rows.json")
+    );
+    // More than a file takes, from a client; more than a script gives back.
+    let text = "x".repeat((16 << 20) + 1);
+    assert_eq!(
+        a.call("file.save", json!({"name": "big.txt", "text": text})),
+        Err("limit_exceeded".into())
+    );
+    let source = "result('x'.repeat(17 << 20))";
+    let r = a.call("script.run", json!({"source": source, "memory_mb": 256}));
+    assert_eq!(r, Err("script_failed".into()));
+    let why = a.last_error["message"].as_str().unwrap();
+    assert!(
+        why.contains("result was given 18 MB") && why.contains("browser.save"),
+        "{why}"
+    );
+    let there = std::fs::read_dir(&folder).unwrap().count();
+    assert_eq!(there, 5, "one that was refused was written");
+    app.quit();
+}

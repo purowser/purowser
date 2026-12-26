@@ -748,8 +748,9 @@ struct ScriptArgs {
     /// is found again if exactly one has its role and name (or, renamed, its id); `setTimeout` waits, `waitFor` waits
     /// only as long as the page does. Reading: `page.read("markdown")` (what the read tool gives: links, table rows),
     /// `page.read()` (all the text, plain: no links, no rows), `page.read({find: words})`, `page.view({find})`,
-    /// `page.extract("tables")`, `page.waitFor(text)`, `page.waitForSelector(css)`; a picture into a file of yours:
-    /// `(await page.screenshot({full: true, name: "a.png"})).path`. A button that sends, posts,
+    /// `page.extract("tables")`, `page.waitFor(text)`, `page.waitForSelector(css)`. Into a file of yours, not through your
+    /// answer: `(await browser.save("rows.csv", text)).path` (much text, a long list), `(await page.screenshot({full: true,
+    /// name: "a.png"})).path`. A button that sends, posts,
     /// buys or deletes throws `e.kind == "needs_confirmation"`: check `e.data.preview`, then `click(t, {confirm:
     /// e.data.confirm})`. Errors are `PurowserError` with `kind`. Pages in parallel: `Promise.all` (they load a few at a
     /// time, at a pace the site can take). Give back
