@@ -12,7 +12,8 @@ yours takes longer: be fast by taking fewer calls, each the shortest way to the 
 
 - From the start there are a few: `open_page`, `read`, `view`, `list_pages`, `close_page`, and `run_script` for the
   steps on a page. `more_tools` turns on the others by group when the task needs them; its description says what is
-  off. Decide in your first turn: a tool list that changes later costs more than it saves.
+  off. Decide in your first turn: a tool list that changes later costs more than it saves. A tool that came on and
+  isn't in your list, you call through it: `more_tools {call: "extract", arguments: {page}}`.
 - Where one tool per action is listed instead (`click`, `type`, `select`, `check`, `press`, `scroll`,
   `navigate`), what is said here about scripts holds for those tools, a step at a time.
 - Where you run, the names may carry a prefix (`mcp__purowser__read`): they are the same tools.

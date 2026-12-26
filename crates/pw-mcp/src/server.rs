@@ -76,8 +76,7 @@ pub fn serve_with(
     }
     // Speculative workflows' tools are listed (with the core ones, from the start) only when this server was started
     // with them: the client then asks the browser for the feature. Otherwise nothing here knows of them.
-    let speculative = speculative(&client);
-    let groups = Mutex::new(if speculative {
+    let groups = Mutex::new(if speculative(&client) {
         groups.with_speculative()
     } else {
         groups
@@ -107,32 +106,62 @@ pub fn serve_with(
                 continue;
             };
             let method = msg["method"].as_str().unwrap_or_default();
-            let params = msg.get("params").cloned().unwrap_or(Value::Null);
+            let mut params = msg.get("params").cloned().unwrap_or(Value::Null);
+            // What `more_tools` turned on before the call it passes on.
+            let mut passed_on: Option<Vec<String>> = None;
             if method == "tools/call" && params["name"] == MORE_TOOLS {
-                let (result, changed) = more_tools(
+                let arguments = params.get("arguments").cloned().unwrap_or(Value::Null);
+                let (result, on) = more_tools(
                     &mut groups.lock().unwrap_or_else(|e| e.into_inner()),
-                    params.get("arguments").unwrap_or(&Value::Null),
+                    &arguments,
                 );
                 // The change first: a client that fetches the list again before acting on the answer sees it.
-                if changed {
+                if !on.is_empty() {
                     send(&json!({"jsonrpc": "2.0", "method": "notifications/tools/list_changed"}))?;
                 }
-                send(&json!({"jsonrpc": "2.0", "id": id, "result": result}))?;
-                continue;
+                // With a tool to call, what that tool answers is the answer; it runs beside the others below.
+                match to_pass_on(&arguments).filter(|_| result["isError"] == false) {
+                    Some(call) => (params, passed_on) = (call, Some(on)),
+                    None => {
+                        send(&json!({"jsonrpc": "2.0", "id": id, "result": result}))?;
+                        continue;
+                    }
+                }
             }
             if method == "tools/call" {
                 let mut client = pool.take();
                 let (pool, send, groups, seen) = (&pool, &send, &groups, &seen);
                 scope.spawn(move || {
                     HINTS.with(|v| v.borrow_mut().clear());
-                    let mut result = call_tool(&mut client, &params);
+                    let mut result = match &passed_on {
+                        Some(_) => call_passed_on(&mut client, &params),
+                        None => call_tool(&mut client, &params),
+                    };
                     let hints = HINTS.with(|v| std::mem::take(&mut *v.borrow_mut()));
-                    let (on, mut notes) = turn_on_for(&mut client, hints, groups, seen);
+                    let (on, brought) = turn_on_for(&mut client, hints, groups, seen);
+                    let mut notes: Vec<String> = passed_on
+                        .into_iter()
+                        .flatten()
+                        .map(|came| format!("{TURNED_ON}{came}"))
+                        .chain(brought)
+                        .collect();
+                    if notes.iter().any(|n| n.starts_with(TURNED_ON)) {
+                        notes.push(NOT_LISTED.to_string());
+                    }
                     notes.extend(run_notes(&mut client));
-                    if !notes.is_empty()
-                        && let Some(text) = result["content"][0]["text"].as_str()
-                    {
-                        result["content"][0]["text"] = Value::String(format!("{text}\n({})", notes.join("; ")));
+                    if !notes.is_empty() {
+                        let said = format!("({})", notes.join("; "));
+                        match result["content"][0]["text"].as_str() {
+                            Some(text) => {
+                                result["content"][0]["text"] = Value::String(format!("{text}\n{said}"));
+                            }
+                            // (After a picture.)
+                            None => {
+                                if let Some(content) = result["content"].as_array_mut() {
+                                    content.push(json!({ "type": "text", "text": said }));
+                                }
+                            }
+                        }
                     }
                     if !on.is_empty() {
                         let _ = send(&json!({"jsonrpc": "2.0", "method": "notifications/tools/list_changed"}));
@@ -144,7 +173,10 @@ pub fn serve_with(
                 continue;
             }
             let reply = match method {
-                "initialize" => Ok(initialize(&params, speculative)),
+                "initialize" => Ok(initialize(
+                    &params,
+                    &groups.lock().unwrap_or_else(|e| e.into_inner()),
+                )),
                 "ping" => Ok(json!({})),
                 "tools/list" => Ok(
                     json!({ "tools": tools_in(&groups.lock().unwrap_or_else(|e| e.into_inner())) }),
@@ -362,63 +394,89 @@ fn turn_on_for(
     }
     let mut g = groups.lock().unwrap_or_else(|e| e.into_inner());
     let mut on = Vec::new();
-    for w in want {
-        if let Some(name) = group(w)
-            && g.add(name)
-        {
-            on.push(name);
+    for name in want.into_iter().filter_map(group) {
+        let adds = g.adds(name);
+        if !g.add(name) || adds.is_empty() {
+            continue;
         }
-    }
-    for name in &on {
-        let tools = GROUPS
-            .iter()
-            .find(|(n, _, _)| n == name)
-            .map_or(&[][..], |(_, _, t)| *t);
-        let why = match *name {
+        let why = match name {
             "tabs" => " (request_access asks the user for one of their tabs)",
             _ => "",
         };
-        notes.push(format!(
-            "turned on for you: {name}: {}{why}",
-            tools.join(", ")
-        ));
+        notes.push(format!("{TURNED_ON}{name}: {}{why}", adds.join(", ")));
+        on.push(name);
     }
     (on, notes)
 }
 
-/// What any MCP client is told up front: how to work, and what Purowser can do that a model wouldn't guess.
-const INSTRUCTIONS: &str = "Drive the Purowser browser. You see and act only on your own tabs; they run in the \
-background and the user keeps browsing undisturbed.
-How to work: plan first (the steps and what each needs; get what you'll send or paste before opening where it \
-goes). Calls on different tabs run in parallel: make independent calls in one turn (open several pages, read \
-several pages). open_page answers when the page is ready, with its elements ([ref] numbers) or its content \
-(then=read); act on refs with click / type / select / check / press. open_page gives back a tab you already \
-have for that URL: never reopen pages, keep a tab per site and navigate it.
-Tabs cost the user memory: one tab for one line of work (navigate it to the next address); close a tab when you are \
-done with it (close_page), let one you'll come back to sleep (sleep_after), and before your final answer close the \
-tabs you opened, except one the user should see (say so).
-Pages you only need to read: read_pages (a few, in one call).
-What it can do beyond pages and actions: research (site_files: a site's llms.txt / sitemap.xml, read these before \
-crawling docs; extract: tables, lists, forms, JSON-LD, images), \
-files (save_file, copy_image + paste: an image into any message or post), network (a page's own data requests), \
-workflows (learn_workflow / run_workflow: repeat a task fast), script (run_script), notes (what a site needs; a \
-`ready` note makes loads wait for content), tabs (the user's tabs, sleeping tabs). Tools of a group that \
-is off are turned on with more_tools; some come on with a page that needs them: credentials with a password \
-field, a code to enter or a security check (sign_in_field / ask_user_to_fill: sign-ins and secrets, never typed \
-by you; ask_user_help: the user does it in your tab), upload with a file field, dialog with an open dialog.
-Hard-to-undo steps (post, send, buy, delete) only when the task asks for exactly that.";
+/// What any MCP client is told up front: how to work, and what Purowser can do that a model wouldn't guess. It names the
+/// tools that are listed with `groups` on, and beside them only groups and how they come on: told to click and given no
+/// tool to click with, models turned on one group after another to look for it.
+fn instructions(groups: &ToolGroups) -> String {
+    let code = groups.0.contains(&"code");
+    let how = if code {
+        "open_page answers when the page is ready, with its elements ([ref] numbers) or its content (then=read). \
+         run_script acts on pages: one program does every step you can foresee (fields, buttons, the pages after \
+         them), in a tab you have (browser.page with its id) or one it opens, and gives back the answer, not the \
+         page. Calls on different tabs run in parallel: make independent calls in one turn. open_page gives back a \
+         tab you already have for that URL: never reopen pages, keep a tab per site and go on in it (page.navigate)."
+    } else {
+        "Calls on different tabs run in parallel: make independent calls in one turn (open several pages, read \
+         several pages). open_page answers when the page is ready, with its elements ([ref] numbers) or its content \
+         (then=read); act on refs with click / type / select / check / press. open_page gives back a tab you already \
+         have for that URL: never reopen pages, keep a tab per site and navigate it."
+    };
+    let only_read = if code {
+        "several in one script (Promise.all), giving back only what you looked for."
+    } else {
+        "read_pages (a few, in one call)."
+    };
+    let many = if groups.0.contains(&SPECULATIVE) {
+        " For many of one kind (a list's items), spawn_workflow: they are read in the background, outside your \
+         context, and only each one's result comes back."
+    } else {
+        ""
+    };
+    let (beyond, one_by_one, script) = if code {
+        (
+            "What else there is, by group, each off until more_tools turns it on (it calls their tools too):",
+            "core (a tool for each single step, and a picture of the page that you see), ",
+            "",
+        )
+    } else {
+        (
+            "What it can do beyond pages and actions, by group (more_tools turns on one that is off, and calls its tools):",
+            "",
+            "script (run_script), ",
+        )
+    };
+    format!(
+        "Drive the Purowser browser. You see and act only on your own tabs; they run in the background and the user \
+         keeps browsing undisturbed.\n\
+         How to work: plan first (the steps and what each needs; get what you'll enter or send before opening where \
+         it goes). {how}\n\
+         Tabs cost the user memory: one tab for one line of work, taken on to the next address; close a tab when you \
+         are done with it (close_page; one left alone sleeps by itself), and before your final answer close the tabs \
+         you opened, except one the user should see (say so).\n\
+         Pages you only need to read: {only_read}{many}\n\
+         {beyond} {one_by_one}research (site_files: a site's llms.txt / sitemap.xml, read these before crawling \
+         docs; extract: tables, lists, forms, JSON-LD, images), files (save_file, copy_image + paste: an image into \
+         any message or post), network (a page's own data requests), workflows (learn_workflow / run_workflow: \
+         repeat a task fast), {script}notes (what a site needs; a `ready` note makes loads wait for content), tabs \
+         (the user's tabs, sleeping tabs). Some come on with a page that needs them: credentials with a password \
+         field, a code to enter or a security check (sign_in_field / ask_user_to_fill: sign-ins and secrets, never \
+         typed by you; ask_user_help: the user does it in your tab), files with a file field (upload), dialogs with \
+         an open dialog.\n\
+         Hard-to-undo steps (post, send, buy, delete) only when the task asks for exactly that."
+    )
+}
 
 /// Whether this server's client asks for speculative workflows (`purowser-mcp --speculative-workflows`).
 fn speculative(client: &Client) -> bool {
     client.has_feature(pw_protocol::features::SPECULATIVE_WORKFLOWS)
 }
 
-/// The instructions' line on pages that are only read, and what speculative workflows add to it.
-const READ_ONLY_PAGES: &str = "Pages you only need to read: read_pages (a few, in one call).";
-const SPECULATIVE_PAGES: &str = " For many of one kind (a list's items), spawn_workflow: they are read in the \
-background, outside your context, and only each one's result comes back.";
-
-fn initialize(params: &Value, speculative: bool) -> Value {
+fn initialize(params: &Value, groups: &ToolGroups) -> Value {
     let asked = params["protocolVersion"].as_str().unwrap_or_default();
     let version = MCP_VERSIONS
         .iter()
@@ -428,11 +486,7 @@ fn initialize(params: &Value, speculative: bool) -> Value {
         "protocolVersion": version,
         "capabilities": { "tools": { "listChanged": true } },
         "serverInfo": { "name": "purowser", "version": pw_version::VERSION },
-        "instructions": if speculative {
-            INSTRUCTIONS.replace(READ_ONLY_PAGES, &format!("{READ_ONLY_PAGES}{SPECULATIVE_PAGES}"))
-        } else {
-            INSTRUCTIONS.to_string()
-        },
+        "instructions": instructions(groups),
     })
 }
 
@@ -459,9 +513,13 @@ impl TargetArgs {
     }
 }
 
+/// A call that can't be run as it was given: its arguments, or a tool that isn't there. (The browser's own
+/// `invalid_request`, of a page that isn't open for one, isn't marked so.)
 fn invalid(msg: &str) -> RpcError {
-    RpcError::new(pw_protocol::ErrorKind::InvalidRequest, msg)
+    RpcError::new(pw_protocol::ErrorKind::InvalidRequest, msg).with(AS_GIVEN, true)
 }
+
+const AS_GIVEN: &str = "as_given";
 
 #[derive(Deserialize, JsonSchema)]
 struct OpenArgs {
@@ -2192,7 +2250,7 @@ const TOOLS: &[Tool] = &[
         description: "Run a JavaScript program that drives your pages step by step without a round trip per step: \
             loops, form filling, scraping many pages. It runs sandboxed (no files or network of its own) and returns \
             what it passes to result(), with its log() lines; on an error you get the line and the page's elements. \
-            `page.open` opens a new tab; with `reuse: true` it gives back your tab already on that URL.",
+            `browser.open` opens a new tab; with `reuse: true` it gives back your tab already on that URL.",
         schema: schema_of::<ScriptArgs>,
         run: |c, a| {
             let a: ScriptArgs = args(a)?;
@@ -3449,17 +3507,28 @@ pub const GROUPS: &[(&str, &str, &[&str])] = &[
     ("dialogs", "a page's alert, confirm or prompt", &["dialog"]),
 ];
 
+/// What `core` is for beside code mode's tools.
+const CORE_BESIDE_CODE: &str = "a tool for each single step that run_script does many of: click, type, drag, wait; and \
+                                screenshot, a picture you see";
+
 const MORE_TOOLS: &str = "more_tools";
 
-/// The tool groups a session lists (`core` always).
+/// How the note on a group begins that came on with another tool's answer. (Clients wait for their list to change on it.)
+const TURNED_ON: &str = "turned on for you: ";
+
+/// How a tool is reached that came on in the middle of a task: some clients read the list once and never again, and their
+/// model asked for the same group over and over, since the tools it was told of never came.
+const NOT_LISTED: &str = "one that isn't in your list you call through more_tools: {\"call\": \"<tool>\", \
+                          \"arguments\": {…}}";
+
 /// Speculative workflows' tools (`pw_protocol::features`). Not a group a model turns on: listed with the core tools,
 /// from the start, when the server was started with `--speculative-workflows`, and unknown otherwise.
 const SPECULATIVE: &str = "speculative";
 const SPECULATIVE_TOOLS: &[&str] = &["spawn_workflow", "background_run"];
 
+/// The groups on, in the order they came on (`core` or `code` first): a group's tools join the end of the list, so the
+/// part of the list a model's provider has cached stays the same.
 #[derive(Debug, Clone, PartialEq, Eq)]
-/// The groups on, in the order they came on (`core` first): a group's tools join the end of the list, so the part
-/// of the list a model's provider has cached stays the same.
 pub struct ToolGroups(Vec<&'static str>);
 
 impl Default for ToolGroups {
@@ -3499,8 +3568,54 @@ impl ToolGroups {
         Ok(g)
     }
 
-    fn all_on(&self) -> bool {
-        GROUPS.iter().all(|(n, _, _)| self.0.contains(n))
+    /// The tools listed with these groups on, by name.
+    fn listed(&self) -> Vec<&'static str> {
+        let mut listed: Vec<&str> = Vec::new();
+        for g in &self.0 {
+            let names = match *g {
+                "code" => CODE_TOOLS,
+                SPECULATIVE => SPECULATIVE_TOOLS,
+                g => tools_of(g),
+            };
+            for t in TOOLS.iter().filter(|t| names.contains(&t.name)) {
+                if !listed.contains(&t.name) {
+                    listed.push(t.name);
+                }
+            }
+        }
+        listed
+    }
+
+    /// What turning on the group `name` would add. (Code mode lists the script group's one tool, and some of core's.)
+    fn adds(&self, name: &str) -> Vec<&'static str> {
+        let listed = self.listed();
+        tools_of(name)
+            .iter()
+            .filter(|t| !listed.contains(t))
+            .copied()
+            .collect()
+    }
+
+    /// The tools of `name` that the list didn't begin with (its first group's).
+    fn since_the_start(&self, name: &str) -> Vec<&'static str> {
+        let first = Self(self.0.iter().take(1).copied().collect()).listed();
+        tools_of(name)
+            .iter()
+            .filter(|t| !first.contains(t))
+            .copied()
+            .collect()
+    }
+
+    /// The groups that would add something: name, what it is for, the tools it would add.
+    fn off(&self) -> Vec<(&'static str, &'static str, Vec<&'static str>)> {
+        GROUPS
+            .iter()
+            .map(|(name, what, _)| match *name {
+                "core" if self.0.contains(&"code") => (*name, CORE_BESIDE_CODE, self.adds(name)),
+                name => (name, *what, self.adds(name)),
+            })
+            .filter(|(_, _, adds)| !adds.is_empty())
+            .collect()
     }
 
     /// With speculative workflows' tools, right after the first group (`core` or `code`): part of the list from the
@@ -3522,6 +3637,14 @@ impl ToolGroups {
     }
 }
 
+/// The tools of the group `name`.
+fn tools_of(name: &str) -> &'static [&'static str] {
+    GROUPS
+        .iter()
+        .find(|(n, _, _)| *n == name)
+        .map_or(&[], |(_, _, tools)| tools)
+}
+
 fn group(name: &str) -> Option<&'static str> {
     GROUPS.iter().map(|(n, _, _)| *n).find(|n| *n == name)
 }
@@ -3535,27 +3658,8 @@ fn unknown_group(name: &str) -> String {
 fn tools_in(groups: &ToolGroups) -> Vec<Value> {
     // Group by group in the order they came on, each in the tools' own order: a group turned on mid-task adds to the
     // end instead of shifting the tools after its place in the full list.
-    let mut list: Vec<Value> = Vec::new();
-    let mut listed: Vec<&str> = Vec::new();
-    for g in &groups.0 {
-        let names = if *g == "code" {
-            CODE_TOOLS
-        } else if *g == SPECULATIVE {
-            SPECULATIVE_TOOLS
-        } else {
-            GROUPS
-                .iter()
-                .find(|(n, _, _)| n == g)
-                .map_or(&[][..], |(_, _, tools)| *tools)
-        };
-        for t in TOOLS.iter().filter(|t| names.contains(&t.name)) {
-            if !listed.contains(&t.name) {
-                listed.push(t.name);
-                list.push(definition(t));
-            }
-        }
-    }
-    if !groups.all_on() {
+    let mut list = definitions(&groups.listed());
+    if !groups.off().is_empty() {
         list.push(more_tools_definition(groups));
     }
     list
@@ -3566,48 +3670,66 @@ struct MoreToolsArgs {
     /// Groups to turn on.
     #[serde(default)]
     enable: Vec<String>,
+    /// A tool to run now, by its name: any one, also one that isn't in your list.
+    #[serde(default)]
+    call: Option<String>,
+    /// The arguments of the tool in `call`.
+    #[serde(default)]
+    arguments: Option<serde_json::Map<String, Value>>,
 }
 
 fn more_tools_definition(groups: &ToolGroups) -> Value {
-    let off: Vec<String> = GROUPS
+    let off: Vec<String> = groups
+        .off()
         .iter()
-        .filter(|(n, _, _)| !groups.0.contains(n))
         .map(|(n, what, _)| format!("{n} ({what})"))
         .collect();
     json!({
         "name": MORE_TOOLS,
         "description": format!(
-            "Turn on more tools when the task needs them (they then appear in your list). Off now: {}.",
+            "Turn on more tools when the task needs them (`enable` a group: they then appear in your list), or run \
+             one of them at once (`call`, with its `arguments`), in your list or not. Off now: {}.",
             off.join("; ")
         ),
         "inputSchema": schema_of::<MoreToolsArgs>(),
     })
 }
 
-/// `more_tools`: turns groups on. Answers which tools came on; `true` when the list changed.
-fn more_tools(groups: &mut ToolGroups, arguments: &Value) -> (Value, bool) {
+/// `more_tools`: turns groups on. Answers which came on, and each of their tools in a line; and what came on, a group with
+/// its tools each (then the list changed).
+fn more_tools(groups: &mut ToolGroups, arguments: &Value) -> (Value, Vec<String>) {
     let text = |t: String, error: bool| json!({ "content": [{ "type": "text", "text": t }], "isError": error });
     let a: MoreToolsArgs = match args(arguments.clone()) {
         Ok(a) => a,
-        Err(e) => return (text(e.message, true), false),
+        Err(e) => return (text(e.message, true), Vec::new()),
     };
-    let mut on = Vec::new();
+    let (mut on, mut came, mut already, mut lines) =
+        (Vec::new(), Vec::new(), Vec::new(), Vec::new());
     for name in &a.enable {
         let Some(g) = group(name) else {
-            return (text(unknown_group(name), true), false);
+            return (text(unknown_group(name), true), came);
         };
-        if groups.add(g) {
-            let tools = GROUPS
-                .iter()
-                .find(|(n, _, _)| *n == g)
-                .map_or(&[][..], |(_, _, t)| *t);
-            on.push(format!("{g}: {}", tools.join(", ")));
+        let adds = groups.adds(g);
+        let new = groups.add(g) && !adds.is_empty();
+        if new {
+            came.push(format!("{g}: {}", adds.join(", ")));
+        }
+        // Asked for again: the client's list may still be the one it began with.
+        let tools = if new { adds } else { groups.since_the_start(g) };
+        if !tools.is_empty() {
+            if new { &mut on } else { &mut already }.push(g);
+            lines.extend(
+                TOOLS
+                    .iter()
+                    .filter(|t| tools.contains(&t.name))
+                    .map(in_a_line),
+            );
         }
     }
-    if on.is_empty() {
-        let off: Vec<String> = GROUPS
+    if lines.is_empty() {
+        let off: Vec<String> = groups
+            .off()
             .iter()
-            .filter(|(n, _, _)| !groups.0.contains(n))
             .map(|(n, what, tools)| format!("{n} ({what}): {}", tools.join(", ")))
             .collect();
         let t = if off.is_empty() {
@@ -3615,9 +3737,83 @@ fn more_tools(groups: &mut ToolGroups, arguments: &Value) -> (Value, bool) {
         } else {
             format!("nothing new turned on. Off: {}", off.join("; "))
         };
-        return (text(t, false), false);
+        return (text(t, false), came);
     }
-    (text(format!("on now: {}", on.join("; ")), false), true)
+    // ("on now: " first: clients wait for their list to change on it.)
+    let mut said = Vec::new();
+    if !on.is_empty() {
+        said.push(format!("on now: {}", on.join(", ")));
+    }
+    if !already.is_empty() {
+        said.push(format!("on already: {}", already.join(", ")));
+    }
+    let t = format!(
+        "{}. Their tools ({NOT_LISTED}; `?` may be left out, and a call that can't be run answers with all it takes):\n{}",
+        said.join("; "),
+        lines.join("\n")
+    );
+    (text(t, false), came)
+}
+
+/// A tool in one line, for a model whose list may not have it: its name, what it takes, its description's first sentence.
+fn in_a_line(t: &Tool) -> String {
+    let schema = (t.schema)();
+    let required: Vec<&str> = schema["required"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect();
+    let mut takes: Vec<String> = required.iter().map(|n| n.to_string()).collect();
+    takes.extend(
+        schema["properties"]
+            .as_object()
+            .into_iter()
+            .flat_map(|o| o.keys())
+            .filter(|n| !required.contains(&n.as_str()))
+            .map(|n| format!("{n}?")),
+    );
+    let sentence = t
+        .description
+        .split_once(". ")
+        .map_or(t.description, |(s, _)| s);
+    let mut says = String::new();
+    for word in sentence.trim_end_matches('.').split(' ') {
+        if says.len() + word.len() > 150 {
+            says.push('…');
+            break;
+        }
+        if !says.is_empty() {
+            says.push(' ');
+        }
+        says.push_str(word);
+    }
+    format!("{} {{{}}}: {says}", t.name, takes.join(", "))
+}
+
+/// The call that `more_tools` was given to pass on (`call`, `arguments`), as a tool call's `name` and `arguments`.
+fn to_pass_on(arguments: &Value) -> Option<Value> {
+    let a: MoreToolsArgs = args(arguments.clone()).ok()?;
+    Some(json!({ "name": a.call?, "arguments": a.arguments.unwrap_or_default() }))
+}
+
+/// A tool called through `more_tools`. The model may never have seen what it takes: a call that can't be run answers with
+/// that, or with the names there are.
+fn call_passed_on(client: &mut Client, params: &Value) -> Value {
+    let (mut result, wrong) = tool_result(client, params);
+    let name = params["name"].as_str().unwrap_or_default();
+    if wrong && let Some(text) = result["content"][0]["text"].as_str() {
+        let there = |t: &&Tool| !SPECULATIVE_TOOLS.contains(&t.name) || speculative(client);
+        let more = match TOOLS.iter().filter(there).find(|t| t.name == name) {
+            Some(t) => format!("{name} takes: {}", (t.schema)()),
+            None => {
+                let names: Vec<&str> = TOOLS.iter().filter(there).map(|t| t.name).collect();
+                format!("there are: {}", names.join(", "))
+            }
+        };
+        result["content"][0]["text"] = Value::String(format!("{text}\n{more}"));
+    }
+    result
 }
 
 /// The tools named, as a model is given them (name, description, input schema), in that order; unknown names are
@@ -3633,6 +3829,11 @@ pub fn definitions(names: &[&str]) -> Vec<Value> {
 /// One tool call, `{"name", "arguments"}`, as the MCP server makes it: the result as MCP gives it (`content`,
 /// `isError`).
 pub fn call_tool(client: &mut Client, params: &Value) -> Value {
+    tool_result(client, params).0
+}
+
+/// `call_tool`, and whether the call itself was wrong (its arguments, or a tool that isn't there).
+fn tool_result(client: &mut Client, params: &Value) -> (Value, bool) {
     let name = params["name"].as_str().unwrap_or_default();
     let arguments = params.get("arguments").cloned().unwrap_or(Value::Null);
     client.woke.clear();
@@ -3658,7 +3859,8 @@ pub fn call_tool(client: &mut Client, params: &Value) -> Value {
     {
         text.push_str(&format!("\n(read {})", utc(std::time::SystemTime::now())));
     }
-    match outcome {
+    let wrong = matches!(&outcome, Err(e) if e.data.detail.contains_key(AS_GIVEN));
+    let result = match outcome {
         Ok(Out::Text(text)) => {
             json!({ "content": [{ "type": "text", "text": text }], "isError": false })
         }
@@ -3684,7 +3886,8 @@ pub fn call_tool(client: &mut Client, params: &Value) -> Value {
             }
             json!({ "content": [{ "type": "text", "text": text }], "isError": true })
         }
-    }
+    };
+    (result, wrong)
 }
 
 /// Of a script that failed: the place in it, what it had done by then (that stays done), its log, and the page as it left
@@ -5560,11 +5763,17 @@ mod tests {
     #[test]
     fn initialize_negotiates_version() {
         assert_eq!(
-            initialize(&json!({"protocolVersion": "2024-11-05"}), false)["protocolVersion"],
+            initialize(
+                &json!({"protocolVersion": "2024-11-05"}),
+                &ToolGroups::default()
+            )["protocolVersion"],
             "2024-11-05"
         );
         assert_eq!(
-            initialize(&json!({"protocolVersion": "1999-01-01"}), false)["protocolVersion"],
+            initialize(
+                &json!({"protocolVersion": "1999-01-01"}),
+                &ToolGroups::default()
+            )["protocolVersion"],
             MCP_VERSIONS[0]
         );
     }
@@ -5932,8 +6141,8 @@ mod tests {
         );
         assert!(ToolGroups::parse("core,speculative").is_err());
         let mut g = ToolGroups::default();
-        let (r, changed) = more_tools(&mut g, &json!({"enable": ["speculative"]}));
-        assert!(!changed && r["isError"] == true, "{r}");
+        let (r, came) = more_tools(&mut g, &json!({"enable": ["speculative"]}));
+        assert!(came.is_empty() && r["isError"] == true, "{r}");
         for groups in [ToolGroups::default(), ToolGroups::parse("all").unwrap()] {
             let text = serde_json::to_string(&tools_in(&groups)).unwrap();
             assert!(
@@ -5941,13 +6150,10 @@ mod tests {
                 "{text}"
             );
         }
-        let said = |on: bool| {
-            initialize(&json!({}), on)["instructions"]
-                .as_str()
-                .unwrap()
-                .to_string()
-        };
-        assert!(!said(false).contains("spawn_workflow") && said(true).contains("spawn_workflow"));
+        for groups in [ToolGroups::default(), ToolGroups::code()] {
+            assert!(!instructions(&groups).contains("spawn_workflow"));
+            assert!(instructions(&groups.with_speculative()).contains("spawn_workflow"));
+        }
         // With: listed from the start, right after the core tools (a list that changes later costs the conversation).
         let on = names(&ToolGroups::default().with_speculative());
         let at = |n: &str| on.iter().position(|x| x == n).unwrap();
@@ -5980,6 +6186,87 @@ mod tests {
         );
     }
 
+    /// What a client is told up front names tools that it is given; the others are named with the group that has them.
+    #[test]
+    fn the_instructions_name_tools_that_are_there() {
+        for groups in [
+            ToolGroups::code(),
+            ToolGroups::default(),
+            ToolGroups::code().with_speculative(),
+            ToolGroups::default().with_speculative(),
+        ] {
+            let said = initialize(&json!({}), &groups)["instructions"]
+                .as_str()
+                .unwrap()
+                .to_string();
+            let listed = groups.listed();
+            let (work, beyond) = said.split_once("by group").expect("the groups' line");
+            // A tool named: its name as a word (`page.navigate` is a script's own).
+            let names = |text: &str, tool: &str| {
+                text.match_indices(tool).any(|(at, _)| {
+                    let word = |c: char| c.is_alphanumeric() || c == '_';
+                    !text[..at].ends_with(|c| word(c) || c == '.')
+                        && !text[at + tool.len()..].starts_with(word)
+                })
+            };
+            for tool in TOOLS {
+                assert!(
+                    listed.contains(&tool.name) || !names(work, tool.name),
+                    "{groups:?}: {} isn't listed: {work}",
+                    tool.name
+                );
+            }
+            assert!(names(
+                work,
+                if groups.0[0] == "code" {
+                    "run_script"
+                } else {
+                    "click"
+                }
+            ));
+            // Each group that is off is there, but those that a page brings by themselves; what its words name is its own.
+            for (name, _, adds) in groups.off() {
+                let at = beyond.find(&format!("{name} "));
+                let told = &beyond[at.unwrap_or_else(|| panic!("{groups:?}: {name}: {beyond}"))..];
+                let told = &told[..told.find(')').unwrap()];
+                for tool in TOOLS.iter().filter(|t| t.name.contains('_')) {
+                    assert!(
+                        adds.contains(&tool.name) || !names(told, tool.name),
+                        "{groups:?}: {} isn't one of {name}'s: {told}",
+                        tool.name
+                    );
+                }
+            }
+        }
+    }
+
+    /// A tool's name given to a script's `browser.call` gets the method it stands for, or the word that it isn't for
+    /// scripts: every tool is one or the other, and the methods exist.
+    #[test]
+    fn a_script_told_a_tools_name_knows_what_it_means() {
+        const PRELUDE: &str = include_str!("../../pw-script/src/prelude.js");
+        let between = |from: &str, to: &str| {
+            let rest = PRELUDE.split_once(from).expect(from).1;
+            rest.split_once(to).expect(to).0.to_string()
+        };
+        let methods: Vec<(String, String)> = between("const TOOL_METHODS = {", "};")
+            .split(',')
+            .filter_map(|pair| pair.split_once(':'))
+            .map(|(tool, method)| (tool.trim().into(), method.trim().trim_matches('\'').into()))
+            .collect();
+        let alone = between("const TOOLS_ALONE = [", "];");
+        let fields = pw_protocol::schema::method_fields();
+        for (tool, method) in &methods {
+            assert!(TOOLS.iter().any(|t| t.name == tool), "no tool {tool}");
+            assert!(fields.contains_key(method.as_str()), "no method {method}");
+        }
+        for t in TOOLS {
+            let means = methods.iter().any(|(tool, _)| tool == t.name);
+            let alone = alone.contains(&format!("'{}'", t.name));
+            assert!(means != alone, "{}", t.name);
+        }
+    }
+
     #[test]
     fn groups_turn_on_and_say_what_came() {
         let mut g = ToolGroups::default();
@@ -5992,8 +6279,11 @@ mod tests {
         let start = names(&g);
         assert!(start.contains(&"click".to_string()) && start.contains(&MORE_TOOLS.to_string()));
         assert!(!start.contains(&"run_workflow".to_string()));
-        let (r, changed) = more_tools(&mut g, &json!({"enable": ["workflows"]}));
-        assert!(changed, "{r}");
+        let (r, came) = more_tools(&mut g, &json!({"enable": ["workflows"]}));
+        assert!(
+            came[..].concat().starts_with("workflows: workflows, "),
+            "{came:?} {r}"
+        );
         assert!(
             r["content"][0]["text"]
                 .as_str()
@@ -6002,10 +6292,23 @@ mod tests {
             "{r}"
         );
         assert!(names(&g).contains(&"run_workflow".to_string()));
-        let (_, again) = more_tools(&mut g, &json!({"enable": ["workflows"]}));
-        assert!(!again);
-        let (r, _) = more_tools(&mut g, &json!({"enable": ["nope"]}));
-        assert_eq!(r["isError"], true);
+        // Asked for again, the tools are named again: the client may still show the list it began with.
+        let (r, came) = more_tools(&mut g, &json!({"enable": ["workflows"]}));
+        let said = r["content"][0]["text"].as_str().unwrap();
+        assert!(
+            came.is_empty() && said.starts_with("on already: workflows. "),
+            "{said}"
+        );
+        assert!(said.contains("\nrun_workflow {name, "), "{said}");
+        let (r, came) = more_tools(&mut g, &json!({"enable": ["core"]}));
+        let said = r["content"][0]["text"].as_str().unwrap();
+        assert!(
+            came.is_empty() && said.starts_with("nothing new turned on"),
+            "{said}"
+        );
+        // A group that isn't there is said; the one before it came on, and the client hears of its list.
+        let (r, came) = more_tools(&mut g, &json!({"enable": ["notes", "nope"]}));
+        assert_eq!((&r["isError"], came.len()), (&json!(true), 1), "{r}");
         let all = ToolGroups::parse("all").unwrap();
         assert!(!names(&all).contains(&MORE_TOOLS.to_string()));
         // Every tool but the two that only come with speculative workflows.
@@ -6035,6 +6338,105 @@ mod tests {
                 "more_tools"
             ]
         );
+        // There, a group is what it adds: the script group's one tool is listed already, and some of core's are.
+        let mut g = ToolGroups::code();
+        let said = more_tools_definition(&g)["description"].to_string();
+        assert!(
+            !said.contains("script (") && said.contains("core (a tool for each single step"),
+            "{said}"
+        );
+        let (r, came) = more_tools(&mut g, &json!({"enable": ["script"]}));
+        let said = r["content"][0]["text"].as_str().unwrap().to_string();
+        assert!(
+            came.is_empty() && said.starts_with("nothing new turned on. Off: core ("),
+            "{said}"
+        );
+        assert!(
+            !said.contains("run_script)") && !said.contains("script: run_script"),
+            "{said}"
+        );
+        let (r, came) = more_tools(&mut g, &json!({"enable": ["core"]}));
+        let said = r["content"][0]["text"].as_str().unwrap();
+        assert!(
+            came.len() == 1 && said.starts_with("on now: core. "),
+            "{said}"
+        );
+        assert!(said.contains(NOT_LISTED), "{said}");
+        assert!(
+            said.contains("\nclick {page, ") && !said.contains("\nopen_page"),
+            "{said}"
+        );
+    }
+
+    /// A tool in one line has all its arguments, and little of its description.
+    #[test]
+    fn each_tool_fits_in_a_line() {
+        let line = |name: &str| in_a_line(TOOLS.iter().find(|t| t.name == name).unwrap());
+        assert_eq!(
+            line("close_page"),
+            "close_page {page}: Close one of your tabs"
+        );
+        assert_eq!(line("list_pages"), "list_pages {}: List your open tabs");
+        assert!(
+            line("wait_for").starts_with("wait_for {page, "),
+            "{}",
+            line("wait_for")
+        );
+        for t in TOOLS {
+            let (line, schema) = (in_a_line(t), (t.schema)());
+            assert!(!line.contains('\n'), "{line}");
+            for name in schema["properties"]
+                .as_object()
+                .into_iter()
+                .flat_map(|o| o.keys())
+            {
+                assert!(line.contains(name.as_str()), "{name}: {line}");
+            }
+            let says = line.split_once("}: ").unwrap().1;
+            assert!((15..=160).contains(&says.len()), "{} {line}", says.len());
+        }
+    }
+
+    /// A call to pass on is a tool call like any other; without one, `more_tools` only turns groups on.
+    #[test]
+    fn more_tools_passes_a_call_on() {
+        assert_eq!(
+            to_pass_on(&json!({"call": "click", "arguments": {"page": "p1.1", "ref": 3}})),
+            Some(json!({"name": "click", "arguments": {"page": "p1.1", "ref": 3}}))
+        );
+        assert_eq!(
+            to_pass_on(&json!({"call": "list_pages"})),
+            Some(json!({"name": "list_pages", "arguments": {}}))
+        );
+        assert_eq!(to_pass_on(&json!({"enable": ["core"]})), None);
+        assert_eq!(to_pass_on(&Value::Null), None);
+        // What is wrong with the call is told with what the tool takes, or which tools there are. (No browser is
+        // reached: neither call gets that far.)
+        let mut client = Client::new(std::path::PathBuf::from("/nonexistent/socket"), "t");
+        let mut said = |call: Value| {
+            let r = call_passed_on(&mut client, &to_pass_on(&call).unwrap());
+            assert_eq!(r["isError"], true, "{r}");
+            r["content"][0]["text"].as_str().unwrap().to_string()
+        };
+        let no_target = said(json!({"call": "click", "arguments": {"page": "p1.1"}}));
+        assert!(
+            no_target.contains("give `ref` or `selector`\nclick takes: {")
+                && no_target.contains("CSS selector, when no ref fits"),
+            "{no_target}"
+        );
+        let no_page = said(json!({"call": "scroll"}));
+        assert!(
+            no_page.contains("missing field `page`\nscroll takes: {"),
+            "{no_page}"
+        );
+        let none = said(json!({"call": "clik"}));
+        assert!(
+            none.contains("unknown tool `clik`\nthere are: open_page, "),
+            "{none}"
+        );
+        assert!(!none.contains("spawn_workflow"), "{none}");
+        assert!(said(json!({"call": MORE_TOOLS})).contains("unknown tool `more_tools`"));
+        assert!(!said(json!({"call": "spawn_workflow"})).contains(" takes: "));
     }
 
     /// The skill (`.agents/skills/purowser/SKILL.md`) names only tools that exist, with arguments they take: a tool

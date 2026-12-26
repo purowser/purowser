@@ -412,6 +412,16 @@ mod tests {
         );
         let why = out.unwrap_err();
         assert!(why.contains(r#""click" is "act.click""#), "{why}");
+        for (name, said) in [
+            ("network_settings", r#"is "net.config""#),
+            ("run_workflow", "is called as a tool, outside of scripts"),
+            ("press_it", "is none"),
+        ] {
+            let why = run(&format!("await browser.call('{name}');"), PAGE)
+                .0
+                .unwrap_err();
+            assert!(why.contains(&format!("\"{name}\" {said}")), "{why}");
+        }
         let (out, seen) = run(
             "result(await browser.call('act.click', { page: 'p1.1', target: { ref: 7 } }));",
             PAGE,

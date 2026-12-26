@@ -90,6 +90,8 @@ A tab with a purple bar appears among yours. Open it and [you are watching](watc
 
 The other groups come on when a task needs them. The model asks with `more_tools`, and a few come on by themselves: `credentials` on a page with a password field, `workflows` on a site with saved ones. Every tool is on [MCP tools](../reference/mcp-tools.md).
 
+Some clients read the list of tools once and never again. There, the model runs the tools that came on through `more_tools` itself. So a rule of your client that allows or blocks single tools doesn't see those: allow `more_tools`, and you allow all of them; block it, and only the ones listed from the start can be used.
+
 ## When it doesn't connect
 
 | What you see | What to do |

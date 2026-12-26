@@ -1344,7 +1344,7 @@
       "name": "script",
       "tools": [
         {
-          "description": "Run a JavaScript program that drives your pages step by step without a round trip per step: loops, form filling, scraping many pages. It runs sandboxed (no files or network of its own) and returns what it passes to result(), with its log() lines; on an error you get the line and the page's elements. `page.open` opens a new tab; with `reuse: true` it gives back your tab already on that URL.",
+          "description": "Run a JavaScript program that drives your pages step by step without a round trip per step: loops, form filling, scraping many pages. It runs sandboxed (no files or network of its own) and returns what it passes to result(), with its log() lines; on an error you get the line and the page's elements. `browser.open` opens a new tab; with `reuse: true` it gives back your tab already on that URL.",
           "inputSchema": {
             "properties": {
               "args": {

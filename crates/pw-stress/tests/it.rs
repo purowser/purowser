@@ -47546,3 +47546,164 @@ fn it585_what_a_script_asks_for_is_done_or_named() {
     assert_eq!(fx.requests_matching("/search/results").len(), 1);
     app.quit();
 }
+
+/// IT-586: tools that came on are of use to a client that never reads the list again (over MCP). `more_tools` says each in a
+/// line, again when asked again, and runs one itself (`call`), with that tool's own answer: a picture, what a page
+/// brings, what a wrong call would have needed. Such calls run beside the others.
+#[test]
+#[ignore]
+fn it586_more_tools_runs_the_tools_it_turned_on() {
+    use serde_json::json;
+    use std::io::{BufRead, BufReader, Write};
+    let fx = Fixtures::start();
+    let mut app = App::launch(&["--control", &fx.url("/page?title=Human")]);
+    app.wait(None, "finished", 0);
+    let socket = pw_mcp::client::socket_from_profile(app.profile()).unwrap();
+    let (in_rx, mut in_tx) = std::io::pipe().unwrap();
+    let (out_rx, out_tx) = std::io::pipe().unwrap();
+    std::thread::spawn(move || {
+        let client = pw_mcp::client::Client::new(socket, "it586");
+        let groups = pw_mcp::server::ToolGroups::code();
+        pw_mcp::server::serve_with(BufReader::new(in_rx), out_tx, client, groups).unwrap();
+    });
+    let mut out = BufReader::new(out_rx);
+    let mut ids = 0;
+    let mut send = |method: &str, params: Value| -> u64 {
+        ids += 1;
+        writeln!(
+            in_tx,
+            "{}",
+            json!({"jsonrpc": "2.0", "id": ids, "method": method, "params": params})
+        )
+        .unwrap();
+        ids
+    };
+    // The next answer: its id and result, and how often the list changed before it.
+    let mut next = || -> (u64, Value, usize) {
+        let mut changed = 0;
+        loop {
+            let mut line = String::new();
+            out.read_line(&mut line).unwrap();
+            let v: Value = serde_json::from_str(&line).unwrap();
+            if v["method"] == "notifications/tools/list_changed" {
+                changed += 1;
+            } else {
+                return (v["id"].as_u64().unwrap(), v["result"].clone(), changed);
+            }
+        }
+    };
+    let mut more = |arguments: Value| -> (Value, String, usize) {
+        send(
+            "tools/call",
+            json!({"name": "more_tools", "arguments": arguments}),
+        );
+        let (_, r, changed) = next();
+        let text = r["content"][0]["text"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string();
+        (r, text, changed)
+    };
+
+    let (_, said, changed) = more(json!({"enable": ["core"]}));
+    assert_eq!(changed, 1);
+    assert!(
+        said.starts_with("on now: core. ") && said.contains("\nclick {page, "),
+        "{said}"
+    );
+    assert!(said.contains("\"call\": \"<tool>\""), "{said}");
+    let (_, again, changed) = more(json!({"enable": ["core"]}));
+    assert_eq!(changed, 0);
+    assert!(
+        again.starts_with("on already: core. ") && again.contains("\nclick {page, "),
+        "{again}"
+    );
+
+    let (_, opened, _) = more(json!({"call": "open_page", "arguments": {"url": fx.url("/keys")}}));
+    let page = opened
+        .split_whitespace()
+        .find(|w| w.starts_with("p1."))
+        .unwrap()
+        .to_string();
+    let (r, _, _) = more(json!({"call": "screenshot", "arguments": {"page": page}}));
+    assert_eq!(r["content"][0]["type"], "image", "not a picture");
+    assert_eq!(r["isError"], false);
+    let (r, typed, _) = more(json!({"call": "type", "arguments": {
+        "page": page, "selector": "#q", "text": "green tea", "submit": true
+    }}));
+    assert_eq!(r["isError"], false, "{typed}");
+    assert_eq!(
+        app.call(Command::Eval {
+            tab: Some(page_tab(&json!(page))),
+            js: "document.querySelector('#out').textContent".into(),
+        }),
+        "submitted green tea"
+    );
+
+    // What is wrong with a call is told with what the tool takes.
+    let (r, said, _) = more(json!({"call": "click", "arguments": {"page": page}}));
+    assert_eq!(r["isError"], true);
+    assert!(
+        said.contains("give `ref` or `selector`") && said.contains("click takes: {"),
+        "{said}"
+    );
+    // … and a page that isn't there needs no list of arguments.
+    let (r, said, _) = more(json!({"call": "click", "arguments": {"page": "p1.99", "ref": 1}}));
+    assert_eq!(r["isError"], true);
+    assert!(!said.contains("click takes"), "{said}");
+    let (_, said, _) = more(json!({"call": "clicks"}));
+    assert!(
+        said.contains("unknown tool `clicks`") && said.contains("click, "),
+        "{said}"
+    );
+
+    // A page brings its tools this way too, and it is said how to call them. A group and a call go together.
+    let (_, said, changed) = more(json!({
+        "enable": ["research"],
+        "call": "navigate", "arguments": {"page": page, "url": fx.url("/login")}
+    }));
+    assert_eq!(changed, 2, "{said}");
+    assert!(
+        said.contains("turned on for you: research: site_files, ")
+            && said.contains("turned on for you: credentials: sign_in_field"),
+        "{said}"
+    );
+    assert_eq!(said.matches("\"call\": \"<tool>\"").count(), 1, "{said}");
+    // What was turned on with a call is said beside that tool's own answer, a picture too.
+    let (_, said, changed) = more(json!({"enable": ["tabs"], "call": "list_pages"}));
+    assert_eq!(changed, 1);
+    assert!(
+        said.contains(&page) && said.contains("(turned on for you: tabs: "),
+        "{said}"
+    );
+    let (r, _, changed) = more(json!({
+        "enable": ["notes"], "call": "screenshot", "arguments": {"page": page}
+    }));
+    assert_eq!((changed, &r["content"][0]["type"]), (1, &json!("image")));
+    assert!(
+        r["content"][1]["text"]
+            .as_str()
+            .unwrap()
+            .starts_with("(turned on for you: notes: "),
+        "{}",
+        r["content"][1]
+    );
+    let (_, said, changed) = more(json!({"enable": ["nope"], "call": "list_pages"}));
+    assert!(
+        changed == 0 && said.contains("no tool group `nope`"),
+        "{said}"
+    );
+
+    // One that takes long doesn't hold up the others.
+    let slow = send(
+        "tools/call",
+        json!({"name": "more_tools", "arguments": {
+            "call": "wait_for", "arguments": {"page": page, "text": "never there", "timeout_s": 2}
+        }}),
+    );
+    let quick = send("ping", json!({}));
+    assert_eq!(next().0, quick);
+    let (id, r, _) = next();
+    assert_eq!((id, &r["isError"]), (slow, &json!(true)), "{r}");
+    app.quit();
+}

@@ -380,14 +380,22 @@
     view: 'tree.view', read: 'tree.read', extract: 'tree.extract', wait_for: 'wait.text', click: 'act.click',
     type: 'act.type', press: 'act.press', hover: 'act.hover', select: 'act.select', check: 'act.check',
     scroll: 'act.scroll', fill_form: 'act.fill_form', drag: 'act.drag', upload: 'act.upload', paste: 'act.paste',
-    copy_image: 'act.copy_image', run_script: 'script.run', send_request: 'net.send', network: 'net.list',
+    copy_image: 'act.copy_image', history: 'page.back', send_request: 'net.send', network: 'net.list',
+    network_settings: 'net.config', replay_request: 'net.replay', intercept: 'net.intercept', resolve_request: 'net.resolve',
+    block_resources: 'resources.block', save_file: 'net.save', notes: 'notes.list', request_tab: 'page.fork_request',
+    request_access: 'page.access_request', ask_user_to_fill: 'act.fill_secret', ask_user_help: 'page.ask_help',
+    sign_in_field: 'act.fill_credential', save_sign_in: 'credential.add', credentials: 'credential.list',
   };
+  // Tools that do their work beside a script, not in one.
+  const TOOLS_ALONE = ['run_script', 'read_pages', 'site_files', 'workflows', 'save_workflow', 'learn_workflow', 'run_workflow',
+    'spawn_workflow', 'background_run'];
   function protocolCall(method, params) {
     if (typeof method === 'string' && !method.includes('.')) {
       const meant = TOOL_METHODS[method];
       throw new PurowserError({
         message: `browser.call takes a protocol method (like "act.click"), not a tool name: ` +
-          (meant ? `"${method}" is "${meant}"` : `"${method}" is none`) +
+          (meant ? `"${method}" is "${meant}"`
+            : TOOLS_ALONE.includes(method) ? `"${method}" is called as a tool, outside of scripts` : `"${method}" is none`) +
           `; a page's own methods are simpler (page.click(ref), page.type(ref, text), page.read(), page.view())`,
         data: { kind: 'invalid_request' },
       });
