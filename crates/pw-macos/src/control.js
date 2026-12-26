@@ -85,6 +85,7 @@ if (!Object.hasOwn(globalThis, '__pw')) {
   const ELEMENT_CHILDREN = protoGet(Element.prototype, 'children');
   const ELEMENT_RECT = Element.prototype.getBoundingClientRect;
   const ELEMENT_RECTS = Element.prototype.getClientRects;
+  const RANGE_RECTS = Range.prototype.getClientRects;
   const NODE_ROOT = Node.prototype.getRootNode;
   const NODE_CONTAINS = Node.prototype.contains;
   const tagOf = (el) => (kindOf(el) === 1 ? ELEMENT_TAG.call(el) : '');
@@ -1060,6 +1061,33 @@ if (!Object.hasOwn(globalThis, '__pw')) {
     return !!n && rectsOf(n).length > 0;
   };
 
+  // Whether a piece of text of its own is drawn (an element without a box, or a shadow root, holds it).
+  const textDrawn = (t) => {
+    if (!t.data.trim()) return false;
+    const range = realDoc(docOf(t)).createRange();
+    range.selectNodeContents(t);
+    return RANGE_RECTS.call(range).length > 0;
+  };
+  // The text drawn of what a shadow root holds, block by block. Of an element without a box of its own
+  // (`display: contents`, as a slot) `innerText` gives everything too: its parts are read one by one.
+  const shownIn = (root) => {
+    let said = '';
+    const seen = cs(kindOf(root) === 1 ? root : root.host).visibility === 'visible';
+    const apart = () => { if (said && !said.endsWith('\n')) said += '\n'; };
+    for (const c of Array.from(root.childNodes)) {
+      if (kindOf(c) === 3 && seen && textDrawn(c)) said += c.data.replace(/\s+/g, ' ');
+      if (kindOf(c) !== 1 || !isDrawn(c)) continue;
+      const { display } = cs(c);
+      const own = display === 'contents' ? shownIn(c) : innerTextOf(c);
+      if (!own) continue;
+      const block = !/^inline/.test(display);
+      if (block) apart();
+      said += own;
+      if (block) apart();
+    }
+    return said.replace(/\n$/, '');
+  };
+
   // The page's text as shown, shadow roots included (`innerText` stops at a shadow host): the document's, then
   // each open shadow root's and same-origin frame's.
   const deepText = (top = pageDoc.body) => {
@@ -1071,8 +1099,7 @@ if (!Object.hasOwn(globalThis, '__pw')) {
       for (let el = w.nextNode(); el && n < SHADOW_SCAN_LIMIT; el = w.nextNode(), n++) {
         const inner = shadowOf(el) || (FRAMES.has(tagOf(el)) && frameDoc(el));
         if (!inner || !isDrawn(el)) continue;
-        const top = kindOf(inner) === 9 ? [realDoc(inner).body].filter(Boolean) : Array.from(childrenOf(inner));
-        const t = top.filter(isDrawn).map((c) => innerTextOf(c) || '').filter(Boolean).join('\n');
+        const t = kindOf(inner) === 9 ? innerTextOf(realDoc(inner).body) : shownIn(inner);
         if (t) parts.push(t);
         scan(inner, depth + 1);
       }

@@ -3542,14 +3542,19 @@ window.report = () => JSON.stringify({visibility: document.visibilityState,
                 ),
                 // Web components, each with its own style sheet, and frames: some shown, some not.
                 "parts" => format!(
-                    "{content}<tide-note>Boats at noon</tide-note><tide-note style='display:none'>Old notice</tide-note>\
+                    "{content}<tide-note>Boats at noon<i slot=more>More tomorrow</i></tide-note><tide-note style='display:none'>Old notice</tide-note>\
                      <tide-note style='display:contents'>Pier closed</tide-note><tide-note class=apart>Wind south</tide-note>\
+                     <tide-note style='visibility:hidden'>Storm flag</tide-note>\
                      <div hidden><tide-note>A draft</tide-note></div><iframe srcdoc='<p>Harbour map</p>'></iframe>\
                      <iframe srcdoc='<p>A frame kept for later</p>' style='display:none'></iframe>\
-                     <script>customElements.define('tide-note', class extends HTMLElement {{ constructor() {{ super();\
+                     <script>customElements.define('tide-mark', class extends HTMLElement {{ constructor() {{ super();\
+                     this.style.display = 'contents'; this.attachShadow({{ mode: 'open' }}).innerHTML = '<b>*</b>'; }} }});\
+                     customElements.define('tide-note', class extends HTMLElement {{ constructor() {{ super();\
                      const own = this.classList.contains('apart') ? 'position:absolute' : 'color:navy';\
                      this.attachShadow({{ mode: 'open' }}).innerHTML = '<style>.note{{' + own + '}}</style><div class=note>Note: ' \
-                     + this.textContent + '</div><p hidden>Only for editors</p>'; }} }})</script>"
+                     + this.textContent + '</div><p hidden>Only for editors</p><div style=\"display:contents\"><style>.inner{{color:teal}}</style>\
+                     <p>Ask at the office</p><p hidden>Seen by nobody</p></div><slot name=more><p>Nothing more</p></slot>\
+                     <tide-mark>Raw label</tide-mark><slot name=late><p>Late boats: none</p></slot>Rates <b>on</b> board'; }} }})</script>"
                 ),
                 "notice" => format!(
                     "<p>Harbour office</p><div style='position:fixed;top:0'>{}</div>",

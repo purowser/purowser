@@ -46454,6 +46454,17 @@ fn it575_a_page_is_read_whatever_it_stands_in() {
     ] {
         assert_eq!(text.matches(shown).count(), 1, "{shown}: {text}");
     }
+    for (shown, times) in [
+        ("\nMore tomorrow", 1),
+        // Where nothing was put into its slot.
+        ("Nothing more", 2),
+        ("Ask at the office", 3),
+        ("Late boats: none", 3),
+        ("Rates on board", 3),
+        ("Rates", 3),
+    ] {
+        assert_eq!(text.matches(shown).count(), times, "{shown}: {text}");
+    }
     for out in [
         ".note",
         "navy",
@@ -46461,6 +46472,10 @@ fn it575_a_page_is_read_whatever_it_stands_in() {
         "Old notice",
         "A draft",
         "A frame kept",
+        "teal",
+        "Seen by nobody",
+        "Raw label",
+        "Storm flag",
     ] {
         assert!(!text.contains(out), "{out}: {text}");
     }

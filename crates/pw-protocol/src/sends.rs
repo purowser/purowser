@@ -267,11 +267,12 @@ const WITH: &[(&str, &[&str])] = &[
 #[rustfmt::skip]
 const LOOKS_UP: &[&str] = &[
     "search", "find", "ara", "bul", "suchen", "suche", "finden", "rechercher", "recherche", "chercher", "trouver",
-    "buscar", "encontrar", "pesquisar", "procurar", "cerca", "ricerca", "trova", "zoeken", "zoek", "vind",
+    "buscar", "encontrar", "pesquisar", "procurar", "cerca", "ricerca", "trova", "zoeken", "zoek",
     // Languages the words that send aren't in: a form that posts is held there whatever its button says, but these.
-    "hledat", "vyhledat", "najit", "hľadať", "vyhľadať", "najsť", "szukaj", "wyszukaj", "znajdź", "sok", "søk", "søg",
-    "hitta", "hae", "etsi", "kereses", "caută", "căutare", "αναζήτηση", "найти", "поиск", "искать", "знайти", "пошук",
-    "بحث", "ابحث", "חיפוש", "חפש", "検索", "検索する", "搜索", "搜尋", "搜寻", "查询", "查詢", "검색", "cari", "tim",
+    // Not the words that also mean to apply for something (Swedish "sök", Norwegian "søk", Danish "søg", Finnish "hae").
+    "hledat", "vyhledat", "najit", "hľadať", "vyhľadať", "najsť", "szukaj", "wyszukaj", "znajdź",
+    "hitta", "etsi", "kereses", "caută", "căutare", "αναζήτηση", "найти", "поиск", "искать", "знайти", "пошук",
+    "بحث", "ابحث", "חיפוש", "חפש", "検索", "検索する", "搜索", "搜尋", "搜寻", "查询", "查詢", "검색",
 ];
 
 /// And what makes one of those a change after all ("Find & replace").
@@ -542,6 +543,14 @@ mod tests {
             "Research",
             "Find Delete",
             "Bul ve değiştir",
+            // Words that search and also apply, like, or name something: "Sök jobbet" sends an application.
+            "Sök jobbet",
+            "Søk stilling",
+            "Søk nå",
+            "Søg stillingen",
+            "Hae lainaa",
+            "Vind leuk",
+            "Cari hesap",
         ] {
             assert!(!looks_up(name), "{name}");
         }
