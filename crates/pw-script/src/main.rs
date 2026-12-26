@@ -203,7 +203,14 @@ async fn run(
                     }
                 }))?,
             )?;
-            g.set("__pw_log", Function::new(ctx.clone(), |line: String| send(&FromWorker::Log { line }))?)?;
+            g.set(
+                "__pw_log",
+                Function::new(ctx.clone(), |mut line: String| {
+                    // (The host says that it is cut: this is more than it keeps.)
+                    line.truncate(line.floor_char_boundary(pw_script::LOG_BYTES + 4));
+                    send(&FromWorker::Log { line })
+                })?,
+            )?;
             // A workflow's `transform` step: its code in a runtime of its own, with nothing but the language.
             g.set(
                 "__pw_transform",

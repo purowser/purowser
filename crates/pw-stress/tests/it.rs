@@ -48367,7 +48367,30 @@ fn it591_a_script_saves_what_it_collected() {
         why.contains("result was given 18 MB") && why.contains("browser.save"),
         "{why}"
     );
+    // An answer too long for a script fails its call, not the script; a line too long for its log ends the log.
+    let source = "const p = await browser.open(args);\n\
+                  const saved = await browser.save('all.txt', 'x'.repeat(15 << 20));\n\
+                  let why = '';\n\
+                  try { await p.read({ max_bytes: 0 }); } catch (e) { why = `${e.kind}: ${e.message}`; }\n\
+                  const some = (await p.read({ max_bytes: 1000 })).length;\n\
+                  log('before');\n\
+                  log('x'.repeat(18 << 20));\n\
+                  result({ why, some, bytes: saved.bytes });";
+    let r = a.ok(
+        "script.run",
+        json!({"source": source, "args": fx.url("/very-long")}),
+    );
+    let why = r["result"]["why"].as_str().unwrap();
+    assert!(
+        why.starts_with("limit_exceeded: the call is done, and its answer is too long for a script: 18 MB of at most 16"),
+        "{why}"
+    );
+    assert_eq!(r["result"]["some"], 1000, "{r}");
+    assert_eq!(r["result"]["bytes"], 15 << 20, "{r}");
+    let logs = r["logs"].as_array().unwrap();
+    assert_eq!(logs.last().unwrap(), "… script log cut", "{logs:?}");
+    assert!(logs.contains(&json!("before")), "{logs:?}");
     let there = std::fs::read_dir(&folder).unwrap().count();
-    assert_eq!(there, 5, "one that was refused was written");
+    assert_eq!(there, 6, "one that was refused was written");
     app.quit();
 }

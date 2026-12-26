@@ -159,6 +159,8 @@ A CSS selector is used as you gave it. Outside scripts nothing is looked for aga
 | `max_actions` | 200 | | the call fails with `limit_exceeded` |
 | `max_navigations`: open, navigate, back, forward, reload | 50 | 500 | the call fails with `limit_exceeded`, which names the parameter |
 
+One call takes at most 16 MB and gives at most 16 MB. Past that it fails with `limit_exceeded`, and the script goes on.
+
 No timeout set with `setTimeout` outlasts the script's time.
 
 ## Calls side by side

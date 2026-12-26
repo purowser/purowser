@@ -1303,7 +1303,26 @@ pub fn forget_refusals() {
 
 /// The most navigations a script may be given (`script.run` `max_navigations`; 50 unless asked).
 const MAX_SCRIPT_NAVIGATIONS: u32 = 500;
-const MAX_SCRIPT_LOG_BYTES: usize = 256 << 10;
+const MAX_SCRIPT_LOG_BYTES: usize = pw_script::LOG_BYTES;
+
+/// The answer to a script's call in the place of one with more in it than its worker takes: that would end the script.
+fn too_long_for_a_script(id: u64, bytes: usize) -> pw_script::ToWorker {
+    let mb = |bytes: usize| bytes.div_ceil(1 << 20);
+    let e = RpcError::new(
+        ErrorKind::LimitExceeded,
+        format!(
+            "the call is done, and its answer is too long for a script: {} MB of at most {}. Ask for less of it \
+             (`max_bytes`), or for a file (`net.save`)",
+            mb(bytes),
+            mb(pw_script::GIVEN_BYTES)
+        ),
+    );
+    pw_script::ToWorker::Reply {
+        id,
+        result: None,
+        error: serde_json::to_value(&e).ok(),
+    }
+}
 
 /// A script's log: its own lines, and what there is to say of its calls. Past its limit it says that it was cut.
 #[derive(Default)]
@@ -3637,8 +3656,15 @@ impl Exec {
         let stdin = Arc::new(Mutex::new(child.stdin.take().expect("piped")));
         let stdout = child.stdout.take().expect("piped");
         let send = |stdin: &Mutex<std::process::ChildStdin>, m: &ToWorker| {
+            let mut line = serde_json::to_string(m).unwrap_or_default();
+            if let ToWorker::Reply { id, .. } = m
+                && line.len() > pw_script::GIVEN_BYTES
+            {
+                line = serde_json::to_string(&too_long_for_a_script(*id, line.len()))
+                    .unwrap_or_default();
+            }
             let mut stdin = stdin.lock().unwrap_or_else(|e| e.into_inner());
-            let _ = writeln!(stdin, "{}", serde_json::to_string(m).unwrap_or_default());
+            let _ = writeln!(stdin, "{line}");
         };
         send(
             &stdin,
