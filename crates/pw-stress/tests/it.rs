@@ -880,7 +880,8 @@ fn it271_tabs_that_never_sleep() {
 
 /// IT-272: memory pressure takes agents' tabs first: a warning puts every agent tab left alone to sleep and spares
 /// the user's, as does the next one (the user's tabs are only offered, IT-275), and spares the tab an agent is working
-/// on (called within `IN_USE_SECS`, shortened here); critical takes all but the one shown.
+/// on (called within `IN_USE_SECS`, shortened here) and, longer, one it did something in; critical takes all but the
+/// one shown.
 #[test]
 #[ignore]
 fn it272_memory_pressure_agents_first() {
@@ -915,6 +916,21 @@ fn it272_memory_pressure_agents_first() {
                 .clone()
         })
         .collect();
+    let mut filled = || {
+        let page =
+            a.ok("page.open", json!({"url": fx.url("/keys"), "reuse": false}))["page"].clone();
+        a.ok(
+            "act.fill",
+            json!({"page": page, "target": {"selector": "#notes"}, "value": "half written"}),
+        );
+        page
+    };
+    let (filled, left) = (filled(), filled());
+    // What was filled in there is gone with its document: the next one was only looked at.
+    a.ok(
+        "page.navigate",
+        json!({"page": left, "url": fx.url("/page?title=A4")}),
+    );
     // Left alone past the in-use time; then one more, just called on: what the agent is working on.
     std::thread::sleep(Duration::from_secs(3));
     let working = a.ok("page.open", json!({"url": fx.url("/page?title=A3")}))["page"].clone();
@@ -923,14 +939,14 @@ fn it272_memory_pressure_agents_first() {
     let r = app.call(Command::SimulateMemoryPressure {
         level: "warn".into(),
     });
-    assert_eq!(r["suspended"], 2, "the agent tabs left alone: {r}");
+    assert_eq!(r["suspended"], 3, "the agent tabs left alone: {r}");
     let suspended = |app: &mut App, id: u64| {
         app.tabs()
             .into_iter()
             .find(|t| tab_id(t) == id)
             .is_some_and(|t| t["suspended"] == true)
     };
-    for p in &pages {
+    for p in pages.iter().chain([&left]) {
         assert!(suspended(&mut app, page_tab(p)));
         let slept = events_of(&mut a, since, p, "page.slept");
         assert_eq!(slept.len(), 1, "{slept:?}");
@@ -945,6 +961,10 @@ fn it272_memory_pressure_agents_first() {
     assert!(
         !suspended(&mut app, page_tab(&working)),
         "the tab its agent works on slept at a warning"
+    );
+    assert!(
+        !suspended(&mut app, page_tab(&filled)),
+        "a tab slept with what was filled in"
     );
     let r = app.call(Command::SimulateMemoryPressure {
         level: "warn".into(),

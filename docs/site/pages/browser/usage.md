@@ -24,7 +24,7 @@ In the bar, **Put to Sleep** does it once, **Always** does it from now on withou
 
 A tab never sleeps while it plays something, loads, or uses the camera or the microphone. A pinned tab of yours never does, nor one that holds text you typed and haven't sent.
 
-An agent's tab can sleep with text in it. It loads again, and what was typed there is lost.
+An agent's tab can sleep with text in it. It loads again, and what was typed there is lost. So of the agents' tabs, those an agent did something in go later than those it only read.
 
 ## When one page uses too much
 

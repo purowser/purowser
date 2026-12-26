@@ -32,6 +32,9 @@ pub const DEFAULT_SLEEP_AFTER_SECS: u64 = 10 * 60;
 /// doesn't put it to sleep (it would come back reloaded, its state gone, and cost the task more than it frees), and
 /// the memory guard gives it more room while the system isn't critical.
 pub const IN_USE_SECS: u64 = 60;
+/// One that its agent did something in since it loaded (a list made longer, a form half filled) loses that when it
+/// sleeps: it counts as in use this many times as long, and goes after those that were only looked at.
+pub const WORKED_IN_TIMES: u64 = 5;
 /// An agent with no connection for this long has left, for now: its tabs that never sleep on a timer yield to memory
 /// pressure before it is critical (a client that connects per call comes back well within it).
 pub const AGENT_GONE_SECS: u64 = 300;
@@ -60,6 +63,8 @@ pub struct TabFacts {
     /// Sleeping would lose something reloading doesn't bring back (a paused video's position): such tabs go last.
     /// (Typed, unsent form input counts as `busy` for the user's tabs: it never goes.)
     pub loses_state: bool,
+    /// An agent's tab: something was done in it since its document came. Loaded again, it is as it was before that.
+    pub worked_in: bool,
     /// An agent's tab: seconds since its agent's last connection closed, while it has none (`None` while connected,
     /// and for the user's tabs).
     pub agent_gone_secs: Option<u64>,
@@ -115,10 +120,11 @@ impl Default for Policy {
 ///
 /// - Normal: agents' tabs idle at least their `sleep_after`; nothing else.
 /// - High (over budget) and Warn: every eligible agent tab with a timer that its agent isn't working on (idle at
-///   least `IN_USE_SECS`), and those without one whose agent has had no connection for `AGENT_GONE_SECS`; with the
-///   saver on "always", also the user's tabs it offers (`saver_offer`). Otherwise the user's tabs are only offered,
-///   never taken.
-/// - Critical: every eligible tab: agents' first, then the user's, the least harmful first (see `saver_offer`).
+///   least `IN_USE_SECS`, `WORKED_IN_TIMES` as long where it did something), and those without one whose agent has had
+///   no connection for `AGENT_GONE_SECS`; with the saver on "always", also the user's tabs it offers (`saver_offer`).
+///   Otherwise the user's tabs are only offered, never taken.
+/// - Critical: every eligible tab: agents' first (those worked in last), then the user's, the least harmful first (see
+///   `saver_offer`).
 /// - Above `max_live` live agents' tabs, the least recently used of those with a timer go too. The cap never takes
 ///   the user's tabs: only memory does.
 pub fn select(tabs: &[TabFacts], pressure: Pressure, policy: &Policy) -> Vec<(usize, Reason)> {
@@ -131,8 +137,15 @@ pub fn select(tabs: &[TabFacts], pressure: Pressure, policy: &Policy) -> Vec<(us
     let mut untimed: Vec<usize> = (0..tabs.len())
         .filter(|&i| eligible(&tabs[i]) && tabs[i].agent && tabs[i].sleep_after.is_none())
         .collect();
-    first.sort_by(|a, b| by_idle(tabs, *a, *b));
-    untimed.sort_by(|a, b| by_idle(tabs, *a, *b));
+    for agents in [&mut first, &mut untimed] {
+        agents.sort_by(|&a, &b| {
+            (tabs[a].worked_in.cmp(&tabs[b].worked_in)).then_with(|| by_idle(tabs, a, b))
+        });
+    }
+    let in_use = |t: &TabFacts| {
+        let times = if t.worked_in { WORKED_IN_TIMES } else { 1 };
+        t.idle_secs < policy.in_use_secs * times
+    };
 
     let mut chosen: Vec<(usize, Reason)> = first
         .iter()
@@ -144,12 +157,12 @@ pub fn select(tabs: &[TabFacts], pressure: Pressure, policy: &Policy) -> Vec<(us
         Pressure::Normal => {}
         Pressure::High | Pressure::Warn => {
             for &i in &first {
-                if !taken(&chosen, i) && tabs[i].idle_secs >= policy.in_use_secs {
+                if !taken(&chosen, i) && !in_use(&tabs[i]) {
                     chosen.push((i, Reason::Memory));
                 }
             }
             for &i in &untimed {
-                if tabs[i].idle_secs >= policy.in_use_secs
+                if !in_use(&tabs[i])
                     && tabs[i]
                         .agent_gone_secs
                         .is_some_and(|g| g >= AGENT_GONE_SECS)
@@ -247,6 +260,7 @@ mod tests {
             sleep_after: None,
             footprint: 0,
             loses_state: false,
+            worked_in: false,
             agent_gone_secs: None,
         }
     }
@@ -318,6 +332,48 @@ mod tests {
         assert!(
             critical.contains(&0) && critical.contains(&1),
             "{critical:?}"
+        );
+    }
+
+    /// What was done in a tab since it loaded is gone once it slept: such a tab is left alone longer, and is the last of
+    /// the agents' to go. Its own timer counts as ever.
+    #[test]
+    fn a_tab_its_agent_did_something_in_goes_later_and_last() {
+        let worked = |id, idle| TabFacts {
+            worked_in: true,
+            ..agent(id, idle, Some(600))
+        };
+        let long = IN_USE_SECS * WORKED_IN_TIMES;
+        let tabs = vec![
+            worked(1, long),
+            worked(2, long - 1),
+            agent(3, IN_USE_SECS, Some(600)),
+            user(4, 100_000),
+        ];
+        let policy = Policy::default();
+        for p in [Pressure::High, Pressure::Warn] {
+            assert_eq!(
+                ids(&tabs, &select(&tabs, p, &policy)),
+                [TabId(3), TabId(1)],
+                "{p:?}"
+            );
+        }
+        let all = [TabId(3), TabId(1), TabId(2), TabId(4)];
+        assert_eq!(ids(&tabs, &select(&tabs, Pressure::Critical, &policy)), all);
+        let tabs = [worked(1, 599), worked(2, 600)];
+        assert_eq!(
+            ids(&tabs, &select(&tabs, Pressure::Normal, &policy)),
+            [TabId(2)]
+        );
+        // Too many live tabs: those only loaded make room, though they were looked at later.
+        let policy = Policy {
+            max_live: 1,
+            ..policy
+        };
+        let tabs = [worked(1, 50), agent(2, 5, Some(600))];
+        assert_eq!(
+            ids(&tabs, &select(&tabs, Pressure::Normal, &policy)),
+            [TabId(2)]
         );
     }
 
@@ -457,7 +513,7 @@ mod tests {
         ) {
             let tabs: Vec<_> = facts.iter().enumerate().map(|(i, &(active, live, idle, busy, agent, sleep_after))| TabFacts {
                 id: TabId(i as u64), active, live, idle_secs: idle, busy, agent, sleep_after,
-                footprint: (i as u64 * 7919) % 1000, loses_state: i % 3 == 0, agent_gone_secs: None,
+                footprint: (i as u64 * 7919) % 1000, loses_state: i % 3 == 0, worked_in: i % 2 == 0, agent_gone_secs: None,
             }).collect();
             let pressure = [Pressure::Normal, Pressure::High, Pressure::Warn, Pressure::Critical][p as usize];
             let policy = Policy { max_live, saver_auto, saver_idle_secs: 600, in_use_secs: IN_USE_SECS };

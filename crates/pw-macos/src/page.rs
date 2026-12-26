@@ -1854,6 +1854,12 @@ impl Page {
             .is_some_and(|came| ivars.acted.get().is_none_or(|acted| acted < came))
     }
 
+    /// Something was done in the page since its document came: loaded again, it is as it was before that.
+    pub fn is_worked_in(&self) -> bool {
+        let ivars = self.delegate.ivars();
+        matches!((ivars.acted.get(), ivars.committed.get()), (Some(acted), Some(came)) if acted >= came)
+    }
+
     /// When a navigation of the main frame last became a download.
     pub fn downloaded_at(&self) -> Option<std::time::Instant> {
         self.delegate.ivars().downloaded.get()

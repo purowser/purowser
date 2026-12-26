@@ -4055,6 +4055,10 @@ impl BrowserWindow {
                         .and_then(crate::metrics::footprint)
                         .unwrap_or(0),
                     loses_state: entry.is_some_and(|e| e.media_progress),
+                    worked_in: agent
+                        && entry
+                            .and_then(|e| e.page.as_ref())
+                            .is_some_and(|p| p.is_worked_in()),
                     agent_gone_secs: match &t.owner {
                         Owner::Agent(a) => crate::control::agent_gone_secs(a),
                         _ => None,
