@@ -46432,6 +46432,38 @@ fn it575_a_page_is_read_whatever_it_stands_in() {
         notice.contains("Harbour office\n(the page's main content; it shows more,"),
         "{notice}"
     );
+    // The plain text has what components and frames show, not their style sheets nor what they keep hidden.
+    read("/wrapped?how=parts");
+    let parts = app
+        .tabs()
+        .iter()
+        .find(|t| t["url"].as_str().is_some_and(|u| u.contains("how=parts")))
+        .and_then(|t| t["id"].as_u64())
+        .unwrap();
+    let js = "return __pw.read().text".to_string();
+    let text = app.call(Command::EvalIsolated {
+        tab: Some(parts),
+        js,
+    });
+    let text = text.as_str().unwrap().to_string();
+    for shown in [
+        "Note: Boats at noon",
+        "Note: Pier closed",
+        "Note: Wind south",
+        "Harbour map",
+    ] {
+        assert_eq!(text.matches(shown).count(), 1, "{shown}: {text}");
+    }
+    for out in [
+        ".note",
+        "navy",
+        "Only for editors",
+        "Old notice",
+        "A draft",
+        "A frame kept",
+    ] {
+        assert!(!text.contains(out), "{out}: {text}");
+    }
     let reveal = read("/wrapped?how=reveal");
     assert!(
         reveal.contains("## Ferries in winter\n\nOne boat a day, [at noon]("),

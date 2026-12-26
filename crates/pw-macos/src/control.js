@@ -1052,6 +1052,14 @@ if (!Object.hasOwn(globalThis, '__pw')) {
   // The first match of `selector`, inside shadow roots too (`document.querySelector` first: the common case).
   const deepFirst = (selector) => pageDoc.querySelector(selector) || deepQuery(selector)[0] || null;
 
+  // Whether an element is drawn, wherever it stands. `innerText` of one that isn't gives all the text in it, a style
+  // sheet's and a script's too.
+  const isDrawn = (el) => {
+    let n = el;
+    while (n && cs(n).display === 'contents') n = upOf(n);
+    return !!n && rectsOf(n).length > 0;
+  };
+
   // The page's text as shown, shadow roots included (`innerText` stops at a shadow host): the document's, then
   // each open shadow root's and same-origin frame's.
   const deepText = (top = pageDoc.body) => {
@@ -1062,9 +1070,9 @@ if (!Object.hasOwn(globalThis, '__pw')) {
       let n = 0;
       for (let el = w.nextNode(); el && n < SHADOW_SCAN_LIMIT; el = w.nextNode(), n++) {
         const inner = shadowOf(el) || (FRAMES.has(tagOf(el)) && frameDoc(el));
-        if (!inner) continue;
+        if (!inner || !isDrawn(el)) continue;
         const top = kindOf(inner) === 9 ? [realDoc(inner).body].filter(Boolean) : Array.from(childrenOf(inner));
-        const t = top.map((c) => innerTextOf(c) || '').filter(Boolean).join('\n');
+        const t = top.filter(isDrawn).map((c) => innerTextOf(c) || '').filter(Boolean).join('\n');
         if (t) parts.push(t);
         scan(inner, depth + 1);
       }

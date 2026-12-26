@@ -3540,6 +3540,17 @@ window.report = () => JSON.stringify({visibility: document.visibilityState,
                      <div class=wait style=\"margin-left:9000px\">A later slide</div></div>\
                      <h2>Harbours<a class=wait href=/page>¶</a></h2></main>"
                 ),
+                // Web components, each with its own style sheet, and frames: some shown, some not.
+                "parts" => format!(
+                    "{content}<tide-note>Boats at noon</tide-note><tide-note style='display:none'>Old notice</tide-note>\
+                     <tide-note style='display:contents'>Pier closed</tide-note><tide-note class=apart>Wind south</tide-note>\
+                     <div hidden><tide-note>A draft</tide-note></div><iframe srcdoc='<p>Harbour map</p>'></iframe>\
+                     <iframe srcdoc='<p>A frame kept for later</p>' style='display:none'></iframe>\
+                     <script>customElements.define('tide-note', class extends HTMLElement {{ constructor() {{ super();\
+                     const own = this.classList.contains('apart') ? 'position:absolute' : 'color:navy';\
+                     this.attachShadow({{ mode: 'open' }}).innerHTML = '<style>.note{{' + own + '}}</style><div class=note>Note: ' \
+                     + this.textContent + '</div><p hidden>Only for editors</p>'; }} }})</script>"
+                ),
                 "notice" => format!(
                     "<p>Harbour office</p><div style='position:fixed;top:0'>{}</div>",
                     "<p>Before you go on, tell us you are a person. </p>".repeat(14)
