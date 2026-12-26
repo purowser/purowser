@@ -3377,9 +3377,31 @@ function render() {{
             );
             let mut stream = stream;
             let _ = stream.write_all(header.as_bytes());
-            let _ = stream.write_all(&body);
+            // `ms`: its second half comes that much later.
+            let half = body.len() / 2;
+            let _ = stream.write_all(&body[..half]);
+            if let Some(ms) = param("ms").and_then(|m| m.parse().ok()) {
+                let _ = stream.flush();
+                std::thread::sleep(std::time::Duration::from_millis(ms));
+            }
+            let _ = stream.write_all(&body[half..]);
             return;
         }
+        // IT-590: files to download: one that comes at once, ones that take their time, one that breaks off. `own`: the page
+        // starts one by itself.
+        "/files" => (
+            200,
+            page(
+                "Files",
+                &format!(
+                    "<a href='/download?size=2400&name=quick.bin'>Quick</a> \
+                     <a href='/download?size=400000&name=slow.bin&ms=6000'>Slow</a> \
+                     <a href='/download?size=700&name=late.bin&ms=1200'>Late</a> \
+                     <a href='/dl/cut?n=it590'>Broken</a>{}",
+                    param("own").map_or("", |_| "<iframe src='/download?size=5&name=own.bin'></iframe>")
+                ),
+            ),
+        ),
         // A 4×4 orange PNG, and a page showing it large (the page menu's "Download Image").
         "/swatch.png" => {
             const PNG: &[u8] = &[

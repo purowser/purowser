@@ -5121,6 +5121,7 @@ fn settle_load(agent: &AgentId, page: &PageId, url: &str) -> Rpc<m::Readiness> {
     // When the page was asked for. Asked again, it still counts from here: a page refused three times in a row
     // (a site that is down) slows its origin down once, not three times.
     let asked = Instant::now();
+    let events = crate::events::head();
     // When this load was asked for (a failure before it is another load's), and whether a failed one was again.
     let mut since = asked;
     let mut retried = false;
@@ -5159,7 +5160,9 @@ fn settle_load(agent: &AgentId, page: &PageId, url: &str) -> Rpc<m::Readiness> {
         }
         let mut readiness = None;
         if dropped.is_none() {
-            readiness = Some(wait_ready(agent, page)?);
+            let mut ready = wait_ready(agent, page)?;
+            ready.downloaded = file_that_came(agent, page, events, since);
+            readiness = Some(ready);
             dropped = dropped_load(agent, page, url, since)?;
         }
         let handed_over = |readiness: Option<m::Readiness>| match (dropped, readiness) {
@@ -5236,6 +5239,19 @@ fn dropped_load(
             None
         })
     })
+}
+
+/// The file that a load asked for at `since` (after that event) gave in place of a page.
+fn file_that_came(
+    agent: &AgentId,
+    page: &PageId,
+    events: u64,
+    since: Instant,
+) -> Option<m::Download> {
+    let (a, pg) = (agent.clone(), page.clone());
+    let came = on_main(move |_| Ok(live_page(&a, &pg)?.0.downloaded_at()));
+    came.ok().flatten().filter(|at| *at >= since)?;
+    downloads_since(agent, events, |p| p.as_ref() == Some(page)).pop()
 }
 
 static NEXT_FORK: AtomicU64 = AtomicU64::new(1);
@@ -6088,6 +6104,7 @@ fn wait_ready_after(agent: &AgentId, page: &PageId, arrival: Arrival) -> Rpc<m::
                     ms,
                     waiting_for: None,
                     in_flight: loads.map(|l| l.own_in_flight as u32).filter(|n| *n > 0),
+                    downloaded: None,
                 });
             }
             Some(w) if (start.elapsed() >= max && !extended) || w == DIALOG_ANSWER => {
@@ -6096,6 +6113,7 @@ fn wait_ready_after(agent: &AgentId, page: &PageId, arrival: Arrival) -> Rpc<m::
                     ms,
                     waiting_for: Some(w),
                     in_flight: None,
+                    downloaded: None,
                 });
             }
             _ => std::thread::sleep(Duration::from_millis(50)),
@@ -9410,6 +9428,61 @@ fn settle(
     Ok((effects, settled_ms, state))
 }
 
+/// How long an action that started a download waits for the file: a small one is there when the answer comes.
+const DOWNLOAD_WAIT: Duration = Duration::from_secs(3);
+
+/// The downloads the caller's pages started since that event, each ended or `DOWNLOAD_WAIT` over.
+fn downloads_since(
+    agent: &AgentId,
+    since: u64,
+    mine: impl Fn(&Option<PageId>) -> bool,
+) -> Vec<m::Download> {
+    let until = Instant::now() + DOWNLOAD_WAIT;
+    loop {
+        let mut out: Vec<m::Download> = vec![];
+        let events = crate::events::poll(&agent.0, since, None, 1000, Duration::ZERO).events;
+        for e in events.iter().filter(|e| mine(&e.page)) {
+            let text = |k: &str| {
+                let v = e.data.get(k).and_then(Value::as_str);
+                v.unwrap_or_default().to_string()
+            };
+            let path = text("path");
+            // (A file that got another name at its end, one of its own being there by then, is the one still open.)
+            let of = out
+                .iter()
+                .position(|d| d.path == path)
+                .or_else(|| out.iter().rposition(|d| !d.done && d.error.is_none()));
+            match (e.kind.as_str(), of) {
+                ("download.start", _) => out.push(m::Download {
+                    path,
+                    ..Default::default()
+                }),
+                ("download.finish", Some(i)) => {
+                    out[i].path = path;
+                    out[i].done = true;
+                }
+                ("download.fail", Some(i)) => out[i].error = Some(text("message")),
+                _ => {}
+            }
+        }
+        if out.iter().all(|d| d.done || d.error.is_some())
+            || Instant::now() >= until
+            || script_cancelled()
+        {
+            for d in &mut out {
+                let at = match d.done {
+                    true => d.path.clone(),
+                    false => format!("{}.download", d.path),
+                };
+                // io-ok: one stat of each file, off the main thread.
+                d.bytes = std::fs::metadata(at).map_or(0, |m| m.len());
+            }
+            return out;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
 /// Adds what the bus and the proxy saw during the action to its effects (D-10: by time window).
 fn report(agent: &AgentId, page: &PageId, action: &ActionId, since: u64, effects: &mut m::Effects) {
     const SHOWN: usize = 20;
@@ -9418,7 +9491,6 @@ fn report(agent: &AgentId, page: &PageId, action: &ActionId, since: u64, effects
             .is_some_and(|p| p == page || effects.pages.contains(p))
     };
     let events = crate::events::poll(&agent.0, since, None, 1000, Duration::ZERO).events;
-    let mut downloads = vec![];
     let mut errors = vec![];
     for e in events.iter().filter(|e| mine(&e.page)) {
         let text = |k: &str| {
@@ -9429,10 +9501,6 @@ fn report(agent: &AgentId, page: &PageId, action: &ActionId, since: u64, effects
                 .to_string()
         };
         match e.kind.as_str() {
-            "download.start" => {
-                let path = text("path");
-                downloads.push(path.rsplit('/').next().unwrap_or(&path).to_string());
-            }
             "page.error" => errors.push(format!("{}: {}", text("url"), text("message"))),
             "page.crash" => errors.push(match memory_stopped(page) {
                 Some(e) => e.message,
@@ -9441,7 +9509,14 @@ fn report(agent: &AgentId, page: &PageId, action: &ActionId, since: u64, effects
             _ => {}
         }
     }
-    effects.downloads.extend(downloads);
+    let downloaded = if events.iter().any(|e| e.kind == "download.start") {
+        downloads_since(agent, since, mine)
+    } else {
+        vec![]
+    };
+    let named = |d: &m::Download| d.path.rsplit('/').next().unwrap_or(&d.path).to_string();
+    effects.downloads.extend(downloaded.iter().map(named));
+    effects.downloaded.extend(downloaded);
     effects.errors.extend(errors);
     // A watched page: what the action sent, read from inside the browser (D-47).
     let _ = watch_pull(agent, page);

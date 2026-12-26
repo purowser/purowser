@@ -619,7 +619,9 @@ define_class!(
                         .map(objc2::Message::retain),
                 );
             }
+            let path = self.ivars().destination.borrow().clone();
             (self.ivars().sink)(PageEvent::DownloadFailed {
+                path: path.unwrap_or_default().to_string_lossy().into_owned(),
                 message: error.localizedDescription().to_string(),
             });
             crate::requests::forget_download(self);

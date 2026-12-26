@@ -3457,7 +3457,7 @@ impl BrowserWindow {
                 crate::app::refresh_windows_later();
                 return;
             }
-            PageEvent::DownloadFailed { message } => {
+            PageEvent::DownloadFailed { message, .. } => {
                 requests::log(format!("download_failed:{message}"));
                 crate::log::log(format!("download failed: {message}"));
                 requests::download_ended(None);
@@ -8397,7 +8397,9 @@ fn agent_event(event: &PageEvent) -> Option<(&'static str, serde_json::Value)> {
         PageEvent::FileChooser(_) => ("page.file_chooser", serde_json::Value::Null),
         PageEvent::DownloadStarted { path } => ("download.start", json!({ "path": path })),
         PageEvent::DownloadFinished { path } => ("download.finish", json!({ "path": path })),
-        PageEvent::DownloadFailed { message } => ("download.fail", json!({ "message": message })),
+        PageEvent::DownloadFailed { path, message } => {
+            ("download.fail", json!({ "path": path, "message": message }))
+        }
         PageEvent::ExternalUrl { url } => ("page.external_url", json!({ "url": url })),
         PageEvent::StateChanged
         | PageEvent::Started

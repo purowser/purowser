@@ -40,6 +40,12 @@ fn values_round_trip() {
             ms: 15_000,
             waiting_for: Some("the site's ready hook `#feed`".into()),
             in_flight: Some(2),
+            downloaded: Some(purowser_protocol::methods::Download {
+                path: "/tmp/report.csv".into(),
+                done: true,
+                bytes: 12,
+                error: Some("the connection was lost".into()),
+            }),
         }),
         reused: true,
         asleep: true,

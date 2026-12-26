@@ -5055,10 +5055,31 @@ fn refused_note(p: &m::PageInfo) -> String {
     }
 }
 
+/// How far a file has come, and where it is.
+fn download_words(d: &m::Download) -> String {
+    match (&d.error, d.done) {
+        (Some(why), _) => format!("the download of {} failed: {why}", d.path),
+        (None, true) => format!("downloaded {} ({})", d.path, size(d.bytes)),
+        (None, false) => format!(
+            "downloading {} ({} so far; the file is there once all of it has come)",
+            d.path,
+            size(d.bytes)
+        ),
+    }
+}
+
 /// " (not ready: still waiting for …)" when a load was handed over before its content showed; and when a page
-/// that came with its text was handed over while its own site's data requests were still in flight.
+/// that came with its text was handed over while its own site's data requests were still in flight. Of an address that gave
+/// a file, the file.
 fn readiness_note(r: Option<&m::Readiness>) -> String {
     match r {
+        Some(m::Readiness {
+            downloaded: Some(d),
+            ..
+        }) => format!(
+            " (the address gave a file, not a page: {})",
+            download_words(d)
+        ),
         Some(r) if !r.ready => format!(
             " (not ready after {} ms: still waiting for {})",
             r.ms,
@@ -5100,6 +5121,9 @@ fn action_line(verb: &str, r: &m::ActionResult) -> String {
     if !r.effects.pages.is_empty() {
         let pages: Vec<&str> = r.effects.pages.iter().map(|p| p.0.as_str()).collect();
         s.push_str(&format!("; opened {}", pages.join(", ")));
+    }
+    for d in &r.effects.downloaded {
+        s.push_str(&format!("; {}", download_words(d)));
     }
     for i in &r.effects.images {
         s.push_str(&format!("; the page shows a new image: {i}"));
@@ -6660,6 +6684,7 @@ mod tests {
             ms: 510,
             waiting_for: None,
             in_flight,
+            downloaded: None,
         };
         assert_eq!(readiness_note(Some(&ready(None))), "");
         assert_eq!(readiness_note(None), "");
@@ -6676,6 +6701,7 @@ mod tests {
             ms: 5000,
             waiting_for: Some("2 data requests of the page still in flight".into()),
             in_flight: None,
+            downloaded: None,
         };
         assert_eq!(
             readiness_note(Some(&waiting)),

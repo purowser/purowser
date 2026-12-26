@@ -1724,13 +1724,15 @@ fn it256_effect_golden() {
     let mut a = Agent::connect(app.profile());
     a.ok("hello", json!({"protocol": "0.1", "token": "golden"}));
     let base = format!("http://{host}");
+    let files = app.profile().join("agents/golden/assets");
     let p = a.ok("page.open", json!({"url": format!("{base}/net/effects")}))["page"].clone();
     let effect = |a: &mut Agent, role: &str, name: &str| -> Value {
         let tree = a.ok("tree.view", json!({"page": p}));
         let r = node(&tree, role, name)["ref"].clone();
         let e = a.ok("act.click", json!({"page": p, "target": {"ref": r}}))["effects"].clone();
-        // Ids and the port vary by run.
+        // Ids, the port and the agent's folder vary by run.
         let text = e.to_string().replace(&base, "BASE");
+        let text = text.replace(files.to_str().unwrap(), "FILES");
         let text = regex_lite(&text);
         serde_json::from_str(&text).unwrap()
     };
@@ -1743,7 +1745,11 @@ fn it256_effect_golden() {
     assert_eq!(order, json!({"requests": ["POST BASE/net/order 200"]}));
     assert_eq!(
         file,
-        json!({"downloads": ["report.txt"], "requests": ["GET BASE/download?size=10&name=report.txt 200"]})
+        json!({
+            "downloads": ["report.txt"],
+            "downloaded": [{"path": "FILES/report.txt", "done": true, "bytes": 10}],
+            "requests": ["GET BASE/download?size=10&name=report.txt 200"],
+        })
     );
     assert_eq!(ask, json!({"dialogs": ["confirm: sure?"]}));
     // The new page's own load is its traffic, not the click's.
@@ -48119,5 +48125,146 @@ fn it589_a_script_remembers_what_its_views_showed() {
     for budget in (1500..5500).step_by(500) {
         assert_eq!(refs(false, budget), refs(true, budget), "{budget}");
     }
+    app.quit();
+}
+
+/// IT-590: an action that starts a download says where the file is: its path in the agent's own folder, and how much of it is
+/// there. A small one is all there when the answer comes; a long one is said to be under way, one that broke off why. The same
+/// where an address that was opened gives a file: the tab shows no page, and looked like one with nothing on it.
+#[test]
+#[ignore]
+fn it590_a_downloaded_file_is_said_with_its_place() {
+    use serde_json::json;
+    let fx = Fixtures::start();
+    let app = App::launch(&["--control", "about:blank"]);
+    let files = app.profile().join("agents/it590/assets");
+    let mut a = Agent::connect(app.profile());
+    a.ok("hello", json!({"protocol": "0.1", "token": "it590"}));
+    let page = a.ok("page.open", json!({"url": fx.url("/files")}))["page"].clone();
+    let mut press = |name: &str| {
+        let v = a.ok("tree.view", json!({"page": page, "find": name}));
+        let started = Instant::now();
+        let r = a.ok(
+            "act.click",
+            json!({"page": page, "target": {"ref": v["nodes"][0]["ref"]}}),
+        );
+        (r["effects"].clone(), started.elapsed())
+    };
+
+    let (quick, took) = press("Quick");
+    assert_eq!(quick["downloads"], json!(["quick.bin"]), "{quick}");
+    let path = files.join("quick.bin");
+    assert_eq!(
+        quick["downloaded"],
+        json!([{"path": path, "done": true, "bytes": 2400}])
+    );
+    assert_eq!(std::fs::metadata(&path).unwrap().len(), 2400);
+    assert!(took < Duration::from_secs(3), "{took:?}");
+
+    let (slow, _) = press("Slow");
+    let path = files.join("slow.bin");
+    let said = &slow["downloaded"][0];
+    assert_eq!(said["path"], json!(path), "{slow}");
+    assert!(said["done"].is_null() && said["error"].is_null(), "{slow}");
+    let bytes = said["bytes"].as_u64().unwrap();
+    assert!((1..400_000).contains(&bytes), "{slow}");
+    assert!(!path.exists());
+
+    // Another file of its name turns up while it comes: that one is kept, and what is said is the name it got.
+    let late = files.join("late.bin");
+    let other = late.clone();
+    let turns_up = std::thread::spawn(move || {
+        let coming = other.with_extension("bin.download");
+        let start = Instant::now();
+        while !coming.exists() && start.elapsed() < Duration::from_secs(5) {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        std::fs::write(other, "mine").unwrap();
+    });
+    let (said, _) = press("Late");
+    turns_up.join().unwrap();
+    assert_eq!(
+        said["downloaded"],
+        json!([{"path": files.join("late (1).bin"), "done": true, "bytes": 700}])
+    );
+    assert_eq!(std::fs::read_to_string(&late).unwrap(), "mine");
+
+    let (broken, _) = press("Broken");
+    let said = &broken["downloaded"][0];
+    assert!(
+        said["error"].as_str().is_some_and(|e| !e.is_empty()),
+        "{broken}"
+    );
+    assert!(said["done"].is_null(), "{broken}");
+
+    let start = Instant::now();
+    while !path.exists() {
+        assert!(start.elapsed() < Duration::from_secs(10), "never came");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert_eq!(std::fs::metadata(&path).unwrap().len(), 400_000);
+
+    // The same in words, for a model.
+    let mut mcp = pw_mcp::client::Client::new(
+        pw_mcp::client::socket_from_profile(app.profile()).unwrap(),
+        "it590",
+    );
+    let mut call = |name: &str, arguments: Value| {
+        pw_mcp::server::call_tool(&mut mcp, &json!({"name": name, "arguments": arguments}))
+            ["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    let said = call("click", json!({"page": page, "selector": "a"}));
+    let path = files.join("quick (1).bin");
+    assert!(
+        said.contains(&format!("; downloaded {} (2 KB)", path.display())),
+        "{said}"
+    );
+
+    let opened = call(
+        "open_page",
+        json!({"url": fx.url("/download?size=2400&name=sheet.bin")}),
+    );
+    let file = format!(
+        "(the address gave a file, not a page: downloaded {} (2 KB))",
+        files.join("sheet.bin").display()
+    );
+    assert!(opened.contains(&file), "{opened}");
+    // In a tab with a page, the page stays.
+    let there = call(
+        "navigate",
+        json!({"page": page, "url": fx.url("/download?size=9000&name=long.bin&ms=5000"), "then": "read"}),
+    );
+    assert!(
+        there.contains("(the address gave a file, not a page: downloading ")
+            && there.contains("long.bin (")
+            && there.contains("Quick"),
+        "{there}"
+    );
+    // A page that starts a download by itself is a page, also in a tab whose last address was a file.
+    let there = call(
+        "navigate",
+        json!({"page": page, "url": fx.url("/files?own=1"), "then": "read"}),
+    );
+    assert!(
+        there.contains("Quick") && !there.contains("not a page"),
+        "{there}"
+    );
+    assert!(files.join("own.bin").exists());
+    let source = "const p = await browser.open(args[0]);\n\
+                  await p.navigate(args[1]);\n\
+                  result((await p.view()).nodes.length);";
+    let r = a.ok(
+        "script.run",
+        json!({"source": source, "args": [fx.url("/download?size=10&name=a.bin"), fx.url("/files")]}),
+    );
+    assert_eq!(r["result"], 4, "{r}");
+    let logs = r["logs"].as_array().unwrap();
+    assert!(
+        logs.len() == 1 && logs[0].as_str().unwrap().ends_with("a.bin (10 bytes)"),
+        "{logs:?}"
+    );
     app.quit();
 }

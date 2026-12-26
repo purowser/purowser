@@ -189,6 +189,16 @@
     return {};
   };
 
+  // An address that gives a file: the tab shows what it did before (a new one nothing), and the script hears of the file.
+  const cameAs = (page, r) => {
+    const file = r.readiness && r.readiness.downloaded;
+    if (file) {
+      rawLog(`${page}: the address gave a file, not a page: ${file.path} (${file.error ? `it didn't come: ${file.error}`
+        : file.done ? `${file.bytes} bytes` : `still coming, ${file.bytes} bytes so far`})`);
+    }
+    return r;
+  };
+
   class Page {
     constructor(id) { this.id = id; }
     info() { return call('page.list', {}).then(r => r.pages.find(p => p.page === this.id)); }
@@ -265,7 +275,7 @@
     select(t, label, opts) { return call('act.select', { ...options(opts), page: this.id, target: target(t), label }); }
     check(t, checked, opts) { return call('act.check', { ...options(opts), page: this.id, target: target(t), checked: checked !== false }); }
     scroll(t) { return call('act.scroll', t === undefined ? { page: this.id, dy: 600 } : { page: this.id, target: target(t) }); }
-    navigate(url, opts) { return call('page.navigate', { ...options(opts), page: this.id, url }); }
+    async navigate(url, opts) { return cameAs(this.id, await call('page.navigate', { ...options(opts), page: this.id, url })); }
     back() { return call('page.back', { page: this.id }); }
     forward() { return call('page.forward', { page: this.id }); }
     reload() { return call('page.reload', { page: this.id }); }
@@ -467,10 +477,10 @@
     browser: {
       value: Object.freeze({
         // `{reuse: true}`: the agent's tab already on that URL comes back instead of a new one.
-        open: traced(async (url, opts) => new Page((await call('page.open', {
-          ...options(opts),
-          ...(url === undefined ? {} : { url }),
-        })).page)),
+        open: traced(async (url, opts) => {
+          const opened = await call('page.open', { ...options(opts), ...(url === undefined ? {} : { url }) });
+          return new Page(cameAs(opened.page, opened).page);
+        }),
         pages: traced(async () => (await call('page.list', {})).pages.map(p => new Page(p.page))),
         page(id) {
           if (typeof id !== 'string') throw new TypeError('browser.page(id): a page id string like "p1.2" (from browser.open or browser.pages)');

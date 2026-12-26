@@ -546,6 +546,9 @@ pub struct Readiness {
     /// page that came with its text isn't held for them long): more content may arrive.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub in_flight: Option<u32>,
+    /// The address gave a file to download, not a page: the tab shows what it did before (a new one nothing).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub downloaded: Option<Download>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -1650,6 +1653,22 @@ pub struct ActionResult {
     pub applied_notes: Vec<crate::notes::AppliedNote>,
 }
 
+/// A file an action or a load started to download, as far as it had come when that answered (it waits for the file for
+/// 3 s).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Download {
+    /// Where it is once all of it has come (`done`): in the agent's own folder, or, from the user's tab, in their
+    /// downloads folder.
+    pub path: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub done: bool,
+    /// Its bytes so far.
+    pub bytes: u64,
+    /// Why it stopped.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
 /// What the action observably caused.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Effects {
@@ -1668,6 +1687,9 @@ pub struct Effects {
     /// Downloads the action started (file names).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub downloads: Vec<String>,
+    /// The files of those downloads.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub downloaded: Vec<Download>,
     /// Loads that failed and pages that crashed, on this page or pages it opened.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub errors: Vec<String>,

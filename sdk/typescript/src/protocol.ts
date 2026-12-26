@@ -569,6 +569,27 @@ export interface DoneItem {
 }
 
 /**
+ * A file an action or a load started to download, as far as it had come when that answered (it waits for the file for
+ * 3 s).
+ */
+export interface Download {
+  /**
+   * Its bytes so far.
+   */
+  bytes: number;
+  done?: boolean;
+  /**
+   * Why it stopped.
+   */
+  error?: string | null;
+  /**
+   * Where it is once all of it has come (`done`): in the agent's own folder, or, from the user's tab, in their
+   * downloads folder.
+   */
+  path: string;
+}
+
+/**
  * What the action observably caused.
  */
 export interface Effects {
@@ -583,6 +604,10 @@ export interface Effects {
    * JS dialogs the action raised (message text).
    */
   dialogs?: string[];
+  /**
+   * The files of those downloads.
+   */
+  downloaded?: Download[];
   /**
    * Downloads the action started (file names).
    */
@@ -1769,6 +1794,10 @@ export interface ReadFound {
  * ready hooks (notes of kind `ready`) matched.
  */
 export interface Readiness {
+  /**
+   * The address gave a file to download, not a page: the tab shows what it did before (a new one nothing).
+   */
+  downloaded?: Download | null;
   /**
    * Ready, but this many data requests to the page's own site were still in flight when it was handed over (a
    * page that came with its text isn't held for them long): more content may arrive.

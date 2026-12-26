@@ -376,6 +376,7 @@ pub enum PageEvent {
         path: String,
     },
     DownloadFailed {
+        path: String,
         message: String,
     },
     /// What the user did on the page while it is being recorded: one JSON message from the recorder.
@@ -1010,8 +1011,11 @@ define_class!(
         }
 
         #[unsafe(method(webView:navigationResponse:didBecomeDownload:))]
-        fn response_became_download(&self, _wv: &WKWebView, _r: &WKNavigationResponse, download: &WKDownload) {
-            self.ivars().downloaded.set(Some(std::time::Instant::now()));
+        fn response_became_download(&self, _wv: &WKWebView, r: &WKNavigationResponse, download: &WKDownload) {
+            // (A frame's isn't the page's: a page that starts a download by itself often does it in one.)
+            if unsafe { r.isForMainFrame() } {
+                self.ivars().downloaded.set(Some(std::time::Instant::now()));
+            }
             crate::requests::track_download(
                 self.mtm(),
                 download,
@@ -1021,8 +1025,10 @@ define_class!(
         }
 
         #[unsafe(method(webView:navigationAction:didBecomeDownload:))]
-        fn action_became_download(&self, _wv: &WKWebView, _a: &WKNavigationAction, download: &WKDownload) {
-            self.ivars().downloaded.set(Some(std::time::Instant::now()));
+        fn action_became_download(&self, _wv: &WKWebView, a: &WKNavigationAction, download: &WKDownload) {
+            if unsafe { a.targetFrame().is_some_and(|f| f.isMainFrame()) } {
+                self.ivars().downloaded.set(Some(std::time::Instant::now()));
+            }
             crate::requests::track_download(
                 self.mtm(),
                 download,

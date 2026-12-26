@@ -287,11 +287,22 @@ class DoneItem(TypedDict, total=False):
     result: Any
 
 
+class Download(TypedDict, total=False):
+    """A file an action or a load started to download, as far as it had come when that answered (it waits for the file for
+3 s)."""
+
+    bytes: int
+    done: bool
+    error: Optional[str]
+    path: str
+
+
 class Effects(TypedDict, total=False):
     """What the action observably caused."""
 
     blocked_ui: List[str]
     dialogs: List[str]
+    downloaded: List[Download]
     downloads: List[str]
     errors: List[str]
     file_chooser: bool
@@ -862,6 +873,7 @@ its own scripts ran, no data request of the page in flight, no DOM change for a 
 (`aria-busy`, a progress bar, a skeleton; a turning spinner while the page has little text), and the site's
 ready hooks (notes of kind `ready`) matched."""
 
+    downloaded: Optional[Download]
     in_flight: Optional[int]
     ms: int
     ready: bool

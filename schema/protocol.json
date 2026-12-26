@@ -1345,6 +1345,36 @@
       ],
       "type": "object"
     },
+    "Download": {
+      "description": "A file an action or a load started to download, as far as it had come when that answered (it waits for the file for\n3 s).",
+      "properties": {
+        "bytes": {
+          "description": "Its bytes so far.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "done": {
+          "type": "boolean"
+        },
+        "error": {
+          "description": "Why it stopped.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "path": {
+          "description": "Where it is once all of it has come (`done`): in the agent's own folder, or, from the user's tab, in their\ndownloads folder.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "bytes"
+      ],
+      "type": "object"
+    },
     "Effects": {
       "description": "What the action observably caused.",
       "properties": {
@@ -1359,6 +1389,13 @@
           "description": "JS dialogs the action raised (message text).",
           "items": {
             "type": "string"
+          },
+          "type": "array"
+        },
+        "downloaded": {
+          "description": "The files of those downloads.",
+          "items": {
+            "$ref": "#/$defs/Download"
           },
           "type": "array"
         },
@@ -4166,6 +4203,17 @@
     "Readiness": {
       "description": "Whether a page that just loaded is ready: its content shown, not a skeleton. Ready = the document loaded and\nits own scripts ran, no data request of the page in flight, no DOM change for a moment, no busy marker shown\n(`aria-busy`, a progress bar, a skeleton; a turning spinner while the page has little text), and the site's\nready hooks (notes of kind `ready`) matched.",
       "properties": {
+        "downloaded": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Download"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The address gave a file to download, not a page: the tab shows what it did before (a new one nothing)."
+        },
         "in_flight": {
           "description": "Ready, but this many data requests to the page's own site were still in flight when it was handed over (a\npage that came with its text isn't held for them long): more content may arrive.",
           "format": "uint32",
