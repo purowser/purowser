@@ -46245,7 +46245,7 @@ fn it578_keys_go_into_a_field_drawn_over() {
 }
 
 /// IT-579: a search form that posts is sent like any search, by its button and by Enter; one whose button says something
-/// else is held, and what is shown of it leaves its links out.
+/// else is held, and what is shown of it leaves its links out. "Submit search" is held where its form posts alone.
 #[test]
 #[ignore]
 fn it579_a_search_that_posts_is_not_held() {
@@ -46261,6 +46261,9 @@ fn it579_a_search_that_posts_is_not_held() {
         ("Go on", true),
         ("Find and replace", true),
         ("Find%20%26%20replace", true),
+        ("Submit search", true),
+        ("Submit search&get=1", false),
+        ("Submit order&get=1", true),
     ] {
         for enter in [false, true] {
             let url = fx.url(&format!(

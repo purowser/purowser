@@ -2761,8 +2761,9 @@ if (location.search === '?ticks') { said.textContent = 'High water at the north 
             );
             (200, page("Drawn", &body))
         }
-        // IT-579: a search that posts, and one whose button says something else.
+        // IT-579: a search that posts, and one whose button says something else. `get`: it only gets a page.
         "/search/post" => {
+            let method = if param("get").is_some() { "get" } else { "post" };
             let button = param("button").unwrap_or_else(|| "Search".into());
             let button = button.replace("%20", " ").replace("%26", "&");
             (
@@ -2770,7 +2771,7 @@ if (location.search === '?ticks') { said.textContent = 'High water at the north 
                 page(
                     "Trains",
                     &format!(
-                        "<form method=post action=/search/results><label>From <input name=from></label><a href=/page>Choose \
+                        "<form method={method} action=/search/results><label>From <input name=from></label><a href=/page>Choose \
                          from the map</a><button>{}</button></form>",
                         html_escape(&button)
                     ),

@@ -12219,6 +12219,14 @@ impl ViaButton {
             || s::goes_out(&self.role, &self.plain)
             || s::hints_go_out(&self.hints)
     }
+
+    /// The same of a form's own button. "Submit search" sends nothing by its name: that is what templates call the button of a
+    /// search box. (Where such a form posts, or its address acts, that holds it.)
+    fn sends_its_form(&self) -> bool {
+        use pw_protocol::sends as s;
+        let out = |name: &str| s::goes_out(&self.role, name) && !s::submits_a_search(name);
+        out(&self.name) || out(&self.plain) || s::hints_go_out(&self.hints)
+    }
 }
 
 #[derive(serde::Deserialize, Default)]
@@ -12355,7 +12363,11 @@ impl Via {
         if self.text {
             return None;
         }
-        if me.goes_out() {
+        let named = match self.submit {
+            true => me.sends_its_form(),
+            false => me.goes_out(),
+        };
+        if named {
             Some(Sends::Name)
         } else if !matches!(self.method.as_str(), "" | "GET" | "HEAD")
             || s::address_acts(&self.href).is_some()
@@ -12378,7 +12390,7 @@ impl Via {
         use pw_protocol::sends as s;
         match &self.form {
             Some(f) => {
-                f.buttons.iter().any(ViaButton::goes_out)
+                f.buttons.iter().any(ViaButton::sends_its_form)
                     || self.posts(None)
                     || self.form_acts()
                     // A message box with a form of its own (a chat's): Enter sends what it holds, whatever its

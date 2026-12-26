@@ -379,6 +379,18 @@ pub fn looks_up(name: &str) -> bool {
         && !says_send(name)
 }
 
+/// Whether a button's name only submits a search ("Submit search", "Search submit"), as templates call the button of a search
+/// box: by its name alone it sends nothing.
+pub fn submits_a_search(name: &str) -> bool {
+    let w = words(name);
+    let said: Vec<&str> = w
+        .iter()
+        .map(String::as_str)
+        .filter(|x| !FILLERS.contains(x))
+        .collect();
+    matches!(said[..], [a, b] if (a == "submit" && LOOKS_UP.contains(&b)) || (b == "submit" && LOOKS_UP.contains(&a)))
+}
+
 /// Whether a name only agrees ("OK", "Yes", "Continue"): held where what it agrees to goes out
 /// ([`heading_goes_out`]).
 pub fn agrees(name: &str) -> bool {
@@ -553,6 +565,35 @@ mod tests {
             "Cari hesap",
         ] {
             assert!(!looks_up(name), "{name}");
+        }
+    }
+
+    /// A search box's button by a template's name; not one that submits anything else, or a search and more.
+    #[test]
+    fn a_submitted_search_is_known() {
+        for name in [
+            "Submit search",
+            "Search submit",
+            "Submit your search",
+            "SUBMIT SEARCH ",
+        ] {
+            assert!(submits_a_search(name), "{name}");
+            assert!(
+                goes_out("button", name),
+                "held where it isn't a form's button: {name}"
+            );
+        }
+        for name in [
+            "",
+            "Submit",
+            "Search",
+            "Submit research",
+            "Submit search and pay",
+            "Submit search request",
+            "Send search",
+            "Submit order",
+        ] {
+            assert!(!submits_a_search(name), "{name}");
         }
     }
 
