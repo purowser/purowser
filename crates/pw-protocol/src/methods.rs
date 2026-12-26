@@ -1493,7 +1493,7 @@ pub struct ActTypeParams {
 pub struct ActPressParams {
     pub page: PageId,
     /// Key name (`Enter`, `Tab`, `Escape`, `Backspace`, `Delete`, `ArrowUp`…, `Home`, `End`, `PageUp`, `PageDown`,
-    /// `Space`, or one character), optionally with modifiers: `Shift+`, `Control+`, `Alt+`, `Meta+`.
+    /// `F1` to `F12`, `Space`, or one character), optionally with modifiers: `Shift+`, `Control+`, `Alt+`, `Meta+`.
     pub key: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target: Option<Target>,

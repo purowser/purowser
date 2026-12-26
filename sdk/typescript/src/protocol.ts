@@ -182,7 +182,7 @@ export interface ActPressParams {
   expect_state?: StateToken | null;
   /**
    * Key name (`Enter`, `Tab`, `Escape`, `Backspace`, `Delete`, `ArrowUp`…, `Home`, `End`, `PageUp`, `PageDown`,
-   * `Space`, or one character), optionally with modifiers: `Shift+`, `Control+`, `Alt+`, `Meta+`.
+   * `F1` to `F12`, `Space`, or one character), optionally with modifiers: `Shift+`, `Control+`, `Alt+`, `Meta+`.
    */
   key: string;
   page: string;

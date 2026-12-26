@@ -740,6 +740,9 @@ if (!Object.hasOwn(globalThis, '__pw')) {
     return !!p && !!q && p.origin + p.pathname + p.hash === q.origin + q.pathname + q.hash && (within(p, q) || within(q, p));
   };
 
+  const siteOf = (el) => {
+    try { return new URL(el.src).host; } catch (e) { return ''; }
+  };
   // What lies over an element at a point of its own (in its document's viewport), or null. `ref`: it. `by`: it in
   // words, for an answer to the agent. `other`: a press there acts on another control (`pressedOf`, as the rule for
   // what sends or deletes sees it), and not on one the element is in, nor on a second link to the same page. `free`:
@@ -767,7 +770,8 @@ if (!Object.hasOwn(globalThis, '__pw')) {
     const by = [
       (control || cs(takes).cursor === 'pointer') && ((role(takes) === 'generic' ? '' : role(takes)) + quoted(nameOf(takes))).trim(),
       box && !around.has(box) && ownRegion(box) + quoted(labelOf(box)),
-    ].filter(Boolean).join(' in ') || quoted(clean(innerTextOf(hit))).trim() || 'something else';
+    ].filter(Boolean).join(' in ') || quoted(clean(innerTextOf(hit))).trim() ||
+      (tagOf(hit) === 'IFRAME' ? `a frame${quoted(clean(attrOf(hit, 'title')) || siteOf(hit))}` : 'something else');
     let free = null;
     if (!closestOf(el, PLACE_MATTERS)) {
       const part = shownPart(el, rectOf(el));
@@ -1321,7 +1325,7 @@ if (!Object.hasOwn(globalThis, '__pw')) {
         const n = node(el);
         n.role = 'frame';
         n.name = clean(attrOf(el, 'title') || attrOf(el, 'aria-label')) ||
-          (() => { try { return new URL(el.src).host; } catch (e) { return ''; } })();
+          siteOf(el);
         n.ops = [];
         list(n, el);
         continue;
@@ -1436,20 +1440,54 @@ if (!Object.hasOwn(globalThis, '__pw')) {
   // visible element holding it, given a ref, so it can be hovered (its controls often show only then) or clicked.
   // The nearest to the screen first, a few.
   const TEXT_HITS = 12;
+  // The elements `word` stands in: the one around its piece of text; of a word in pieces, one line of them (a search
+  // that marks each letter it matched has an element for every one), the one around them all.
+  const holdersOf = (word) => {
+    const pieces = [];
+    const starts = [];
+    let all = '';
+    const walker = pageDoc.createTreeWalker(pageDoc.body, NodeFilter.SHOW_TEXT);
+    for (let t = walker.nextNode(); t; t = walker.nextNode()) {
+      if (!t.nodeValue || /^(SCRIPT|STYLE|NOSCRIPT|TEMPLATE|TITLE)$/.test(tagOf(parentOf(t)) || '')) continue;
+      pieces.push(t);
+      starts.push(all.length);
+      all += lowMarks(t.nodeValue);
+    }
+    const out = [];
+    let i = 0;
+    for (let at = all.indexOf(word); at >= 0;) {
+      while (i + 1 < starts.length && starts[i + 1] <= at) i++;
+      const end = i + 1 < starts.length ? starts[i + 1] : all.length;
+      if (at + word.length <= end) {
+        out.push(parentOf(pieces[i]));
+        // Once for a piece, and on to what begins in it and ends in the next.
+        at = all.indexOf(word, Math.max(at + 1, end - word.length + 1));
+        continue;
+      }
+      let last = i;
+      while (last + 1 < starts.length && starts[last + 1] < at + word.length) last++;
+      let around = parentOf(pieces[i]);
+      while (around && !containsOf(around, pieces[last])) around = parentOf(around);
+      const inLine = (t) => {
+        for (let e = parentOf(t); e && e !== around; e = parentOf(e)) if (!/^(inline|contents)/.test(cs(e).display)) return false;
+        return true;
+      };
+      if (around && pieces.slice(i, last + 1).every(inLine)) out.push(around);
+      at = all.indexOf(word, at + 1);
+    }
+    return out;
+  };
   const textHits = (want, listed) => {
     if (!pageDoc.body) return [];
     const hits = new Set();
-    const walker = pageDoc.createTreeWalker(pageDoc.body, NodeFilter.SHOW_TEXT);
-    for (let t = walker.nextNode(); t; t = walker.nextNode()) {
-      if (!t.nodeValue || !lowMarks(t.nodeValue).includes(want[0])) continue;
-      let el = parentOf(t);
+    for (let el of holdersOf(want[0])) {
       // Up to the element that holds all the words (a message split over a few nodes).
       for (let depth = 0; el && depth < 4; depth++) {
         const text = lowMarks(innerTextOf(el) || '');
         if (want.every((w) => text.includes(w))) break;
         el = parentOf(el);
       }
-      if (!el || hits.has(el) || el === pageDoc.body || /^(SCRIPT|STYLE|NOSCRIPT|TEMPLATE|TITLE)$/.test(tagOf(el))) continue;
+      if (!el || hits.has(el) || el === pageDoc.body) continue;
       const text = (innerTextOf(el) || '').replace(/\s+/g, ' ').trim();
       if (!text || text.length > 600 || !want.every((w) => lowMarks(text).includes(w))) continue;
       // A control's own words, the control listed with them already (not any focusable box around: a chat's
@@ -2586,7 +2624,13 @@ if (!Object.hasOwn(globalThis, '__pw')) {
     return { role: role(el), name: name(el), link, field: fieldKind(input).kind, site };
   };
 
-  const hasText = (text) => ({ ok: !!pageDoc.body && (innerTextOf(pageDoc.body).includes(text) || deepText().includes(text)) });
+  // `capitals`: not there, but the same words are with other capitals.
+  const hasText = (text) => {
+    if (!pageDoc.body) return { ok: false };
+    const says = [innerTextOf(pageDoc.body), deepText()];
+    if (says.some((s) => s.includes(text))) return { ok: true };
+    return { ok: false, capitals: says.some((s) => s.toLowerCase().includes(text.toLowerCase())) };
+  };
 
   // Structured extraction (`tree.extract`). Only visible content; layout tables are skipped.
   const cellText = (el) => clean(innerTextOf(el) || textOf(el) || '');

@@ -188,6 +188,33 @@ fn serve(
         let _ = stream.write_all(&plain(200, &format!("{}{says}", get("as")), &body));
         return;
     }
+    // A search whose matches are marked letter by letter, an element for each; a word that only two lines side by side
+    // would make; a button under a frame of another site.
+    if path == "/marks" {
+        let marked = |s: &str, tag: &str| -> String {
+            s.chars().map(|c| format!("<{tag}>{c}</{tag}>")).collect()
+        };
+        let port = stream.local_addr().map(|a| a.port()).unwrap_or(0);
+        let mut stream = stream;
+        let _ = stream.write_all(&plain(
+            200,
+            "text/html; charset=utf-8",
+            format!(
+                "<!doctype html><meta charset=utf-8><title>Marks</title><style>i,b{{font-style:normal}}b{{display:inline-block}}\
+                 #under{{position:absolute;left:400px;top:0}}iframe{{position:absolute;left:380px;top:0;width:200px;height:80px}}\
+                 </style><input type=search value='exponential moving'>\
+                 <div data-n=one><span>{} average</span></div>\
+                 <div data-n=two><span>{} ribbon</span></div>\
+                 <div><div>Harbour</div><div>master</div><p>The harbourmaster</p></div><p id=out>none</p><button id=under>Under</button>\
+                 <iframe src='http://localhost:{port}/page?title=Over'></iframe><script>\
+                 document.addEventListener('click',(e)=>{{const r=e.target.closest('[data-n]');if(r)out.textContent=r.dataset.n}})</script>",
+                marked("Exponential moving", "i"),
+                marked("Envelope", "b"),
+            )
+            .as_bytes(),
+        ));
+        return;
+    }
     // Connections held for `ms`, then ended with no answer, every one of them (IT-582): a load that takes its time to
     // fail, as one of a name that doesn't resolve does.
     if path == "/hold" {

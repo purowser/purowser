@@ -226,7 +226,7 @@ Parameters:
 |---|---|---|---|
 | `confirm` | string |  | For Enter in a field of a form that sends: the key a `needs_confirmation` answer gave (as `act.click`). |
 | `expect_state` | `StateToken` |  | Fail with `stale_state` instead of acting if the page changed since this token. |
-| `key` | string | yes | Key name (`Enter`, `Tab`, `Escape`, `Backspace`, `Delete`, `ArrowUp`…, `Home`, `End`, `PageUp`, `PageDown`, `Space`, or one character), optionally with modifiers: `Shift+`, `Control+`, `Alt+`, `Meta+`. |
+| `key` | string | yes | Key name (`Enter`, `Tab`, `Escape`, `Backspace`, `Delete`, `ArrowUp`…, `Home`, `End`, `PageUp`, `PageDown`, `F1` to `F12`, `Space`, or one character), optionally with modifiers: `Shift+`, `Control+`, `Alt+`, `Meta+`. |
 | `page` | string | yes |  |
 | `request_id` | string |  | Idempotency key. A repeat returns the cached result or reports completion after restart. |
 | `target` | `Target` |  |  |

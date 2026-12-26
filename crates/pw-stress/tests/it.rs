@@ -48742,3 +48742,69 @@ fn it594_a_tab_without_its_page_keeps_its_address() {
     }
     app.quit();
 }
+
+/// IT-595: a match marked letter by letter (an element for each) is found by its words and pressed; two lines side by
+/// side don't make a word. A wait for words with other capitals says that they are there, and what covers a button says
+/// so when it is a frame.
+#[test]
+#[ignore]
+fn it595_words_in_pieces_are_found() {
+    use serde_json::json;
+    let fx = Fixtures::start();
+    let mut app = App::launch(&["--control", &fx.url("/page?title=Human")]);
+    app.wait(None, "finished", 0);
+    let mut a = Agent::connect(app.profile());
+    a.ok("hello", json!({"protocol": "0.1", "token": "marks"}));
+    let p = a.ok("page.open", json!({"url": fx.url("/marks")}))["page"].clone();
+    let tab = page_tab(&p);
+    for (words, name, did) in [
+        (
+            "Exponential Moving Average",
+            "Exponential moving average",
+            "one",
+        ),
+        ("envelope", "Envelope ribbon", "two"),
+    ] {
+        let v = a.ok("tree.view", json!({"page": p, "find": words}));
+        let found: Vec<&Value> = v["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|n| n["role"] == "text")
+            .collect();
+        assert_eq!(found.len(), 1, "{words}: {v}");
+        assert_eq!(found[0]["name"], name);
+        let target = json!({"ref": found[0]["ref"]});
+        a.ok("act.click", json!({"page": p, "target": target}));
+        app.until_eval(Some(tab), &format!("out.textContent === '{did}'"), words);
+    }
+    // Of two lines that would make it and the one that has it, the one.
+    let v = a.ok("tree.view", json!({"page": p, "find": "Harbourmaster"}));
+    assert_eq!(v["nodes"].as_array().map_or(0, Vec::len), 1, "{v}");
+    assert_eq!(v["nodes"][0]["name"], "The harbourmaster");
+
+    for (text, says) in [("Exponential Moving", true), ("Nowhere", false)] {
+        let wait = json!({"page": p, "text": text, "timeout_ms": 300});
+        assert!(a.call_raw("wait.text", wait).is_err());
+        let why = a.last_error.to_string();
+        assert_eq!(why.contains("other capitals"), says, "{why}");
+    }
+    // The function keys come as themselves.
+    let hear = "document.addEventListener('keydown', (e) => { out.textContent = e.key + ' ' + e.code; }); 1";
+    app.call(Command::Eval {
+        tab: Some(tab),
+        js: hear.into(),
+    });
+    for key in ["F1", "F2", "F5", "F10", "F12"] {
+        a.ok("act.press", json!({"page": p, "key": key}));
+        app.until_eval(
+            Some(tab),
+            &format!("out.textContent === '{key} {key}'"),
+            key,
+        );
+    }
+    let under = json!({"page": p, "target": {"selector": "#under"}});
+    assert!(a.call_raw("act.click", under).is_err());
+    let why = a.last_error.to_string();
+    assert!(why.contains("a frame “localhost"), "{why}");
+}

@@ -5758,7 +5758,11 @@ fn wait_until(
     #[derive(serde::Deserialize)]
     struct Yes {
         ok: bool,
+        /// (`hasText`) The words are there with other capitals.
+        #[serde(default)]
+        capitals: bool,
     }
+    let mut capitals = false;
     let start = Instant::now();
     let timeout = Duration::from_millis(timeout_ms.unwrap_or(10_000).min(60_000));
     // What the page's own document hasn't got may be in a frame of another site, where it can't look: those are
@@ -5785,6 +5789,7 @@ fn wait_until(
         };
         match helper_for::<Yes>(agent, page, op, arg.clone(), left) {
             Ok(y) => {
+                capitals = y.capitals && !gone;
                 let framed = !y.ok && into_frames && in_a_frame();
                 if (y.ok || framed) != gone {
                     let result = m::WaitResult {
@@ -5809,7 +5814,15 @@ fn wait_until(
         if start.elapsed() >= timeout || !is_enabled() {
             return Err(RpcError::new(
                 ErrorKind::Timeout,
-                format!("{op} {arg} not met in {} ms", timeout.as_millis()),
+                format!(
+                    "{op} {arg} not met in {} ms{}",
+                    timeout.as_millis(),
+                    match capitals {
+                        true =>
+                            " (the page has these words with other capitals: give them as it does)",
+                        false => "",
+                    }
+                ),
             ));
         }
         std::thread::sleep(Duration::from_millis(100));
