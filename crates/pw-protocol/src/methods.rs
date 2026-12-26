@@ -1382,6 +1382,9 @@ pub struct TreeReadResult {
     /// The page shows no text (`text` has its title at most).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub no_text: bool,
+    /// The type of a document that shows no text because it isn't a web page (`image/png`: a picture's own address).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub document: Option<String>,
     /// Markdown: the modal dialog open over the page, by its name. It isn't in `text`; `tree.view` has its elements.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dialog: Option<String>,

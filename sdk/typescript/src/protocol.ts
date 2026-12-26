@@ -2323,6 +2323,10 @@ export interface TreeReadResult {
    */
   dialog?: string | null;
   /**
+   * The type of a document that shows no text because it isn't a web page (`image/png`: a picture's own address).
+   */
+  document?: string | null;
+  /**
    * With `find`: what was found.
    */
   found?: ReadFound | null;

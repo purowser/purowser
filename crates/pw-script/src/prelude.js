@@ -132,9 +132,11 @@
   };
   const why = (page, r) => {
     const shows = r.nodes ? r.nodes.length > 0 || !!r.delta : !r.no_text;
+    const wordless = /^(image|video|audio)\//.exec(r.document || '');
     return say(page, r, r.still_loading ? `is still loading: still waiting for ${r.still_loading}`
       : shows ? '' : r.status ? `shows nothing: the site answered with error ${r.status}`
-      : r.document ? `has no elements: it is ${r.document}, not a web page (page.read() gives its text)`
+      : wordless ? `is ${r.document}: there is no text in it${wordless[1] === 'image' ? ' (page.screenshot() shows it)' : ''}`
+      : r.nodes && r.document ? `has no elements: it is ${r.document}, not a web page (page.read() gives its text)`
       : r.no_text ? 'shows no text now' : '');
   };
   // What each element a script saw was: its role, name, address and key (the id or form name the markup gives it), and the

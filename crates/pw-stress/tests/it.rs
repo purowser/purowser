@@ -46065,6 +46065,10 @@ fn it581_the_assistant_hears_what_its_reading_leaves_out() {
             "A PDF, 2 pages, all pictures: there is no text to read.",
         ),
         ("/report.pdf?bad", "(a PDF that couldn't be opened)"),
+        (
+            "/swatch.png",
+            "(the page is a picture: there is no text to read)",
+        ),
     ] {
         app.call(Command::Navigate { text: fx.url(path) });
         let start = Instant::now();
@@ -48592,6 +48596,86 @@ fn it592_the_screen_of_a_page_that_did_not_open() {
     a.ok("act.fill", fill);
     let s = shown(&mut app);
     assert_eq!((s.0.as_str(), s.1), ("none", fx.url("/keys")));
+    app.quit();
+}
+
+/// IT-593: a file of text (JSON, CSV, a log) whose server doesn't say how it is encoded reads as the UTF-8 it is, to the
+/// user and to an agent, however long; one in the old encoding, and a web page, read as they did. The address of a
+/// picture says that it is one.
+#[test]
+#[ignore]
+fn it593_text_that_does_not_say_its_encoding() {
+    use serde_json::json;
+    let fx = Fixtures::start();
+    let mut app = App::launch(&["--control", &fx.url("/unsaid?as=application/json")]);
+    app.wait(None, "finished", 0);
+    let line = "{\"item\": \"Peón, señor, 5 €, ÁÍÝ, ışık, 日本語, 😀\"}";
+    assert_eq!(
+        app.eval("document.body.innerText.trim()"),
+        line,
+        "in the user's tab"
+    );
+
+    let mut a = Agent::connect(app.profile());
+    a.ok("hello", json!({"protocol": "0.1", "token": "it593"}));
+    let mut read = |query: &str| {
+        let page = a.ok(
+            "page.open",
+            json!({"url": fx.url(&format!("/unsaid?as={query}"))}),
+        )["page"]
+            .clone();
+        let r = a.ok("tree.read", json!({"page": page, "format": "text"}));
+        r["text"].as_str().unwrap().trim().to_string()
+    };
+    for kind in [
+        "application/json",
+        "application/ld%2Bjson",
+        "text/plain",
+        "text/csv",
+        "text/markdown",
+        "application/javascript",
+        "application/json&says=utf-8",
+        // (What its server says is wrong: every byte of it reads as UTF-8.)
+        "text/plain&says=iso-8859-1",
+    ] {
+        assert_eq!(read(kind), line, "{kind}");
+    }
+    let old = "{\"item\": \"Peón, señor\"}";
+    assert_eq!(read("text/plain&in=latin"), old);
+    assert_eq!(read("application/json&in=latin"), old);
+    assert_eq!(read("text/plain&in=none&says=windows-1253"), "a\u{fffd}b");
+    // A web page has its own way to say it, and every browser reads one that doesn't in the old encoding.
+    assert_eq!(read("text/html"), "PeÃ³n, seÃ±or, 5 â‚¬");
+    // A long one stands in many parts, which begin and end inside a letter.
+    let long = read("text/csv&lines=9000");
+    assert!(long == [line; 9000].join("\n"), "{} bytes", long.len());
+
+    // The address of a picture.
+    let mut mcp = pw_mcp::client::Client::new(
+        pw_mcp::client::socket_from_profile(app.profile()).unwrap(),
+        "it593",
+    );
+    let answer = pw_mcp::server::call_tool(
+        &mut mcp,
+        &json!({"name": "open_page", "arguments": {"url": fx.url("/swatch.png"), "then": "read"}}),
+    );
+    let said = answer["content"][0]["text"].as_str().unwrap();
+    assert!(
+        said.contains("(the page is a picture; screenshot shows it)")
+            && !said.contains("shows no text now"),
+        "{said}"
+    );
+    let source = format!(
+        "const p = await browser.open('{}'); await p.view(); await p.read();",
+        fx.url("/swatch.png")
+    );
+    let ran = a.ok("script.run", json!({"source": source}));
+    let log = ran["logs"].to_string();
+    assert!(
+        log.contains("is image/png: there is no text in it (page.screenshot() shows it)")
+            && !log.contains("page.read()"),
+        "{ran}"
+    );
     app.quit();
 }
 

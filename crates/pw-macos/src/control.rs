@@ -780,6 +780,7 @@ pub fn page_for_assistant(
          return JSON.stringify(Object.assign({read}, {{ sensitive }}));"
     );
     let whole = matches!(want, Want::Page);
+    let picture = page.mime().is_some_and(|m| m.starts_with("image/"));
     page.call_isolated(&body, move |result| {
         done(result.and_then(|json| {
             let v: Value = from_js(&json).map_err(|e| e.to_string())?;
@@ -792,7 +793,7 @@ pub fn page_for_assistant(
             };
             let cut = cut_for_assistant(&mut text);
             if whole {
-                text.push_str(&beside_the_reading(&v));
+                text.push_str(&beside_the_reading(&v, picture));
             }
             Ok(PageForAssistant {
                 text,
@@ -855,9 +856,9 @@ fn cut_for_assistant(text: &mut String) -> bool {
 /// The most a page says that is nothing but a check (a CAPTCHA, a one-time code), in characters.
 const CHECK_SAYS: usize = 800;
 
-/// What the assistant is told of a page beside its text: that a check stands in its place, that it shows no text, that
-/// it shows much more, that a dialog is open over it.
-fn beside_the_reading(v: &Value) -> String {
+/// What the assistant is told of a page beside its text: that a check stands in its place, that it shows no text (or is
+/// a `picture`'s own address), that it shows much more, that a dialog is open over it.
+fn beside_the_reading(v: &Value, picture: bool) -> String {
     let mut said = Vec::new();
     if let Some(kind) = v["check"].as_str() {
         said.push(format!(
@@ -865,9 +866,12 @@ fn beside_the_reading(v: &Value) -> String {
             kind.replace('_', " ")
         ));
     } else if v["none"] == true {
-        said.push(
-            "the page shows no text now: it may still be coming, or stand in pictures".into(),
-        );
+        said.push(match picture {
+            true => "the page is a picture: there is no text to read".into(),
+            false => {
+                "the page shows no text now: it may still be coming, or stand in pictures".into()
+            }
+        });
     }
     if let Some(n) = v["shows"].as_u64() {
         said.push(format!(
@@ -8242,6 +8246,10 @@ fn tree_read(agent: &AgentId, p: m::TreeReadParams) -> Rpc<m::TreeReadResult> {
         whole_text: read.whole,
         shows: read.shows,
         no_text: read.none,
+        document: match read.none {
+            true => other_document(agent, &p.page),
+            false => None,
+        },
         status: error_status(agent, &p.page),
         dialog: read.dialog,
         // Looked for after the text: the check may be what came.

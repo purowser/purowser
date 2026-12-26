@@ -162,6 +162,32 @@ fn serve(
         ));
         return;
     }
+    // Files of text, and a page, that say nothing of their encoding (IT-593): the same line in each. `as`: the type;
+    // `in=latin`: in Windows-1252; `lines`: how many; `says`: the encoding the server names; `in=none`: a byte that is no
+    // letter in Greek's old encoding.
+    if path == "/unsaid" {
+        let of = form_fields(query);
+        let get = |k: &str| of.get(k).map(String::as_str).unwrap_or_default();
+        let line = match get("in") {
+            _ if get("as") == "text/html" => "<pre>Peón, señor, 5 €</pre>",
+            "latin" => "{\"item\": \"Peón, señor\"}\n",
+            "none" => "a\u{ff}b\n",
+            _ => "{\"item\": \"Peón, señor, 5 €, ÁÍÝ, ışık, 日本語, 😀\"}\n",
+        };
+        let text = line.repeat(get("lines").parse().unwrap_or(1));
+        let body = match get("in") {
+            // (Every letter of these lines is one byte there, by its own number.)
+            "latin" | "none" => text.chars().map(|c| c as u32 as u8).collect(),
+            _ => text.into_bytes(),
+        };
+        let says = match get("says") {
+            "" => String::new(),
+            name => format!("; charset={name}"),
+        };
+        let mut stream = stream;
+        let _ = stream.write_all(&plain(200, &format!("{}{says}", get("as")), &body));
+        return;
+    }
     // Connections held for `ms`, then ended with no answer, every one of them (IT-582): a load that takes its time to
     // fail, as one of a name that doesn't resolve does.
     if path == "/hold" {

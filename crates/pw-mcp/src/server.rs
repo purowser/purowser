@@ -4856,11 +4856,16 @@ fn read_text(r: &m::TreeReadResult, find: Option<&str>, part: &str) -> String {
     if let Some(c) = &r.challenge {
         s = format!("{}\n\n{s}", check_line(c, "stands in this page's place"));
     } else if r.no_text && r.still_loading.is_none() {
-        s.push_str(&match r.status {
-            Some(status) => format!("\n(the page shows no text: {})", answered(status)),
-            None => "\n(the page shows no text now: it may still be coming, or stand in pictures)"
-                .into(),
-        });
+        s.push_str(
+            &match (r.status, r.document.as_deref().and_then(wordless)) {
+                (Some(status), _) => format!("\n(the page shows no text: {})", answered(status)),
+                (None, Some(what)) => format!("\n(the page is {what})"),
+                (None, None) => {
+                    "\n(the page shows no text now: it may still be coming, or stand in pictures)"
+                        .into()
+                }
+            },
+        );
     }
     if r.whole_text && find.is_none() {
         s.push_str(
@@ -4914,12 +4919,22 @@ fn still_loading(what: &str) -> String {
     format!("\n(the page is still loading: still waiting for {what}; look again in a few seconds)")
 }
 
+/// What a document is that has no words of its own, by its type: a picture, a film, a sound.
+fn wordless(mime: &str) -> Option<&str> {
+    match mime.split('/').next() {
+        Some("image") => Some("a picture; screenshot shows it"),
+        Some("video" | "audio") => Some(mime),
+        _ => None,
+    }
+}
+
 /// What a document is that isn't a web page, by its type, and what looks into it.
 fn other_document(mime: &str) -> String {
+    if let Some(what) = wordless(mime) {
+        return what.into();
+    }
     let what = match mime {
         "application/pdf" => "a PDF",
-        m if m.starts_with("image/") => return "a picture; screenshot shows it".into(),
-        m if m.starts_with("video/") || m.starts_with("audio/") => return m.into(),
         m if m.contains("xml") => "an XML file",
         m => m,
     };
@@ -5656,6 +5671,16 @@ mod tests {
         assert_eq!(said(serde_json::json!({})), "# Tides");
         assert!(said(serde_json::json!({"whole_text": true})).contains("whole visible text"));
         assert!(said(serde_json::json!({"no_text": true})).contains("shows no text now"));
+        let of = |mime: &str| said(serde_json::json!({"no_text": true, "document": mime}));
+        assert_eq!(
+            of("image/png"),
+            "# Tides\n(the page is a picture; screenshot shows it)"
+        );
+        assert_eq!(of("video/mp4"), "# Tides\n(the page is video/mp4)");
+        assert!(
+            of("application/json").contains("shows no text now"),
+            "an empty file"
+        );
         assert!(
             said(serde_json::json!({"shows": 4516})).contains("it shows more, 5 KB of text in all")
         );

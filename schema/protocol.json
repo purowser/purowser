@@ -5990,6 +5990,13 @@
             "null"
           ]
         },
+        "document": {
+          "description": "The type of a document that shows no text because it isn't a web page (`image/png`: a picture's own address).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "found": {
           "anyOf": [
             {

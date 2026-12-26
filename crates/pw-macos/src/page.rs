@@ -2363,6 +2363,12 @@ impl Page {
                 &ours,
             );
             ucc.addUserScript(&s);
+            // A file of text that doesn't say it is UTF-8, put right before anyone reads it.
+            script(
+                include_str!("file_text.js"),
+                &ours,
+                WKUserScriptInjectionTime::AtDocumentEnd,
+            );
             if scripts.hold_media {
                 let s = WKUserScript::initWithSource_injectionTime_forMainFrameOnly_inContentWorld(
                     WKUserScript::alloc(mtm),

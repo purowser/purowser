@@ -1112,6 +1112,7 @@ class TreeReadResult(TypedDict, total=False):
     blob: Optional[BlobRef]
     challenge: Optional[Challenge]
     dialog: Optional[str]
+    document: Optional[str]
     found: Optional[ReadFound]
     no_text: bool
     outline: List[str]
