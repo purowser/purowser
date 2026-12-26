@@ -72,6 +72,7 @@
     "net.send",
     "net.fetch",
     "net.save",
+    "file.save",
     "net.capture",
     "net.watch",
     "workflow.save",
