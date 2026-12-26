@@ -3625,6 +3625,11 @@ pub fn call_tool(client: &mut Client, params: &Value) -> Value {
             woke.join(", ")
         );
     }
+    if let Ok(Out::Text(text)) = &mut outcome
+        && LOOKS.contains(&name)
+    {
+        text.push_str(&format!("\n(read {})", utc(std::time::SystemTime::now())));
+    }
     match outcome {
         Ok(Out::Text(text)) => {
             json!({ "content": [{ "type": "text", "text": text }], "isError": false })
@@ -3648,6 +3653,42 @@ pub fn call_tool(client: &mut Client, params: &Value) -> Value {
             json!({ "content": [{ "type": "text", "text": text }], "isError": true })
         }
     }
+}
+
+/// The tools that give what a page shows: their answers say when it was read. A page changes, and what an agent reports of
+/// one is as of a time that nothing else tells it.
+const LOOKS: &[&str] = &[
+    "open_page",
+    "navigate",
+    "history",
+    "view",
+    "read",
+    "read_pages",
+    "run_script",
+    "screenshot",
+];
+
+/// `2026-03-03 14:05:09 UTC`.
+fn utc(at: std::time::SystemTime) -> String {
+    let secs = at
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let (days, s) = (secs / 86_400, secs % 86_400);
+    // The day of a proleptic Gregorian calendar whose years begin in March (H. Hinnant's algorithm).
+    let z = days + 719_468;
+    let (era, doe) = (z / 146_097, z % 146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + u64::from(m <= 2);
+    format!(
+        "{y}-{m:02}-{d:02} {:02}:{:02}:{:02} UTC",
+        s / 3600,
+        s / 60 % 60,
+        s % 60
+    )
 }
 
 /// The words a tool answers with when a call of the protocol failed.
@@ -6005,6 +6046,15 @@ mod tests {
             readiness_note(Some(&waiting)),
             " (not ready after 5000 ms: still waiting for 2 data requests of the page still in flight)"
         );
+    }
+
+    #[test]
+    fn a_time_is_written_in_utc() {
+        let at = |secs| utc(std::time::UNIX_EPOCH + std::time::Duration::from_secs(secs));
+        assert_eq!(at(0), "1970-01-01 00:00:00 UTC");
+        assert_eq!(at(951_782_400), "2000-02-29 00:00:00 UTC");
+        assert_eq!(at(1_798_761_599), "2026-12-31 23:59:59 UTC");
+        assert_eq!(at(1_798_761_600), "2027-01-01 00:00:00 UTC");
     }
 
     #[test]

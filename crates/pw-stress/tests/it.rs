@@ -45828,6 +45828,56 @@ fn it572_a_whole_picture_of_the_users_page() {
     app.quit();
 }
 
+/// IT-573: what the tools give of a page says when it was read; an action's answer doesn't.
+#[test]
+#[ignore]
+fn it573_a_tools_answer_says_when_the_page_was_read() {
+    use serde_json::json;
+    let fx = Fixtures::start();
+    let mut app = App::launch(&["--control", &fx.url("/page?title=Human")]);
+    app.wait(None, "finished", 0);
+    let socket = pw_mcp::client::socket_from_profile(app.profile()).unwrap();
+    let mut client = pw_mcp::client::Client::new(socket, "it573");
+    let mut say = |name: &str, arguments: Value| {
+        let call = json!({"name": name, "arguments": arguments});
+        let answer = pw_mcp::server::call_tool(&mut client, &call);
+        assert_eq!(answer["isError"], false, "{name}: {answer}");
+        answer["content"][0]["text"].as_str().unwrap().to_string()
+    };
+    let now = || {
+        let out = std::process::Command::new("date")
+            .args(["-u", "+%Y-%m-%d %H:%M:%S UTC"])
+            .output();
+        String::from_utf8(out.unwrap().stdout)
+            .unwrap()
+            .trim()
+            .to_string()
+    };
+    let opened = say("open_page", json!({"url": fx.url("/keys")}));
+    let page = opened.split_whitespace().nth(1).unwrap().to_string();
+    let script = format!("result(await browser.page('{page}').title())");
+    for (name, arguments) in [
+        ("view", json!({"page": page})),
+        ("read", json!({"page": page})),
+        ("read_pages", json!({"urls": [fx.url("/page?title=Other")]})),
+        ("run_script", json!({"source": script})),
+        ("screenshot", json!({"page": page, "name": "a.png"})),
+        ("navigate", json!({"page": page, "url": fx.url("/keys?2")})),
+    ] {
+        let from = now();
+        let answer = say(name, arguments);
+        let last = answer.lines().last().unwrap();
+        let at = last
+            .strip_prefix("(read ")
+            .and_then(|l| l.strip_suffix(')'));
+        let at = at.unwrap_or_else(|| panic!("{name}: {answer}"));
+        assert!(from.as_str() <= at && at <= now().as_str(), "{name}: {at}");
+    }
+    let scrolled = say("scroll", json!({"page": page, "dy": 10}));
+    assert!(!scrolled.contains("(read "), "{scrolled}");
+    app.quit();
+}
+
 /// IT-530: a picture of a page says what it shows. Its state and viewport are the ones a look gives as long as nothing
 /// changed; a scroll shows in the viewport; a page that changed while it was taken gives no state. Hiding a card's
 /// number for the picture is no change of the page. `pw view --peek` leaves the agent's next look as it was.
