@@ -172,6 +172,34 @@ fn serve(
         std::thread::sleep(std::time::Duration::from_millis(ms));
         return;
     }
+    // A PDF of three pages, the second without text (IT-587). `ms`: its second half comes that much later; `pictures`: no
+    // page has text; `bad`: it isn't one inside.
+    if path == "/report.pdf" {
+        let of = form_fields(query);
+        let is = |flag: &str| query.split('&').any(|p| p == flag);
+        let file = if is("bad") {
+            b"%PDF-1.4\nnothing of a PDF\n%%EOF\n".to_vec()
+        } else if is("pictures") {
+            pdf_of(&[&[], &[]])
+        } else {
+            pdf_of(&[
+                &[
+                    "Harbour report 2025",
+                    "Traffic grew in all",
+                    "three harbours.",
+                ],
+                &[],
+                &[
+                    "Table 1. Ships by harbour:",
+                    "North 1204",
+                    "South 987",
+                    "Outlook",
+                    "We expect 1300 in 2026.",
+                ],
+            ])
+        };
+        return in_halves(stream, "application/pdf", &file, of.get("ms"));
+    }
     // A refusal with nothing in it, not even what it would be (IT-583): `status`, and `type` for one that says.
     if path == "/refuses" {
         let of = form_fields(query);
@@ -195,10 +223,11 @@ fn serve(
     }
     // A document whose head comes at once and whose body `ms` later (IT-583): it has a title and nothing to read yet.
     if path == "/streams" {
-        let ms = form_fields(query)
-            .get("ms")
-            .and_then(|m| m.parse().ok())
-            .unwrap_or(2500);
+        let of = form_fields(query);
+        let ms = of.get("ms").and_then(|m| m.parse().ok()).unwrap_or(2500);
+        let picture = of.get("img").map_or(String::new(), |ms| {
+            format!("<img src=\"/slow?ms={ms}\" alt=\"\">")
+        });
         let mut stream = stream;
         // (Past what WebKit gathers before it shows a document's start.)
         let head = format!(
@@ -214,14 +243,24 @@ fn serve(
         );
         let _ = stream.flush();
         std::thread::sleep(std::time::Duration::from_millis(ms));
-        let _ = stream.write_all(
-            b"<main><h1>Orders</h1><p>The list came after its title.</p><a href=\"/page?title=One\">Order one</a></main></body></html>",
+        let rest = format!(
+            "<main><h1>Orders</h1><p>The list came after its title.</p><a href=\"/page?title=One\">Order one</a>{picture}\
+             </main></body></html>"
         );
+        let _ = stream.write_all(rest.as_bytes());
         return;
     }
     // A site's files for machines (`site_files`).
     let machine: Option<(&str, &[u8])> = match path {
         "/llms.txt" => Some(("text/plain", b"# Fixture docs\n\n- [A page](/page?title=Doc)\n")),
+        // XML files as sites have them (IT-588): a sitemap with pictures, and a feed.
+        "/map.xml" => Some(("text/xml", MAP_XML.as_bytes())),
+        "/feed.xml" => Some(("application/rss+xml", FEED_XML.as_bytes())),
+        "/deep.xml" => Some(("text/xml", DEEP_XML.as_bytes())),
+        // In an older encoding (windows-1254) that only the file itself names.
+        "/older.xml" => Some(("text/xml", OLDER_XML)),
+        // A web page, written as XML.
+        "/strict.xhtml" => Some(("application/xhtml+xml", STRICT_XHTML.as_bytes())),
         "/robots.txt" => Some(("text/plain", b"User-agent: *\nSitemap: /sitemap.xml\n")),
         "/sitemap.xml" => Some((
             "application/xml",
@@ -233,9 +272,7 @@ fn serve(
         _ => None,
     };
     if let Some((ty, body)) = machine {
-        let mut stream = stream;
-        let _ = stream.write_all(&plain(200, ty, body));
-        return;
+        return in_halves(stream, ty, body, form_fields(query).get("ms"));
     }
     // What Paw looks at and reads (IT-374): a page with an image and links to files, and the files.
     let paw: Option<(&str, Vec<u8>)> = match path {
@@ -4778,19 +4815,39 @@ fn form_fields(text: &str) -> std::collections::HashMap<String, String> {
 
 /// A one-page PDF with `lines` of text, laid out by hand (the offsets counted for its cross-reference table).
 pub fn tiny_pdf(lines: &[&str]) -> Vec<u8> {
-    let text: String = lines
-        .iter()
-        .enumerate()
-        .map(|(i, l)| format!("BT /F1 14 Tf 72 {} Td ({l}) Tj ET\n", 720 - 20 * i))
+    pdf_of(&[lines])
+}
+
+/// A PDF of `pages`, each with its lines of text (none: a page without any).
+pub fn pdf_of(pages: &[&[&str]]) -> Vec<u8> {
+    // Object 1 is the catalog, 2 the list of pages, 3 the font; then each page and what it says.
+    let kids: String = (0..pages.len())
+        .map(|i| format!("{} 0 R ", 4 + 2 * i))
         .collect();
-    let objects = [
+    let mut objects = vec![
         "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
-        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_string(),
-        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>"
-            .to_string(),
-        format!("<< /Length {} >>\nstream\n{text}endstream", text.len()),
+        format!(
+            "<< /Type /Pages /Kids [{}] /Count {} >>",
+            kids.trim(),
+            pages.len()
+        ),
         "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_string(),
     ];
+    for (i, lines) in pages.iter().enumerate() {
+        let text: String = lines
+            .iter()
+            .enumerate()
+            .map(|(i, l)| format!("BT /F1 14 Tf 72 {} Td ({l}) Tj ET\n", 720 - 20 * i))
+            .collect();
+        objects.push(format!(
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents {} 0 R /Resources << /Font << /F1 3 0 R >> >> >>",
+            5 + 2 * i
+        ));
+        objects.push(format!(
+            "<< /Length {} >>\nstream\n{text}endstream",
+            text.len()
+        ));
+    }
     let mut out = b"%PDF-1.4\n".to_vec();
     let mut offsets = Vec::new();
     for (i, o) in objects.iter().enumerate() {
@@ -5216,6 +5273,47 @@ pub(crate) fn plain(status: u16, content_type: &str, body: &[u8]) -> Vec<u8> {
     r.extend_from_slice(body);
     r
 }
+
+const MAP_XML: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" xmlns:image="http://www.google.com/schemas/sitemap-image/1.1">
+  <url><loc>https://shop.example/</loc><lastmod>2026-11-02</lastmod></url>
+  <url><loc>https://shop.example/tea?a=1&amp;b=2</loc><lastmod>2026-11-05</lastmod></url>
+  <url>
+    <loc>https://shop.example/mugs</loc>
+    <image:image><image:loc>https://shop.example/blue.jpg</image:loc></image:image>
+    <image:image><image:loc>https://shop.example/red.jpg</image:loc></image:image>
+  </url>
+</urlset>
+"#;
+
+const FEED_XML: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0" xmlns:dc="http://purl.org/dc/elements/1.1/"><channel><title>Harbour news</title><link>https://news.example/</link>
+<item><title>Ships &amp; storms</title><guid isPermaLink="false">n-17</guid><dc:creator>Erika</dc:creator><description><![CDATA[<p>The <b>north</b> pier
+is closed.</p><style>p{margin:0}</style><p>Boats wait.</p>]]></description></item>
+<item><title>A new crane</title><enclosure url="https://news.example/crane.mp3" type="audio/mpeg"/><summary><div xmlns="http://www.w3.org/1999/xhtml"><p>It lifts <i>ten</i> tons.</p><p>Or more.</p></div></summary></item>
+</channel></rss>
+"#;
+
+/// Answers with `file`, its second half `ms` milliseconds after the first.
+fn in_halves(mut stream: TcpStream, ty: &str, file: &[u8], ms: Option<&String>) {
+    let answer = plain(200, ty, file);
+    let half = answer.len() - file.len() / 2;
+    let _ = stream.write_all(&answer[..half]);
+    if let Some(ms) = ms.and_then(|m| m.parse().ok()) {
+        let _ = stream.flush();
+        std::thread::sleep(std::time::Duration::from_millis(ms));
+    }
+    let _ = stream.write_all(&answer[half..]);
+}
+
+const OLDER_XML: &[u8] = b"<?xml version=\"1.0\" encoding=\"windows-1254\"?><list><word>\xDDzmir \xFE\xFD\xF0</word></list>";
+
+const STRICT_XHTML: &str = "<html xmlns=\"http://www.w3.org/1999/xhtml\"><head><title>Strict</title></head><body>\
+     <h1>Strict page</h1><p>Its words are <b>here</b>.</p></body></html>";
+
+/// One thing in another, 300 deep.
+static DEEP_XML: std::sync::LazyLock<String> =
+    std::sync::LazyLock::new(|| format!("{}pearl{}", "<in>".repeat(300), "</in>".repeat(300)));
 
 const PIC_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" width="64" height="48"><rect width="64" height="48" fill="red"/></svg>"#;
 

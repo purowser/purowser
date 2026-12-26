@@ -2370,6 +2370,11 @@ export interface TreeViewResult {
    */
   delta?: TreeDelta | null;
   /**
+   * The type of a document that has nothing in it to act on and isn't a web page (`application/pdf`, `text/xml`, a
+   * picture's): `tree.read` gives what it says.
+   */
+  document?: string | null;
+  /**
    * When `truncated`: forms among the elements left out (a text field and a button, outside the page's header,
    * footer, navigation or search), at most two, with their fields and button: a form far down can be acted on
    * without a search.

@@ -6066,6 +6066,13 @@
           ],
           "description": "Changes since the view named by `since`; apply with [`crate::delta::apply`]."
         },
+        "document": {
+          "description": "The type of a document that has nothing in it to act on and isn't a web page (`application/pdf`, `text/xml`, a\npicture's): `tree.read` gives what it says.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "forms_beyond": {
           "description": "When `truncated`: forms among the elements left out (a text field and a button, outside the page's header,\nfooter, navigation or search), at most two, with their fields and button: a form far down can be acted on\nwithout a search.",
           "items": {

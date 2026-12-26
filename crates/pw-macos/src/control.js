@@ -3936,10 +3936,16 @@ if (!Object.hasOwn(globalThis, '__pw')) {
     '[role=alertdialog]';
 
   // `absolute`: every link as its full address (the built-in assistant tells the user where a link goes), not a path
-  // on the page's own site as `view` gives it.
+  // on the page's own site as `view` gives it. `xml`: an XML file, to read in place of the page that shows it (`xmlFile`);
+  // `shown`: the page as it is, whatever it shows.
   const markdown = (given) => {
     // Called with nothing, `{}` or `null` (a helper's empty argument).
     const opts = given || {};
+    if (opts.xml !== undefined) {
+      const text = xmlLines(new DOMParser().parseFromString(opts.xml, 'text/xml').documentElement);
+      return { text, none: !text, all: text.length };
+    }
+    if (!opts.shown && xmlFile()) return xmlFile();
     let budget = MAX_ELEMENTS;
     let kept = new Set();
     const dropped = (el) => leftOut(el, kept);
@@ -4192,7 +4198,55 @@ if (!Object.hasOwn(globalThis, '__pw')) {
     return { text: text.replace(/\n{3,}/g, '\n\n'), dialog, shows, all: all.length };
   };
 
-  const read = () => ({ text: pageDoc.body ? deepText() : '' });
+  // An XML file (a sitemap, a feed) is no page: WebKit shows it in a document made for it, a line for each tag, the closing
+  // ones too, under words of its own; or, with a page's elements in it (a feed's articles), as its values in one line. The
+  // browser reads the file itself, in the encoding given here, and comes back with it (`markdown`'s `xml`). Nothing of
+  // one that is still coming.
+  const xmlFile = () => {
+    const root = pageDoc.documentElement;
+    if (!/xml/.test(pageDoc.contentType || '') || !root) return null;
+    if (/\/(xhtml|svg)$/.test(root.namespaceURI) && !pageDoc.getElementById('xml-viewer-style')) return null;
+    return pageDoc.readyState === 'loading' ? { text: '', none: true } : { text: '', file: pageDoc.characterSet };
+  };
+  // The file in lines, one for each thing in it: its values stand on its line, what is in it below. Entries of one kind are
+  // named once, by the line above them: `urlset, 40 × url`, then `- loc https://… · lastmod 2026-01-02`.
+  const XML_DEEP = 40;
+  const xmlLines = (file) => {
+    // The words of a text with elements in it, those of two paragraphs apart.
+    const PARTS = /^(p|br|div|li|[uod]l|d[dt]|h[1-6]|t[rdh]|table|blockquote|section|article)$/i;
+    const inWords = (el) => Array.from(el.childNodes).map((n) => {
+      if (kindOf(n) === 3 || kindOf(n) === 4) return n.data;
+      if (kindOf(n) !== 1 || /^(script|style)$/i.test(localOf(n))) return '';
+      return PARTS.test(localOf(n)) ? ` ${inWords(n)} ` : inWords(n);
+    }).join('');
+    // (HTML written into a value, as feeds have it, is its words.)
+    const flat = (s) => oneLine(/<[a-z!/][^>]*>/i.test(s) ? inWords(new DOMParser().parseFromString(s, 'text/html').body) : s);
+    const own = (el) => Array.from(el.childNodes).filter((n) => kindOf(n) === 3 || kindOf(n) === 4).map((n) => n.data).join('');
+    // A value: it has no elements in it, or they are the words of a text (a feed's XHTML).
+    const isValue = (el) => {
+      const [first] = childrenOf(el);
+      return !first || first.namespaceURI === 'http://www.w3.org/1999/xhtml' || !!own(el).trim();
+    };
+    const said = (el) => Array.from(el.attributes).filter((a) => !/^(xmlns|xsi)(:|$)/.test(a.name)).map((a) => `${a.name}=${flat(a.value)}`);
+    const lines = [];
+    const say = (el, depth, named) => {
+      const values = [];
+      const within = [];
+      for (const c of childrenOf(el)) (depth < XML_DEEP && !isValue(c) ? within : values).push(c);
+      const alike = within.length > 1 && within.every((c) => c.nodeName === within[0].nodeName);
+      const head = [...(named ? [el.nodeName] : []), ...said(el)].join(' ');
+      const says = values.map((c) => [c.nodeName, ...said(c), flat(inWords(c))].filter((w) => w).join(' ')).join(' · ');
+      const line = [head, says].filter((w) => w).join(': ') + (alike ? `, ${within.length} × ${within[0].nodeName}` : '');
+      lines.push(depth ? `${'  '.repeat(depth - 1)}- ${line}` : line);
+      for (const c of within) say(c, depth + 1, !alike);
+    };
+    if (isValue(file)) return [file.nodeName, ...said(file), flat(inWords(file))].join(' ').trim();
+    say(file, 0, true);
+    return lines.join('\n');
+  };
+
+  // The page's text as it stands (`shown`: an XML file's too).
+  const read = (given) => (!(given && given.shown) && xmlFile()) || { text: pageDoc.body ? deepText() : '' };
 
   // Every link and button the page shows, wherever it is (its header, its menus, its footer, a form, the content),
   // with where it goes when that can be known without running anything: a link's address, the form a button sends,

@@ -47284,6 +47284,14 @@ fn it583_an_empty_page_says_why() {
         assert!(r["still_loading"].is_null(), "{r}");
         assert!(r.to_string().contains("Order one"), "{r}");
     }
+    for document in [
+        ("tree.read", "/streams?ms=150", "came after its title"),
+        ("tree.view", "/streams?ms=150", "Order one"),
+        // (Its text is there while its picture still comes.)
+        ("tree.view", "/streams?ms=100&img=250", "Order one"),
+    ] {
+        comes_as_a_whole(&mut app, &mut a, &fx, document);
+    }
 
     // The tools' words, and a script's log.
     let mut mcp = pw_mcp::client::Client::new(
@@ -47706,5 +47714,264 @@ fn it586_more_tools_runs_the_tools_it_turned_on() {
     assert_eq!(next().0, quick);
     let (id, r, _) = next();
     assert_eq!((id, &r["isError"]), (slow, &json!(true)), "{r}");
+    app.quit();
+}
+
+/// A tab goes on by itself, a few times, to a document that comes slowly, and is looked at (`tree.read`, `tree.view`) over and
+/// over without waiting: it is said to be loading until all of it, to its `end`, is there, and never to have nothing.
+fn comes_as_a_whole(
+    app: &mut App,
+    a: &mut Agent,
+    fx: &Fixtures,
+    (look, document, end): (&str, &str, &str),
+) {
+    let before = fx.url("/page?title=Before");
+    let page = a.ok("page.open", serde_json::json!({"url": before}))["page"].clone();
+    let mut looks = 0;
+    for i in 0..6 {
+        a.ok(
+            "page.navigate",
+            serde_json::json!({"page": page, "url": before}),
+        );
+        app.call(Command::Eval {
+            tab: Some(page_tab(&page)),
+            js: format!("location.href = '{}&at={i}'; 1", fx.url(document)),
+        });
+        let start = Instant::now();
+        loop {
+            let how = match look {
+                "tree.read" => serde_json::json!({"page": page, "now": true, "format": "markdown"}),
+                _ => serde_json::json!({"page": page, "now": true}),
+            };
+            let r = a.ok(look, how);
+            let shows = match look {
+                "tree.read" => r["text"].as_str().unwrap().to_string(),
+                _ => r["nodes"].to_string(),
+            };
+            if shows.contains(end) {
+                break;
+            }
+            let there = shows.contains("Before") || shows.contains("Checked");
+            assert!(there || !r["still_loading"].is_null(), "{document}: {r}");
+            looks += u32::from(!there);
+            assert!(start.elapsed() < Duration::from_secs(10), "{r}");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+    assert!(
+        looks > 20,
+        "{document}: looked at {looks} times while it came"
+    );
+}
+
+/// IT-587: a PDF in a tab reads as what it says, page by page. WebKit shows it in a view of its own, and the page's document has
+/// none of its words: a read said "no text", a view "no elements", and that was all.
+#[test]
+#[ignore]
+fn it587_a_pdf_is_read_page_by_page() {
+    use serde_json::json;
+    let fx = Fixtures::start();
+    let mut app = App::launch(&["--control", "about:blank"]);
+    let mut mcp = pw_mcp::client::Client::new(
+        pw_mcp::client::socket_from_profile(app.profile()).unwrap(),
+        "it587",
+    );
+    let mut call = |name: &str, arguments: Value| {
+        pw_mcp::server::call_tool(&mut mcp, &json!({"name": name, "arguments": arguments}))
+            ["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    let id = |said: &str| {
+        said.split_whitespace()
+            .find(|w| w.starts_with("p1."))
+            .unwrap()
+            .to_string()
+    };
+
+    // It comes slowly: the look waits for all of it. There is nothing to act on, and that says what reads it.
+    let url = fx.url("/report.pdf?ms=900");
+    let opened = call("open_page", json!({"url": url}));
+    assert!(
+        opened.contains("(no elements: a PDF, not a web page; read gives its text)"),
+        "{opened}"
+    );
+    let page = id(&opened);
+    let text = call("read", json!({"page": page}));
+    for part in [
+        "A PDF, 3 pages.\n",
+        "## Page 1\n\nHarbour report 2025\nTraffic grew in all\nthree harbours.\n",
+        "## Page 2\n\n(a picture, no text)\n",
+        "## Page 3\n\nTable 1. Ships by harbour:\n\nNorth 1204\nSouth 987\n",
+    ] {
+        assert!(text.contains(part), "{part}: {text}");
+    }
+    // What is looked for comes with its page; a page is found by its number.
+    let found = call("read", json!({"page": page, "find": "south"}));
+    assert!(
+        found.contains("## Page 3") && found.contains("South 987") && !found.contains("Traffic"),
+        "{found}"
+    );
+    let found = call("read", json!({"page": page, "find": "Page 1"}));
+    assert!(
+        found.contains("Traffic grew") && !found.contains("South 987"),
+        "{found}"
+    );
+    // Words that are none look for nothing in particular.
+    let mut a = Agent::connect(app.profile());
+    a.ok("hello", json!({"protocol": "0.1", "token": "it587"}));
+    let r = a.ok("tree.read", json!({"page": page, "find": " "}));
+    assert!(r["text"].as_str().unwrap().contains("South 987"), "{r}");
+    let seen = call("view", json!({"page": page, "find": ""}));
+    assert!(seen.contains("(no elements: a PDF"), "{seen}");
+
+    // Looked at while it comes, without waiting: nothing is there yet, which isn't a broken file.
+    let document = ("tree.read", "/report.pdf?ms=150", "South 987");
+    comes_as_a_whole(&mut app, &mut a, &fx, document);
+
+    // Opened to be read, over again and by a script, whole or cut.
+    let read = call(
+        "open_page",
+        json!({"url": fx.url("/report.pdf?ms=600&again"), "then": "read"}),
+    );
+    assert!(read.contains("South 987"), "{read}");
+    let source = "const p = await browser.open(args);\n\
+                  const v = await p.view();\n\
+                  result([v.document, (await p.read()).includes('North 1204'), await p.read({max_bytes: 11})]);";
+    let r = a.ok(
+        "script.run",
+        json!({"source": source, "args": fx.url("/report.pdf?script")}),
+    );
+    assert_eq!(r["result"][0], "application/pdf", "{r}");
+    assert_eq!(r["result"][1], true, "{r}");
+    assert_eq!(r["result"][2].as_str().unwrap().len(), 11, "{r}");
+    assert!(
+        r["logs"]
+            .to_string()
+            .contains("it is application/pdf, not a web page"),
+        "{r}"
+    );
+
+    // Another document in the same tab isn't answered with the last one's text.
+    let next = call(
+        "navigate",
+        json!({"page": page, "url": fx.url("/report.pdf?pictures"), "then": "read"}),
+    );
+    assert!(
+        next.contains("A PDF, 2 pages, all pictures: there is no text to read")
+            && !next.contains("South"),
+        "{next}"
+    );
+    let bad = call(
+        "navigate",
+        json!({"page": page, "url": fx.url("/report.pdf?bad"), "then": "read"}),
+    );
+    assert!(bad.contains("(a PDF that couldn't be opened)"), "{bad}");
+
+    // Two read at the same time, over and over: each is its own.
+    let socket = pw_mcp::client::socket_from_profile(app.profile()).unwrap();
+    std::thread::scope(|s| {
+        for (which, says) in [
+            ("again", "South 987"),
+            ("pictures", "A PDF, 2 pages, all pictures"),
+        ] {
+            let (socket, fx) = (socket.clone(), &fx);
+            s.spawn(move || {
+                let mut mcp = pw_mcp::client::Client::new(socket, "it587");
+                for i in 0..6 {
+                    let url = fx.url(&format!("/report.pdf?{which}&at={i}"));
+                    let r = pw_mcp::server::call_tool(
+                        &mut mcp,
+                        &json!({"name": "open_page", "arguments": {"url": url, "then": "read"}}),
+                    );
+                    let said = r["content"][0]["text"].as_str().unwrap();
+                    assert!(said.contains(says), "{which} {i}: {said}");
+                }
+            });
+        }
+    });
+    app.quit();
+}
+
+/// IT-588: an XML file (a sitemap, a feed) reads as its entries, a line each: WebKit shows it as its tags, a line for every one,
+/// under a sentence of its own. As plain text it is the file.
+#[test]
+#[ignore]
+fn it588_an_xml_file_is_read_as_its_entries() {
+    use serde_json::json;
+    let fx = Fixtures::start();
+    let mut app = App::launch(&["--control", "about:blank"]);
+    let mut a = Agent::connect(app.profile());
+    a.ok("hello", json!({"protocol": "0.1", "token": "it588"}));
+    let mut open = |path: &str| a.ok("page.open", json!({"url": fx.url(path)}))["page"].clone();
+    let (map, feed, deep) = (open("/map.xml"), open("/feed.xml"), open("/deep.xml"));
+    let (older, strict) = (open("/older.xml"), open("/strict.xhtml"));
+    let drawing = open("/net/pic.svg");
+    let mut read = |page: &Value, more: Value| {
+        let mut params = json!({"page": page, "format": "markdown"});
+        params
+            .as_object_mut()
+            .unwrap()
+            .extend(more.as_object().unwrap().clone());
+        a.ok("tree.read", params)["text"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    assert_eq!(
+        read(&map, json!({})),
+        "urlset, 3 × url\n\
+         - loc https://shop.example/ · lastmod 2026-11-02\n\
+         - loc https://shop.example/tea?a=1&b=2 · lastmod 2026-11-05\n\
+         - loc https://shop.example/mugs, 2 × image:image\n  \
+           - image:loc https://shop.example/blue.jpg\n  \
+           - image:loc https://shop.example/red.jpg"
+    );
+    assert_eq!(
+        read(&feed, json!({})),
+        "rss version=2.0\n\
+         - channel: title Harbour news · link https://news.example/, 2 × item\n  \
+           - title Ships & storms · guid isPermaLink=false n-17 · dc:creator Erika · description The north pier is \
+         closed. Boats wait.\n  \
+           - title A new crane · enclosure url=https://news.example/crane.mp3 type=audio/mpeg · summary It lifts ten \
+         tons. Or more."
+    );
+    let deep = read(&deep, json!({}));
+    assert!(
+        deep.contains("pearl") && deep.len() < 5_000,
+        "{}: {deep}",
+        deep.len()
+    );
+    let found = read(&map, json!({"find": "tea"}));
+    assert!(
+        found.contains("shop.example/tea?a=1&b=2 · lastmod 2026-11-05") && !found.contains("mugs"),
+        "{found}"
+    );
+    // The file itself, for a script that takes it apart: a line for each tag, so that what is looked for is a line.
+    let file = read(&map, json!({"format": "text"}));
+    assert!(
+        file.starts_with("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<urlset ")
+            && file.contains("<url>\n<loc>https://shop.example/tea?a=1&amp;b=2</loc>\n<lastmod>"),
+        "{file}"
+    );
+    // A web page written as XML is a web page, and a drawing is no file to read.
+    assert_eq!(
+        read(&strict, json!({})),
+        "# Strict page\n\nIts words are **here**."
+    );
+    assert_eq!(read(&drawing, json!({})), "");
+    // In the encoding the file names.
+    let word = "\u{130}zmir \u{15f}\u{131}\u{11f}";
+    assert_eq!(read(&older, json!({})), format!("list: word {word}"));
+    let file = read(&older, json!({"format": "text"}));
+    assert!(
+        file.ends_with(&format!("<list>\n<word>{word}</word>\n</list>")),
+        "{file}"
+    );
+    let v = a.ok("tree.view", json!({"page": map}));
+    assert_eq!(v["document"], "text/xml", "{v}");
+    let document = ("tree.read", "/map.xml?ms=150", "red.jpg");
+    comes_as_a_whole(&mut app, &mut a, &fx, document);
     app.quit();
 }

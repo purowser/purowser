@@ -495,6 +495,46 @@ pub fn find(text: &str, find: &str, markdown: bool) -> Found {
     }
 }
 
+/// A PDF as Markdown, from what each of its pages says: a section per page, so what is found says on which page. A page's
+/// lines are parted where a sentence ends with its line: a part that is found is then a paragraph, a list's entry or a
+/// table, not the page.
+pub fn pdf(title: &str, pages: &[String]) -> String {
+    let many = if pages.len() == 1 { "" } else { "s" };
+    let pictures = pages.iter().all(|p| p.trim().is_empty());
+    let mut out = Vec::new();
+    if !title.trim().is_empty() {
+        out.push(format!("# {}", title.trim()));
+    }
+    out.push(format!(
+        "A PDF, {} page{many}{}.",
+        pages.len(),
+        if pictures {
+            ", all pictures: there is no text to read (a screenshot shows the page in view)"
+        } else {
+            ""
+        }
+    ));
+    for (i, page) in pages.iter().enumerate().filter(|_| !pictures) {
+        out.push(format!("## Page {}", i + 1));
+        let lines: Vec<&str> = page
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+            .collect();
+        if lines.is_empty() {
+            out.push("(a picture, no text)".into());
+        }
+        let ends = |l: &str| {
+            l.trim_end_matches(['"', '”', '’', ')', ']'])
+                .ends_with(['.', ':', '?', '!'])
+        };
+        for paragraph in lines.chunk_by(|a, b| !ends(a) || b.starts_with(char::is_lowercase)) {
+            out.push(paragraph.join("\n"));
+        }
+    }
+    out.join("\n\n")
+}
+
 /// The `##` and `###` headings of Markdown `text` that start at or after byte `from`, without their `#`s and link
 /// targets: where the part not shown goes. At most [`OUTLINE_MAX`] of them and about [`OUTLINE_BYTES`] in all,
 /// ending with `…` when there are more.
@@ -960,5 +1000,37 @@ mod tests {
         ] {
             assert!(!icon_for_color_scheme(no), "{no}");
         }
+    }
+
+    /// A PDF's pages are its sections, a page's paragraphs its parts, and what is found says on which page.
+    #[test]
+    fn a_pdf_reads_page_by_page() {
+        let pages = [
+            "Report 2025\nRevenue grew in all\nthree regions. Costs fell.\nTable 1. Sales:\nNorth 12\nSouth 30".to_string(),
+            "  \n".to_string(),
+            "Outlook\nWe expect 40 (see page 1).\nNothing else.".to_string(),
+        ];
+        let text = pdf("Annual report", &pages);
+        assert_eq!(
+            text,
+            "# Annual report\n\nA PDF, 3 pages.\n\n## Page 1\n\nReport 2025\nRevenue grew in all\nthree regions. Costs \
+             fell.\n\nTable 1. Sales:\n\nNorth 12\nSouth 30\n\n## Page 2\n\n(a picture, no text)\n\n## Page 3\n\n\
+             Outlook\nWe expect 40 (see page 1).\n\nNothing else."
+        );
+        let found = find(&text, "south", true);
+        assert_eq!(found.text, "## Page 1\n\nNorth 12\nSouth 30");
+        // A page by its number.
+        let found = find(&text, "page 3", true);
+        assert!(
+            found.text.contains("Outlook") && found.text.contains("Nothing else."),
+            "{}",
+            found.text
+        );
+        assert_eq!(outline(&text, 0), ["Page 1", "Page 2", "Page 3"]);
+        // One of pictures alone says so.
+        assert_eq!(
+            pdf(" ", &[String::new()]),
+            "A PDF, 1 page, all pictures: there is no text to read (a screenshot shows the page in view)."
+        );
     }
 }

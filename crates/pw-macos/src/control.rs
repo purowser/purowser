@@ -757,7 +757,7 @@ pub fn page_for_assistant(
     let read = match want {
         // With the check on the page only where there is little else: it stands in the page's place then (`tree_read`).
         Want::Page => format!(
-            "(() => {{ const r = globalThis.__pw.markdown({{ absolute: true }}); \
+            "(() => {{ const r = globalThis.__pw.markdown({{ absolute: true, shown: true }}); \
              const alone = Math.max(r.text.length, r.all) <= {CHECK_SAYS}; \
              return {{ ...r, check: alone ? (globalThis.__pw.challenge() || {{}}).kind : undefined }}; }})()"
         ),
@@ -7738,7 +7738,8 @@ fn view_into_frames(
 fn tree_view(agent: &AgentId, p: m::TreeViewParams) -> Rpc<m::TreeViewResult> {
     // 0 = no limit, on request only; the default keeps a typical page view small for model context.
     let budget = p.budget_bytes.unwrap_or(DEFAULT_TREE_BUDGET);
-    let arg = match (&p.find, p.keys) {
+    let find = to_find(p.find.as_deref());
+    let arg = match (find, p.keys) {
         (Some(find), keys) => json!({ "budget": budget, "find": find, "keys": keys }),
         (None, true) => json!({ "budget": budget, "keys": true }),
         (None, false) => json!(budget),
@@ -7747,48 +7748,53 @@ fn tree_view(agent: &AgentId, p: m::TreeViewParams) -> Rpc<m::TreeViewResult> {
     lost_load(agent, &p.page, Asks::BeforeLooking, p.peek)?;
     let still_changing = !p.now && settle_young(agent, &p.page);
     calltrace::mark("young");
+    // What was there when the last look began: all of the page, some text. What comes while it is looked at is looked at
+    // once more: it was said to be missing though it was there.
+    let (mut whole, mut text) = (false, false);
     let mut view: m::TreeViewResult = loop {
         let view: m::TreeViewResult = helper(agent, &p.page, "view", arg.clone())?;
-        if !view.nodes.is_empty() || still_loading.is_some() || !is_loading(agent, &p.page) {
+        if !view.nodes.is_empty() || still_loading.is_some() || whole {
             break view;
         }
-        let (shows, coming) = (shows_text(agent, &p.page), is_coming(agent, &p.page));
+        let (loading, coming) = loading(agent, &p.page);
+        whole = !loading;
+        let shows = loading && shows_text(agent, &p.page);
+        if whole || shows && !text {
+            text |= shows;
+            continue;
+        }
         if shows || p.now || !coming {
             still_loading = match shows {
                 false => Some(PAGE_CONTENT.to_string()),
-                true => Some(PAGE_REST.to_string()).filter(|_| coming && p.find.is_some()),
+                true => Some(PAGE_REST.to_string()).filter(|_| coming && find.is_some()),
             };
             break view;
         }
         std::thread::sleep(LOOK_AGAIN);
     };
     if view.nodes.is_empty()
-        && p.find.is_none()
+        && find.is_none()
         && load_failed(agent, &p.page)
         && !shows_text(agent, &p.page)
     {
         lost_load(agent, &p.page, Asks::FoundNothing, p.peek)?;
     }
     calltrace::mark("view");
-    view_into_frames(
-        agent,
-        &p.page,
-        &mut view,
-        budget,
-        p.since.is_none(),
-        p.find.as_deref(),
-    );
+    view_into_frames(agent, &p.page, &mut view, budget, p.since.is_none(), find);
     calltrace::mark("frames");
     view.still_changing = still_changing;
     view.still_loading = still_loading;
     view.status = error_status(agent, &p.page);
+    if view.nodes.is_empty() && view.still_loading.is_none() {
+        view.document = other_document(agent, &p.page);
+    }
     view.notes = crate::notes::list(&agent.0, Some(&page_info(agent, &p.page)?.url));
     // A check may have come with a press, not with a load: it stands in a frame of another site.
     let framed = view.nodes.iter().any(|n| n.role == "frame");
     view.challenge = challenge_now(agent, &p.page, framed);
     attach_note_refs(agent, &p.page, &mut view);
     // A part of the page: no delta, and not the base of the next one.
-    if p.find.is_some() {
+    if find.is_some() {
         return Ok(view);
     }
     let key = (agent.0.clone(), p.page.clone());
@@ -7849,6 +7855,9 @@ pub fn forget_page(agent: &str, page: &PageId) {
     }
     if let Ok(mut m) = MEMORY_STOPPED.lock() {
         m.remove(page);
+    }
+    if let Ok(mut m) = PDF_READ.lock() {
+        m.take_if(|(of, _, _)| of == page);
     }
     DETACH_ON_COMMIT
         .lock()
@@ -7932,18 +7941,25 @@ fn shows_text(agent: &AgentId, page: &PageId) -> bool {
     helper::<Shown>(agent, page, "read", Value::Null).is_ok_and(|s| !s.text.trim().is_empty())
 }
 
-/// Whether more of the page's document may be on its way: it is still loading, and came less than `ARRIVAL_WAIT` ago.
-/// A page with endless files (ads, trackers) never finishes: what an older one doesn't show isn't waited for.
-fn is_coming(agent: &AgentId, page: &PageId) -> bool {
+/// Whether the page is still loading, and whether more of its document may be on its way then: it came less than
+/// `ARRIVAL_WAIT` ago. A page with endless files (ads, trackers) never finishes: what an older one doesn't show isn't
+/// waited for. (Both of one moment: a load that ends between two questions was taken for one that goes on.)
+fn loading(agent: &AgentId, page: &PageId) -> (bool, bool) {
     let (a, p) = (agent.clone(), page.clone());
     on_main(move |_| {
         let page = live_page(&a, &p)?.0;
-        Ok(page.is_loading()
-            && page
-                .committed_at()
-                .is_some_and(|t| t.elapsed() < ARRIVAL_WAIT))
+        let came = page.committed_at();
+        let loads = page.is_loading();
+        Ok((
+            loads,
+            loads && came.is_some_and(|t| t.elapsed() < ARRIVAL_WAIT),
+        ))
     })
-    .unwrap_or(false)
+    .unwrap_or_default()
+}
+
+fn is_coming(agent: &AgentId, page: &PageId) -> bool {
+    loading(agent, page).1
 }
 
 /// The status the site answered the page with, when that is an error (400 and above).
@@ -7985,49 +8001,56 @@ fn arriving(agent: &AgentId, page: &PageId) -> bool {
 }
 
 fn tree_read(agent: &AgentId, p: m::TreeReadParams) -> Rpc<m::TreeReadResult> {
-    #[derive(Default, serde::Deserialize)]
-    struct Read {
-        text: String,
-        #[serde(default)]
-        whole: bool,
-        #[serde(default)]
-        none: bool,
-        #[serde(default)]
-        shows: Option<u64>,
-        #[serde(default)]
-        dialog: Option<String>,
-        #[serde(default)]
-        all: usize,
-    }
     let op = match p.format {
         m::ReadFormat::Text => "read",
         m::ReadFormat::Markdown => "markdown",
     };
+    let find = to_find(p.find.as_deref());
     let mut still_loading = arrival(agent, &p.page, p.now);
     lost_load(agent, &p.page, Asks::BeforeLooking, p.peek)?;
     let still_changing = !p.now && settle_young(agent, &p.page);
     calltrace::mark("young");
+    let mut whole = false; // all of the page was there when the last look began (as in `tree_view`)
     let mut read = loop {
-        let mut read = match helper::<Read>(agent, &p.page, op, Value::Null) {
-            Ok(mut read) => {
-                let frames = frames_text(agent, &p.page, op);
-                read.none &= frames.is_empty();
-                read.text += &frames;
-                read
+        let mut read = if shows_pdf(agent, &p.page) {
+            pdf_read(agent, &p.page)?
+        } else {
+            match helper::<PageText>(agent, &p.page, op, Value::Null) {
+                Ok(PageText {
+                    file: Some(encoding),
+                    ..
+                }) => xml_read(agent, &p.page, p.format, &encoding)?,
+                Ok(mut read) => {
+                    let frames = frames_text(agent, &p.page, op);
+                    read.none &= frames.is_empty();
+                    read.text += &frames;
+                    read
+                }
+                Err(e) if is_no_scripts(&e) => match document_text(agent, &p.page) {
+                    // (One that came as it was looked at.)
+                    Err(e) if e.data.detail.get("mime") == Some(&json!(PDF)) => {
+                        pdf_read(agent, &p.page)?
+                    }
+                    text => PageText {
+                        text: text?,
+                        ..PageText::default()
+                    },
+                },
+                Err(e) => return Err(e),
             }
-            Err(e) if is_no_scripts(&e) => Read {
-                text: document_text(agent, &p.page)?,
-                ..Read::default()
-            },
-            Err(e) => return Err(e),
         };
         read.none |= read.text.trim().is_empty();
         // A page still loading that shows nothing yet has it on the way: "no text" sent its reader off to look again,
         // or elsewhere.
-        if !read.none || still_loading.is_some() || !is_loading(agent, &p.page) {
+        if !read.none || still_loading.is_some() || whole {
             break read;
         }
-        if p.now || !is_coming(agent, &p.page) {
+        let (loading, coming) = loading(agent, &p.page);
+        whole = !loading;
+        if whole {
+            continue;
+        }
+        if p.now || !coming {
             still_loading = Some(PAGE_CONTENT.to_string());
             break read;
         }
@@ -8040,9 +8063,10 @@ fn tree_read(agent: &AgentId, p: m::TreeReadParams) -> Rpc<m::TreeReadResult> {
     // All the page shows, its menus too: with more than a check says of itself, the page is there and the check is a
     // part of it (a widget under a sign-up form).
     let check_alone = text.len().max(read.all) <= CHECK_SAYS;
-    let markdown = p.format == m::ReadFormat::Markdown && !read.whole;
+    // (A PDF has one text, in sections: its pages.)
+    let markdown = read.pdf || p.format == m::ReadFormat::Markdown && !read.whole;
     let mut outline = Vec::new();
-    let found = match p.find.as_deref() {
+    let found = match find {
         None => None,
         Some(words) => {
             let mut f = pw_core::page_text::find(&text, words, markdown);
@@ -8050,7 +8074,9 @@ fn tree_read(agent: &AgentId, p: m::TreeReadParams) -> Rpc<m::TreeReadResult> {
             if f.parts == 0 && markdown {
                 // Markdown keeps the main content: what only a menu, a footer or a sidebar says is in the whole
                 // visible text.
-                if let Ok(all) = helper::<Read>(agent, &p.page, "read", Value::Null) {
+                if !read.pdf
+                    && let Ok(all) = helper::<PageText>(agent, &p.page, "read", Value::Null)
+                {
                     let in_all = pw_core::page_text::find(&all.text, words, false);
                     if in_all.parts > 0 {
                         f = in_all;
@@ -8186,8 +8212,134 @@ fn frames_text(agent: &AgentId, page: &PageId, op: &'static str) -> String {
     out
 }
 
-/// The text of a page that runs no scripts, from the document's own bytes: text types only (an image or a PDF
-/// has none to give; `screenshot` shows it).
+/// What a page says, as its helpers give it (`read`, `markdown`).
+#[derive(Default, serde::Deserialize)]
+struct PageText {
+    text: String,
+    #[serde(default)]
+    whole: bool,
+    #[serde(default)]
+    none: bool,
+    #[serde(default)]
+    shows: Option<u64>,
+    #[serde(default)]
+    dialog: Option<String>,
+    #[serde(default)]
+    all: usize,
+    /// It is an XML file, in this encoding: what it says is in the file (`xml_read`).
+    #[serde(default)]
+    file: Option<String>,
+    /// It is what a PDF says (`pdf_read`).
+    #[serde(skip)]
+    pdf: bool,
+}
+
+const PDF: &str = "application/pdf";
+
+/// What a look is to find: nothing in particular when the words are none.
+fn to_find(words: Option<&str>) -> Option<&str> {
+    words.filter(|w| !w.trim().is_empty())
+}
+
+fn shows_pdf(agent: &AgentId, page: &PageId) -> bool {
+    let (a, p) = (agent.clone(), page.clone());
+    on_main(move |_| Ok(live_page(&a, &p)?.0.shows_pdf())).unwrap_or(false)
+}
+
+/// The last PDF read: its page, when its document came, and its text. Looking for one thing after another in a long one
+/// takes its text apart once.
+static PDF_READ: Mutex<Option<(PageId, Option<Instant>, String)>> = Mutex::new(None);
+
+/// What a PDF says, page by page, from the file itself: WebKit shows it in a view of its own, and the page's document has
+/// none of its words. Nothing while it is still loading.
+fn pdf_read(agent: &AgentId, page: &PageId) -> Rpc<PageText> {
+    if is_loading(agent, page) {
+        return Ok(PageText {
+            none: true,
+            ..PageText::default()
+        });
+    }
+    let (a, p) = (agent.clone(), page.clone());
+    let came = on_main(move |_| Ok(live_page(&a, &p)?.0.committed_at()))?;
+    let kept = || PDF_READ.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((of, at, text)) = &*kept()
+        && (of, at) == (page, &came)
+    {
+        return Ok(PageText {
+            text: text.clone(),
+            pdf: true,
+            ..PageText::default()
+        });
+    }
+    let bytes = document_bytes(agent, page)?.ok_or_else(|| {
+        RpcError::new(
+            ErrorKind::Unsupported,
+            "a PDF, and this macOS gives no copy of it to read (a screenshot shows the page in view)",
+        )
+    })?;
+    calltrace::mark("pdf bytes");
+    let text = match crate::assistant::media::pdf_texts(&bytes) {
+        Ok(pages) => pw_core::page_text::pdf(&page_info(agent, page)?.title, &pages),
+        // (Its reason is a sentence without its start: "a PDF locked with a password".)
+        Err(why) => format!("({why})"),
+    };
+    calltrace::mark("pdf text");
+    *kept() = Some((page.clone(), came, text.clone()));
+    Ok(PageText {
+        text,
+        pdf: true,
+        ..PageText::default()
+    })
+}
+
+/// What an XML file (a sitemap, a feed) says, from the file itself: what WebKit shows of it is a line for each tag, the closing
+/// ones too. As Markdown its entries, a line each; as text the file, a line for each tag. `encoding`: the one WebKit read it in.
+fn xml_read(
+    agent: &AgentId,
+    page: &PageId,
+    format: m::ReadFormat,
+    encoding: &str,
+) -> Rpc<PageText> {
+    let file = document_bytes(agent, page)?
+        .map(|bytes| crate::charset::decode(&bytes, Some(encoding), false));
+    match (format, file) {
+        (m::ReadFormat::Markdown, Some(xml)) => {
+            helper(agent, page, "markdown", json!({ "xml": xml }))
+        }
+        (m::ReadFormat::Text, Some(xml)) => Ok(PageText {
+            text: xml.replace("><", ">\n<"),
+            ..PageText::default()
+        }),
+        (_, None) => helper(agent, page, "read", json!({"shown": true})),
+    }
+}
+
+/// The document a page shows, as it came. `None`: WebKit doesn't give it.
+fn document_bytes(agent: &AgentId, page: &PageId) -> Rpc<Option<Vec<u8>>> {
+    let (a, p) = (agent.clone(), page.clone());
+    on_main_async(Duration::from_secs(30), move |_, tx| {
+        match live_page(&a, &p) {
+            Ok(page) => page.0.document_bytes(move |bytes| {
+                let _ = tx.send(Ok(bytes));
+            }),
+            Err(e) => {
+                let _ = tx.send(Err(e));
+            }
+        }
+    })
+}
+
+/// The type of a document that isn't a web page (a PDF, an XML file, plain text, a picture).
+fn other_document(agent: &AgentId, page: &PageId) -> Option<String> {
+    let (a, p) = (agent.clone(), page.clone());
+    on_main(move |_| Ok(live_page(&a, &p)?.0.mime()))
+        .ok()
+        .flatten()
+        .filter(|mime| !mime.is_empty() && !mime.contains("html"))
+}
+
+/// The text of a page that runs no scripts, from the document's own bytes: text types only (an image has none to give;
+/// `screenshot` shows it).
 fn document_text(agent: &AgentId, page: &PageId) -> Rpc<String> {
     let (a, p) = (agent.clone(), page.clone());
     let resource = on_main_async(Duration::from_secs(15), move |_, tx| {

@@ -513,6 +513,11 @@ impl TargetArgs {
     }
 }
 
+/// Words to look for; an empty string is none.
+fn words<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    Ok(Option::<String>::deserialize(d)?.filter(|w| !w.trim().is_empty()))
+}
+
 /// A call that can't be run as it was given: its arguments, or a tool that isn't there. (The browser's own
 /// `invalid_request`, of a page that isn't open for one, isn't marked so.)
 fn invalid(msg: &str) -> RpcError {
@@ -530,7 +535,7 @@ struct OpenArgs {
     then: Option<String>,
     /// Words (or a heading) to look for: the parts of the page with them (as `read` with find), or with
     /// `then: view` the elements with them (as `view` with find).
-    #[serde(default)]
+    #[serde(default, deserialize_with = "words")]
     find: Option<String>,
     /// A new tab even if one of yours shows this URL.
     #[serde(default)]
@@ -586,7 +591,7 @@ struct ViewArgs {
     changes: bool,
     /// Words: only the elements with them in their name or heading (a heading: its section's elements), and text on
     /// the page with them (a message, a label: given a ref, to hover for the controls it shows, or to click).
-    #[serde(default)]
+    #[serde(default, deserialize_with = "words")]
     find: Option<String>,
 }
 
@@ -600,7 +605,7 @@ struct ReadArgs {
     #[serde(default)]
     max_bytes: Option<u64>,
     /// Words: only the parts with them (table rows with their header, under their heading). A heading: its section.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "words")]
     find: Option<String>,
 }
 
@@ -4908,6 +4913,18 @@ fn still_loading(what: &str) -> String {
     format!("\n(the page is still loading: still waiting for {what}; look again in a few seconds)")
 }
 
+/// What a document is that isn't a web page, by its type, and what looks into it.
+fn other_document(mime: &str) -> String {
+    let what = match mime {
+        "application/pdf" => "a PDF",
+        m if m.starts_with("image/") => return "a picture; screenshot shows it".into(),
+        m if m.starts_with("video/") || m.starts_with("audio/") => return m.into(),
+        m if m.contains("xml") => "an XML file",
+        m => m,
+    };
+    format!("{what}, not a web page; read gives its text")
+}
+
 /// What an error a page came with says of it, where the page itself shows nothing.
 fn answered(status: u16) -> String {
     match status {
@@ -5270,9 +5287,10 @@ fn tree_words(t: &m::TreeViewResult) -> String {
         render_node(n, &ctx, place, &mut lines);
     }
     if t.nodes.is_empty() && !t.truncated {
-        lines.push(match t.status {
-            Some(status) => format!("(no elements: {})", answered(status)),
-            None => "(no elements)".into(),
+        lines.push(match (t.status, &t.document) {
+            (Some(status), _) => format!("(no elements: {})", answered(status)),
+            (None, Some(mime)) => format!("(no elements: {})", other_document(mime)),
+            (None, None) => "(no elements)".into(),
         });
     }
     if !t.notes.is_empty() {

@@ -199,7 +199,7 @@ fn set(webview: &WKWebView, from: f64, to: f64, anchor: NSPoint) {
 }
 
 /// Whether the page shown is a PDF (WebKit's own word where it has one, else the document's type).
-fn is_pdf(webview: &WKWebView) -> bool {
+pub fn is_pdf(webview: &WKWebView) -> bool {
     let says: bool = unsafe { msg_send![webview, respondsToSelector: sel!(_isDisplayingPDF)] };
     if says {
         return unsafe { msg_send![webview, _isDisplayingPDF] };

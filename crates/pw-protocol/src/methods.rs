@@ -879,6 +879,10 @@ pub struct TreeViewResult {
     /// The HTTP status the site answered the page with, when that is an error (400 and above).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub status: Option<u16>,
+    /// The type of a document that has nothing in it to act on and isn't a web page (`application/pdf`, `text/xml`, a
+    /// picture's): `tree.read` gives what it says.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub document: Option<String>,
     /// The caller's notes that match this page (so it doesn't have to ask).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub notes: Vec<crate::notes::Note>,

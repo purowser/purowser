@@ -2528,6 +2528,43 @@ impl Page {
         };
     }
 
+    /// The type of the document shown, in WebKit's words (`text/html`, `application/pdf`).
+    pub fn mime(&self) -> Option<String> {
+        let has: bool =
+            unsafe { msg_send![&*self.webview, respondsToSelector: objc2::sel!(_MIMEType)] };
+        let mime: Option<Retained<NSString>> = if has {
+            unsafe { msg_send![&*self.webview, _MIMEType] }
+        } else {
+            None
+        };
+        mime.map(|m| m.to_string().to_ascii_lowercase())
+    }
+
+    /// Whether the page shown is a PDF.
+    pub fn shows_pdf(&self) -> bool {
+        crate::pinch::is_pdf(&self.webview)
+    }
+
+    /// The document as it came, byte for byte: a PDF's or an XML file's too, which WebKit shows in a page of its own. `None`:
+    /// WebKit doesn't give it.
+    pub fn document_bytes(&self, done: impl FnOnce(Option<Vec<u8>>) + 'static) {
+        let get = objc2::sel!(_getMainResourceDataWithCompletionHandler:);
+        let has: bool = unsafe { msg_send![&*self.webview, respondsToSelector: get] };
+        if !has {
+            done(None);
+            return;
+        }
+        let done = std::cell::Cell::new(Some(done));
+        let block = block2::RcBlock::new(move |data: *mut NSData, _: *mut NSError| {
+            if let Some(done) = done.take() {
+                done(unsafe { data.as_ref() }.map(|d| d.to_vec()));
+            }
+        });
+        let _: () = unsafe {
+            msg_send![&*self.webview, _getMainResourceDataWithCompletionHandler: &*block]
+        };
+    }
+
     /// WebKit's own Paste command (Edit → Paste) into the focused element, from the Mac clipboard: a trusted paste.
     pub fn paste_native(&self) {
         let _: () = unsafe { msg_send![&*self.webview, paste: std::ptr::null::<AnyObject>()] };

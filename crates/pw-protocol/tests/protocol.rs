@@ -85,6 +85,7 @@ fn values_round_trip() {
         still_changing: true,
         still_loading: None,
         status: Some(404),
+        document: Some("application/pdf".into()),
         notes: vec![],
         delta: None,
         challenge: Some(purowser_protocol::methods::Challenge {

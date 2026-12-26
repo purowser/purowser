@@ -1119,6 +1119,7 @@ class TreeViewParams(TypedDict, total=False):
 class TreeViewResult(TypedDict, total=False):
     challenge: Optional[Challenge]
     delta: Optional[TreeDelta]
+    document: Optional[str]
     forms_beyond: List[FormBeyond]
     gaps: List[ViewGap]
     headings: List[str]

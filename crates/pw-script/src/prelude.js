@@ -132,7 +132,9 @@
   const why = (page, r) => {
     const shows = r.nodes ? r.nodes.length > 0 || !!r.delta : !r.no_text;
     return say(page, r, r.still_loading ? `is still loading: still waiting for ${r.still_loading}`
-      : shows ? '' : r.status ? `shows nothing: the site answered with error ${r.status}` : r.no_text ? 'shows no text now' : '');
+      : shows ? '' : r.status ? `shows nothing: the site answered with error ${r.status}`
+      : r.document ? `has no elements: it is ${r.document}, not a web page (page.read() gives its text)`
+      : r.no_text ? 'shows no text now' : '');
   };
   const viewed = async (page, o) => why(page, await call('tree.view', { ...o, page }));
 

@@ -6,7 +6,7 @@
 use std::ffi::c_void;
 
 use objc2::msg_send;
-use objc2::rc::{Allocated, Retained};
+use objc2::rc::{Allocated, Retained, autoreleasepool};
 use objc2::runtime::AnyObject;
 use objc2_foundation::{NSData, NSDictionary, NSNumber, NSString};
 
@@ -351,7 +351,8 @@ fn rich_text(bytes: &[u8], kind: &str) -> Option<String> {
     }
 }
 
-fn read_pdf(bytes: &[u8], from: usize) -> Result<Read, String> {
+/// A PDF, opened. Err: why not, in words for the model.
+fn open_pdf(bytes: &[u8]) -> Result<Retained<AnyObject>, String> {
     let data = NSData::with_bytes(bytes);
     let doc: Option<Retained<AnyObject>> = unsafe {
         let alloc: Allocated<AnyObject> = msg_send![objc2::class!(PDFDocument), alloc];
@@ -362,17 +363,38 @@ fn read_pdf(bytes: &[u8], from: usize) -> Result<Read, String> {
     if locked {
         return Err("a PDF locked with a password".into());
     }
-    let pages: usize = unsafe { msg_send![&*doc, pageCount] };
-    let page =
-        |i: usize| -> Option<Retained<AnyObject>> { unsafe { msg_send![&*doc, pageAtIndex: i] } };
-    let mut texts = Vec::with_capacity(pages);
-    for i in 0..pages {
-        let text = page(i)
-            .and_then(|p| unsafe { msg_send![&*p, string] })
-            .map(|s: Retained<NSString>| s.to_string())
-            .unwrap_or_default();
-        texts.push(text);
-    }
+    Ok(doc)
+}
+
+fn pdf_page(doc: &AnyObject, i: usize) -> Option<Retained<AnyObject>> {
+    unsafe { msg_send![doc, pageAtIndex: i] }
+}
+
+/// What each page of a PDF says (nothing of one that is a picture). Err: why it can't be read, in words for the model.
+pub fn pdf_texts(bytes: &[u8]) -> Result<Vec<String>, String> {
+    Ok(texts_of(&*open_pdf(bytes)?))
+}
+
+fn texts_of(doc: &AnyObject) -> Vec<String> {
+    let pages: usize = unsafe { msg_send![doc, pageCount] };
+    // A page at a time: what reading one leaves behind is let go before the next.
+    (0..pages)
+        .map(|i| {
+            autoreleasepool(|_| {
+                pdf_page(doc, i)
+                    .and_then(|p| unsafe { msg_send![&*p, string] })
+                    .map(|s: Retained<NSString>| s.to_string())
+                    .unwrap_or_default()
+            })
+        })
+        .collect()
+}
+
+fn read_pdf(bytes: &[u8], from: usize) -> Result<Read, String> {
+    let doc = open_pdf(bytes)?;
+    let texts = texts_of(&doc);
+    let pages = texts.len();
+    let page = |i: usize| pdf_page(&doc, i);
     let kind = format!("PDF, {pages} page{}", if pages == 1 { "" } else { "s" });
     let words: usize = texts.iter().map(|t| t.split_whitespace().count()).sum();
     // Text on its pages: read as text, page by page.
