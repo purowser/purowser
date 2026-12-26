@@ -82,7 +82,6 @@ pub fn strings() -> Value {
             ("bars_hint", l::SETTINGS_BARS_HINT()),
             ("bars_compact", l::SETTINGS_BARS_COMPACT()),
             ("bars_roomy", l::SETTINGS_BARS_ROOMY()),
-            ("language_waits", l::SETTINGS_LANGUAGE_WAITS()),
             ("language_missing", l::SETTINGS_LANGUAGE_MISSING()),
             ("language_refused", l::SETTINGS_LANGUAGE_REFUSED()),
             ("language_wish", l::SETTINGS_LANGUAGE_WISH()),
@@ -219,7 +218,7 @@ pub fn state() -> Value {
         "language": s.language,
         "language_system": pw_i18n::fill(l::SETTINGS_LANGUAGE_SYSTEM(), &[("language", system_language)]),
         "languages": languages,
-        "language_to_come": crate::app::language_to_come(),
+        "language_waits": crate::app::language_to_come().map(|(code, name)| language_waits(code, name)),
         "language_missing": pw_i18n::missing(),
         "language_in_force": pw_i18n::language(),
         "languages_refused": crate::languages::refused(),
@@ -233,6 +232,17 @@ pub fn state() -> Value {
         "journal_days": s.journal_days,
         "imports": imports(),
         "approvals": approvals,
+    })
+}
+
+/// The word that a newly chosen language waits for a restart, said in that language: whoever picks one reads it. In the
+/// language in force when the chosen one is a file of the user's own without this text.
+fn language_waits(code: &str, name: &str) -> Value {
+    let theirs = pw_i18n::said_in(code, "settings.language_waits");
+    let text = theirs.unwrap_or(l::SETTINGS_LANGUAGE_WAITS());
+    json!({
+        "text": pw_i18n::fill(text, &[("language", name)]),
+        "lang": theirs.and_then(|_| pw_i18n::said_in(code, "language.code")),
     })
 }
 

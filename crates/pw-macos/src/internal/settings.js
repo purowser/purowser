@@ -230,7 +230,7 @@ function languages(st) {
   const add = el('option', '', S.language_add);
   add.value = ADD;
   list.append(el('hr'), add);
-  const hints = st.language_to_come ? [] : [S.language_hint];
+  const hints = st.language_waits ? [] : [S.language_hint];
   if (st.language_missing) {
     // (What its file is named by: written so, it is the same file again.)
     hints.push(S.language_missing.replace('{n}', () => st.language_missing)
@@ -244,8 +244,10 @@ function languages(st) {
   wish.target = '_blank';
   wish.rel = 'noopener';
   const choice = row(S.ui_language, list, hints.join(' '));
-  if (st.language_to_come) {
-    const waits = el('div', 'set-waits', S.language_waits.replace('{language}', () => st.language_to_come));
+  if (st.language_waits) {
+    // (In the language chosen, not the page's.)
+    const waits = el('div', 'set-waits', st.language_waits.text);
+    if (st.language_waits.lang) waits.lang = st.language_waits.lang;
     waits.setAttribute('role', 'status');
     choice.querySelector('.set-label').after(waits);
   }

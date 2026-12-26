@@ -1313,13 +1313,13 @@ pub fn system_language() -> &'static str {
     pw_i18n::pick(&preferred)
 }
 
-/// The language the interface will speak once Purowser opens again (its name), when it isn't the one in force.
-pub fn language_to_come() -> Option<&'static str> {
+/// The language the interface will speak once Purowser opens again, when it isn't the one in force: what it is chosen
+/// by, and its name.
+pub fn language_to_come() -> Option<(&'static str, &'static str)> {
     let chosen = with_state(|s| s.settings.language.clone())?;
     // As at the start: a language that isn't there any more leaves the Mac's.
     let next = pw_i18n::found(&ui_language(chosen)).or_else(|| pw_i18n::found(&ui_language(None)));
     next.filter(|(code, _)| *code != pw_i18n::language())
-        .map(|(_, name)| name)
 }
 
 /// The interface's language the user chose (`None`: the Mac's), kept; in force when Purowser opens again.

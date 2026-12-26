@@ -9648,6 +9648,11 @@ fn it568_a_language_the_user_added() {
                  settings.journal_n_days = {{tage}} Tage\nsettings.journal_never = Nie\n"
             ),
         ),
+        (
+            "norwegian.lang",
+            "language.name = Norsk\nlanguage.code = nb\nsettings.language_waits = {language} brukes neste gang.\n"
+                .into(),
+        ),
         ("en.lang", "menu.file = Mine\n".into()),
         ("de-AT.lang", "menu.file = Ablage\n".into()),
     ] {
@@ -9659,7 +9664,7 @@ fn it568_a_language_the_user_added() {
     assert_eq!(app.state()["ui_language"], "en");
     assert!(menus(&mut app).contains(&"File".to_string()));
     let st = settings(&mut app, "state");
-    assert_eq!(codes(&st), ["en", "es", "tr", "german"]);
+    assert_eq!(codes(&st), ["en", "es", "tr", "german", "norwegian"]);
     assert_eq!(st["languages"][3]["name"], "Deutsch");
     assert_eq!(
         st["languages_refused"],
@@ -9668,7 +9673,8 @@ fn it568_a_language_the_user_added() {
     assert_eq!(st["language_missing"], 0);
     assert_eq!(settings(&mut app, "set:language=ja")["applied"], false);
 
-    // Chosen in the list: the row says that it needs a restart, until the choice is what is in force again.
+    // Chosen in the list: the row says that it needs a restart, until the choice is what is in force again. It says so
+    // in the language chosen, or in the one in force when a file of the user's own has no such text.
     settings(&mut app, "open");
     let list = "document.querySelector('[data-key=language]')";
     app.until_eval(None, &format!("!!{list}"), "the list");
@@ -9689,8 +9695,32 @@ fn it568_a_language_the_user_added() {
     );
     choose(&mut app, "en");
     app.until_eval(None, &format!("{waits} === ''"), "in force already");
-    choose(&mut app, "tr");
-    app.until_eval(None, &format!("{waits}.startsWith('Türkçe ')"), "Turkish");
+    let said_in = "(document.querySelector('.set-waits')?.lang ?? '')";
+    let built_in = |pack: &str, name: &str| {
+        let line = pack
+            .lines()
+            .find_map(|l| l.strip_prefix("settings.language_waits = "));
+        line.unwrap().replace("{language}", name)
+    };
+    let spanish = built_in(include_str!("../../../locales/es.lang"), "Español");
+    let turkish = built_in(include_str!("../../../locales/tr.lang"), "Türkçe");
+    for (code, lang, text) in [
+        ("tr", "tr", &*turkish),
+        ("es", "es", &*spanish),
+        ("norwegian", "nb", "Norsk brukes neste gang."),
+        (
+            "german",
+            "",
+            "Deutsch is used from the next time Purowser opens. Restart Purowser to see it.",
+        ),
+    ] {
+        choose(&mut app, code);
+        app.until_eval(
+            None,
+            &format!("{waits} === \"{text}\" && {said_in} === '{lang}'"),
+            text,
+        );
+    }
     choose(&mut app, "system");
     app.until_eval(
         None,
@@ -9754,7 +9784,10 @@ fn it568_a_language_the_user_added() {
     std::fs::remove_file(folder.join("german.lang")).unwrap();
     let mut app = App::launch_env_in(profile, &[], &ENGLISH);
     assert_eq!(app.state()["ui_language"], "en");
-    assert_eq!(codes(&settings(&mut app, "state")), ["en", "es", "tr"]);
+    assert_eq!(
+        codes(&settings(&mut app, "state")),
+        ["en", "es", "tr", "norwegian"]
+    );
     // The list says so, also after Add Language… was chosen in it.
     settings(&mut app, "open");
     let list = "document.querySelector('[data-key=language]')";
@@ -32591,7 +32624,7 @@ fn settings_page_looks() {
         });
         // Another language was chosen (in this run none can be: its language is pinned).
         app.eval(
-            "(() => { state.language_to_come = 'Deutsch'; render(); document.querySelector('[data-key=language]').closest('.group').scrollIntoView({ block: 'center' }); return 'ok'; })()",
+            "(() => { state.language_waits = { text: 'Deutsch is used from the next time Purowser opens. Restart Purowser to see it.', lang: null }; render(); document.querySelector('[data-key=language]').closest('.group').scrollIntoView({ block: 'center' }); return 'ok'; })()",
         );
         std::thread::sleep(Duration::from_millis(300));
         app.call(Command::Screenshot {

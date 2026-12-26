@@ -70,6 +70,17 @@ pub fn found(code: &str) -> Option<(&'static str, &'static str)> {
     languages().nth(find(code)?)
 }
 
+/// The text of `key` in the pack that `set_language(code)` would put in force, whatever is in force now. None when
+/// there is no such pack, or it is one of the user's own without that text.
+pub fn said_in(code: &str, key: &str) -> Option<&'static str> {
+    let key = KEYS.binary_search(&key).ok()?;
+    let at = find(code)?;
+    match TEXT.get(at) {
+        Some(pack) => Some(pack[key]),
+        None => own_packs().get(at - TEXT.len())?.text[key].as_deref(),
+    }
+}
+
 /// Puts the pack for `code` in force. False, and nothing changes, when no pack has that language.
 pub fn set_language(code: &str) -> bool {
     match find(code) {
@@ -161,6 +172,11 @@ mod tests {
         assert_eq!(language(), "brazilian_portuguese");
         assert_eq!(MENU_HELP(), "Help", "in English where the pack has nothing");
         assert_eq!(missing(), KEYS.len() - 3);
+        assert_eq!(said_in("tr-TR", "menu.file"), Some("Dosya"));
+        assert_eq!(said_in("mexican", "menu.file"), Some("Expediente"));
+        assert_eq!(said_in("mexican", "menu.help"), None, "it has none");
+        assert_eq!(said_in("en", "menu.none"), None);
+        assert_eq!(said_in("xx", "menu.file"), None);
         assert!(!set_language("pt-BR"), "by its file's name only");
         assert_eq!(pick(&["pt-BR".into()]), "en", "only when it is chosen");
         assert!(set_language("mexican"));
