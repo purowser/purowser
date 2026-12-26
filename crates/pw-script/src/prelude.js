@@ -440,7 +440,23 @@
         data: { kind: 'invalid_request' },
       });
     }
-    return call(method, params);
+    return call(method, params).then(r => netSays(method, r));
+  }
+  // What the network's answers don't show by themselves, in the script's log: a body that is cut, and a list with nothing to
+  // read in it because HTTPS is sealed.
+  let saidSealed = false;
+  function netSays(method, r) {
+    const body = r && r.response_body;
+    if (body && body.truncated) {
+      rawLog(`${method}: response_body is only the first part of ${body.size} bytes (net.save puts all of them in a file)`);
+    }
+    if (method === 'net.list' && !saidSealed && !(r.watching || []).length && !r.exchanges.some(e => e.decrypted)) {
+      saidSealed = true;
+      rawLog('net.list: HTTPS is sealed, a CONNECT line for a site at most, under the page that connected first. ' +
+        "To read what a page requests from now on: browser.call('net.watch', {page}); its load too: net.capture " +
+        '(both need net.config {contents: true})');
+    }
+    return r;
   }
 
   // What the script gave: `result()` called more than once gives every value, in order.

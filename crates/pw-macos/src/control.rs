@@ -5052,6 +5052,16 @@ fn agent_url(u: &str) -> Rpc<String> {
             "a javascript: address runs code in the page: use run_script, or the page's own controls",
         ));
     }
+    if u.trim_start()
+        .to_ascii_lowercase()
+        .starts_with("view-source:")
+    {
+        return Err(RpcError::new(
+            ErrorKind::InvalidRequest,
+            "an agent's page doesn't show view-source: open the page itself. extract gives its meta tags and JSON-LD, and a \
+             request to its address (net.send) its HTML",
+        ));
+    }
     Ok(pw_core::input::resolve(u, pw_core::input::DEFAULT_SEARCH)
         .ok_or_else(|| RpcError::new(ErrorKind::InvalidRequest, "not a URL"))?
         .url()

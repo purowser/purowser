@@ -430,6 +430,44 @@ mod tests {
         }
     }
 
+    /// A cut body and a list with nothing to read in it say so in the log, once; a whole body and a list with requests say
+    /// nothing.
+    #[test]
+    fn what_a_networks_answer_leaves_out_is_said() {
+        let logs = |answers: &str| {
+            let (out, seen) = run(
+                "await browser.call('net.send', {url: 'https://example.com/a.json'});\n\
+                 await browser.call('net.list', {}); await browser.call('net.list', {page: 'p1.1'});",
+                answers,
+            );
+            out.unwrap();
+            let seen: serde_json::Value = serde_json::from_str(&seen).unwrap();
+            seen[3].as_array().unwrap().clone()
+        };
+        let said = logs(
+            r#"{ "net.send": { response_body: { size: 3293238, text: "abc", truncated: true } },
+                 "net.list": { exchanges: [{ method: "CONNECT", decrypted: false }], next: 1 } }"#,
+        );
+        assert_eq!(said.len(), 2, "{said:?}");
+        assert!(
+            said[0]
+                .as_str()
+                .unwrap()
+                .contains("first part of 3293238 bytes"),
+            "{said:?}"
+        );
+        assert!(said[1].as_str().unwrap().contains("net.watch"), "{said:?}");
+        let said = logs(
+            r#"{ "net.send": { response_body: { size: 3, text: "abc" } },
+                 "net.list": { exchanges: [{ method: "GET", decrypted: true }, { method: "CONNECT", decrypted: false }], next: 2 } }"#,
+        );
+        assert!(said.is_empty(), "{said:?}");
+        let said = logs(
+            r#"{ "net.send": {}, "net.list": { exchanges: [], next: 0, watching: ["p1.1"] } }"#,
+        );
+        assert!(said.is_empty(), "{said:?}");
+    }
+
     /// What a script remembers of the elements it saw is bounded: one that goes through hundreds of pages in a tab, each with
     /// a thousand links, keeps to a script's memory.
     #[test]

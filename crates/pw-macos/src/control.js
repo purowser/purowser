@@ -4047,6 +4047,8 @@ if (!Object.hasOwn(globalThis, '__pw')) {
             if (tagOf(li) !== 'LI' || dropped(li)) continue;
             const marker = tag === 'OL' ? `${n++}.` : '-';
             const parts = container(li, depth + 1);
+            // (One with nothing to read, a picture or buttons alone, is no line; the others keep their numbers.)
+            if (!parts.length) continue;
             const [first = '', ...rest] = parts;
             const pad = '  '.repeat(depth);
             items.push(pad + marker + ' ' + first.replace(/\n/g, '\n' + pad + '  ') +

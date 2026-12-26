@@ -16383,6 +16383,10 @@ fn it211_markdown_reading_mode() {
     assert_eq!(below, "# Mug Shop\n\nOrder 1024, two mugs.");
     let own = "<h1>Welcome</h1><main><h1>Your order</h1><p>Two mugs.</p></main><h1>More</h1>";
     assert_eq!(read(own), "# Your order\n\nTwo mugs.");
+    // An item with nothing to read (buttons, a picture alone) is no line, and the others keep their numbers.
+    let lists = "<main><ol><li>Tea</li><li><button>Like</button></li><li>Milk</li></ol>\
+                 <ul><li><svg width=9 height=9></svg></li><li>Cups</li></ul></main>";
+    assert_eq!(read(lists), "# Mug Shop\n\n1. Tea\n3. Milk\n\n- Cups");
     app.quit();
 }
 
@@ -27359,6 +27363,19 @@ fn it378_address_follows_the_page() {
     assert_eq!(
         a.call("page.open", json!({"url": "JavaScript:alert(1)"})),
         Err("invalid_request".into())
+    );
+    // Nor a page's source as a page: what gives it is said ("it stopped before anything came" was all).
+    assert_eq!(
+        a.call(
+            "page.open",
+            json!({"url": format!("view-source:{}", fx.url("/page"))})
+        ),
+        Err("invalid_request".into())
+    );
+    assert!(
+        a.last_error["message"].to_string().contains("net.send"),
+        "{}",
+        a.last_error
     );
     app.quit();
 }
