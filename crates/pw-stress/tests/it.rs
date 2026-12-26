@@ -46427,9 +46427,13 @@ fn it580_a_script_waits_for_what_its_action_brings() {
         "result(await p.view({find: 'no such words'}));",
     );
     assert!(none.contains("(no elements)"), "{none}");
-    let text = run(drawn.clone(), "result((await p.view()).slice(0, 100));");
+    // Cut as text a view is its lines.
+    let text = run(
+        drawn.clone(),
+        "const v = await p.view({find: 'Fibre'}); result([v.split('\\n').length, v.nodes.length, v.includes('Fibre'), v.slice(0, 200)].join(' | '));",
+    );
     assert!(
-        text.contains("slice: a view is an object, its elements are in .nodes"),
+        text.contains("true | [") && text.contains("] checkbox \"Fibre\""),
         "{text}"
     );
     let what = run(

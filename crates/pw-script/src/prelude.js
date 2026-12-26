@@ -106,15 +106,25 @@
   const among = async (page, role, name) =>
     (await viewed(page.id, role === 'text' && name ? { find: name, budget_bytes: 0 } : { budget_bytes: 0 })).nodes;
 
-  // A view isn't its text: cut or searched as text, it says what it is instead of "not a function".
+  // A view as text, a line for an element under its heading, much as `view` shows it to an agent.
+  const linesOf = view => {
+    const out = [];
+    let under;
+    for (const n of view.nodes || []) {
+      if (n.heading !== under && (view.headings || [])[n.heading]) out.push(`## ${view.headings[n.heading]}`);
+      under = n.heading;
+      const { enabled, checked, aria = [] } = n.state || {};
+      const marks = [enabled === false && 'disabled', checked === true && 'checked', ...aria].filter(Boolean);
+      out.push(`[${n.ref}] ${n.role}${n.name ? ` "${n.name}"` : ''}${n.value ? ` value="${n.value}"` : ''}` +
+        `${marks.length ? ` (${marks.join(', ')})` : ''}${n.url ? ` → ${n.url}` : ''}${n.description ? ` — "${n.description}"` : ''}`);
+    }
+    return out.join('\n');
+  };
+  // Cut or searched as text (`(await page.view()).slice(0, 4000)`), a view is that text; its elements are in `.nodes`.
   const AS_TEXT = ['slice', 'substring', 'substr', 'split', 'match', 'matchAll', 'search', 'includes', 'indexOf',
     'startsWith', 'endsWith', 'replace', 'replaceAll', 'trim', 'toLowerCase', 'toUpperCase'];
-  const noText = view => {
-    for (const k of AS_TEXT) {
-      Object.defineProperty(view, k, { value: () => {
-        throw new TypeError(`${k}: a view is an object, its elements are in .nodes; result(view) gives it as text, and page.read() the page's text`);
-      } });
-    }
+  const alsoText = view => {
+    for (const k of AS_TEXT) Object.defineProperty(view, k, { value: (...how) => linesOf(view)[k](...how) });
     return view;
   };
 
@@ -213,7 +223,7 @@
       if (o.find && !v.nodes.length && !v.still_loading) {
         say(this.id, v, `has no element with ${JSON.stringify(o.find)} in its name (page.read({find}) looks in its text)`);
       }
-      return noText(v);
+      return alsoText(v);
     }
     // `read()`, `read('markdown')`, or `read({find: 'words', format})`: the parts with those words, as markdown by
     // default (a table's matching row stays whole; plain text splits it into cells and loses which row a cell is in).
