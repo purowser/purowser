@@ -174,8 +174,11 @@ const SITE_ICON_SWAP: std::time::Duration = std::time::Duration::from_secs(10);
 enum Overlay {
     None,
     NewTab,
+    /// A page didn't open. The one before it, if there was one, is still there under this screen.
     Error {
         message: String,
+        /// The address that didn't open: the one the window shows meanwhile, and the one tried again.
+        url: Option<String>,
     },
     Crashed,
     /// The memory guard stopped the page.
@@ -252,6 +255,22 @@ struct TabEntry {
     killed_for_memory: bool,
     /// Since when its page hasn't answered being asked (`ping`), if it hasn't.
     stuck_since: Option<Instant>,
+}
+
+impl TabEntry {
+    /// The address of the page that didn't open, while the screen that says so covers the tab.
+    fn failed_address(&self) -> Option<&str> {
+        match &self.overlay {
+            Overlay::Error { url, .. } => url.as_deref(),
+            _ => None,
+        }
+    }
+
+    /// That screen covers a page that is still there: the one Back goes to.
+    fn covers_a_page(&self) -> bool {
+        matches!(self.overlay, Overlay::Error { .. })
+            && self.page.as_ref().is_some_and(|p| p.url().is_some())
+    }
 }
 
 struct Suspended {
@@ -1127,11 +1146,30 @@ impl BrowserWindow {
         id
     }
 
+    /// The address a screen in the page's place is about: that of the page that didn't open, or the last one of a page
+    /// whose process ended (WebKit forgets it).
+    fn address_on_screen(&self, id: TabId) -> Option<&str> {
+        match self.tabs.get(&id)?.overlay {
+            Overlay::Error { ref url, .. } => url.as_deref(),
+            Overlay::Crashed | Overlay::MemoryLimit => {
+                Some(self.model.get(id)?.url.as_str()).filter(|u| !u.is_empty())
+            }
+            Overlay::None | Overlay::NewTab => None,
+        }
+    }
+
+    /// The address to open a tab at again, in the next launch or after it slept: its page's own; one that has none (it
+    /// never opened, or its process ended) isn't lost for that.
+    fn address_to_keep(&self, id: TabId, page: &Page) -> Option<String> {
+        page.url()
+            .or_else(|| self.address_on_screen(id).map(str::to_string))
+    }
+
     /// History + URL of a tab, live or suspended.
     fn tab_state(&self, id: TabId) -> Option<(Option<Vec<u8>>, Option<String>)> {
         let entry = self.tabs.get(&id)?;
         match (&entry.page, &entry.suspended) {
-            (Some(page), _) => Some((page.interaction_state(), page.url())),
+            (Some(page), _) => Some((page.interaction_state(), self.address_to_keep(id, page))),
             (None, Some(s)) => Some((
                 s.state.clone(),
                 Some(s.url.clone()).filter(|u| !u.is_empty()),
@@ -1476,14 +1514,22 @@ impl BrowserWindow {
 
     // ── Bookmarks ─────────────────────────────────────────────────────────────────────────────────────────
 
+    /// The address the window shows, and the page's title (where a screen stands in its place: the address, short).
     pub fn active_url_title(&self) -> Option<(String, String)> {
         let id = self.model.active()?;
-        let url = self.active_page().and_then(|p| p.url())?;
-        let title = self
-            .model
-            .get(id)
-            .map(|t| t.title.clone())
-            .unwrap_or_default();
+        let (url, title) = match self.address_on_screen(id) {
+            Some(url) => (
+                url.to_string(),
+                pw_core::page_text::untitled_label(url).unwrap_or_default(),
+            ),
+            None => (
+                self.active_page().and_then(|p| p.url())?,
+                self.model
+                    .get(id)
+                    .map(|t| t.title.clone())
+                    .unwrap_or_default(),
+            ),
+        };
         (url.starts_with("http:") || url.starts_with("https:") || url.starts_with("file:"))
             .then_some((url, title))
     }
@@ -2028,7 +2074,7 @@ impl BrowserWindow {
         self.dialog_shown = None;
         self.refresh_all();
         if let Some(p) = self.active_page() {
-            self.window.makeFirstResponder(Some(p.webview()));
+            self.focus_page(p.webview());
         }
     }
 
@@ -2214,7 +2260,7 @@ impl BrowserWindow {
             FindEvent::Close => {
                 self.close_find_bar();
                 if let Some(p) = self.active_page() {
-                    self.window.makeFirstResponder(Some(p.webview()));
+                    self.focus_page(p.webview());
                 }
             }
         }
@@ -2497,10 +2543,27 @@ impl BrowserWindow {
         if self.refuse_if_locked() {
             return;
         }
+        // From the screen of a page that didn't open, to the page that lies under it, as it was left. (What the field
+        // shows is set before it is left: one still being edited keeps what was typed in it.)
+        let uncovered = self.model.active().is_some_and(|t| self.uncover(t));
         self.leave_address();
         if let Some(p) = self.active_page() {
-            p.go_back();
+            if uncovered {
+                self.focus_page(p.webview());
+            } else {
+                p.go_back();
+            }
         }
+    }
+
+    /// Takes the screen of a page that didn't open away from the page under it: Back goes to that page, or an agent goes
+    /// on in it, and the user sees it do so. False: there is no such screen, or no page under it.
+    pub fn uncover(&mut self, tab: TabId) -> bool {
+        let entry = self.tabs.get_mut(&tab).filter(|e| e.covers_a_page());
+        let Some(entry) = entry else { return false };
+        entry.overlay = Overlay::None;
+        self.refresh_all();
+        true
     }
 
     pub fn go_forward(&mut self) {
@@ -2521,25 +2584,40 @@ impl BrowserWindow {
         }
         let page = self.active_page()?;
         let items = page.history(back, HISTORY_MENU_ITEMS);
-        if items.is_empty() {
+        let covered = self
+            .model
+            .active()
+            .and_then(|t| self.tabs.get(&t))
+            .is_some_and(|e| back && e.covers_a_page());
+        if items.is_empty() && !covered {
             return None;
         }
-        let menu = objc2_app_kit::NSMenu::new(self.mtm);
-        for item in items {
-            let title = unsafe { item.title() }
-                .map(|t| t.to_string())
-                .filter(|t| !t.trim().is_empty())
-                .unwrap_or_else(|| {
-                    unsafe { item.URL() }
-                        .absoluteString()
-                        .map_or_else(String::new, |u| u.to_string())
-                });
-            let title = ui::one_line(&title);
-            let title = if title.chars().count() > 72 {
-                title.chars().take(71).collect::<String>() + "…"
-            } else {
-                title
+        let name = |title: String, url: Option<String>| {
+            let name = match title.trim().is_empty() {
+                true => url.unwrap_or_default(),
+                false => title,
             };
+            let name = ui::one_line(&name);
+            match name.chars().count() > 72 {
+                true => name.chars().take(71).collect::<String>() + "…",
+                false => name,
+            }
+        };
+        let menu = objc2_app_kit::NSMenu::new(self.mtm);
+        if covered {
+            let weak = self.me.clone();
+            let title = name(page.title(), page.url());
+            menu.addItem(&ui::menu_item(self.mtm, &title, move || {
+                with(&weak, |w| w.go_back());
+            }));
+        }
+        for item in items {
+            let title = name(
+                unsafe { item.title() }.map_or_else(String::new, |t| t.to_string()),
+                unsafe { item.URL() }
+                    .absoluteString()
+                    .map(|u| u.to_string()),
+            );
             let weak = self.me.clone();
             let entry = ui::menu_item(self.mtm, &title, move || {
                 let item = item.clone();
@@ -2610,6 +2688,10 @@ impl BrowserWindow {
             return;
         }
         self.leave_address();
+        // The page that didn't open is tried again, not the one that lies under the screen that says so.
+        if self.try_failed_again() {
+            return;
+        }
         // A page known not to answer can't take a reload (its process is stuck): its process is restarted instead.
         if let Some(active) = self.model.active()
             && (self.hung == Some(active)
@@ -2630,6 +2712,25 @@ impl BrowserWindow {
         self.reload_page();
         // A page whose process is stuck never reloads: asked whether it still answers.
         self.ping_active();
+    }
+
+    /// Loads the address that didn't open once more (what a form sent there isn't sent again). False: no page of the
+    /// shown tab failed to open.
+    fn try_failed_again(&mut self) -> bool {
+        let entry = self.model.active().and_then(|t| self.tabs.get_mut(&t));
+        let Some(entry) = entry else { return false };
+        let (Some(url), Some(page)) = (
+            entry.failed_address().map(str::to_string),
+            entry.page.clone(),
+        ) else {
+            return false;
+        };
+        entry.overlay = Overlay::None;
+        entry.loading = true;
+        page.load_url(&url);
+        self.focus_page(page.webview());
+        self.refresh_all();
+        true
     }
 
     /// Puts the shown page's view back where the layout has it. The docked Web Inspector takes part of the page
@@ -3343,14 +3444,14 @@ impl BrowserWindow {
                         &[("status", &status.to_string())],
                     )
                 });
-                let message = match url {
+                let message = match &url {
                     Some(url) => format!("{message}\n{url}"),
                     None => message,
                 };
                 if cfg!(debug_assertions) {
                     eprintln!("[page {}] load failed ({code})", tab.0);
                 }
-                entry.overlay = Overlay::Error { message };
+                entry.overlay = Overlay::Error { message, url };
             }
             PageEvent::ContentProcessTerminated => {
                 crate::log::log(format!("tab {}: web content process terminated", tab.0));
@@ -3493,6 +3594,14 @@ impl BrowserWindow {
                 t.title = title;
             }
         }
+        // The keyboard leaves a page that a screen covers now: Return would press what had the focus there, unseen.
+        if self.model.active() == Some(tab)
+            && let Some(entry) = self.tabs.get(&tab).filter(|e| e.covers_a_page())
+            && let Some(page) = entry.page.as_ref()
+            && self.first_responder_in(page.webview())
+        {
+            self.window.makeFirstResponder(None);
+        }
         self.refresh_all();
     }
 
@@ -3509,45 +3618,7 @@ impl BrowserWindow {
         if let Some(entry) = active.and_then(|id| self.tabs.get_mut(&id)) {
             entry.last_selected = Instant::now();
         }
-        let visuals: Vec<TabVisual> = self
-            .model
-            .tabs()
-            .iter()
-            .map(|t| TabVisual {
-                id: t.id,
-                // No title yet (loading, or a page without one): its address, as a person reads it.
-                title: if t.title.is_empty() {
-                    pw_core::page_text::untitled_label(&t.url).unwrap_or_default()
-                } else {
-                    t.title.clone()
-                },
-                active: Some(t.id) == active,
-                agent: t.owner.is_agent(),
-                loading: self.tabs.get(&t.id).is_some_and(|e| e.loading),
-                // Agents' tabs show no icon: never looked up (nor read from disk) for them. The page's own icon,
-                // once it set one, else the site's.
-                favicon: self
-                    .tabs
-                    .get(&t.id)
-                    .and_then(|e| e.own_icon.clone())
-                    .filter(|k| crate::favicon::get(k).is_some())
-                    .or_else(|| crate::favicon::key(&t.url))
-                    .filter(|_| !t.owner.is_agent())
-                    .filter(|k| crate::favicon::get(k).is_some()),
-                muted: self.tabs.get(&t.id).is_some_and(|e| e.muted),
-                needs_you: matches!(&t.owner, Owner::Agent(name) if self.waits_for_user(name)),
-                // The user's tabs only: an agent's tab has its media denied.
-                audible: !t.owner.is_agent()
-                    && self
-                        .tabs
-                        .get(&t.id)
-                        .and_then(|e| e.page.as_ref())
-                        .is_some_and(|p| p.is_playing_audio()),
-                pinned: t.pinned,
-                asleep: self.tabs.get(&t.id).is_some_and(|e| e.suspended.is_some()),
-            })
-            .collect();
-        self.strip.update(self.mtm, &visuals);
+        self.refresh_tabs();
         self.show_active_page();
         self.refresh_toolbar();
         self.refresh_overlay();
@@ -3568,6 +3639,53 @@ impl BrowserWindow {
                 self.model.check_invariants()
             );
         }
+    }
+
+    /// The tab strip, as the tabs are now (also when an icon arrived: a quiet page brings no other refresh).
+    pub fn refresh_tabs(&self) {
+        let active = self.model.active();
+        let visuals: Vec<TabVisual> = self
+            .model
+            .tabs()
+            .iter()
+            .map(|t| (t, self.tabs.get(&t.id).and_then(|e| e.failed_address())))
+            .map(|(t, failed)| TabVisual {
+                id: t.id,
+                // No title yet (loading, or a page without one), or the page didn't open: its address, as a person
+                // reads it.
+                title: if t.title.is_empty() || failed.is_some() {
+                    pw_core::page_text::untitled_label(failed.unwrap_or(&t.url)).unwrap_or_default()
+                } else {
+                    t.title.clone()
+                },
+                active: Some(t.id) == active,
+                agent: t.owner.is_agent(),
+                loading: self.tabs.get(&t.id).is_some_and(|e| e.loading),
+                // Agents' tabs show no icon: never looked up (nor read from disk) for them. The page's own icon,
+                // once it set one, else the site's.
+                favicon: self
+                    .tabs
+                    .get(&t.id)
+                    .and_then(|e| e.own_icon.clone())
+                    .filter(|k| failed.is_none() && crate::favicon::get(k).is_some())
+                    .or_else(|| crate::favicon::key(failed.unwrap_or(&t.url)))
+                    .filter(|_| !t.owner.is_agent())
+                    .filter(|k| crate::favicon::get(k).is_some()),
+                icons: crate::favicon::generation(),
+                muted: self.tabs.get(&t.id).is_some_and(|e| e.muted),
+                needs_you: matches!(&t.owner, Owner::Agent(name) if self.waits_for_user(name)),
+                // The user's tabs only: an agent's tab has its media denied.
+                audible: !t.owner.is_agent()
+                    && self
+                        .tabs
+                        .get(&t.id)
+                        .and_then(|e| e.page.as_ref())
+                        .is_some_and(|p| p.is_playing_audio()),
+                pinned: t.pinned,
+                asleep: self.tabs.get(&t.id).is_some_and(|e| e.suspended.is_some()),
+            })
+            .collect();
+        self.strip.update(self.mtm, &visuals);
     }
 
     // ── Session ───────────────────────────────────────────────────────────────────────────────────────────
@@ -3669,6 +3787,8 @@ impl BrowserWindow {
         if self.model.active() == Some(id) {
             return false;
         }
+        let page = self.tabs.get(&id).and_then(|e| e.page.clone());
+        let url = page.and_then(|p| self.address_to_keep(id, &p));
         let Some(entry) = self.tabs.get_mut(&id) else {
             return false;
         };
@@ -3677,7 +3797,7 @@ impl BrowserWindow {
         };
         entry.suspended = Some(Suspended {
             state: page.interaction_state(),
-            url: page.url().unwrap_or_default(),
+            url: url.unwrap_or_default(),
         });
         entry.loading = false;
         entry.media_playing = false;
@@ -4164,10 +4284,10 @@ impl BrowserWindow {
             }
             wv.setHidden(false);
             self.shown_page = Some(id);
-            // Keyboard navigation in the tab strip keeps its focus. A locked agent's page never takes it: the
-            // window does, so keys go nowhere near the page.
+            // Keyboard navigation in the tab strip keeps its focus. A locked agent's page never takes it, nor one under
+            // the screen of a page that didn't open: the window does, so keys go nowhere near the page.
             if !self.strip.view.has_focus() {
-                if self.is_locked(id) {
+                if self.is_locked(id) || self.tabs.get(&id).is_some_and(|e| e.covers_a_page()) {
                     self.window.makeFirstResponder(None);
                 } else {
                     self.window.makeFirstResponder(Some(wv));
@@ -4182,13 +4302,19 @@ impl BrowserWindow {
         let entry = active.and_then(|id| self.tabs.get(&id));
         let page = entry.and_then(|e| e.page.clone());
         let url = page.as_ref().and_then(|p| p.url()).unwrap_or_default();
+        // The address of a page that didn't open stays in the field (to be mended, or tried again), as that of one whose
+        // process ended does; without a lock, which would be that of a page the screen covers.
+        let instead = active.and_then(|id| self.address_on_screen(id));
         let secure = page
             .as_ref()
+            .filter(|_| instead.is_none())
             .filter(|_| url.starts_with("https:") || url.starts_with("http:"))
             .map(|p| p.is_secure());
-        self.address.show(&url, secure);
-        self.back
-            .setEnabled(page.as_ref().is_some_and(|p| p.can_go_back()));
+        self.address.show(instead.unwrap_or(&url), secure);
+        self.back.setEnabled(
+            page.as_ref().is_some_and(|p| p.can_go_back())
+                || entry.is_some_and(|e| e.covers_a_page()),
+        );
         self.forward
             .setEnabled(page.as_ref().is_some_and(|p| p.can_go_forward()));
         let loading = entry.is_some_and(|e| e.loading);
@@ -4225,11 +4351,14 @@ impl BrowserWindow {
             self.progress_value.set(progress);
             self.progress.setNeedsDisplay(true);
         }
-        let title = self
-            .model
-            .get(active.unwrap_or(TabId(0)))
-            .map(|t| t.title.clone())
-            .unwrap_or_default();
+        let title = match instead {
+            Some(url) => pw_core::page_text::untitled_label(url).unwrap_or_default(),
+            None => self
+                .model
+                .get(active.unwrap_or(TabId(0)))
+                .map(|t| t.title.clone())
+                .unwrap_or_default(),
+        };
         // A short form of it: the Dock's and the Window menu's entries are as wide as the window's title.
         let title = pw_core::page_text::window_title(&title);
         let title = if title.is_empty() {
@@ -4326,14 +4455,20 @@ impl BrowserWindow {
             return None;
         }
         let page = entry.page.as_ref();
-        let url = page
-            .and_then(|p| p.url())
+        let instead = self.address_on_screen(id);
+        let url = instead
+            .map(str::to_string)
+            .or_else(|| page.and_then(|p| p.url()))
             .or_else(|| entry.suspended.as_ref().map(|s| s.url.clone()))
             .unwrap_or_default();
-        let title = page
-            .map(|p| p.title())
-            .filter(|t| !t.is_empty())
-            .unwrap_or_else(|| tab.title.clone());
+        let title = match instead {
+            // (The tab's title is that of the page the screen covers.)
+            Some(_) => String::new(),
+            None => page
+                .map(|p| p.title())
+                .filter(|t| !t.is_empty())
+                .unwrap_or_else(|| tab.title.clone()),
+        };
         Some(crate::tab_card::CardInfo {
             title: if title.is_empty() {
                 pw_core::page_text::untitled_label(&url)
@@ -6731,7 +6866,8 @@ impl BrowserWindow {
 
     /// The page takes the keyboard, unless it is a locked agent's page (which never does).
     fn focus_page(&self, wv: &WKWebView) {
-        if !self.active_locked() {
+        let active = self.model.active().and_then(|t| self.tabs.get(&t));
+        if !self.active_locked() && !active.is_some_and(|e| e.covers_a_page()) {
             self.window.makeFirstResponder(Some(wv));
         }
     }
@@ -7480,6 +7616,7 @@ impl BrowserWindow {
             "notes" => Some(self.notes_button.clone()),
             "assistant" => Some(self.assistant_button.clone()),
             "menu" => Some(self.menu_button.clone()),
+            "overlay_button" => Some(self.overlay_button.clone()),
             "other_bookmarks" => Some(self.other_bookmarks.button.clone()),
             "agent_bar_secondary" => Some(self.agent_bar.secondary.clone()),
             "agent_bar_always" => Some(self.agent_bar.always.clone()),
@@ -7571,6 +7708,12 @@ impl BrowserWindow {
     #[cfg_attr(not(feature = "test-hooks"), allow(dead_code))]
     pub fn tab_frame(&self, tab: u64) -> Option<[f64; 4]> {
         self.strip.tab_frame(TabId(tab))
+    }
+
+    /// What a tab says in the strip, the key of the icon it shows, and whether it draws its picture (test hooks).
+    #[cfg_attr(not(feature = "test-hooks"), allow(dead_code))]
+    pub fn tab_says(&self, tab: u64) -> Option<(String, Option<String>, bool)> {
+        self.strip.says(TabId(tab))
     }
 
     /// Whether a tab's layer cuts what is drawn past its bounds (test hooks).

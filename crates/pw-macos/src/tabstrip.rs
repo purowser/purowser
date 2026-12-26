@@ -25,6 +25,8 @@ pub struct TabVisual {
     pub loading: bool,
     /// Favicon cache key (host), if the page has one.
     pub favicon: Option<String>,
+    /// `favicon::generation()`: the picture under the same key may be another one now.
+    pub icons: u64,
     pub muted: bool,
     /// The page plays sound (a speaker shows; a click on it mutes).
     pub audible: bool,
@@ -429,6 +431,18 @@ impl TabStrip {
         let view = &items.get(&tab)?.view;
         let window = view.window()?;
         Some(window.convertRectToScreen(view.convertRect_toView(view.bounds(), None)))
+    }
+
+    /// What a tab says, the key of the icon it shows, and whether it draws the picture now under that key (test
+    /// hooks).
+    #[cfg_attr(not(feature = "test-hooks"), allow(dead_code))]
+    pub fn says(&self, tab: TabId) -> Option<(String, Option<String>, bool)> {
+        let items = self.items.borrow();
+        let item = items.get(&tab)?;
+        let icon = item.state.borrow().favicon.clone();
+        let now = icon.as_deref().and_then(crate::favicon::get);
+        let drawn = now.is_some() && item.icon.image() == now;
+        Some((item.title.stringValue().to_string(), icon, drawn))
     }
 
     /// Whether a tab shows the "zzz" of a tab asleep (test hooks).

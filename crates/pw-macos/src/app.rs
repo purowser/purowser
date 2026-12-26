@@ -1081,6 +1081,7 @@ pub fn refresh_windows_later() {
         let windows = with_state(|s| s.windows.clone()).unwrap_or_default();
         for w in windows {
             if let Ok(mut w) = w.try_borrow_mut() {
+                w.refresh_tabs();
                 w.refresh_bookmarks();
             }
         }

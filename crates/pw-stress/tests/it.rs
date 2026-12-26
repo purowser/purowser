@@ -8540,6 +8540,11 @@ fn it110_crash_recovery() {
         "crashed",
         "crash loop: no second automatic reload"
     );
+    assert_eq!(
+        app.state()["windows"][0]["address"],
+        fx.url("/page?title=Victim"),
+        "the address of the page that is gone"
+    );
     let s = app.seq();
     app.call(Command::Reload);
     app.wait(None, "finished", s);
@@ -26922,6 +26927,9 @@ fn it333_page_icon_changes() {
         "const l = document.createElement('link'); l.rel = 'icon'; l.href = '{dot}'; document.head.appendChild(l); 1"
     ));
     app.until("the page's own icon", |s| icon(s) == "own");
+    // On the tab itself, with nothing else happening on the page.
+    let drawn = |s: &Value| s["windows"][0]["tabs"][0]["says"][2] == true;
+    app.until("drawn on the tab", drawn);
     // Changed again, to a fetched one.
     app.eval(&format!(
         "document.querySelector('link[rel=icon]').href = '{}'; 1",
@@ -26940,6 +26948,8 @@ fn it333_page_icon_changes() {
         "[...document.querySelectorAll('link[rel=icon]')].pop().href = '{dotted}'; 1"
     ));
     app.until("the last link's icon", |s| from(s) == dotted.as_str());
+    std::thread::sleep(Duration::from_millis(500));
+    app.until("the new picture on the tab", drawn);
     app.eval(&format!(
         "[...document.querySelectorAll('link[rel=icon]')].pop().href = '{plain}'; 1"
     ));
@@ -48392,5 +48402,259 @@ fn it591_a_script_saves_what_it_collected() {
     assert!(logs.contains(&json!("before")), "{logs:?}");
     let there = std::fs::read_dir(&folder).unwrap().count();
     assert_eq!(there, 6, "one that was refused was written");
+    app.quit();
+}
+
+/// IT-592: the screen of a page that didn't open lies over the page before it, and everything the window says and does
+/// meanwhile is about the one that didn't open: the address field, the tab's label, a bookmark, trying again. Back takes
+/// the screen away and leaves the page under it as it was. That page has no keyboard while it can't be seen. An agent
+/// that goes on in it is seen to.
+#[test]
+#[ignore]
+fn it592_the_screen_of_a_page_that_did_not_open() {
+    use serde_json::json;
+    let fx = Fixtures::start();
+    let mut app = App::launch(&["--control", &fx.url("/keys")]);
+    app.wait(None, "finished", 0);
+    // (The system's network layer tries a dropped connection four times by itself before it gives up.)
+    let dropped = |n: &str| fx.url(&format!("/drop-once?n=it592{n}&drops=4"));
+    let go = |app: &mut App, url: &str, comes: &str| {
+        let s = app.seq();
+        app.call(Command::Navigate { text: url.into() });
+        app.wait(None, comes, s);
+    };
+    let press = |app: &mut App, control: &str| {
+        app.call(Command::Click {
+            control: control.into(),
+        })
+    };
+    // The overlay, the address field, the window's title (its tab's label too), the tab that has the keyboard.
+    let shown = |app: &mut App| {
+        let w = app.state()["windows"][0].clone();
+        let text = |v: &Value| v.as_str().unwrap_or_default().to_string();
+        let overlay = text(&app.active_tab()["overlay"]);
+        (
+            overlay,
+            text(&w["address"]),
+            text(&w["title"]),
+            w["responder_tab"].clone(),
+        )
+    };
+    let secure = |app: &mut App| app.state()["windows"][0]["address_secure"].clone();
+    assert_eq!(
+        secure(&mut app),
+        json!(false),
+        "the mark of a page over HTTP"
+    );
+    let keys = tab_id(&app.active_tab());
+    app.eval(
+        "document.querySelector('#notes').value = 'half written'; document.querySelector('#q').focus()",
+    );
+
+    // Over the tab's only page: Back, disabled until now, takes the screen away.
+    let back = Command::Click {
+        control: "back".into(),
+    };
+    assert!(app.try_call(back.clone()).is_err(), "nothing to go back to");
+    go(&mut app, &dropped("a"), "failed");
+    let label = dropped("a").replace("http://", "");
+    let s = shown(&mut app);
+    assert_eq!(
+        (s.0.as_str(), s.1.as_str(), s.2.as_str()),
+        ("error", dropped("a").as_str(), label.as_str())
+    );
+    assert_eq!(secure(&mut app), Value::Null);
+    assert_eq!(app.active_tab()["says"][0], label.as_str());
+    app.call(Command::TabHover { tab: Some(keys) });
+    app.until("the tab's card", |s| s["tab_card"][0] == label.as_str());
+    app.call(Command::TabHover { tab: None });
+    press(&mut app, "bookmark_star");
+    assert_eq!(app.state()["bookmarks"], json!([dropped("a")]));
+    // Return goes nowhere near the form of the page that can't be seen, not when another field gives the keyboard back
+    // either.
+    assert_eq!(
+        s.3,
+        Value::Null,
+        "the page under the screen has the keyboard"
+    );
+    for action in ["open", "close"] {
+        app.call(Command::Find {
+            action: action.into(),
+        });
+    }
+    assert_eq!(shown(&mut app).3, Value::Null);
+    app.call(Command::Key {
+        key: "\r".into(),
+        modifiers: String::new(),
+        key_code: Some(36),
+    });
+    press(&mut app, "back");
+    let s = shown(&mut app);
+    assert_eq!((s.0.as_str(), s.2.as_str()), ("none", "Keys"));
+    assert_eq!((s.1, s.3), (fx.url("/keys"), json!(keys)));
+    assert_eq!(
+        app.eval("document.querySelector('#notes').value + ' · ' + document.querySelector('#out').textContent"),
+        "half written · idle"
+    );
+    assert!(app.try_call(back.clone()).is_err(), "nothing to go back to");
+
+    // Trying again loads the page that didn't open.
+    go(&mut app, &dropped("b"), "failed");
+    let s = app.seq();
+    press(&mut app, "overlay_button");
+    app.wait(None, "finished", s);
+    let s = shown(&mut app);
+    assert_eq!(
+        (s.0.as_str(), s.1, s.2.as_str(), s.3),
+        ("none", dropped("b"), "Came", json!(keys))
+    );
+
+    // Over a page with others before it: Reload tries again too, and the menu behind Back begins with the page under
+    // the screen.
+    go(&mut app, &dropped("c"), "failed");
+    let menu = app.call(Command::HistoryMenu {
+        back: true,
+        pick: None,
+    });
+    assert_eq!(menu, json!(["Came", "Keys"]));
+    let s = app.seq();
+    press(&mut app, "reload");
+    app.wait(None, "finished", s);
+    assert_eq!(shown(&mut app).1, dropped("c"));
+    go(&mut app, &dropped("d"), "failed");
+    app.call(Command::HistoryMenu {
+        back: true,
+        pick: Some(0),
+    });
+    let s = shown(&mut app);
+    assert_eq!((s.0.as_str(), s.1), ("none", dropped("c")));
+
+    // A new tab whose first page didn't open: what was typed stays to be mended, and there is nothing to go back to.
+    let first = app.call(Command::OpenTab {
+        url: Some(dropped("e")),
+        owner: None,
+        background: None,
+    })["tab"]
+        .as_u64();
+    app.wait(first, "failed", 0);
+    let s = shown(&mut app);
+    assert_eq!((s.0.as_str(), s.1), ("error", dropped("e")));
+    assert!(app.try_call(back).is_err(), "nothing to go back to");
+    // Another tab and back: the page under a screen still has no keyboard.
+    let s = app.seq();
+    press(&mut app, "overlay_button");
+    app.wait(first, "finished", s);
+    go(&mut app, &dropped("f"), "failed");
+    app.call(Command::SelectTab { tab: keys });
+    app.until("the other tab", |s| {
+        s["windows"][0]["address"] == dropped("c")
+    });
+    app.call(Command::SelectTab {
+        tab: first.unwrap(),
+    });
+    app.until("the screen again", |s| {
+        s["windows"][0]["address"] == dropped("f")
+    });
+    assert_eq!(shown(&mut app).3, Value::Null);
+
+    // The tab wears no icon of the page under the screen.
+    go(&mut app, &fx.url("/with-icon"), "finished");
+    app.eval("document.querySelector('link[rel=icon]').href = '/swatch.png?unread'");
+    app.until("the page's own icon", |s| {
+        s["windows"][0]["tabs"][1]["says"][1].is_string()
+    });
+    let elsewhere = dropped("h").replace("127.0.0.1", "localhost");
+    go(&mut app, &elsewhere, "failed");
+    let label = elsewhere.replace("http://", "");
+    assert_eq!(app.active_tab()["says"], json!([label, null, false]));
+    press(&mut app, "back");
+    let says = app.active_tab()["says"].clone();
+    assert!(says[0] == "Iconic" && says[1].is_string(), "{says}");
+
+    // An agent's tab, with the user looking on: told that the page didn't open, the agent looks at the one before, which
+    // changes nothing for the user, and then goes on in it.
+    let mut a = Agent::connect(app.profile());
+    a.ok("hello", json!({"protocol": "0.1", "token": "it592"}));
+    let page = a.ok("page.open", json!({"url": fx.url("/keys")}))["page"].clone();
+    // (An agent's load that is dropped is asked for once more: this one never comes.)
+    let gone = fx.url("/drop-once?n=it592g&drops=99");
+    app.call(Command::SelectTab {
+        tab: page_tab(&page),
+    });
+    let sent = a.call("page.navigate", json!({"page": page, "url": gone}));
+    assert_eq!(sent, Err("nav_failed".into()));
+    app.until("the screen over the agent's page", |s| {
+        s["windows"][0]["address"] == gone
+    });
+    a.ok("tree.view", json!({"page": page}));
+    assert_eq!(shown(&mut app).0, "error");
+    let fill = json!({"page": page, "target": {"selector": "#notes"}, "value": "on we go"});
+    a.ok("act.fill", fill);
+    let s = shown(&mut app);
+    assert_eq!((s.0.as_str(), s.1), ("none", fx.url("/keys")));
+    app.quit();
+}
+
+/// IT-594: a tab whose page is gone (its process ended, or it never opened) has no address of its own any more. It keeps
+/// the one it had, through sleep and a new launch: such tabs were missing after it.
+#[test]
+#[ignore]
+fn it594_a_tab_without_its_page_keeps_its_address() {
+    let fx = Fixtures::start();
+    let mut app = launch_with_page(&fx, "Stays");
+    let first = tab_id(&app.active_tab());
+    let open = |app: &mut App, url: String, comes: &str| {
+        let tab = app.call(Command::OpenTab {
+            url: Some(url),
+            owner: None,
+            background: Some(true),
+        })["tab"]
+            .as_u64()
+            .unwrap();
+        app.wait(Some(tab), comes, 0);
+        tab
+    };
+    let sleeps = open(&mut app, fx.url("/page?title=Sleeps"), "finished");
+    let ended = open(&mut app, fx.url("/page?title=Ended"), "finished");
+    let rests = open(&mut app, fx.url("/page?title=Rests"), "finished");
+    let never = fx.url("/drop-once?n=it594&drops=4");
+    open(&mut app, never.clone(), "failed");
+    for tab in [sleeps, ended, rests] {
+        let s = app.seq();
+        app.call(Command::KillWebProcess { tab: Some(tab) });
+        app.wait(Some(tab), "crashed", s);
+    }
+
+    // Asleep, and shown again: its page comes back.
+    app.call(Command::Suspend { tab: sleeps });
+    app.call(Command::SelectTab { tab: sleeps });
+    app.until("its page again", |s| {
+        s["windows"][0]["title"] == "Sleeps"
+            && s["windows"][0]["address"] == fx.url("/page?title=Sleeps")
+    });
+
+    // The next launch has them all, one that is asleep too. (Snapshots are written every second.)
+    app.call(Command::SelectTab { tab: first });
+    app.call(Command::Suspend { tab: rests });
+    std::thread::sleep(Duration::from_millis(2500));
+    let profile = app.quit_keep_profile();
+    let mut app = App::launch_in(profile, &[]);
+    app.wait(None, "finished", 0);
+    let tabs = app.tabs();
+    let kept: Vec<&str> = tabs.iter().filter_map(|t| t["url"].as_str()).collect();
+    assert_eq!(
+        kept,
+        [
+            fx.url("/page?title=Stays"),
+            fx.url("/page?title=Sleeps"),
+            fx.url("/page?title=Ended"),
+            fx.url("/page?title=Rests"),
+            never.clone()
+        ]
+    );
+    for (tab, title) in [(&tabs[2], "Ended"), (&tabs[3], "Rests"), (&tabs[4], "Came")] {
+        app.call(Command::SelectTab { tab: tab_id(tab) });
+        app.until(title, |s| s["windows"][0]["title"] == title);
+    }
     app.quit();
 }

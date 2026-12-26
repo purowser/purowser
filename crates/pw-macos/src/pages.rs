@@ -270,6 +270,11 @@ impl PageRef {
         })
     }
 
+    /// Its agent goes on in the page that lies under the screen of one that didn't open.
+    pub fn uncover(&self) -> Result<bool, Busy> {
+        self.write(|w, t| w.uncover(t))
+    }
+
     pub fn close(&self) -> Result<(), Busy> {
         self.write(|w, t| w.close_tab(t))
     }

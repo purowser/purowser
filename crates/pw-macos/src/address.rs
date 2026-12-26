@@ -413,6 +413,12 @@ impl AddressBar {
         self.trailing.set(width);
     }
 
+    /// What the field says of the connection: `Some(true)` with the lock, `Some(false)` with the warning (test hooks).
+    #[cfg_attr(not(feature = "test-hooks"), allow(dead_code))]
+    pub fn secure(&self) -> Option<bool> {
+        self.secure.get()
+    }
+
     /// Whether the user is editing the field.
     pub fn is_editing(&self) -> bool {
         self.editing.get() || self.field.currentEditor().is_some()

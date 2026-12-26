@@ -4807,6 +4807,10 @@ fn lost_load(agent: &AgentId, page: &PageId, asks: Asks, peek: bool) -> Rpc<()> 
         if shown && (peek || known) {
             if asks == Asks::BeforeActing {
                 page.acted();
+                // It goes on in the page before: the one the user sees, too.
+                if let Ok(Some(p)) = crate::pages::find(&pg) {
+                    let _ = p.uncover();
+                }
             }
             return Ok(None);
         }
