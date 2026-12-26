@@ -72,6 +72,8 @@ A target is what `find` gave, a ref number, a CSS selector, or a point of the wi
 | `page.waitFor(text, {timeout_ms, gone})` | waits until the text is there, or gone. It takes as long as the page takes, no longer |
 | `page.waitForSelector(css, …)` | the same, for an element |
 
+`page.read('markdown')` gives a PDF page by page, and an XML file, such as a sitemap or a feed, entry by entry. A PDF has no elements to act on.
+
 ## The page itself
 
 | Call | What it does |

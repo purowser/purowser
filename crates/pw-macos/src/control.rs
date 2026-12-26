@@ -754,6 +754,9 @@ pub fn page_for_assistant(
     if page.shows_own_page() {
         return done(Err(INTERNAL_PAGE.to_string()));
     }
+    if matches!(want, Want::Page) && page.shows_pdf() {
+        return pdf_for_assistant(page, done);
+    }
     let read = match want {
         // With the check on the page only where there is little else: it stands in the page's place then (`tree_read`).
         Want::Page => format!(
@@ -787,14 +790,7 @@ pub fn page_for_assistant(
                     v["text"].as_str().unwrap_or_default().to_string(),
                 )),
             };
-            let cut = text.len() > ASSISTANT_PAGE_BYTES;
-            if cut {
-                let mut end = ASSISTANT_PAGE_BYTES;
-                while !text.is_char_boundary(end) {
-                    end -= 1;
-                }
-                text.truncate(end);
-            }
+            let cut = cut_for_assistant(&mut text);
             if whole {
                 text.push_str(&beside_the_reading(&v));
             }
@@ -805,6 +801,55 @@ pub fn page_for_assistant(
             })
         }))
     });
+}
+
+/// The PDF the user's tab shows, read for the assistant as a page is: what it says, a section for each of its pages.
+fn pdf_for_assistant(
+    page: &crate::page::Page,
+    done: impl FnOnce(Result<PageForAssistant, String>) + 'static,
+) {
+    let says = |text: String| {
+        Ok(PageForAssistant {
+            text,
+            sensitive: false,
+            cut: false,
+        })
+    };
+    if page.is_loading() {
+        return done(says("(a PDF that is still loading)".into()));
+    }
+    let title = page.title();
+    page.document_bytes(move |bytes| {
+        let mtm = MainThreadMarker::new().expect("WebKit answers on the main thread");
+        let done = dispatch2::MainThreadBound::new(done, mtm);
+        // A long one takes a while to take apart: the window doesn't wait for it.
+        std::thread::spawn(move || {
+            let mut text = match bytes.as_deref().map(crate::assistant::media::pdf_texts) {
+                Some(Ok(pages)) => pw_core::page_text::pdf(&title, &pages),
+                Some(Err(why)) => format!("({why})"),
+                None => "(a PDF that can't be read here)".into(),
+            };
+            text = mask_link_targets(&crate::net::mask_text(text));
+            let cut = cut_for_assistant(&mut text);
+            let _ = on_main(move |mtm| {
+                done.into_inner(mtm)(Ok(PageForAssistant {
+                    text,
+                    sensitive: false,
+                    cut,
+                }));
+                Ok(())
+            });
+        });
+    });
+}
+
+/// The beginning of a long page, for the assistant. Whether there was more.
+fn cut_for_assistant(text: &mut String) -> bool {
+    let cut = text.len() > ASSISTANT_PAGE_BYTES;
+    if cut {
+        text.truncate(text.floor_char_boundary(ASSISTANT_PAGE_BYTES));
+    }
+    cut
 }
 
 /// The most a page says that is nothing but a check (a CAPTCHA, a one-time code), in characters.
@@ -8279,7 +8324,13 @@ fn pdf_read(agent: &AgentId, page: &PageId) -> Rpc<PageText> {
     })?;
     calltrace::mark("pdf bytes");
     let text = match crate::assistant::media::pdf_texts(&bytes) {
-        Ok(pages) => pw_core::page_text::pdf(&page_info(agent, page)?.title, &pages),
+        Ok(pages) => {
+            let text = pw_core::page_text::pdf(&page_info(agent, page)?.title, &pages);
+            match pages.iter().all(|p| p.trim().is_empty()) {
+                true => format!("{text} A screenshot shows the page in view."),
+                false => text,
+            }
+        }
         // (Its reason is a sentence without its start: "a PDF locked with a password".)
         Err(why) => format!("({why})"),
     };

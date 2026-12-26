@@ -45957,7 +45957,7 @@ fn it576_a_check_is_said_of_its_own_page_only() {
 }
 
 /// IT-581: the assistant hears of a page what isn't in its text: a dialog over it, a check in its place. Nothing is said
-/// of a page that was read whole.
+/// of a page that was read whole. A PDF in the tab is read as one.
 #[test]
 #[ignore]
 fn it581_the_assistant_hears_what_its_reading_leaves_out() {
@@ -46003,6 +46003,33 @@ fn it581_the_assistant_hears_what_its_reading_leaves_out() {
             "" => assert!(!text.contains("\n\n("), "{path}: {text}"),
             _ => assert!(text.contains(says), "{path}: {text}"),
         }
+    }
+    // A PDF is read from its file, a section for each page; one that still comes is said to.
+    for (path, says) in [
+        ("/report.pdf?ms=1500", "## Page 2\n"),
+        (
+            "/report.pdf?pictures",
+            "A PDF, 2 pages, all pictures: there is no text to read.",
+        ),
+        ("/report.pdf?bad", "(a PDF that couldn't be opened)"),
+    ] {
+        app.call(Command::Navigate { text: fx.url(path) });
+        let start = Instant::now();
+        let mut came = false;
+        loop {
+            let text = ask(&mut app, read);
+            assert!(!text.contains("eyJ"), "{path}: {text}");
+            if text.contains(says) {
+                break;
+            }
+            came |= text.contains("(a PDF that is still loading)");
+            assert!(start.elapsed() < Duration::from_secs(10), "{path}: {text}");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert!(
+            came || !path.contains("ms="),
+            "{path}: never said to be loading"
+        );
     }
 }
 
@@ -47801,7 +47828,8 @@ fn it587_a_pdf_is_read_page_by_page() {
     let text = call("read", json!({"page": page}));
     for part in [
         "A PDF, 3 pages.\n",
-        "## Page 1\n\nHarbour report 2025\nTraffic grew in all\nthree harbours.\n",
+        // (A key in it is masked as one in a page is.)
+        "## Page 1\n\nHarbour report 2025\nTraffic grew in all\nthree harbours.\n\u{27e6}pw:jwt\u{27e7}\n",
         "## Page 2\n\n(a picture, no text)\n",
         "## Page 3\n\nTable 1. Ships by harbour:\n\nNorth 1204\nSouth 987\n",
     ] {
@@ -47859,8 +47887,9 @@ fn it587_a_pdf_is_read_page_by_page() {
         json!({"page": page, "url": fx.url("/report.pdf?pictures"), "then": "read"}),
     );
     assert!(
-        next.contains("A PDF, 2 pages, all pictures: there is no text to read")
-            && !next.contains("South"),
+        next.contains(
+            "all pictures: there is no text to read. A screenshot shows the page in view."
+        ) && !next.contains("South"),
         "{next}"
     );
     let bad = call(

@@ -509,7 +509,7 @@ pub fn pdf(title: &str, pages: &[String]) -> String {
         "A PDF, {} page{many}{}.",
         pages.len(),
         if pictures {
-            ", all pictures: there is no text to read (a screenshot shows the page in view)"
+            ", all pictures: there is no text to read"
         } else {
             ""
         }
@@ -1030,7 +1030,7 @@ mod tests {
         // One of pictures alone says so.
         assert_eq!(
             pdf(" ", &[String::new()]),
-            "A PDF, 1 page, all pictures: there is no text to read (a screenshot shows the page in view)."
+            "A PDF, 1 page, all pictures: there is no text to read."
         );
     }
 }

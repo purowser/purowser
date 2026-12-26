@@ -24,6 +24,8 @@ The first time, Paw asks before it reads the page: **Allow**, **Always Allow** o
 
 Go to another page and ask on in the same chat. Paw is told that you have left the page it read, and reads the new one when your question is about it.
 
+A PDF in the tab is read page by page. One that is only pictures has no text to read.
+
 What you type into a password, card or one-time code field is not in what Paw reads, and Paw never types into one.
 
 ## Choose a model

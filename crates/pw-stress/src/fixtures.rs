@@ -172,7 +172,7 @@ fn serve(
         std::thread::sleep(std::time::Duration::from_millis(ms));
         return;
     }
-    // A PDF of three pages, the second without text (IT-587). `ms`: its second half comes that much later; `pictures`: no
+    // A PDF of three pages, the first with a key in it, the second without text (IT-587). `ms`: its second half comes that much later; `pictures`: no
     // page has text; `bad`: it isn't one inside.
     if path == "/report.pdf" {
         let of = form_fields(query);
@@ -187,6 +187,7 @@ fn serve(
                     "Harbour report 2025",
                     "Traffic grew in all",
                     "three harbours.",
+                    ASSISTANT_PAGE_TOKEN,
                 ],
                 &[],
                 &[
