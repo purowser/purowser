@@ -680,7 +680,7 @@ struct ScriptArgs {
     /// you have: `browser.page("p1.2")`. Elements: `await page.find(role, name)` → `{ref, role, name, value}` (exact
     /// name, else containing it; throws with the names there are), `page.findAll(role, name?)`,
     /// `page.exists(role, name)`. Acting (a node, a ref like `114` or a CSS selector): `click`, `dblclick`, `type(t,
-    /// text, {submit: true})`, `fill(t, value)`, `select(t, label)`, `check(t, bool)`, `press(key)`, `hover`,
+    /// text, {submit: true})`, `fill(t, value)`, `select(t, label)`, `check(t, bool)`, `press(key)` or `press(t, key)`, `hover`,
     /// `scroll(t?)`, `navigate(url)`, `back()`. After a pick or click loads another page, an element from before
     /// is found again if exactly one has its role and name (or, renamed, its id); `setTimeout` waits, `waitFor` waits
     /// only as long as the page does. Reading: `page.read()` (text), `page.read({find: words})`, `page.view({find})`,
@@ -3650,9 +3650,78 @@ pub fn call_tool(client: &mut Client, params: &Value) -> Value {
             {
                 text.push_str(&selector_miss(client, name, page_id));
             }
+            if name == "run_script" {
+                let source = arguments["source"].as_str().unwrap_or_default();
+                text.push_str(&where_it_failed(client, &e, source));
+            }
             json!({ "content": [{ "type": "text", "text": text }], "isError": true })
         }
     }
+}
+
+/// Of a script that failed: the place in it, what it had done by then (that stays done), its log, and the page as it left
+/// it, which is what the next try starts from.
+fn where_it_failed(c: &mut Client, e: &RpcError, source: &str) -> String {
+    let detail = &e.data.detail;
+    let number = |key: &str| detail.get(key).and_then(Value::as_u64);
+    let mut s = String::new();
+    if let Some(line) = number("line") {
+        s.push_str(&format!("\nat line {line}"));
+        if let Some(code) = statement_at(source, line, number("column").unwrap_or(1)) {
+            s.push_str(&format!(": {code}"));
+        }
+    }
+    if let Some(n) = number("actions").filter(|n| *n > 0) {
+        let many = if n == 1 { "" } else { "s" };
+        s.push_str(&format!(
+            "\ndone before that, and not undone: {n} action{many}"
+        ));
+    }
+    let logs = detail.get("logs").and_then(Value::as_array);
+    let logs: Vec<&str> = logs
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect();
+    if !logs.is_empty() {
+        s.push_str(&format!("\nlog:\n{}", logs.join("\n")));
+    }
+    let tree = detail.get("tree").cloned();
+    if let Some(page) = detail.get("page").and_then(Value::as_str)
+        && let Some(t) = tree.and_then(|t| serde_json::from_value::<m::TreeViewResult>(t).ok())
+    {
+        c.set_last_view(page, t.state.clone());
+        s.push_str(&format!("\n\npage {page} now:\n{}", render_tree(&t)));
+    }
+    s
+}
+
+/// The statement of `source` that is at a line and a column (both from 1), cut to a line of a log.
+fn statement_at(source: &str, line: u64, column: u64) -> Option<String> {
+    const MOST: usize = 120;
+    let line: Vec<char> = source
+        .lines()
+        .nth(line.checked_sub(1)? as usize)?
+        .chars()
+        .collect();
+    let at = (column.saturating_sub(1) as usize).min(line.len());
+    let from = line[..at]
+        .iter()
+        .rposition(|c| *c == ';')
+        .map_or(0, |i| i + 1);
+    let to = line[at..]
+        .iter()
+        .position(|c| *c == ';')
+        .map_or(line.len(), |i| at + i);
+    let code: String = line[from..to].iter().collect();
+    let code = code.trim();
+    if code.is_empty() {
+        return None;
+    }
+    Some(match code.char_indices().nth(MOST) {
+        Some((cut, _)) => format!("{}…", &code[..cut]),
+        None => code.to_string(),
+    })
 }
 
 /// The tools that give what a page shows: their answers say when it was read. A page changes, and what an agent reports of
@@ -6046,6 +6115,18 @@ mod tests {
             readiness_note(Some(&waiting)),
             " (not ready after 5000 ms: still waiting for 2 data requests of the page still in flight)"
         );
+    }
+
+    #[test]
+    fn a_scripts_failing_statement_is_found_in_a_line_of_many() {
+        let source = "const p = 1; await p.click('149'); result(2);\n  await p.fill(3, 'ş');";
+        let at = |line, column| statement_at(source, line, column);
+        assert_eq!(at(1, 22).as_deref(), Some("await p.click('149')"));
+        assert_eq!(at(1, 1).as_deref(), Some("const p = 1"));
+        assert_eq!(at(2, 11).as_deref(), Some("await p.fill(3, 'ş')"));
+        assert_eq!((at(3, 1), at(0, 1), at(2, 900)), (None, None, None));
+        let long = format!("f({})", "x".repeat(300));
+        assert_eq!(statement_at(&long, 1, 1).unwrap().chars().count(), 121);
     }
 
     #[test]

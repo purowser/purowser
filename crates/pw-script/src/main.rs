@@ -507,6 +507,40 @@ mod tests {
     }
 
     #[test]
+    fn a_key_is_pressed_where_the_keys_go_or_in_an_element() {
+        let (out, seen) = run(
+            "const p = browser.page('p1.1');\n\
+             await p.press('Enter');\n\
+             await p.press('7', { confirm: 'k1' });\n\
+             await p.press(200, 'Enter');\n\
+             const list = await p.find('combobox', 'For:');\n\
+             await p.press(list, 'End', { confirm: 'k2' });\n\
+             await list.press('Home');\n\
+             await p.press('#q', 'Tab');",
+            &calendar("", "https://cal.example").replace(
+                r#""act.click": act,"#,
+                r#""act.click": act, "act.press": () => ({ state: "s:2" }),"#,
+            ),
+        );
+        out.map_err(|e| format!("{e} {seen}")).unwrap();
+        for said in [
+            r#"["act.press",{"page":"p1.1","key":"Enter"}]"#,
+            r#"["act.press",{"page":"p1.1","key":"7","confirm":"k1"}]"#,
+            r#"["act.press",{"page":"p1.1","key":"Enter","target":{"ref":200}}]"#,
+            r#"["act.press",{"page":"p1.1","key":"End","target":{"ref":200},"confirm":"k2"}]"#,
+            r##"["act.press",{"page":"p1.1","key":"Tab","target":{"selector":"#q"}}]"##,
+        ] {
+            assert!(seen.contains(said), "{said} in {seen}");
+        }
+        assert!(
+            seen.contains(r#""key":"Home","target":{"ref":200}"#),
+            "{seen}"
+        );
+        let (out, _) = run("await browser.page('p1.1').press({ ref: 200 });", PAGE);
+        assert!(out.unwrap_err().contains("an element and a key"));
+    }
+
+    #[test]
     fn a_timeout_waits_without_holding_the_script_and_can_be_cleared() {
         let (out, seen) = run(
             "const order = [];\n\

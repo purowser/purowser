@@ -81,7 +81,7 @@
 
   // A node from find() / findAll() acts by itself (`(await page.find('button', 'Send')).click()`), as models expect;
   // the methods aren't enumerable, so the node still prints and serializes as the view gave it.
-  const NODE_ACTIONS = ['click', 'dblclick', 'hover', 'focus', 'fill', 'type', 'select', 'check', 'scroll'];
+  const NODE_ACTIONS = ['click', 'dblclick', 'hover', 'focus', 'fill', 'type', 'press', 'select', 'check', 'scroll'];
   function acting(page, node) {
     if (!node || typeof node !== 'object') return node;
     for (const a of NODE_ACTIONS) {
@@ -133,7 +133,13 @@
     type(t, textValue, options) {
       return call('act.type', Object.assign({ page: this.id, target: t === null ? undefined : target(t), text: textValue }, options || {}));
     }
-    press(key, opts) { return call('act.press', { page: this.id, key, ...(opts && opts.confirm ? { confirm: opts.confirm } : {}) }); }
+    // `press('Enter')`, or in an element: `press(t, 'Enter')`.
+    press(...a) {
+      const t = typeof a[1] === 'string' ? a.shift() : undefined;
+      const [key, opts] = a;
+      if (typeof key !== 'string') throw new TypeError("press: a key (`press('Enter')`), or an element and a key (`press(t, 'Enter')`)");
+      return call('act.press', { page: this.id, key, ...(t === undefined ? {} : { target: target(t) }), ...(opts && opts.confirm ? { confirm: opts.confirm } : {}) });
+    }
     select(t, label) { return call('act.select', { page: this.id, target: target(t), label }); }
     check(t, checked) { return call('act.check', { page: this.id, target: target(t), checked: checked !== false }); }
     scroll(t) { return call('act.scroll', t === undefined ? { page: this.id, dy: 600 } : { page: this.id, target: target(t) }); }
@@ -191,14 +197,15 @@
   // The scheme and host (the engine has no `URL`).
   const originOf = u => { const m = /^([a-z][a-z0-9+.-]*:\/\/[^/?#]*)/i.exec(String(u || '')); return m ? m[1].toLowerCase() : ''; };
   const look = page => page.view({ budget_bytes: 0, keys: true, peek: true }).then(v => v.nodes, () => []);
-  const PRESSES = new Set(['click', 'dblclick']);
+  const PRESSES = new Set(['click', 'dblclick', 'press']);
   const bareRef = t => {
     if (t && typeof t === 'object' && t.role) return undefined;
     try { return target(t).ref; } catch (_) { return undefined; }
   };
-  for (const name of ['click', 'dblclick', 'hover', 'focus', 'fill', 'type', 'select', 'check', 'scroll']) {
+  for (const name of NODE_ACTIONS) {
     const act = Page.prototype[name];
     Page.prototype[name] = async function (t, ...rest) {
+      if (name === 'press' && typeof rest[0] !== 'string') return act.call(this, t, ...rest);
       const ref = bareRef(t);
       if (ref !== undefined && !known.has(this.id)) {
         // Before anything this script does can take the page elsewhere.

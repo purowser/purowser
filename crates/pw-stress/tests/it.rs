@@ -45878,6 +45878,68 @@ fn it573_a_tools_answer_says_when_the_page_was_read() {
     app.quit();
 }
 
+/// IT-574: a script presses a key in the element it names. One that fails tells the agent where, what it had done by then,
+/// its log and the page as it left it.
+#[test]
+#[ignore]
+fn it574_a_failed_script_says_where_and_what_was_done() {
+    use serde_json::json;
+    let fx = Fixtures::start();
+    let mut app = App::launch(&["--control", &fx.url("/page?title=Human")]);
+    app.wait(None, "finished", 0);
+    let socket = pw_mcp::client::socket_from_profile(app.profile()).unwrap();
+    let mut client = pw_mcp::client::Client::new(socket, "it574");
+    let mut say = |name: &str, arguments: Value| {
+        let call = json!({"name": name, "arguments": arguments});
+        let answer = pw_mcp::server::call_tool(&mut client, &call);
+        let text = answer["content"][0]["text"].as_str().unwrap().to_string();
+        (answer["isError"] == true, text)
+    };
+    let (_, opened) = say("open_page", json!({"url": fx.url("/keys")}));
+    let page = opened.split_whitespace().nth(1).unwrap().to_string();
+    let line = opened
+        .lines()
+        .find(|l| l.contains("textbox \"Query\""))
+        .unwrap();
+    let field: u64 = line[line.find('[').unwrap() + 1..line.find(']').unwrap()]
+        .parse()
+        .unwrap();
+    let script =
+        |rest: &str| json!({"source": format!("const p = browser.page('{page}');\n{rest}")});
+
+    let (failed, said) = say(
+        "run_script",
+        script(&format!(
+            "await p.fill({field}, 'one'); await p.press({field}, 'Enter');\n\
+             const q = await p.find('textbox', 'Query'); await q.fill('two'); await q.press('Enter');\n\
+             result(await p.read());"
+        )),
+    );
+    assert!(!failed && said.contains("submitted two"), "{said}");
+
+    let (failed, said) = say(
+        "run_script",
+        script(&format!(
+            "log('begins');\nawait p.fill({field}, 'three'); await p.click(9999); result(1);"
+        )),
+    );
+    assert!(failed, "{said}");
+    for part in [
+        "script_failed: no element of the page has this ref",
+        "at line 3: await p.click(9999)\n",
+        "done before that, and not undone: 1 action\n",
+        "log:\nbegins\n",
+        &format!("page {page} now:\nstate s:"),
+        "textbox \"Query\" value=\"three\"",
+    ] {
+        assert!(said.contains(part), "{part:?} in {said}");
+    }
+    // That was a look: the next one has only what changed since.
+    let (_, seen) = say("view", json!({"page": page, "changes": true}));
+    assert!(!seen.contains("Under"), "{seen}");
+    app.quit();
+}
+
 /// IT-530: a picture of a page says what it shows. Its state and viewport are the ones a look gives as long as nothing
 /// changed; a scroll shows in the viewport; a page that changed while it was taken gives no state. Hiding a card's
 /// number for the picture is no change of the page. `pw view --peek` leaves the agent's next look as it was.

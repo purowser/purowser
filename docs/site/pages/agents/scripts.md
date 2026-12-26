@@ -55,7 +55,7 @@ A target is what `find` gave, a ref number, or a CSS selector.
 | `page.hover(t)`, `page.focus(t)` | points at it, or focuses it |
 | `page.type(t, text)` | types into it |
 | `page.fill(t, value)` | sets its value |
-| `page.press(key)` | presses a key |
+| `page.press(key)`, `page.press(t, key)` | presses a key, in that element |
 | `page.select(t, label)` | picks an option |
 | `page.check(t, checked?)` | ticks or unticks it |
 | `page.scroll(t?)` | scrolls |

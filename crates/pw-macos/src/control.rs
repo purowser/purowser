@@ -3513,6 +3513,8 @@ impl Exec {
         }
         let (mut logs, mut actions, mut navs) = (Vec::new(), 0u32, 0u32);
         let last_page: Arc<Mutex<Option<PageId>>> = Arc::default();
+        // Of its actions those that went well: what a script that fails has done.
+        let done = Arc::new(AtomicU64::new(0));
         // A journal commit of one of the calls failed (each runs on a thread of its own).
         let unjournaled = Arc::new(AtomicBool::new(false));
         // A workflow's runner makes its calls one at a time, on its own thread: it takes one step after another,
@@ -3593,15 +3595,16 @@ impl Exec {
                         }
                     };
                     if one_at_a_time {
-                        let r = self.script_perform(agent, &id, &method, params, &last_page);
+                        let r = self.script_perform(agent, &id, &method, params, &last_page, &done);
                         send(&stdin, &reply(call, r));
                         continue;
                     }
-                    let (agent, id, to_worker, last_page, unjournaled) = (
+                    let (agent, id, to_worker, last_page, done, unjournaled) = (
                         agent.clone(),
                         id.clone(),
                         stdin.clone(),
                         last_page.clone(),
+                        done.clone(),
                         unjournaled.clone(),
                     );
                     // Reserve the page turn before dispatch. A later navigation must not hold
@@ -3613,7 +3616,8 @@ impl Exec {
                             t.wait_until_ready();
                         }
                         TICKET.with(|t| *t.borrow_mut() = ticket);
-                        let r = Exec.script_perform(&agent, &id, &method, params, &last_page);
+                        let r =
+                            Exec.script_perform(&agent, &id, &method, params, &last_page, &done);
                         drop(TICKET.with(|t| t.borrow_mut().take()));
                         if COMMIT_FAILED.with(|c| c.replace(false)) {
                             unjournaled.store(true, Ordering::Relaxed);
@@ -3716,6 +3720,7 @@ impl Exec {
                 );
                 note_commit(crate::journal::commit());
                 e = e.with("script", id).with("logs", logs);
+                e = e.with("actions", done.load(Ordering::Relaxed));
                 // The page as the script last left it, to see what went wrong.
                 if let Some(page) = last_page
                     && let Ok(params) =
@@ -3807,6 +3812,7 @@ impl Exec {
         method: &str,
         mut params: Value,
         last_page: &Mutex<Option<PageId>>,
+        done: &AtomicU64,
     ) -> Rpc<Value> {
         CURRENT_SCRIPT.with(|s| *s.borrow_mut() = Some(script.to_string()));
         let result = (|| {
@@ -3827,6 +3833,9 @@ impl Exec {
         CURRENT_SCRIPT.with(|s| *s.borrow_mut() = None);
         let result = result.map_err(mask_error);
         batches::opened(method, &result);
+        if is_action(method) && result.is_ok() {
+            done.fetch_add(1, Ordering::Relaxed);
+        }
         if is_action(method)
             && let Ok(v) = &result
             && let Some(page) = v.get("page").and_then(Value::as_str)
@@ -6892,16 +6901,13 @@ fn helper_value<T: DeserializeOwned>(op: &str, text: String) -> Rpc<T> {
                 .and_then(|d| serde_json::from_value(d.clone()).ok()),
         );
         let kind = serde_json::from_value(json!(kind)).unwrap_or(ErrorKind::InvalidRequest);
-        let mut e = RpcError::new(
-            kind,
-            format!(
-                "{op}: {}",
-                value
-                    .get("reason")
-                    .and_then(Value::as_str)
-                    .unwrap_or(kind_text(kind))
-            ),
-        );
+        let reason = value.get("reason").and_then(Value::as_str);
+        let words = match (reason, kind) {
+            // For the agent: the helper's name for what it was doing says nothing to it.
+            (None, ErrorKind::RefNotFound | ErrorKind::RefStale) => kind_text(kind).to_string(),
+            _ => format!("{op}: {}", reason.unwrap_or(kind_text(kind))),
+        };
+        let mut e = RpcError::new(kind, words);
         for detail in ["reason", "over"] {
             if let Some(v) = value.get(detail) {
                 e = e.with(detail, v.clone());
@@ -6915,8 +6921,10 @@ fn helper_value<T: DeserializeOwned>(op: &str, text: String) -> Rpc<T> {
 
 fn kind_text(kind: ErrorKind) -> &'static str {
     match kind {
-        ErrorKind::RefNotFound => "no node with this ref",
-        ErrorKind::RefStale => "the node is gone",
+        ErrorKind::RefNotFound => "no element of the page has this ref",
+        ErrorKind::RefStale => {
+            "this element is gone from the page, which has changed since: view gives what is there now"
+        }
         _ => "failed",
     }
 }
