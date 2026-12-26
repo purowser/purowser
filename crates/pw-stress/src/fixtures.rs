@@ -2713,14 +2713,24 @@ fn serve(
                    <form id=challenge-form><button type=button onclick="location.href='/page?title=Passed'">Verify</button></form>"#,
             ),
         ),
-        // IT-577: fields without a name of their own, in a box that has one: alone in it, two in one, in an area of the page.
+        // IT-591: a text of 17 MB.
+        "/very-long" => (
+            200,
+            page("Very long", &format!("<pre>{}</pre>", format!("{}\n", "owl ".repeat(256)).repeat(17 << 10))),
+        ),
+        // IT-577: fields without a name of their own, in a box that has one: alone in it, two in one (also of components),
+        // in an area of the page.
         "/boxed" => (
             200,
             page(
                 "Boxed",
                 "<tag-select aria-label=Years><div><div><input role=combobox aria-label=undefined></div><span></span></div></tag-select>\
                  <div aria-label='Sailing dates'><input><input></div>\
-                 <section aria-label='Your harbour'><p>Home <input></p></section>",
+                 <div aria-label='Cabins'><cabin-field></cabin-field><cabin-field></cabin-field></div>\
+                 <div aria-label='Deck'><cabin-field></cabin-field></div>\
+                 <section aria-label='Your harbour'><p>Home <input></p></section>\
+                 <script>customElements.define('cabin-field', class extends HTMLElement {\
+                 connectedCallback() { this.attachShadow({ mode: 'open' }).innerHTML = '<input>'; } });</script>",
             ),
         ),
         // A puzzle that a script draws into the page standing in the place of the one asked for. `hidden`: not shown.

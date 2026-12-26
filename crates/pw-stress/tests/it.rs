@@ -46219,7 +46219,7 @@ fn it577_controls_drawn_by_the_page() {
     // nor of an area of the page: which field it is, those don't say.
     let p = a.ok("page.open", json!({"url": fx.url("/boxed")}))["page"].clone();
     let boxed = names(&a.ok("tree.view", json!({"page": p, "budget_bytes": 0})));
-    assert_eq!(boxed, ["Years", "", "", ""]);
+    assert_eq!(boxed, ["Years", "", "", "", "", "Deck", ""]);
 }
 
 /// IT-578: keys go into an editor whose text lies over the field that takes them: by the box around it, and by the field

@@ -525,12 +525,25 @@ if (!Object.hasOwn(globalThis, '__pw')) {
     const said = attrOf(el, attr);
     return /^\s*(undefined|null|NaN|\[object Object\])\s*$/.test(said || '') ? '' : said;
   };
+  // Whether `el` holds more than one field, those that web components draw in it too. One it can't look all through does.
+  const ENTRIES = 'input:not([type=hidden]), select, textarea';
+  const manyFields = (el) => {
+    if (qsaOf(el, ENTRIES).length > 1) return true;
+    if (!hasParts(el)) return false;
+    let found = 0;
+    let most = 200;
+    const walk = (n) => Array.from(rendered(n)).some((c) => kindOf(c) === 1 &&
+      (most-- <= 0 || (matchesOf(c, ENTRIES) && ++found > 1) || walk(c)));
+    return walk(el);
+  };
   // For a field with no name of its own: what the element around it says (a select box made of a labelled element and a text
   // field in it), as long as that holds no other field and isn't an area of the page, whose name is for all that is in it.
-  const AREAS = 'form, main, nav, section, article, aside, header, footer, dialog, table, [role=dialog], [role=region]';
+  const AREAS = 'form, main, nav, section, article, aside, header, footer, dialog, table' +
+    ['form', 'search', 'main', 'navigation', 'region', 'article', 'complementary', 'banner', 'contentinfo', 'dialog',
+      'alertdialog', 'table', 'grid', 'tabpanel'].map((role) => `, [role=${role}]`).join('');
   const boxSays = (el) => {
     for (let box = upOf(el), i = 0; box && i < 6; box = upOf(box), i++) {
-      if (matchesOf(box, AREAS) || qsaOf(box, 'input:not([type=hidden]), select, textarea').length > 1) break;
+      if (matchesOf(box, AREAS) || manyFields(box)) break;
       const said = saysOf(box, 'aria-label');
       if (said) return said;
     }
