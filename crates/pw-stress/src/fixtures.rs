@@ -2694,6 +2694,16 @@ if (location.search === '?ticks') { said.textContent = 'High water at the north 
         ),
         // IT-576: a sign-up form with a CAPTCHA's widget under it (the frame is this server's, by an address like one's).
         // `?short`: little to read beside a long menu.
+        // `?press`: the check comes with a press, in a frame of another site.
+        "/challenge/signup" if query == "press" => (
+            200,
+            page(
+                "Guests",
+                "<h1>Harbour game</h1><button onclick=\"const f = document.createElement('iframe'); f.width = 300; \
+                 f.height = 70; f.src = '//localhost:' + location.port + '/page?title=Check&of=recaptcha.net/recaptcha/'; \
+                 document.body.append(f)\">Continue as guest</button>",
+            ),
+        ),
         "/challenge/signup" if query == "short" => (
             200,
             page(

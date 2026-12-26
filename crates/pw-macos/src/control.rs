@@ -7479,7 +7479,9 @@ fn tree_view(agent: &AgentId, p: m::TreeViewParams) -> Rpc<m::TreeViewResult> {
     view.still_changing = still_changing;
     view.still_loading = still_loading;
     view.notes = crate::notes::list(&agent.0, Some(&page_info(agent, &p.page)?.url));
-    view.challenge = challenge_now(agent, &p.page, false);
+    // A check may have come with a press, not with a load: it stands in a frame of another site.
+    let framed = view.nodes.iter().any(|n| n.role == "frame");
+    view.challenge = challenge_now(agent, &p.page, framed);
     attach_note_refs(agent, &p.page, &mut view);
     // A part of the page: no delta, and not the base of the next one.
     if p.find.is_some() {

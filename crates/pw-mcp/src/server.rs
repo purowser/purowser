@@ -719,7 +719,7 @@ struct NetworkArgs {
     /// Only this page's requests.
     #[serde(default)]
     page: Option<String>,
-    /// Only URLs containing this.
+    /// Only URLs containing this (`*` stands for any characters).
     #[serde(default)]
     url: Option<String>,
     /// Only `pending`, `held`, `done` or `failed` ones.

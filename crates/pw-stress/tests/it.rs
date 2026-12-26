@@ -45932,6 +45932,16 @@ fn it576_a_check_is_said_of_its_own_page_only() {
     let js = "document.querySelector('.cf-turnstile').remove()".to_string();
     app.call(Command::Eval { tab: Some(tab), js });
     assert!(!say("view", json!({"page": page})).contains(check));
+    // One that comes with a press, no page loaded.
+    let guests = json!({"page": page, "url": fx.url("/challenge/signup?press"), "then": "view"});
+    let guests = say("navigate", guests);
+    assert!(!guests.contains("check"), "{guests}");
+    let js = "document.querySelector('button').click()".to_string();
+    app.call(Command::Eval { tab: Some(tab), js });
+    let until = Instant::now() + Duration::from_secs(5);
+    while !say("view", json!({"page": page})).contains("a captcha check (recaptcha) on this page") {
+        assert!(Instant::now() < until, "the view names the check that came");
+    }
     // Little to read, and yet the page is there around its check.
     let short = json!({"page": page, "url": fx.url("/challenge/signup?short"), "then": "read"});
     let short = say("navigate", short);
@@ -46312,6 +46322,11 @@ fn it580_a_script_waits_for_what_its_action_brings() {
     ] {
         assert!(both.contains(part), "{part}: {both}");
     }
+    let text = run(drawn.clone(), "result((await p.view()).slice(0, 100));");
+    assert!(
+        text.contains("slice: a view is an object, its elements are in .nodes"),
+        "{text}"
+    );
     let what = run(
         drawn.clone(),
         "await p.click((await p.findAll('listitem'))[0]);",

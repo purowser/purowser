@@ -268,6 +268,10 @@ const WITH: &[(&str, &[&str])] = &[
 const LOOKS_UP: &[&str] = &[
     "search", "find", "ara", "bul", "suchen", "suche", "finden", "rechercher", "recherche", "chercher", "trouver",
     "buscar", "encontrar", "pesquisar", "procurar", "cerca", "ricerca", "trova", "zoeken", "zoek", "vind",
+    // Languages the words that send aren't in: a form that posts is held there whatever its button says, but these.
+    "hledat", "vyhledat", "najit", "hľadať", "vyhľadať", "najsť", "szukaj", "wyszukaj", "znajdź", "sok", "søk", "søg",
+    "hitta", "hae", "etsi", "kereses", "caută", "căutare", "αναζήτηση", "найти", "поиск", "искать", "знайти", "пошук",
+    "بحث", "ابحث", "חיפוש", "חפש", "検索", "検索する", "搜索", "搜尋", "搜寻", "查询", "查詢", "검색", "cari", "tim",
 ];
 
 /// And what makes one of those a change after all ("Find & replace").
@@ -521,6 +525,10 @@ mod tests {
             "Buscar vuelos",
             "Cerca",
             "Zoeken",
+            "HLEDAT",
+            "Vyhledat spojení",
+            "Найти билеты",
+            "検索",
         ] {
             assert!(looks_up(name), "{name}");
         }

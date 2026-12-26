@@ -105,12 +105,23 @@
   const among = async (page, role, name) =>
     (await page.view(role === 'text' && name ? { find: name, budget_bytes: 0 } : { budget_bytes: 0 })).nodes;
 
+  // A view isn't its text: cut or searched as text, it says what it is instead of "not a function".
+  const AS_TEXT = ['slice', 'substring', 'split', 'match', 'includes', 'indexOf', 'replace', 'trim'];
+  const noText = view => {
+    for (const k of AS_TEXT) {
+      Object.defineProperty(view, k, { value: () => {
+        throw new TypeError(`${k}: a view is an object, its elements are in .nodes; result(view) gives it as text, and page.read() the page's text`);
+      } });
+    }
+    return view;
+  };
+
   class Page {
     constructor(id) { this.id = id; }
     info() { return call('page.list', {}).then(r => r.pages.find(p => p.page === this.id)); }
     async url() { return (await this.info()).url; }
     async title() { return (await this.info()).title; }
-    view(options) { return call('tree.view', Object.assign({ page: this.id }, options || {})); }
+    async view(options) { return noText(await call('tree.view', Object.assign({ page: this.id }, options || {}))); }
     // `read()`, `read('markdown')`, or `read({find: 'words', format})`: the parts with those words, as markdown by
     // default (a table's matching row stays whole; plain text splits it into cells and loses which row a cell is in).
     async read(opts) {

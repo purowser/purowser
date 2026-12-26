@@ -397,7 +397,7 @@ impl Proxy {
         self.shared
             .store
             .list(since, limit, view, &secrets, visible, |r| {
-                url.is_none_or(|u| r.url.contains(u)) && state.is_none_or(|s| r.state == s)
+                url.is_none_or(|u| store::has(u, &r.url)) && state.is_none_or(|s| r.state == s)
             })
     }
 

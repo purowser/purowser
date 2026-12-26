@@ -1419,7 +1419,7 @@
                 ]
               },
               "url": {
-                "description": "Only URLs containing this.",
+                "description": "Only URLs containing this (`*` stands for any characters).",
                 "type": "string"
               },
               "watch": {

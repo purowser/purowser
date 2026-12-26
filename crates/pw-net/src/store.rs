@@ -91,6 +91,14 @@ pub(crate) fn now_ms() -> u64 {
         .unwrap_or(0)
 }
 
+/// Whether an address has these words, or, with a `*` among them, a part they match as a pattern does.
+pub(crate) fn has(words: &str, url: &str) -> bool {
+    match words.contains('*') {
+        true => glob(&format!("*{words}*"), url),
+        false => url.contains(words),
+    }
+}
+
 /// `*` matches any run of characters, `?` one; case-sensitive (URLs).
 pub(crate) fn glob(pattern: &str, text: &str) -> bool {
     let (p, t): (Vec<char>, Vec<char>) = (pattern.chars().collect(), text.chars().collect());
@@ -600,6 +608,11 @@ mod tests {
         assert!(!glob("*/api/?", "https://b.test/api/12"));
         assert!(glob("*", ""));
         assert!(!glob("https://a.test/", "https://a.test/x"));
+        assert!(has("api/offers?", "https://a.test/api/offers?x=1"));
+        assert!(!has("api/offers?", "https://a.test/api/offers/1"));
+        assert!(has("*api/offers*", "https://a.test/api/offers?x=1"));
+        assert!(has("api/*/1", "https://a.test/api/offers/1?x"));
+        assert!(!has("*api/tides*", "https://a.test/api/offers"));
     }
 
     #[test]
