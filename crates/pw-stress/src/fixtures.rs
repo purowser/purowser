@@ -343,6 +343,9 @@ fn serve(
             "application/pdf",
             tiny_pdf(&["Invoice 4417", "Kettle, steel: 88 EUR"]),
         )),
+        // (Of `/menus`: a picture of two frames that move, and two seconds of silence.)
+        "/two.gif" => Some(("image/gif", include_bytes!("two.gif").to_vec())),
+        "/clip.wav" => Some(("audio/wav", silence(16_000))),
         "/paw/notes.rtf" => Some((
             "application/rtf",
             br"{\rtf1\ansi Leave the parcel with the {\b neighbour at number 12}.}".to_vec(),
@@ -1198,6 +1201,23 @@ fn serve(
                  <div style='width:400px;overflow:hidden'><div style='display:flex;width:800px;transform:translateX(-400px)'>\
                  <div style='width:400px'><button>Yearly</button></div><div style='width:400px'><button>Monthly</button></div></div></div>\
                  <button style='width:30px;height:20px'></button>",
+            ),
+        ),
+        // One of each thing a right click has a menu of its own for.
+        "/menus" => (
+            200,
+            page(
+                "Menus",
+                "<style>body>*{display:block;margin:6px 0}video,audio{width:260px;height:54px}</style>\
+                 <a id=link href='/page?title=Linked' style='width:160px'>A link</a>\
+                 <img id=pic src='/swatch.png' alt=Swatch width=40 height=40>\
+                 <a href='/page?title=Linked' style='width:40px'><img id=piclink src='/swatch.png' alt=Linked width=40 height=40></a>\
+                 <a href='/page?title=Linked' style='width:40px'><img id=anim src='/two.gif' alt=Moving width=40 height=40></a>\
+                 <video id=video src='/clip.wav' controls></video><audio id=audio src='/clip.wav' controls></audio>\
+                 <p id=words data-pick=1 style='width:90px'>Harbour</p>\
+                 <input id=input value='Some words' spellcheck=true><textarea id=area rows=2>Harbur wrods</textarea>\
+                 <div id=rich contenteditable style='width:200px'>Harbur <b>words</b></div>\
+                 <p id=blank style='width:300px;height:30px'></p>",
             ),
         ),
         "/slow" => {
@@ -5410,6 +5430,22 @@ fn with_headers(status: u16, content_type: &str, body: &[u8], headers: &[(&str, 
     .into_bytes();
     r.extend_from_slice(body);
     r
+}
+
+/// A sound file of `samples` silent samples, 8,000 a second.
+fn silence(samples: u32) -> Vec<u8> {
+    let mut out = b"RIFF".to_vec();
+    out.extend((36 + samples).to_le_bytes());
+    out.extend(b"WAVEfmt ");
+    out.extend(16u32.to_le_bytes());
+    out.extend([1, 0, 1, 0]);
+    out.extend(8_000u32.to_le_bytes());
+    out.extend(8_000u32.to_le_bytes());
+    out.extend([1, 0, 8, 0]);
+    out.extend(b"data");
+    out.extend(samples.to_le_bytes());
+    out.resize(out.len() + samples as usize, 128);
+    out
 }
 
 pub(crate) fn plain(status: u16, content_type: &str, body: &[u8]) -> Vec<u8> {

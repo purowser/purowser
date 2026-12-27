@@ -103,6 +103,9 @@ unsafe extern "C-unwind" fn pop_up(
             // An agent's page never shows a menu on the user's screen: it closes unchanged.
             return;
         }
+        if crate::unseen::on() {
+            return crate::kept_menus::keep(menu, view, None);
+        }
         if let Some(shown) = shown_for(this) {
             let shown: PopUp = unsafe { std::mem::transmute(shown) };
             unsafe {
@@ -234,6 +237,11 @@ pub fn install(mtm: MainThreadMarker) {
             }
         }
     }
+}
+
+/// Whether `imp` is this module's entry for AppKit's `popUpMenu:…`.
+pub fn is_ours(imp: Imp) -> bool {
+    imp as usize == pop_up as *const () as usize
 }
 
 /// Whether an agent's pick can be answered without a menu on screen.

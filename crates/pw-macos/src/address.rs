@@ -565,16 +565,12 @@ pub fn menu_titles_for(field: &NSTextField) -> Vec<String> {
         .collect()
 }
 
-/// The menu the field editor itself builds for a right click while the field is edited (test hooks): its titles.
+/// The menu the field editor itself builds for a right click while the field is edited (test hooks).
 #[cfg_attr(not(feature = "test-hooks"), allow(dead_code))]
-pub fn editor_menu_titles(field: &NSTextField) -> Vec<String> {
-    let Some(window) = field.window() else {
-        return Vec::new();
-    };
+pub fn editor_menu(field: &NSTextField) -> Option<Retained<objc2_app_kit::NSMenu>> {
+    let window = field.window()?;
     window.makeFirstResponder(Some(field));
-    let Some(editor) = field.currentEditor() else {
-        return Vec::new();
-    };
+    let editor = field.currentEditor()?;
     let event = objc2_app_kit::NSEvent::mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(
         objc2_app_kit::NSEventType::RightMouseDown,
         field.convertPoint_toView(objc2_foundation::NSPoint::new(10.0, 5.0), None),
@@ -586,18 +582,8 @@ pub fn editor_menu_titles(field: &NSTextField) -> Vec<String> {
         1,
         1.0,
     );
-    let Some(event) = event else {
-        return Vec::new();
-    };
-    let menu: Option<Retained<objc2_app_kit::NSMenu>> =
-        unsafe { msg_send![&*editor, menuForEvent: &*event] };
-    menu.map(|m| {
-        m.itemArray()
-            .iter()
-            .map(|i| i.title().to_string())
-            .collect()
-    })
-    .unwrap_or_default()
+    let event = event?;
+    unsafe { msg_send![&*editor, menuForEvent: &*event] }
 }
 
 /// Chooses "Paste and Go" / "Paste and Search" (test hooks).

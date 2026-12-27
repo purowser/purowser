@@ -2427,6 +2427,21 @@ fn it347_background_runs_show_no_windows() {
     });
     std::thread::sleep(Duration::from_millis(300));
     assert_eq!(seen(&mut app), 0, "a second window");
+    // A menu has a window of its own, above everything: none opens, and what it is asked for is done all the same.
+    let kept = |app: &mut App| app.state()["menus_kept"].as_u64().unwrap();
+    let before = kept(&mut app);
+    app.call(Command::PageMenu {
+        x: 200.0,
+        y: 200.0,
+        title: String::new(),
+    });
+    let start = Instant::now();
+    while app.call(Command::PageMenuTree).is_null() {
+        assert!(start.elapsed() < Duration::from_secs(5), "no menu");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(kept(&mut app), before + 1);
+    assert_eq!(app.state()["menus_shown"], 0);
     app.quit();
 
     // A headless host shows nothing either, whichever tab is its active one: an agent's tab shown through the
@@ -10650,8 +10665,11 @@ fn it321_paste_and_go() {
         "after Paste"
     );
     // The field editor's own right-click menu has it too.
-    let editor = menu(&mut app, "editor_titles", &target);
-    let editor: Vec<String> = serde_json::from_value(editor).unwrap();
+    let editor = menu(&mut app, "editor_menu", &target);
+    let editor = editor.as_array().unwrap().iter();
+    let editor: Vec<String> = editor
+        .map(|i| i["title"].as_str().unwrap().into())
+        .collect();
     let paste = editor
         .iter()
         .position(|t| t == "Paste")
@@ -48963,4 +48981,187 @@ fn it597_lists_slides_requests_and_headers() {
         late.contains("the script ran out of time (`timeout_s`: 60 unless you give more"),
         "{late}"
     );
+}
+
+/// IT-598: what the system puts into a menu is said in the chosen language too, and is otherwise as it was: the same
+/// items, in their order, doing the same. A spelling guess is the page's word, not a label: it goes into the text as it is.
+#[test]
+#[ignore]
+fn it598_menus_speak_one_language() {
+    use serde_json::json;
+    let fx = Fixtures::start();
+    let opened = |app: &mut App, what: &str| {
+        let start = Instant::now();
+        loop {
+            let seen = app.call(Command::PageMenuTree);
+            if !seen.is_null() {
+                return seen;
+            }
+            assert!(start.elapsed() < Duration::from_secs(5), "no menu: {what}");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    };
+    let press = |app: &mut App, what: &str, title: &str| {
+        let at = app.eval(&format!(
+            "(() => {{ const e = document.getElementById('{what}'); if (e.dataset.pick) getSelection().selectAllChildren(e); \
+             const r = e.getBoundingClientRect(); return JSON.stringify([r.x + Math.min(20, r.width / 2), r.y + r.height / 2]); }})()"
+        ));
+        let at: Vec<f64> = serde_json::from_str(&at).unwrap();
+        app.call(Command::PageMenu {
+            x: at[0],
+            y: at[1],
+            title: title.into(),
+        });
+        opened(app, what)
+    };
+    // Every item with its place: the title, and what isn't to change.
+    fn lines(tree: &Value, under: &str, out: &mut Vec<(String, String, Value)>) {
+        for (n, i) in tree.as_array().unwrap().iter().enumerate() {
+            let at = format!("{under}/{n}");
+            let same = json!([i["id"], i["action"], i["tag"], i["separator"], i["hidden"]]);
+            out.push((at.clone(), i["title"].as_str().unwrap().into(), same));
+            if i["items"].is_array() {
+                lines(&i["items"], &at, out);
+            }
+        }
+    }
+    let places = [
+        "link", "pic", "piclink", "anim", "video", "audio", "words", "input", "area", "rich",
+        "blank",
+    ];
+    let all = |language: &str| {
+        let env = [("PUROWSER_UI_LANG", language)];
+        let mut app = App::launch_env(&[&fx.url("/menus")], &env);
+        app.wait(None, "finished", 0);
+        app.until_eval(
+            None,
+            "document.getElementById('anim').complete",
+            "the pictures",
+        );
+        let mut out = Vec::new();
+        for what in places {
+            let tree = press(&mut app, what, "");
+            lines(&tree, what, &mut out);
+        }
+        let field = app.call(Command::AddressMenu {
+            action: "editor_open".into(),
+            clipboard: Some("purple elephant".into()),
+        });
+        assert!(field.is_null());
+        lines(&opened(&mut app, "the address field"), "address", &mut out);
+        for index in 0..8 {
+            app.call(Command::MainMenuOpen { index });
+            lines(
+                &opened(&mut app, "the menu bar"),
+                &format!("bar{index}"),
+                &mut out,
+            );
+        }
+        // A PDF's is made elsewhere, and opens without telling the page's view.
+        let s = app.seq();
+        app.call(Command::Navigate {
+            text: fx.url("/report.pdf"),
+        });
+        app.wait(None, "finished", s);
+        let start = Instant::now();
+        let tree = loop {
+            app.call(Command::PageMenu {
+                x: 400.0,
+                y: 300.0,
+                title: String::new(),
+            });
+            std::thread::sleep(Duration::from_millis(300));
+            let tree = app.call(Command::PageMenuTree);
+            if !tree.is_null() {
+                break tree;
+            }
+            assert!(start.elapsed() < Duration::from_secs(10), "no menu: a PDF");
+        };
+        assert!(tree.to_string().contains("contextMenuAction:"), "{tree}");
+        lines(&tree, "pdf", &mut out);
+        let s = app.seq();
+        app.call(Command::Navigate {
+            text: fx.url("/menus"),
+        });
+        app.wait(None, "finished", s);
+        (app, out)
+    };
+    let (app, english) = all("en");
+    // What it is all about was there.
+    for action in [
+        "_zoomFill:",
+        "_zoomLeft:",
+        "startDictation:",
+        "_handleInsertFromContactsCommand:",
+        "orderFrontSubstitutionsPanel:",
+        "contextMenuAction:",
+        "undo:",
+        "performShare:",
+    ] {
+        assert!(english.iter().any(|(_, _, s)| s[1] == action), "{action}");
+    }
+    app.quit();
+    for language in ["es", "tr"] {
+        let (mut app, theirs) = all(language);
+        assert_eq!(theirs.len(), english.len(), "{language}: other items");
+        let mut left = Vec::new();
+        for (e, t) in english.iter().zip(&theirs) {
+            assert_eq!((&e.0, &e.2), (&t.0, &t.2), "{language}: {} / {}", e.1, t.1);
+            // Names, not labels: a guess, an app a link opens with, the page's title, and a name that is the same.
+            let guess = e.2[2] == 15;
+            let name = e.2[1] == "invoke" || e.2[1] == "makeKeyAndOrderFront:";
+            if guess {
+                assert_eq!(e.1, t.1);
+            } else if e.1 == t.1 && !e.1.is_empty() && !name && e.2[4] == false && e.1 != "Zoom" {
+                left.push(format!("{} {}", e.0, e.1));
+            }
+        }
+        assert!(left.is_empty(), "{language}: still in English: {left:#?}");
+        if language == "tr" {
+            // What it is about stays; no item is there twice.
+            let titles: Vec<&str> = theirs
+                .iter()
+                .filter(|(at, title, same)| {
+                    at.starts_with("words/") && !title.is_empty() && same[4] == false
+                })
+                .map(|(_, title, _)| title.as_str())
+                .collect();
+            assert!(titles.contains(&"Araştır: “Harbour”"), "{titles:?}");
+            assert!(titles.contains(&"Çevir: “Harbour”"), "{titles:?}");
+            let copies = titles.iter().filter(|t| **t == "Kopyala").count();
+            assert_eq!(copies, 1, "{titles:?}");
+            // What changes typed text by itself is the settings'.
+            let correct = include_str!("../../../locales/tr.lang")
+                .lines()
+                .find_map(|l| l.strip_prefix("system_menu.correct_spelling = "))
+                .unwrap();
+            assert!(
+                !theirs
+                    .iter()
+                    .any(|(at, title, _)| at.starts_with("area/") && title == correct),
+                "{correct} in the menu of a field"
+            );
+            // An item still does what it did, and a guess that has a label's name goes in as it is.
+            press(&mut app, "link", "Bağlantıyı Aç");
+            app.until("the link, here", |s| {
+                s["windows"][0]["tabs"][0]["title"] == "Linked"
+            });
+            let s = app.seq();
+            app.call(Command::Navigate {
+                text: fx.url("/menus"),
+            });
+            app.wait(None, "finished", s);
+            app.eval("document.getElementById('area').value = 'Fonnt'; 1");
+            let tree = press(&mut app, "area", "");
+            let guess = |i: &Value| i["tag"] == 15 && i["title"] == "Font";
+            assert!(tree.as_array().unwrap().iter().any(guess), "{tree}");
+            press(&mut app, "area", "Font");
+            app.until_eval(
+                None,
+                "document.getElementById('area').value === 'Font'",
+                "the guess",
+            );
+        }
+        app.quit();
+    }
 }

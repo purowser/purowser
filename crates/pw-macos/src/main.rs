@@ -53,6 +53,8 @@ mod internal_workflows;
 #[cfg(target_os = "macos")]
 mod journal;
 #[cfg(target_os = "macos")]
+mod kept_menus;
+#[cfg(target_os = "macos")]
 mod keyboard;
 #[cfg(target_os = "macos")]
 mod keys;
@@ -62,8 +64,8 @@ mod languages;
 mod log;
 #[cfg(target_os = "macos")]
 mod memory;
-#[cfg(target_os = "macos")]
 mod menu;
+mod menu_words;
 #[cfg(target_os = "macos")]
 mod metrics;
 #[cfg(target_os = "macos")]

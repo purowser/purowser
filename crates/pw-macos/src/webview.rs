@@ -27,6 +27,32 @@ thread_local! {
     /// Test hooks: the item to choose in the next page context menu, and the titles that menu had.
     static PICK: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
     static SEEN: std::cell::RefCell<Option<Vec<String>>> = const { std::cell::RefCell::new(None) };
+    /// The same menu as it stood once it was open: AppKit adds to it on the way (Services, AutoFill).
+    static OPENED: std::cell::RefCell<Option<serde_json::Value>> = const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(feature = "test-hooks")]
+/// Test hooks: a menu's items, with their identifiers, actions and submenus.
+pub fn menu_tree(menu: &NSMenu) -> serde_json::Value {
+    let all = menu.itemArray();
+    let items = all.iter().map(|i| {
+        serde_json::json!({
+            "title": i.title().to_string(),
+            "id": identifier(&i),
+            "action": i.action().map(|a| a.name().to_string_lossy().into_owned()),
+            "tag": i.tag(),
+            "separator": i.isSeparatorItem(),
+            "hidden": i.isHidden(),
+            "items": i.submenu().map(|m| menu_tree(&m)),
+        })
+    });
+    items.collect()
+}
+
+#[cfg(feature = "test-hooks")]
+/// Test hooks: the last page menu, as it was when it was open.
+pub fn opened_menu() -> Option<serde_json::Value> {
+    OPENED.with(|o| o.borrow().clone())
 }
 
 #[cfg(feature = "test-hooks")]
@@ -34,6 +60,7 @@ thread_local! {
 pub fn pick_next_menu_item(title: String) {
     PICK.with(|p| *p.borrow_mut() = Some(title));
     SEEN.with(|s| *s.borrow_mut() = None);
+    OPENED.with(|o| *o.borrow_mut() = None);
 }
 
 #[cfg(feature = "test-hooks")]
@@ -321,9 +348,6 @@ define_class!(
             page_items(self, menu);
             own_page_items(self, menu);
             typing_items(menu);
-            if let Some(title) = PICK.with(|p| p.borrow_mut().take()) {
-                choose(menu, &title);
-            }
         }
 
         #[unsafe(method(didCloseMenu:withEvent:))]
@@ -350,7 +374,7 @@ fn typing_items(menu: &NSMenu) {
     if let Some(spelling) = items[at].submenu() {
         let inside: Vec<Retained<NSMenuItem>> = spelling.itemArray().iter().collect();
         for item in inside {
-            if !item.isSeparatorItem() && identifier(&item).is_empty() && item.submenu().is_none() {
+            if !item.isSeparatorItem() && unnamed(&item) && item.submenu().is_none() {
                 spelling.removeItem(&item);
             }
         }
@@ -414,7 +438,7 @@ fn inspect_alone(webview: &PwWebView, menu: &NSMenu, inspect: &Retained<NSMenuIt
     let mtm = webview.mtm();
     let weak = Weak::from_retained(&webview.retain());
     let own = inspect.clone();
-    let item = crate::ui::menu_item(mtm, &inspect.title().to_string(), move || {
+    let item = crate::ui::menu_item(mtm, pw_i18n::SYSTEM_MENU_INSPECT(), move || {
         if let Some(window) = weak.load().and_then(|w| w.window()) {
             let _ = unsafe { window.tryToPerform_with(sel!(closeAgentInspector:), None) };
         }
@@ -461,26 +485,42 @@ fn own_page_items(webview: &PwWebView, menu: &NSMenu) {
     }
 }
 
-/// Chooses `title` in an opening menu, as a person would: once it is tracking, close it and run the item.
-fn choose(menu: &NSMenu, title: &str) {
+#[cfg(feature = "test-hooks")]
+/// Test hooks: what `PageMenuTree` answers is `menu` as it is now.
+pub fn look_again(menu: &NSMenu) {
+    OPENED.with(|o| *o.borrow_mut() = Some(menu_tree(menu)));
+}
+
+#[cfg(feature = "test-hooks")]
+/// Test hooks: a menu of the menu bar opens, is looked at, and closes.
+pub fn open_and_close(menu: &NSMenu) {
+    if !crate::unseen::on() {
+        return;
+    }
+    pick_next_menu_item(String::new());
+    let far = objc2_foundation::NSPoint::new(-20_000.0, -20_000.0);
+    menu.popUpMenuPositioningItem_atLocation_inView(None, far, None);
+}
+
+/// Test hooks: a menu a run nobody watches was asked to open (`kept_menus`): looked at, and the test's choice made.
+#[cfg(feature = "test-hooks")]
+pub fn answer(menu: &NSMenu) {
+    let Some(title) = PICK.with(|p| p.borrow_mut().take()) else {
+        return;
+    };
     let titles: Vec<String> = menu
         .itemArray()
         .iter()
         .map(|i| i.title().to_string())
         .collect();
-    let index = titles.iter().position(|t| t == title);
+    let index = titles.iter().position(|t| *t == title);
     SEEN.with(|s| *s.borrow_mut() = Some(titles));
-    let Some(index) = index else { return };
-    let menu = menu.retain();
-    let block = block2::RcBlock::new(move || {
-        menu.cancelTrackingWithoutAnimation();
+    // (No title: only to be looked at.)
+    if index.is_some() || title.is_empty() {
+        OPENED.with(|o| *o.borrow_mut() = Some(menu_tree(menu)));
+    }
+    if let Some(index) = index {
         menu.performActionForItemAtIndex(index as isize);
-    });
-    // Common modes: the menu's tracking loop doesn't run the default mode.
-    unsafe {
-        let modes =
-            objc2_foundation::NSArray::from_slice(&[objc2_foundation::NSRunLoopCommonModes]);
-        objc2_foundation::NSRunLoop::mainRunLoop().performInModes_block(&modes, &block);
     }
 }
 
@@ -498,6 +538,15 @@ pub fn new(mtm: MainThreadMarker, config: &WKWebViewConfiguration) -> Retained<W
 
 fn identifier(item: &NSMenuItem) -> String {
     item.identifier().map(|i| i.to_string()).unwrap_or_default()
+}
+
+/// An item WebKit gave no identifier: AppKit answers with its action's name then.
+fn unnamed(item: &NSMenuItem) -> bool {
+    let id = identifier(item);
+    id.is_empty()
+        || item
+            .action()
+            .is_some_and(|a| a.name().to_string_lossy() == id)
 }
 
 /// Replaces WebKit's "Search With Google" (the macOS service: the default browser) with a search in a new tab next to
@@ -533,7 +582,7 @@ fn adjust_menu(mtm: MainThreadMarker, menu: &NSMenu, webview: usize) {
         let original = &items[index];
         let weak_menu = Weak::from_retained(&menu.retain());
         let weak_item = Weak::from_retained(original);
-        let here = crate::ui::menu_item(mtm, &original.title().to_string(), move || {
+        let here = crate::ui::menu_item(mtm, pw_i18n::SYSTEM_MENU_OPEN_LINK(), move || {
             let (Some(menu), Some(item)) = (weak_menu.load(), weak_item.load()) else {
                 return;
             };
@@ -578,7 +627,11 @@ fn adjust_menu(mtm: MainThreadMarker, menu: &NSMenu, webview: usize) {
     let text_context = items
         .iter()
         .any(|i| TEXT_CONTEXT.contains(&identifier(i).as_str()));
-    if text_context && !(has(sel!(cut:)) && has(sel!(copy:)) && has(sel!(paste:))) {
+    // (WebKit's own do the same under other actions.)
+    let edits = items
+        .iter()
+        .any(|i| OWN_PAGE_KEEPS.contains(&identifier(i).as_str()));
+    if text_context && !edits {
         // Standard edit items, routed through the responder chain; AppKit disables what doesn't apply.
         let entries = [
             (pw_i18n::MENU_EDIT_CUT(), sel!(cut:)),

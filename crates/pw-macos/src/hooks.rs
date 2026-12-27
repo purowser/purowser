@@ -946,6 +946,20 @@ fn handle(command: Command) -> Reply {
         Command::PageMenuTitles => {
             on_main(move |_| Ok(json!(crate::webview::picked_menu_titles())))
         }
+        Command::PageMenuTree => on_main(move |_| Ok(json!(crate::webview::opened_menu()))),
+        Command::MainMenuTree => on_main(move |mtm| {
+            let menu = NSApplication::sharedApplication(mtm).mainMenu();
+            Ok(json!(menu.map(|m| crate::webview::menu_tree(&m))))
+        }),
+        Command::MainMenuOpen { index } => on_main(move |mtm| {
+            let bar = NSApplication::sharedApplication(mtm).mainMenu();
+            let item = bar.and_then(|m| m.itemAtIndex(index as isize));
+            let menu = item.and_then(|i| i.submenu()).ok_or("no such menu")?;
+            crate::webview::open_and_close(&menu);
+            add_window_places(mtm, &menu);
+            crate::webview::look_again(&menu);
+            Ok(Value::Null)
+        }),
         Command::DownloadsPanel { action } => match action.as_str() {
             "open" => with_window(|w| {
                 if !w.downloads_indicator_visible() {
@@ -1283,7 +1297,15 @@ fn handle(command: Command) -> Reply {
             let field = w.address_bar().field();
             match action.as_str() {
                 "titles" => Ok(json!(crate::address::menu_titles_for(&field))),
-                "editor_titles" => Ok(json!(crate::address::editor_menu_titles(&field))),
+                "editor_open" => {
+                    let menu = crate::address::editor_menu(&field).ok_or("no menu")?;
+                    crate::webview::open_and_close(&menu);
+                    Ok(Value::Null)
+                }
+                "editor_menu" => {
+                    let menu = crate::address::editor_menu(&field);
+                    Ok(json!(menu.map(|m| crate::webview::menu_tree(&m))))
+                }
                 "paste_and_go" => Ok(json!(crate::address::paste_and_go(&field))),
                 other => Err(format!("unknown address menu action: {other}")),
             }
@@ -2116,7 +2138,7 @@ fn state(mtm: MainThreadMarker) -> Value {
     {
         let downloads = crate::requests::download_status();
         json!({
-            "seq": crate::window::last_event_seq(), "windows": windows, "seen_windows": crate::unseen::seen(mtm), "kept_beeps": crate::unseen::kept_beeps(), "holds_keyboard": crate::unseen::holds_keyboard(mtm), "muted": crate::unseen::muted(), "bookmarks": bookmarks, "dock_badge": crate::app::dock_badge(),
+            "seq": crate::window::last_event_seq(), "windows": windows, "seen_windows": crate::unseen::seen(mtm), "menus_shown": crate::unseen::menus_shown(), "menus_kept": crate::kept_menus::kept(), "kept_beeps": crate::unseen::kept_beeps(), "holds_keyboard": crate::unseen::holds_keyboard(mtm), "muted": crate::unseen::muted(), "bookmarks": bookmarks, "dock_badge": crate::app::dock_badge(),
             "app_active": NSApplication::sharedApplication(mtm).isActive(),
             // The interface's language, and the menu bar's titles as built in it.
             "ui_language": pw_i18n::language(),
@@ -2275,5 +2297,81 @@ fn scroll_event(
         let placed: Option<objc2::rc::Retained<objc2_app_kit::NSEvent>> =
             msg_send![&*event, _eventRelativeToWindow: window];
         placed
+    }
+}
+
+/// What AppKit adds to the Window menu while it opens for a person (macOS 26), as it does it: item by item, the
+/// submenu made whole and given to an item that is in the menu already. A menu that never opens (`kept_menus`) gets
+/// none of it from AppKit.
+fn add_window_places(mtm: MainThreadMarker, menu: &objc2_app_kit::NSMenu) {
+    use objc2_app_kit::{NSMenu, NSMenuItem};
+    const LATE: &[(&str, &str)] = &[
+        ("Minimize All", "miniaturizeAll:"),
+        ("Zoom All", "zoomAll:"),
+        ("Fill", "_zoomFill:"),
+        ("Center", "_zoomCenter:"),
+        (
+            "Remove Window from Set",
+            "_removeWindowFromStageManagerSet:",
+        ),
+        ("Arrange in Front", "alternateArrangeInFront:"),
+    ];
+    const PLACES: &[(&str, &str)] = &[
+        ("Halves", ""),
+        ("Left", "_zoomLeft:"),
+        ("Right", "_zoomRight:"),
+        ("Top", "_zoomTop:"),
+        ("Bottom", "_zoomBottom:"),
+        ("", ""),
+        ("Quarters", ""),
+        ("Top Left", "_zoomTopLeft:"),
+        ("Top Right", "_zoomTopRight:"),
+        ("Bottom Left", "_zoomBottomLeft:"),
+        ("Bottom Right", "_zoomBottomRight:"),
+        ("", ""),
+        ("Arrange", ""),
+        ("Left & Right", "_zoomLeftAndRight:"),
+        ("Left & Quarters", "_zoomLeftThreeUp:"),
+        ("Right & Left", "_zoomRightAndLeft:"),
+        ("Right & Quarters", "_zoomRightThreeUp:"),
+        ("Top & Bottom", "_zoomTopAndBottom:"),
+        ("Top & Quarters", "_zoomTopThreeUp:"),
+        ("Bottom & Top", "_zoomBottomAndTop:"),
+        ("Bottom & Quarters", "_zoomBottomThreeUp:"),
+        ("Quarters", "_zoomQuarters:"),
+        ("", ""),
+        ("Return to Previous Size", "_zoomUntile:"),
+    ];
+    let has = |a: &str| {
+        menu.itemArray()
+            .iter()
+            .any(|i| i.action().is_some_and(|s| s.name().to_string_lossy() == a))
+    };
+    if !has("performZoom:") || has("_zoomFill:") {
+        return;
+    }
+    let made = |(title, action): &(&str, &str)| {
+        if title.is_empty() {
+            return NSMenuItem::separatorItem(mtm);
+        }
+        let item = NSMenuItem::new(mtm);
+        item.setTitle(&objc2_foundation::NSString::from_str(title));
+        if !action.is_empty() {
+            let name = std::ffi::CString::new(*action).expect("no NUL");
+            unsafe { item.setAction(Some(objc2::runtime::Sel::register(&name))) };
+        }
+        item
+    };
+    for late in LATE {
+        menu.addItem(&made(late));
+    }
+    let parent = made(&("Move & Resize", ""));
+    menu.addItem(&parent);
+    for _ in 0..2 {
+        let places = NSMenu::new(mtm);
+        for place in PLACES {
+            places.addItem(&made(place));
+        }
+        parent.setSubmenu(Some(&places));
     }
 }

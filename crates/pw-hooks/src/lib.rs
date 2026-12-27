@@ -197,6 +197,14 @@ pub enum Command {
     },
     /// The titles of the last menu `PageMenu` chose from (`null` until it opened).
     PageMenuTitles,
+    /// That menu's items once it was open, as `{title, id, action, separator, hidden, items}` (`null` until then).
+    PageMenuTree,
+    /// The menu bar's, in the same form.
+    MainMenuTree,
+    /// Opens the menu bar's menu at `index` and closes it: `PageMenuTree` has it as it was open.
+    MainMenuOpen {
+        index: usize,
+    },
     /// The menu behind the toolbar's back (`back`) or forward button, as held or right-clicked: its titles (`null`
     /// when it has none to show); with `pick`, that item is chosen.
     HistoryMenu {

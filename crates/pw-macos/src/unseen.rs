@@ -17,20 +17,20 @@
 //! test build it never takes the front or the user's keyboard, even when a test sends it keys (`play_key`), and
 //! can't play the alert sound at all (`mute`).
 //!
-//! One place decides it for every window the app opens: a browser window before it shows (`place`), and any other (a
-//! popup's, a sheet, a popover, a child window, a panel) as soon as it shows or updates (`install`).
+//! One place decides it for every window the app opens, AppKit's own too (a popup's, a sheet, a popover, a child window,
+//! a panel): transparent and deaf from its making on (`born`), and looked at again whenever it shows or updates
+//! (`install`). Menus don't open at all (`kept_menus`).
 //! `PUROWSER_BACKGROUND=shown` keeps a background run's windows where a person can watch them; a headless host's
 //! never show.
 
-use std::cell::{Cell, RefCell};
-use std::collections::HashSet;
+use std::cell::RefCell;
 use std::ptr::NonNull;
 
 use objc2::MainThreadMarker;
 use objc2::rc::Retained;
 use objc2::runtime::{NSObjectProtocol, ProtocolObject};
 use objc2_app_kit::{
-    NSApplication, NSEvent, NSEventType, NSWindow, NSWindowCollectionBehavior,
+    NSApplication, NSEvent, NSWindow, NSWindowCollectionBehavior,
     NSWindowDidChangeOcclusionStateNotification, NSWindowDidUpdateNotification,
 };
 use objc2_foundation::{NSNotification, NSNotificationCenter};
@@ -50,11 +50,6 @@ const MINIMUM_LEVEL_KEY: i32 = 1;
 thread_local! {
     static OBSERVERS: RefCell<Vec<Retained<ProtocolObject<dyn NSObjectProtocol>>>> =
         const { RefCell::new(Vec::new()) };
-    /// Windows made deaf to the mouse here (by window number): not the ones that were already (the agent stage, a
-    /// tab's card).
-    static DEAFENED: RefCell<HashSet<isize>> = RefCell::new(HashSet::new());
-    /// A mouse event is being handed to its window (`with_mouse`).
-    static DELIVERING: Cell<bool> = const { Cell::new(false) };
 }
 
 /// Whether this browser's windows are kept off the user's screen.
@@ -87,12 +82,7 @@ pub fn place(window: &NSWindow) {
     if window.alphaValue() != 0.0 {
         window.setAlphaValue(0.0);
     }
-    // Deaf to the user's mouse (the window server sends it nothing), except while a click of the test's own is
-    // handed to it (`with_mouse`).
-    if !window.ignoresMouseEvents() && !DELIVERING.with(Cell::get) {
-        window.setIgnoresMouseEvents(true);
-        DEAFENED.with(|d| d.borrow_mut().insert(window.windowNumber()));
-    }
+    born::deafen(window);
     // Not in Mission Control, Exposé or window cycling: an empty tile there would be the only trace of it.
     let quiet = NSWindowCollectionBehavior::Transient | NSWindowCollectionBehavior::IgnoresCycle;
     let behavior = window.collectionBehavior();
@@ -111,6 +101,10 @@ pub fn place(window: &NSWindow) {
 /// Every window of the app, the ones another's opening brought with it too (a sheet, a child window).
 fn place_all(mtm: MainThreadMarker) {
     for w in NSApplication::sharedApplication(mtm).windows().iter() {
+        #[cfg(feature = "test-hooks")]
+        if w.isVisible() && w.class().name().to_bytes().ends_with(b"MenuWindow") {
+            MENUS_SHOWN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
         place(&w);
     }
 }
@@ -125,6 +119,8 @@ pub fn install(mtm: MainThreadMarker) {
     }
     #[cfg(feature = "test-hooks")]
     mute::apply();
+    born::install();
+    crate::kept_menus::install();
     let center = NSNotificationCenter::defaultCenter();
     // A window that shows (its occlusion state changes) or updates: it and the app's others.
     let sweep = block2::RcBlock::new(move |_: NonNull<NSNotification>| place_all(mtm));
@@ -419,42 +415,139 @@ mod playing {
 }
 
 /// Hands a mouse event to its window (`send` is the app's own `sendEvent:`). In a run nobody watches, a mouse event
-/// that reaches the app is one of the test's own: the window server sends none to a window deaf to the mouse. And a
-/// window that is both transparent and deaf drops what `sendEvent:` gives it (seen: a click on a page's button never
-/// reached the page), so it hears for as long as the event takes.
+/// that reaches the app is one of the test's own: the window server sends none to a window deaf to the mouse. The
+/// window stays deaf meanwhile (`born`): hearing for as long as the event took, it was in the way of the user's
+/// pointer when that was over it.
 pub fn with_mouse(event: &NSEvent, send: impl FnOnce()) {
     #[cfg(feature = "test-hooks")]
     if let Some(mtm) = MainThreadMarker::new() {
         playing::hold(mtm, event);
     }
-    let mouse = matches!(
-        event.r#type(),
-        NSEventType::LeftMouseDown
-            | NSEventType::LeftMouseUp
-            | NSEventType::LeftMouseDragged
-            | NSEventType::RightMouseDown
-            | NSEventType::RightMouseUp
-            | NSEventType::RightMouseDragged
-            | NSEventType::OtherMouseDown
-            | NSEventType::OtherMouseUp
-            | NSEventType::OtherMouseDragged
-            | NSEventType::MouseMoved
-            | NSEventType::ScrollWheel
-    );
-    let window = (on() && mouse)
-        .then(MainThreadMarker::new)
-        .flatten()
-        .and_then(|mtm| event.window(mtm))
-        .filter(|w| DEAFENED.with(|d| d.borrow().contains(&w.windowNumber())));
-    let Some(window) = window else {
-        return send();
-    };
-    let nested = DELIVERING.with(|d| d.replace(true));
-    window.setIgnoresMouseEvents(false);
+    #[cfg(not(feature = "test-hooks"))]
+    let _ = event;
     send();
-    if !nested {
-        DELIVERING.with(|d| d.set(false));
-        window.setIgnoresMouseEvents(true);
+}
+
+/// How many times a menu's window was found on the screen (none, in a run nobody watches: `kept_menus`).
+#[cfg(feature = "test-hooks")]
+static MENUS_SHOWN: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+#[cfg(feature = "test-hooks")]
+pub fn menus_shown() -> usize {
+    MENUS_SHOWN.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// In a run nobody watches every window is transparent and deaf to the mouse from its making on, AppKit's own too
+/// (a popover's, a sheet's), so none shows before `place` gets to it. What the app asks of a window is kept beside
+/// it and answered: to the app, to AppKit and to WebKit it is a window like any other, and only the window server
+/// knows.
+mod born {
+    use std::sync::OnceLock;
+
+    use objc2::ffi::{
+        class_getInstanceMethod, method_setImplementation, objc_getAssociatedObject,
+        objc_setAssociatedObject,
+    };
+    use objc2::runtime::{AnyClass, AnyObject, Bool, Imp, Sel};
+    use objc2::sel;
+    use objc2_app_kit::NSWindow;
+    use objc2_foundation::NSRect;
+
+    type Init =
+        extern "C-unwind" fn(*mut AnyObject, Sel, NSRect, usize, usize, Bool) -> *mut AnyObject;
+    type SetAlpha = extern "C-unwind" fn(*mut AnyObject, Sel, f64);
+    type Deaf = extern "C-unwind" fn(*mut AnyObject, Sel) -> Bool;
+    type SetDeaf = extern "C-unwind" fn(*mut AnyObject, Sel, Bool);
+
+    struct Originals {
+        init: Init,
+        set_alpha: SetAlpha,
+        set_deaf: SetDeaf,
+        deaf: Deaf,
+    }
+    static ORIGINALS: OnceLock<Originals> = OnceLock::new();
+    /// Its address marks a window the app itself made deaf (the agent stage, a tab's card).
+    static ASKED: u8 = 0;
+
+    extern "C-unwind" fn init(
+        this: *mut AnyObject,
+        cmd: Sel,
+        rect: NSRect,
+        style: usize,
+        backing: usize,
+        defer: Bool,
+    ) -> *mut AnyObject {
+        let o = ORIGINALS.get().expect("installed");
+        let window = (o.init)(this, cmd, rect, style, backing, defer);
+        if !window.is_null() {
+            (o.set_alpha)(window, sel!(setAlphaValue:), 0.0);
+            (o.set_deaf)(window, sel!(setIgnoresMouseEvents:), Bool::YES);
+        }
+        window
+    }
+
+    extern "C-unwind" fn set_alpha(this: *mut AnyObject, cmd: Sel, _: f64) {
+        (ORIGINALS.get().expect("installed").set_alpha)(this, cmd, 0.0);
+    }
+
+    extern "C-unwind" fn set_deaf(this: *mut AnyObject, cmd: Sel, deaf: Bool) {
+        // SAFETY: a mark of this module's own on a live window (a class outlives it).
+        unsafe {
+            let mark = if deaf.as_bool() {
+                std::ptr::from_ref(AnyClass::get(c"NSObject").expect("there")).cast_mut()
+            } else {
+                std::ptr::null_mut()
+            };
+            objc_setAssociatedObject(this, (&raw const ASKED).cast(), mark.cast(), 0);
+        }
+        (ORIGINALS.get().expect("installed").set_deaf)(this, cmd, Bool::YES);
+    }
+
+    extern "C-unwind" fn deaf(this: *mut AnyObject, _: Sel) -> Bool {
+        // SAFETY: as in `set_deaf`.
+        Bool::new(unsafe { !objc_getAssociatedObject(this, (&raw const ASKED).cast()).is_null() })
+    }
+
+    /// `window` hears no mouse, whatever it was made before.
+    pub fn deafen(window: &NSWindow) {
+        let Some(o) = ORIGINALS.get() else { return };
+        let window = std::ptr::from_ref(window).cast_mut().cast::<AnyObject>();
+        if !(o.deaf)(window, sel!(ignoresMouseEvents)).as_bool() {
+            (o.set_deaf)(window, sel!(setIgnoresMouseEvents:), Bool::YES);
+        }
+    }
+
+    pub fn install() {
+        let class = AnyClass::get(c"NSWindow").expect("AppKit");
+        // SAFETY: public methods of NSWindow, each replaced by one with its signature.
+        unsafe {
+            let method = |name: Sel| {
+                let m = class_getInstanceMethod(class, name);
+                assert!(!m.is_null(), "{name:?}");
+                m.cast_mut()
+            };
+            let init_sel = sel!(initWithContentRect:styleMask:backing:defer:);
+            let current =
+                |name: Sel| objc2::ffi::method_getImplementation(method(name)).expect("it has one");
+            let _ = ORIGINALS.set(Originals {
+                init: std::mem::transmute::<Imp, Init>(current(init_sel)),
+                set_alpha: std::mem::transmute::<Imp, SetAlpha>(current(sel!(setAlphaValue:))),
+                set_deaf: std::mem::transmute::<Imp, SetDeaf>(current(
+                    sel!(setIgnoresMouseEvents:),
+                )),
+                deaf: std::mem::transmute::<Imp, Deaf>(current(sel!(ignoresMouseEvents))),
+            });
+            // (Set before any of them is replaced.)
+            for (name, with) in [
+                (init_sel, init as *const ()),
+                (sel!(setAlphaValue:), set_alpha as *const ()),
+                (sel!(setIgnoresMouseEvents:), set_deaf as *const ()),
+                (sel!(ignoresMouseEvents), deaf as *const ()),
+            ] {
+                let with: Imp = std::mem::transmute(with);
+                method_setImplementation(method(name), with);
+            }
+        }
     }
 }
 

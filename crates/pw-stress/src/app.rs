@@ -222,8 +222,21 @@ impl App {
         }
     }
 
+    /// Whatever a test did, no menu came on the user's screen and no window could be seen there. (A browser that no
+    /// longer answers says nothing about it.)
+    fn kept_off_the_screen(&mut self) {
+        if std::env::var("PUROWSER_BACKGROUND").is_ok_and(|v| v == "shown") {
+            return;
+        }
+        if let Ok(state) = self.client.call(Command::State) {
+            assert_eq!(state["menus_shown"], 0, "a menu on the user's screen");
+            assert_eq!(state["seen_windows"], 0, "a window on the user's screen");
+        }
+    }
+
     /// Clean quit, saying whether the app crashed on its way out (a measuring run goes on to its report).
     pub fn quit_checked(mut self) -> Result<(), String> {
+        self.kept_off_the_screen();
         let _ = self.client.call(Command::Quit);
         let start = Instant::now();
         while start.elapsed() < Duration::from_secs(5) {
@@ -264,6 +277,7 @@ impl Drop for KeptProfile {
 impl App {
     /// Clean quit, keeping the profile for a relaunch.
     pub fn quit_keep_profile(mut self) -> KeptProfile {
+        self.kept_off_the_screen();
         let _ = self.client.call(Command::Quit);
         if let Some(Err(crash)) =
             wait_exit(&mut self.child, Duration::from_secs(5)).map(quit_cleanly)

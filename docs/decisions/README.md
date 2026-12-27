@@ -75,3 +75,4 @@ One record per decision. Change a decision in its record and in this table; a ne
 | [D-69](0069-the-journals-page.md) | The journal's own page | Decided |
 | [D-70](0070-languages-the-user-adds.md) | Languages the user adds | Decided |
 | [D-71](0071-a-picture-of-the-whole-page.md) | A picture of the whole page | Decided |
+| [D-72](0072-the-systems-menu-items.md) | The system's menu items are said again from the packs | Decided |

@@ -1900,6 +1900,7 @@ pub fn run() -> ExitCode {
         let delegate = AppDelegate::new(mtm);
         app.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
         crate::menu::install(mtm, &app);
+        crate::menu_words::install();
         crate::updater::start(mtm);
         crate::native_ui::install(mtm);
         crate::pointer::install();
