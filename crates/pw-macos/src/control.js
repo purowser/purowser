@@ -1818,7 +1818,7 @@ if (!Object.hasOwn(globalThis, '__pw')) {
     // field that takes the keys), unless that is a dialog the field isn't in.
     const typing = !!target.keys && activeElement() === asked && !!over &&
       closestOf(els.get(over.ref).deref(), DIALOGS) === closestOf(asked, DIALOGS);
-    if (!shows) return no('out of sight: a box around it cuts it off (turn its slide to it, or scroll that box)');
+    if (!shows) return no('cut_off');
     if (over && !typing) return no('covered', over.by);
     // A hand doesn't land on the exact middle every time: with `target.hand` (two numbers in 0..1), a few pixels
     // off it (at most six, and a quarter of the element's size), where that point is the element's own. Not where

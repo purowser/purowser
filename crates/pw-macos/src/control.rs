@@ -7362,6 +7362,9 @@ fn helper_value<T: DeserializeOwned>(op: &str, text: String) -> Rpc<T> {
             // For the agent: the helper's name for what it was doing says nothing to it.
             (None, ErrorKind::RefNotFound | ErrorKind::RefStale) => kind_text(kind).to_string(),
             // (What lies over it is the page's words: in `over`, not in the message, which the journal keeps.)
+            (Some("cut_off"), _) => {
+                "out of sight: a box around it cuts it off (turn its slide to it, or scroll that box)".into()
+            }
             (Some(reason), _) => reason.to_string(),
             (None, _) => format!("{op}: {}", kind_text(kind)),
         };

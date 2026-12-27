@@ -349,7 +349,7 @@ pub fn why(method: &str, kind: &str, reason: Option<&str>, over: Option<&str>) -
         },
         (_, "moving" | "moved_at_press" | "frame_moved") => warn("no", pw_i18n::STEP_WHY_MOVED()),
         (_, "changed_at_press") => warn("no", pw_i18n::STEP_WHY_CHANGED()),
-        (_, "invisible" | "outside the viewport" | "outside the frame") => {
+        (_, "invisible" | "cut_off" | "outside the viewport" | "outside the frame") => {
             warn("no", pw_i18n::STEP_WHY_INVISIBLE())
         }
         (_, "disabled" | "option disabled") => warn("no", pw_i18n::STEP_WHY_OFF()),
@@ -671,6 +671,8 @@ mod tests {
             covered.text,
             "Something lay over it: “Cookies”. The press never reached the page."
         );
+        let cut = why("act.click", "not_actionable", Some("cut_off"), None);
+        assert_eq!(cut.text, "It didn’t show on the page.");
         let came = came_of(&json!({
             "said": ["status “Cart”: 1 item in your cart"], "pages": ["p1.2", "p1.3"], "downloads": ["a.pdf"]
         }));

@@ -48914,10 +48914,11 @@ fn it597_lists_slides_requests_and_headers() {
     );
     let slide = act(
         &mut call,
-        "await p.click(await p.find('button', 'Yearly'));",
+        "try { await p.click(await p.find('button', 'Yearly')); } \
+         catch (e) { result(`${e.data.reason}: ${e.message}`); }",
     );
     assert!(
-        slide.contains("out of sight: a box around it cuts it off"),
+        slide.starts_with("result: cut_off: out of sight: a box around it cuts it off ("),
         "{slide}"
     );
     // The names there are, without the empty ones.
