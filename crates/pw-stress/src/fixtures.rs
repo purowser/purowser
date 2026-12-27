@@ -1184,6 +1184,22 @@ fn serve(
                 ),
             ),
         ),
+        // A list whose middle lies under words that aren't its label, one under a notice with a button, an empty one, and
+        // a slide that isn't turned to.
+        "/floats" => (
+            200,
+            page(
+                "Floats",
+                "<style>.g{position:relative;width:320px;height:52px;margin:12px 0} .g select{width:320px;height:52px} \
+                 .g label,.g button{position:absolute;left:60px;top:8px;width:200px;height:36px;background:#fff}</style>\
+                 <div class=g><select aria-label=State><option>Goa<option>Kerala<option>Punjab</select><label>Select State*</label></div>\
+                 <div class=g><select aria-label=City><option>Oslo<option>Bergen</select><button>Close offer</button></div>\
+                 <div class=g><select aria-label=Street></select></div>\
+                 <div style='width:400px;overflow:hidden'><div style='display:flex;width:800px;transform:translateX(-400px)'>\
+                 <div style='width:400px'><button>Yearly</button></div><div style='width:400px'><button>Monthly</button></div></div></div>\
+                 <button style='width:30px;height:20px'></button>",
+            ),
+        ),
         "/slow" => {
             std::thread::sleep(std::time::Duration::from_millis(
                 param("ms").and_then(|m| m.parse().ok()).unwrap_or(2000),

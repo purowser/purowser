@@ -255,7 +255,8 @@
       }
       if (!node) {
         // What there is of that role: the next try uses one of these names, not another guess.
-        const named = role ? pick(nodes, role, undefined, true).map(n => JSON.stringify(n.name)).slice(0, 8) : [];
+        const all = role ? pick(nodes, role, undefined, true).map(n => n.name).filter(Boolean) : [];
+        const named = [...new Set(all)].slice(0, 8).map(n => JSON.stringify(n));
         const there = named.length ? `; ${role} names here: ${named.join(', ')}` : '';
         throw new PurowserError({ message: `no ${role || 'element'}${name === undefined ? '' : ` named "${name}"`} on the page${there}`, data: { kind: 'ref_not_found' } });
       }

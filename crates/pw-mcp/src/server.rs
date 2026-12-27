@@ -518,6 +518,27 @@ fn words<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Er
     Ok(Option::<String>::deserialize(d)?.filter(|w| !w.trim().is_empty()))
 }
 
+/// Headers as a list of `{name, value}`, or as most code writes them: `{"Accept": "application/json"}`.
+fn headers<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Vec<pw_protocol::net::Header>, D::Error> {
+    use serde::de::Error;
+    match Value::deserialize(d)? {
+        Value::Null => Ok(vec![]),
+        Value::Object(map) => map
+            .into_iter()
+            .map(|(name, value)| match value {
+                Value::String(s) => Ok(pw_protocol::net::Header::new(name, s)),
+                Value::Number(n) => Ok(pw_protocol::net::Header::new(name, n.to_string())),
+                _ => Err(D::Error::custom(format!(
+                    "header `{name}`: its value is a text"
+                ))),
+            })
+            .collect(),
+        list => serde_json::from_value(list).map_err(D::Error::custom),
+    }
+}
+
 /// A call that can't be run as it was given: its arguments, or a tool that isn't there. (The browser's own
 /// `invalid_request`, of a page that isn't open for one, isn't marked so.)
 fn invalid(msg: &str) -> RpcError {
@@ -826,7 +847,7 @@ struct InterceptArgs {
     #[serde(default)]
     mock_body: Option<String>,
     /// Headers to set (`modify`) or to answer with (`mock`).
-    #[serde(default)]
+    #[serde(default, deserialize_with = "headers")]
     headers: Vec<pw_protocol::net::Header>,
     #[serde(default)]
     remove_headers: Vec<String>,
@@ -859,7 +880,7 @@ struct ResolveArgs {
     #[serde(default)]
     method: Option<String>,
     /// `continue`: headers to set; `mock`: response headers.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "headers")]
     headers: Vec<pw_protocol::net::Header>,
     #[serde(default)]
     remove_headers: Vec<String>,
@@ -883,7 +904,7 @@ struct ReplayArgs {
     /// New path and query (same server).
     #[serde(default)]
     url: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "headers")]
     headers: Vec<pw_protocol::net::Header>,
     #[serde(default)]
     remove_headers: Vec<String>,
@@ -1346,7 +1367,7 @@ struct SendArgs {
     url: String,
     /// Credentials only as placeholders from `network` (a `Cookie` header with `sid=⟦pw:cookie:…⟧`, an
     /// `Authorization` header with `⟦pw:header:…⟧`).
-    #[serde(default)]
+    #[serde(default, deserialize_with = "headers")]
     headers: Vec<pw_protocol::net::Header>,
     #[serde(default)]
     body: Option<String>,
@@ -2331,8 +2352,8 @@ const TOOLS: &[Tool] = &[
             }
             let r = c.call::<m::NetList>(&m::NetListParams {
                 since: a.since.unwrap_or(0),
-                page: a.page.map(page),
-                url: a.url,
+                page: a.page.clone().map(page),
+                url: a.url.clone(),
                 state: a.state,
                 limit: Some(200),
             })?;
@@ -2343,7 +2364,18 @@ const TOOLS: &[Tool] = &[
                 format!("\n(watching {})", pages.join(", "))
             };
             if r.exchanges.is_empty() {
-                return Out::ok(format!("{head}no requests{watching}"));
+                // A page nobody watches: what it asked for over HTTPS isn't known, which "no requests" alone hides.
+                let unseen = a
+                    .page
+                    .as_ref()
+                    .is_some_and(|id| !r.watching.iter().any(|w| w.0 == *id));
+                let sealed = if unseen {
+                    " that can be read: what this page sends over HTTPS is sealed until it is watched. `capture` \
+                     reloads it and reads its load, `watch` reads what it sends from now on"
+                } else {
+                    ""
+                };
+                return Out::ok(format!("{head}no requests{sealed}{watching}"));
             }
             let mut out: Vec<String> = r.exchanges.iter().map(exchange_line).collect();
             out.push(format!("(next: since={}){watching}", r.next));
@@ -3902,6 +3934,12 @@ fn where_it_failed(c: &mut Client, e: &RpcError, source: &str) -> String {
     let detail = &e.data.detail;
     let number = |key: &str| detail.get(key).and_then(Value::as_u64);
     let mut s = String::new();
+    if e.message.starts_with("the script ran out of time") {
+        s.push_str(
+            " (`timeout_s`: 60 unless you give more, up to 600). What it had gathered is lost: do less in one \
+             script, or keep each part as it comes (`browser.save`, `log`)",
+        );
+    }
     if let Some(line) = number("line") {
         s.push_str(&format!("\nat line {line}"));
         if let Some(code) = statement_at(source, line, number("column").unwrap_or(1)) {

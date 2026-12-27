@@ -1808,12 +1808,18 @@ if (!Object.hasOwn(globalThis, '__pw')) {
     const shows = part.right > part.left && part.bottom > part.top;
     let x = shows ? (part.left + part.right) / 2 : r.left + r.width / 2;
     let y = shows ? (part.top + part.bottom) / 2 : r.top + r.height / 2;
-    const over = shows ? overAt(el, x, y) : null;
+    let over = shows ? overAt(el, x, y) : null;
+    // A list with words drawn over its middle that aren't its label: it opens from any point of it, as from its arrow.
+    if (over && over.free && !over.other && tagOf(el) === 'SELECT') {
+      [x, y] = over.free;
+      over = null;
+    }
     // Keys for a field that has them already: they go there whatever is drawn over it (an editor lays its text over the
     // field that takes the keys), unless that is a dialog the field isn't in.
     const typing = !!target.keys && activeElement() === asked && !!over &&
       closestOf(els.get(over.ref).deref(), DIALOGS) === closestOf(asked, DIALOGS);
-    if (!shows || (over && !typing)) return no('covered', over ? over.by : undefined);
+    if (!shows) return no('out of sight: a box around it cuts it off (turn its slide to it, or scroll that box)');
+    if (over && !typing) return no('covered', over.by);
     // A hand doesn't land on the exact middle every time: with `target.hand` (two numbers in 0..1), a few pixels
     // off it (at most six, and a quarter of the element's size), where that point is the element's own. Not where
     // the place of a press is its meaning: an element that reads it (a slider, a picture, a canvas) gets the
@@ -3211,7 +3217,7 @@ if (!Object.hasOwn(globalThis, '__pw')) {
     if (!opt) {
       const all = [...el.options].filter((o) => !o.disabled).map((o) => JSON.stringify(clean(o.label || textOf(o))));
       const shown = all.slice(0, 30).join(', ') + (all.length > 30 ? `, … (${all.length} options)` : '');
-      return { error: 'not_actionable', reason: `no such option; the options are ${shown}` };
+      return { error: 'not_actionable', reason: `no such option; ${shown ? `the options are ${shown}` : 'the list has none yet'}` };
     }
     if (opt.disabled) return { error: 'not_actionable', reason: 'option disabled' };
     if (shownAlready(el, opt)) return { ref: refOf(el), already: true };

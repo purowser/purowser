@@ -48856,3 +48856,110 @@ fn it596_a_load_out_of_time_names_its_tab() {
         "{listed}"
     );
 }
+
+/// IT-597: what kept an agent from a page it could have used: a list under words that aren't its label opens beside them, a
+/// slide that isn't turned to says so, an unwatched page's empty list of requests says what isn't seen, and headers may be
+/// given as a map.
+#[test]
+#[ignore]
+fn it597_lists_slides_requests_and_headers() {
+    use serde_json::json;
+    let fx = Fixtures::start();
+    let mut app = App::launch(&["--control", &fx.url("/page?title=Human")]);
+    app.wait(None, "finished", 0);
+    let mut client = pw_mcp::client::Client::new(
+        pw_mcp::client::socket_from_profile(app.profile()).unwrap(),
+        "it597",
+    );
+    let mut call = |name: &str, arguments: Value| {
+        let r =
+            pw_mcp::server::call_tool(&mut client, &json!({"name": name, "arguments": arguments}));
+        r["content"][0]["text"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string()
+    };
+    let opened = call("open_page", json!({"url": fx.url("/floats")}));
+    let page = opened
+        .split_whitespace()
+        .find(|w| w.starts_with('p') && w.contains('.'))
+        .unwrap()
+        .to_string();
+    let act = |call: &mut dyn FnMut(&str, Value) -> String, js: &str| {
+        let source = format!("const p = browser.page('{page}'); {js}");
+        call("run_script", json!({"source": source}))
+    };
+    let picked = act(
+        &mut call,
+        "const s = await p.find('combobox', 'State'); await p.select(s, 'Kerala'); \
+         result((await p.find('combobox', 'State')).value);",
+    );
+    assert!(picked.starts_with("result: Kerala\n"), "{picked}");
+    // Under a control the list stays refused, with its name.
+    let city = act(
+        &mut call,
+        "await p.select(await p.find('combobox', 'City'), 'Bergen');",
+    );
+    assert!(
+        city.contains("covered (over it: button “Close offer”"),
+        "{city}"
+    );
+    let street = act(
+        &mut call,
+        "await p.select(await p.find('combobox', 'Street'), 'Main');",
+    );
+    assert!(
+        street.contains("no such option; the list has none yet"),
+        "{street}"
+    );
+    let slide = act(
+        &mut call,
+        "await p.click(await p.find('button', 'Yearly'));",
+    );
+    assert!(
+        slide.contains("out of sight: a box around it cuts it off"),
+        "{slide}"
+    );
+    // The names there are, without the empty ones.
+    let nothing = act(&mut call, "await p.find('button', 'Daily');");
+    assert!(
+        nothing.contains("button names here: \"Close offer\", \"Yearly\", \"Monthly\"\n"),
+        "{nothing}"
+    );
+    // A page nobody watches.
+    let seen = call("network", json!({"page": page, "url": "no-such-address"}));
+    assert!(
+        seen.starts_with("no requests that can be read: what this page sends over HTTPS is sealed"),
+        "{seen}"
+    );
+    let all = call("network", json!({"url": "no-such-address"}));
+    assert_eq!(all, "no requests");
+    // Headers as a map, and as a list.
+    for headers in [
+        json!({"X-Asked": "map"}),
+        json!([{"name": "X-Asked", "value": "map"}]),
+    ] {
+        let sent = call(
+            "send_request",
+            json!({"url": fx.url("/page?title=Sent"), "headers": headers}),
+        );
+        assert!(sent.to_lowercase().contains("x-asked: map"), "{sent}");
+    }
+    let wrong = call(
+        "send_request",
+        json!({"url": fx.url("/page"), "headers": {"X-Asked": ["a"]}}),
+    );
+    assert!(
+        wrong.contains("header `X-Asked`: its value is a text"),
+        "{wrong}"
+    );
+    // Out of time: what to do about it.
+    let late = call(
+        "run_script",
+        json!({"source": "await sleep(5000);", "timeout_s": 1}),
+    );
+    assert!(
+        late.contains("the script ran out of time (`timeout_s`: 60 unless you give more"),
+        "{late}"
+    );
+}
