@@ -9,7 +9,8 @@ language chosen, half of a menu was in that language and half in English.
 ## Decision
 The items keep their place, their picture, their key and what they do; only their titles are written again, from the
 language packs (`system_menu.*`). This is done as a menu opens, and for the menu bar also when AppKit adds an item or
-writes a title again ("Undo Typing" becomes the pack's word for Undo: what it would undo has no words of ours).
+writes a title again. "Undo Typing" becomes the pack's word for Undo, since what it would undo has no words of ours;
+where that word is the English one, the longer title stays.
 
 **An item is known by its identifier or its action, never by its words alone.** A bookmark, a window or an app may be
 called "Font" or "Quarters".

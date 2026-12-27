@@ -49086,7 +49086,32 @@ fn it598_menus_speak_one_language() {
         app.wait(None, "finished", s);
         (app, out)
     };
-    let (app, english) = all("en");
+    // What can be undone is named by the system ("Undo Typing").
+    let undo = |app: &mut App, want: &str| {
+        app.eval("document.getElementById('area').focus(); 1");
+        app.call(Command::Key {
+            key: "x".into(),
+            modifiers: String::new(),
+            key_code: None,
+        });
+        let typed = "document.getElementById('area').value.includes('x')";
+        app.until_eval(None, typed, "the key");
+        let start = Instant::now();
+        loop {
+            app.call(Command::MainMenuOpen { index: 2 });
+            let tree = app.call(Command::PageMenuTree);
+            let items = tree.as_array().unwrap();
+            let title = &items.iter().find(|i| i["action"] == "undo:").unwrap()["title"];
+            if title == want {
+                break;
+            }
+            let long = start.elapsed() > Duration::from_secs(5);
+            assert!(!long, "{title} in place of {want}");
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    };
+    let (mut app, english) = all("en");
+    undo(&mut app, "Undo Typing");
     // What it is all about was there.
     for action in [
         "_zoomFill:",
@@ -49141,6 +49166,7 @@ fn it598_menus_speak_one_language() {
                     .any(|(at, title, _)| at.starts_with("area/") && title == correct),
                 "{correct} in the menu of a field"
             );
+            undo(&mut app, "Geri Al");
             // An item still does what it did, and a guess that has a label's name goes in as it is.
             press(&mut app, "link", "Bağlantıyı Aç");
             app.until("the link, here", |s| {

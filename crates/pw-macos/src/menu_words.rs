@@ -235,12 +235,16 @@ fn around(title: &str) -> Option<String> {
             return Some(l::fill(ours, &[("words", about)]));
         }
     }
-    // ("Undo Typing": what it is about has names of the system's own, in English.)
-    if title.starts_with("Undo ") {
-        return Some(l::MENU_EDIT_UNDO().to_string());
-    }
-    if title.starts_with("Redo ") {
-        return Some(l::MENU_EDIT_REDO().to_string());
+    // ("Undo Typing": what it is about has the system's own names, in English. It says more than our word for it, where
+    // that is the English one.)
+    for (english, ours) in [("Undo", l::MENU_EDIT_UNDO()), ("Redo", l::MENU_EDIT_REDO())] {
+        if title
+            .strip_prefix(english)
+            .is_some_and(|t| t.starts_with(' '))
+            && ours != english
+        {
+            return Some(ours.to_string());
+        }
     }
     let place = title.strip_prefix("Move to ")?;
     Some(l::fill(l::SYSTEM_MENU_MOVE_TO(), &[("place", place)]))
