@@ -144,6 +144,8 @@ directly (history, the journal, the engine's cookie store). Saved passwords are 
 Run agents you don't trust in a sandbox that keeps them out of `~/Library`. The whole picture:
 [Security](https://purowser.com/docs/agents/security/).
 
+Found a hole? [SECURITY.md](SECURITY.md) says how to report it without a public issue.
+
 ## Questions
 - **<a id="why-webkit"></a>Why WebKit and not Chromium?** The system's engine is already on every Mac, kept up to date
   by the system, and what Safari users see; a browser built on it is small and native. Site
@@ -165,6 +167,8 @@ cargo xtask skill               # copy the skill (.agents/skills/purowser/SKILL.
 cargo xtask sweep               # what earlier builds left in target/ that no command used for a week (compile caches: for six hours); --delete removes it
 ```
 The commands that build remove such leftovers on their own afterwards (never more than half of a build folder at once).
+
+Want to change something? [CONTRIBUTING.md](CONTRIBUTING.md) is short.
 
 ## Layout
 ```
