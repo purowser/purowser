@@ -1,9 +1,7 @@
-<!-- Status badges are static while the repository is private; at the public release swap in the live ones:
-[![Stars](https://img.shields.io/github/stars/purowser/purowser)](https://github.com/purowser/purowser/stargazers)
-[![Release](https://img.shields.io/github/v/release/purowser/purowser)](https://github.com/purowser/purowser/releases) -->
-
 # Purowser
 
+[![Release](https://img.shields.io/github/v/release/purowser/purowser)](https://github.com/purowser/purowser/releases)
+[![Stars](https://img.shields.io/github/stars/purowser/purowser)](https://github.com/purowser/purowser/stargazers)
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
 [![macOS 14+](https://img.shields.io/badge/macOS-14%2B-black?logo=apple)](#install)
 [![Apple silicon and Intel](https://img.shields.io/badge/Mac-Apple%20silicon%20%7C%20Intel-lightgrey)](#install)
