@@ -2,7 +2,7 @@
 # Published as the protocol's types for the Rust client (`purowser`); the workspace knows it as `pw-protocol`.
 name = "purowser-protocol"
 description = "The types of Purowser's control protocol (JSON-RPC 2.0), for its Rust client"
-version = "0.1.1"
+version = "0.1.2"
 edition.workspace = true
 rust-version.workspace = true
 publish = true
