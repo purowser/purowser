@@ -29,3 +29,5 @@ a build signed with the Developer ID loads it (the hardened runtime refuses a fr
 3. Tag the commit `v<version>`.
 4. Attach `appcast.xml` and the DMG to the release, the DMG renamed `Purowser.dmg`: the download link asks the
    latest release for that name.
+5. Once the release is public, put its version and the DMG's SHA-256 into `Casks/purowser.rb` of
+   [the Homebrew tap](https://github.com/purowser/homebrew-tap).

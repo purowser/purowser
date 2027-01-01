@@ -51,6 +51,11 @@ builds them) · Design language: [docs/design.md](docs/design.md) · Decisions: 
 Purowser to Applications. It needs macOS 14 or newer, on Apple silicon or Intel. This is an alpha: young, used every
 day, and changing fast. It says when there is a new version, and installs it when you agree.
 
+Or with Homebrew:
+```sh
+brew install purowser/tap/purowser
+```
+
 ## Quick start for agents
 Turn on **Purowser → Allow Agent Control**. Then, from any of these:
 

@@ -7,6 +7,12 @@ icon: dl
 2. Open the file and drag Purowser to Applications.
 3. Open Purowser from Applications.
 
+Or with Homebrew, which does the first two steps:
+
+```sh
+brew install purowser/tap/purowser
+```
+
 !!! note "This is an alpha"
     Purowser is young, used every day, and changing fast. It is tested on Apple silicon, and the Intel half through Rosetta. If something is off on an Intel Mac, choose **About Purowser → Report a Problem**.
 
@@ -27,6 +33,8 @@ Passwords come another way, from an exported file: see [Passwords](passwords.md#
 Purowser says when there is a new version, and installs it when you agree. To look yourself, choose **Purowser → Check for Updates…**.
 
 An update installs only when it is signed with the update key and its code signature matches the copy you have. Installing quits Purowser and opens the new version, so agents that were connected connect again.
+
+That is the same for a copy Homebrew installed.
 
 ## Where it keeps things
 
