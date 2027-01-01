@@ -106,6 +106,13 @@ your context.
 - Two looks in a row with nothing new: stop, re-read the task, and change the words, not the tool.
 - An error says what to do next: do that instead of the same call again.
 
+## More about Purowser
+
+What the tools don't say (an error's meaning, a workflow's steps, what a script can call, a setting the person asks
+about) is in the documentation. https://purowser.com/docs/llms.txt lists its pages, one line each, and every page there
+is plain Markdown: read the list, then the one page you need. `llms-full.txt` beside it is all of them in one file, far
+more than a question takes.
+
 ## The answer
 
 In the form the task asks for, and nothing else.
